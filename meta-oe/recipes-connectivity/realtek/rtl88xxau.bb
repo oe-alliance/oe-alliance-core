@@ -16,7 +16,7 @@ PKGV = "5.6.4.2+git${GITPKGV}"
 SRC_URI = "git://github.com/oe-alliance-drivers/rtl8812au.git;protocol=https;branch=master;destsuffix=s"
 
 # GTX vendor kernel compatibility.
-SRC_URI:append:gtxcombo = " file://0001-gtx-cfg80211-backport.patch"
+SRC_URI:append:gtmedia-combo = " file://0001-gtx-cfg80211-backport.patch"
 # The default unpack directory "sources" costs six more characters on every
 # object path.
 UNPACKDIR = "${WORKDIR}/u"

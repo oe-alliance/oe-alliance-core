@@ -2,7 +2,7 @@ SUMMARY = "Audio decoding service for the AMLOGIC Models"
 DESCRIPTION = "The SoC has no audio decoder. The kernel offers one per audio decoder of the DVB API; this service decodes or packs the audio for it and writes it with its PTS to the S/PDIF driver, which paces the output."
 require conf/license/license-gplv2.inc
 
-COMPATIBLE_MACHINE = "^gtxcombo$"
+COMPATIBLE_MACHINE = "^gtmedia-combo$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 PR = "r3"

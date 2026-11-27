@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Program the stock SM1 always-on CPU with the original GTX remote power key. */
+/* Program the stock SM1 always-on CPU with the GTMedia remote power key. */
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -17,7 +17,8 @@ static int gtx_ir_wake_probe(struct platform_device *pdev)
 	u32 power_key = 0xee11fc03;
 	int ret;
 
-	if (!of_machine_is_compatible("gtmedia,gtx-combo"))
+	if (!of_machine_is_compatible("gtmedia,gtx-combo") &&
+	    !of_machine_is_compatible("gtmedia,gt-combo"))
 		return -ENODEV;
 	chan = aml_mbox_request_channel_byname(dev, "ree2aocpu");
 	if (IS_ERR(chan))

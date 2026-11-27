@@ -1,7 +1,7 @@
 SUMMARY = "SM1 main video decoder for Enigma2 file players"
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://COPYING;md5=801f80980d171dd6425610833a22dbe6"
-COMPATIBLE_MACHINE = "^gtxcombo$"
+COMPATIBLE_MACHINE = "^gtmedia-combo$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 inherit gitpkgv module
 DEPENDS += "gtx-media-modules"

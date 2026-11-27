@@ -1,15 +1,17 @@
-SUMMARY = "Amlogic SM1 kernel for the GTMedia GTX Combo"
+SUMMARY = "Amlogic SM1 kernel for the GTMedia Combo receivers"
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://COPYING;md5=6bc538ed5bd9a7fc9398086aedcd7e46"
 
 inherit gitpkgv kernel kernel-fixups
 
-COMPATIBLE_MACHINE = "^gtxcombo$"
+COMPATIBLE_MACHINE = "^gtmedia-combo$"
 
-SRC_URI = "git://github.com/oe-alliance-kernels/linux-amlogic.git;protocol=https;branch=${PV}"
+GTMEDIA_KERNEL_BRANCH ?= "${PV}"
+SRC_URI = "git://github.com/oe-alliance-kernels/linux-amlogic.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH}"
 SRCREV = "${AUTOREV}"
 PKGV = "${PV}+git${GITPKGV}"
 PR = "r1"
+PR:gtcombo = "r2"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 DEPENDS += "flex-native openssl-native"

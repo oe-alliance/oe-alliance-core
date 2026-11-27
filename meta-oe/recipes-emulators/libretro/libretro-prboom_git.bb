@@ -17,6 +17,6 @@ do_compile() {
     oe_runmake platform=linux-portable
 }
 
-do_compile:gtxcombo() {
+do_compile:gtmedia-combo() {
     oe_runmake platform=unix
 }

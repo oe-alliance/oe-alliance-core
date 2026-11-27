@@ -94,7 +94,7 @@ do_install:append() {
     fi
 }
 
-do_install:append:gtxcombo() {
+do_install:append:gtmedia-combo() {
     if ! grep -Eq '^[^#[:space:]]+[[:space:]]+/run[[:space:]]' ${D}${sysconfdir}/fstab; then
         printf '%s\n' 'tmpfs /run tmpfs mode=0755,nosuid,nodev 0 0' >> ${D}${sysconfdir}/fstab
     fi

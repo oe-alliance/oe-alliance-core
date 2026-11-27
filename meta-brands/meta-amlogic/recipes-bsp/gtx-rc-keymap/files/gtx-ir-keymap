@@ -4,7 +4,7 @@ rcdir=${1%/input*/event*}
 rc=${rcdir##*/}
 case "$rc" in rc[0-9]*) ;; *) exit 1 ;; esac
 /sbin/modprobe ir-nec-decoder || exit 1
-/usr/bin/ir-keytable -s "$rc" -c -p nec -w /etc/rc_keymaps/gtxcombo.toml || exit 1
+/usr/bin/ir-keytable -s "$rc" -c -p nec -w /etc/rc_keymaps/@KEYMAP@.toml || exit 1
 
 # The raw NEC decoder timestamps edges in the interrupt handler. DVB and
 # video interrupts on CPU 0 can delay a 560 us edge beyond its tolerance.

@@ -1,7 +1,7 @@
 SUMMARY = "Graphical recovery and support files for the GTMedia GTX Combo"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${UNPACKDIR}/orm/LICENSE;md5=1ebbd3e34237af26da5dc08a4e440464"
-COMPATIBLE_MACHINE = "^gtxcombo$"
+COMPATIBLE_MACHINE = "^(gtcombo|gtxcombo)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 inherit gitpkgv deploy
 DEPENDS = "gettext-native"
@@ -16,11 +16,13 @@ PKGV = "git${GITPKGV}"
 PR = "r1"
 S = "${UNPACKDIR}/gtx"
 B = "${UNPACKDIR}/orm"
+ORM_UI_FLAGS = ""
+ORM_UI_FLAGS:gtcombo = "-DGT_COMBO_C20"
 
 do_compile() {
     install -m 0644 ${S}/orm-ui.c ${B}/src/gtx-ui.c
     oe_runmake PROGRAM=libgtx-recovery-ui.so SOURCES="src/gtx-ui.c src/ui.c src/i18n.c src/process.c" \
-        CFLAGS="${CFLAGS} -Os -fPIC -fvisibility=hidden -std=c11" LIBRARY_CFLAGS="${CFLAGS} -Os -fPIC -fvisibility=hidden -std=gnu11" \
+        CFLAGS="${CFLAGS} ${ORM_UI_FLAGS} -Os -fPIC -fvisibility=hidden -std=c11" LIBRARY_CFLAGS="${CFLAGS} ${ORM_UI_FLAGS} -Os -fPIC -fvisibility=hidden -std=gnu11" \
         LDFLAGS="${LDFLAGS} -shared -Wl,-z,defs,-soname,libgtx-recovery-ui.so" libgtx-recovery-ui.so
 }
 do_install() {
@@ -28,6 +30,15 @@ do_install() {
 }
 FILES_SOLIBSDEV = ""
 FILES:${PN} += "${libdir}/libgtx-recovery-ui.so"
+do_install:append:gtcombo() {
+    install -Dm0755 ${S}/c20-init.sh ${D}${base_sbindir}/gtcombo-recovery-init
+    install -Dm0755 ${S}/recovery-network.sh ${D}${base_sbindir}/gtx-rescue-network
+    install -d ${D}${libdir}/gtcombo-orm
+    for module in c20recovery c20bootorder c20install recovery backupspace bootenv emmcinstall rawkernel rescueimage slotimage storage; do
+        install -m 0644 ${S}/$module.py ${D}${libdir}/gtcombo-orm/
+    done
+}
+FILES:${PN}:append:gtcombo = " ${libdir}/gtcombo-orm"
 do_deploy() {
     install -d ${DEPLOYDIR}/gtx-recovery
     # Image composition and ZIP creation are defined in gtxcombo-images.bbclass.

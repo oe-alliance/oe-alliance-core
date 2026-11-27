@@ -1,7 +1,7 @@
 SUMMARY = "UniSoc SDIO WLAN and Bluetooth transport for the GTX Combo"
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://BSP/platform/wcn_boot.c;beginline=1;endline=12;md5=e5e65bcab12f13ef102dfefc3e65f081"
-COMPATIBLE_MACHINE = "^gtxcombo$"
+COMPATIBLE_MACHINE = "^gtmedia-combo$"
 
 UNISOC_REV = "08165b5d56f46b569ee6461d7082ff795efafb2e"
 SRC_URI = "${AMLOGIC_SOURCE_MIRROR}/uwe5631-aml-${UNISOC_REV}.tar.gz"
