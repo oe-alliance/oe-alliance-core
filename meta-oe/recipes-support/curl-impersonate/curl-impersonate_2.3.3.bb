@@ -3,7 +3,7 @@ HOMEPAGE = "https://github.com/lexiforest/curl-impersonate"
 LICENSE = "Apache-2.0 AND BSD-3-Clause AND ISC AND MIT AND Zlib AND curl"
 LIC_FILES_CHKSUM = " \
     file://LICENSE;md5=64fec97be378d46097eeda4e8ac99d46 \
-    file://oe-licenses/zlib;md5=b51a40671bc46e961c0498897742c0b8 \
+    file://oe-licenses/zlib;md5=66e4e749bb11d80fc7ba510a9ce99534 \
     file://oe-licenses/zstd;md5=0822a32f7acdbe013606746641746ee8 \
     file://oe-licenses/brotli;md5=941ee9cd1609382f946352712a319b4b \
     file://oe-licenses/boringssl;md5=0131a611be3a37729f61e0b26319da57 \
@@ -15,31 +15,30 @@ LIC_FILES_CHKSUM = " \
 "
 
 DEPENDS = "go-native perl-native patch-native python3-native"
-RDEPENDS:${PN} = "bash"
 RRECOMMENDS:${PN} = "ca-certificates"
 
 SRC_URI = " \
     git://github.com/lexiforest/curl-impersonate.git;protocol=https;nobranch=1;name=impersonate;destsuffix=impersonate \
-    https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz;name=zlib;unpack=0 \
-    https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz;name=zstd;unpack=0 \
+    https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz;name=zlib;unpack=0 \
+    https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz;name=zstd;unpack=0 \
     git://github.com/google/brotli.git;protocol=https;nobranch=1;name=brotli;destsuffix=sources/brotli \
     git://github.com/google/boringssl.git;protocol=https;nobranch=1;name=boringssl;destsuffix=sources/boringssl \
     https://github.com/nghttp2/nghttp2/releases/download/v1.63.0/nghttp2-1.63.0.tar.bz2;name=nghttp2;unpack=0 \
     https://github.com/ngtcp2/ngtcp2/releases/download/v1.20.0/ngtcp2-1.20.0.tar.bz2;name=ngtcp2;unpack=0 \
     https://github.com/ngtcp2/nghttp3/releases/download/v1.15.0/nghttp3-1.15.0.tar.bz2;name=nghttp3;unpack=0 \
-    https://github.com/c-ares/c-ares/releases/download/v1.34.8/c-ares-1.34.8.tar.gz;name=cares;unpack=0 \
+    https://github.com/c-ares/c-ares/releases/download/v1.34.9/c-ares-1.34.9.tar.gz;name=cares;unpack=0 \
     git://github.com/curl/curl.git;protocol=https;nobranch=1;name=curl;destsuffix=sources/curl \
 "
-SRCREV_impersonate = "6e8f87760a4dd96771e96fc9d55440dcd8845243"
-SRC_URI[zlib.sha256sum] = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
-SRC_URI[zstd.sha256sum] = "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3"
-SRCREV_brotli = "028fb5a23661f123017c060daa546b55cf4bde29"
+SRCREV_impersonate = "050900aaeb01946c27362033f9b65033a7e03499"
+SRC_URI[zlib.sha256sum] = "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
+SRC_URI[zstd.sha256sum] = "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8"
+SRCREV_brotli = "db24a98aed38a16de78cc05ca15cdd8dc2a0d92d"
 SRCREV_boringssl = "156c7b75ae9b8c3b3f847acf264f17594c3859fb"
 SRC_URI[nghttp2.sha256sum] = "607b174554d22a828bc532d1d734fe0f729b5d5ed207f2f12e96a62e83f29c55"
 SRC_URI[ngtcp2.sha256sum] = "871ec97ad86803cf312901b0c393b0ee70163e25a87c9b2894d1234341ce4e97"
 SRC_URI[nghttp3.sha256sum] = "c6c491a52804814098e446630e6efc459afc0d3da7952ffe6cbdc0b3f99b2b62"
-SRC_URI[cares.sha256sum] = "c222b6d681096f9444d2c4863d2c1174019e27cacca0a4a5c114d36dd7d7bf78"
-SRCREV_curl = "01346829096c61b372692f6dc43ffa778c6caccd"
+SRC_URI[cares.sha256sum] = "9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f"
+SRCREV_curl = "3163ec065643ba20709f190111f42c3e1fe95273"
 
 SRCREV_FORMAT = "impersonate_brotli_boringssl_curl"
 S = "${UNPACKDIR}/impersonate"
@@ -57,14 +56,14 @@ python do_unpack:append() {
     import tarfile
     import zipfile
     sources = {
-        'zlib': ('zlib-1.3.1.tar.gz', 'LICENSE'),
-        'zstd': ('zstd-1.5.7.tar.gz', 'LICENSE'),
+        'zlib': ('zlib-1.4.tar.gz', 'LICENSE'),
+        'zstd': ('zstd-1.6.0.tar.gz', 'LICENSE'),
         'brotli': ('sources/brotli', 'LICENSE'),
         'boringssl': ('sources/boringssl', 'LICENSE'),
         'nghttp2': ('nghttp2-1.63.0.tar.bz2', 'COPYING'),
         'ngtcp2': ('ngtcp2-1.20.0.tar.bz2', 'COPYING'),
         'nghttp3': ('nghttp3-1.15.0.tar.bz2', 'COPYING'),
-        'cares': ('c-ares-1.34.8.tar.gz', 'LICENSE.md'),
+        'cares': ('c-ares-1.34.9.tar.gz', 'LICENSE.md'),
         'curl': ('sources/curl', 'COPYING'),
     }
     destination = Path(d.getVar('S')) / 'oe-licenses'
@@ -104,7 +103,6 @@ python do_prepare_impersonate_build() {
     
     cmake_file = str(Path(d.getVar("S")) / "CMakeLists.txt")
     unpack_dir = d.getVar("UNPACKDIR")
-    libdir = d.getVar("libdir")
     path = Path(cmake_file)
     text = path.read_text(encoding="utf-8")
     marker = "# OE offline superbuild"
@@ -112,12 +110,12 @@ python do_prepare_impersonate_build() {
         return
     
     archives = {
-        "ZLIB": "zlib-1.3.1.tar.gz",
-        "ZSTD": "zstd-1.5.7.tar.gz",
+        "ZLIB": "zlib-1.4.tar.gz",
+        "ZSTD": "zstd-1.6.0.tar.gz",
         "NGHTTP2": "nghttp2-1.63.0.tar.bz2",
         "NGTCP2": "ngtcp2-1.20.0.tar.bz2",
         "NGHTTP3": "nghttp3-1.15.0.tar.bz2",
-        "CARES": "c-ares-1.34.8.tar.gz",
+        "CARES": "c-ares-1.34.9.tar.gz",
     }
     overrides = [marker]
     for name, archive in archives.items():
@@ -152,11 +150,6 @@ python do_prepare_impersonate_build() {
       "-DCMAKE_SHARED_LINKER_FLAGS=@OE_DOLLAR@{CMAKE_SHARED_LINKER_FLAGS}"
       -DCMAKE_SKIP_RPATH=ON
     )''')
-    # Only the outer install layout changes; private static dependencies use lib.
-    text = text.replace(
-        '-DCMAKE_INSTALL_PREFIX=' + chr(36) + '{CMAKE_INSTALL_PREFIX}\n      -DCMAKE_INSTALL_LIBDIR=lib',
-        '-DCMAKE_INSTALL_PREFIX=' + chr(36) + '{CMAKE_INSTALL_PREFIX}\n      -DCMAKE_INSTALL_LIBDIR=' + libdir.removeprefix('/usr/'),
-    )
     text = text.replace("@OE_DOLLAR@", chr(36))
     path.write_text(text, encoding="utf-8")
     
@@ -169,8 +162,16 @@ python do_prepare_impersonate_build() {
 addtask prepare_impersonate_build after do_generate_toolchain_file do_prepare_recipe_sysroot before do_configure
 
 do_install:append() {
-    # The profile launchers use Bash; avoid a host-style /usr/bin/env shebang.
-    sed -i '1s|^#!/usr/bin/env bash$|#!${base_bindir}/bash|' ${D}${bindir}/curl_*
+    # Generated libcurl metadata: drop the cross compiler path, the sysroot and
+    # the superbuild staging dir (curl-config --cc/--static-libs, Libs.private).
+    sed -i \
+        -e 's|${DEBUG_PREFIX_MAP}||g' \
+        -e 's,${STAGING_BINDIR_TOOLCHAIN}/,,g' \
+        -e 's,--sysroot=${STAGING_DIR_TARGET},,g' \
+        -e 's,${STAGING_DIR_TARGET},,g' \
+        -e 's,${B}/deps/install/lib,${libdir}/curl-impersonate,g' \
+        -e 's,${B}/deps/install/include,${includedir}/curl-impersonate,g' \
+        ${D}${bindir}/curl-impersonate-config ${D}${libdir}/pkgconfig/libcurl-impersonate.pc
     # The superbuild places license notices at the prefix root.
     install -d ${D}${datadir}/licenses/${PN}
     for notice in ${D}${prefix}/LICENSE*; do
@@ -182,3 +183,7 @@ do_install:append() {
 }
 
 FILES:${PN} += "${datadir}/licenses/${PN}"
+# Since 2.3.0 the superbuild also installs a curl-config clone and its private
+# static dependencies (BoringSSL, nghttp2, ...) for libcurl-impersonate users.
+FILES:${PN}-dev += "${bindir}/curl-impersonate-config"
+FILES:${PN}-staticdev += "${libdir}/curl-impersonate/*.a"
