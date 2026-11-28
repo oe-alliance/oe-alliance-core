@@ -21,7 +21,7 @@ RDEPENDS:${PN} = " \
 
 PYPI_PACKAGE = "curl_cffi"
 COMPATIBLE_HOST = "(arm|aarch64|i.86|x86_64|riscv64|mipsel|mips64el).*-linux.*"
-SRC_URI[sha256sum] = "d15d0c2a35f2d75bec430c28946c2a833f421c85773bdb0795182cc5c515665b"
+SRC_URI[sha256sum] = "31ee8500d06d6502ce1ec0b7ded1c5aa8e8f3401bbe37ccd78d6153d859d8f3c"
 
 inherit pypi python_setuptools_build_meta
 
