@@ -7,7 +7,7 @@ LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=7d9f1f9af65f3cca7f8bcc065cc4c4e3"
 
 SRC_URI = "git://github.com/quickjs-ng/quickjs.git;protocol=https;branch=master"
-SRCREV = "1ab8676f4b6d6d669baeb5f21790fb9734636a20"
+SRCREV = "d7215b0ad3fc2c562e8317fd9bca058fd4863804"
 
 UPSTREAM_CHECK_URI = "https://github.com/quickjs-ng/quickjs/releases"
 UPSTREAM_CHECK_GITTAGREGEX = "v(?P<pver>\d+(\.\d+)+)"
