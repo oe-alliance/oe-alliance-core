@@ -1,5 +1,5 @@
-KV = "4.4.35"
-SRCDATE = "20220505"
+KV = "4.4.176"
+SRCDATE = "20261126"
 
 RDEPENDS:${PN} = "libjpeg-turbo pulseaudio-lib-rtp"
 
@@ -7,8 +7,8 @@ require abcom-dvb-modules.inc
 
 SRC_URI:append = " file://suspend.sh"
 
-SRC_URI[md5sum] = "842157ea7bbcf2f97c2ee0d307cd71ab"
-SRC_URI[sha256sum] = "452ac81f52b9cfb70cac0ae77a419e5ad3899c66eb5f62a44abd130a9b5dea60"
+SRC_URI[md5sum] = "06dfba03d13c8c035b039beac63b8911"
+SRC_URI[sha256sum] = "52f73a51d00897362b0526e66fd77bbb02bd922aaf4c68abe11c712dea5a9616"
 
 INITSCRIPT_NAME = "suspend"
 INITSCRIPT_PARAMS = "start 89 0 ."

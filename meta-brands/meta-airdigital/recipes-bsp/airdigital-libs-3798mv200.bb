@@ -1,9 +1,8 @@
-SRCDATE = "20200625"
-SRCDATE:h8se = "20260402"
+SRCDATE = "20261115"
 
 require airdigital-libs.inc
 
-SRC_URI[sha256sum] = "0688f48de6ab3bb39ee1729043404bbd6c83e6a12bf251b9d758a86b2dffa6ee"
-SRC_URI[h8se.sha256sum] = "c570f05ea36a0b8c462de6d5c7e83f77d26ba635b8b5c8d268accd444cf9fdad"
+SRC_URI[md5sum] = "1e8da6367d94f042cfafb402b65168c8"
+SRC_URI[sha256sum] = "0e6041f189cff42cd897d18e3315c932a578b0c779104c00216c4224649352e3"
 
 COMPATIBLE_MACHINE = "^h8se$|^h9$|^h9se$|^h9combo$|^h9combose$|^h10$|^i55plus$|^i55se$"

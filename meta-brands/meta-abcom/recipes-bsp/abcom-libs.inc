@@ -4,6 +4,7 @@ PRIORITY = "required"
 require conf/license/license-close.inc
 DEPENDS = "zlib libpng freetype curl libxml2 libjpeg-turbo harfbuzz"
 RDEPENDS:${PN} = "libbluray openssl10"
+RPROVIDES:${PN} += "libhi_common.so"
 REV = "r1"
 PR = "${SRCDATE}.${REV}"
 
