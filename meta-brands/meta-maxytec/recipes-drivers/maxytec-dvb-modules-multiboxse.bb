@@ -1,5 +1,5 @@
-KV = "4.4.35"
-SRCDATE = "20221213"
+KV = "4.4.176"
+SRCDATE = "20261126"
 
 RDEPENDS:${PN} = "libjpeg-turbo pulseaudio-lib-rtp"
 
@@ -7,8 +7,8 @@ require maxytec-dvb-modules.inc
 
 SRC_URI:append = " file://suspend.sh"
 
-SRC_URI[md5sum] = "e4eb4dce5988e91ea7238c659563d1c9"
-SRC_URI[sha256sum] = "bab1dba6a9dbbf579ba510c63f55ba5ab187f937ba3bc11a6c298095b7288be5"
+SRC_URI[md5sum] = "52d95290d6932955b6040739bb8d5173"
+SRC_URI[sha256sum] = "4dd8f21f8be34187d1a2dd41c9226c8641d8c169346d838f6b54d37e6751db8f"
 
 INITSCRIPT_NAME = "suspend"
 INITSCRIPT_PARAMS = "start 89 0 ."

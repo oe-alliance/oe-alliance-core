@@ -1,5 +1,5 @@
-KV = "4.4.35"
-SRCDATE = "20211207"
+KV = "4.4.176"
+SRCDATE = "20261125"
 
 RDEPENDS:${PN} = "libjpeg-turbo pulseaudio-lib-rtp"
 
@@ -7,8 +7,8 @@ require airdigital-dvb-himodules.inc
 
 SRC_URI:append = " file://suspend.sh"
 
-SRC_URI[md5sum] = "178c2cb7859d207035dd948eb83b2fa7"
-SRC_URI[sha256sum] = "abbe4b12775aeee9215235f9aa88f9b6c5f488677b2ae2c603d53fdba06ea8d8"
+SRC_URI[md5sum] = "bbb1e73ed08be3c7b0fcb60ce156a853"
+SRC_URI[sha256sum] = "d6d5ad60fa6b7b80219ae4024195cfce697ac2e85d441f3b328bf51ea34b9fc1"
 
 INITSCRIPT_NAME = "suspend"
 INITSCRIPT_PARAMS = "start 89 0 ."

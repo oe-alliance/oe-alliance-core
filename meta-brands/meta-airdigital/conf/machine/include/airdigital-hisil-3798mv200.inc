@@ -35,7 +35,7 @@ CMDLINE ?= "console=ttyAMA0,115200n8"
 
 KERNEL_MODULE_AUTOLOAD += "mali"
 
-PREFERRED_VERSION_linux-airdigital = "4.4.35"
+PREFERRED_VERSION_linux-airdigital = "4.4.176"
 
 require conf/machine/include/arm/armv7a/tune-cortexa15.inc
 require conf/machine/include/airdigital-oem.inc

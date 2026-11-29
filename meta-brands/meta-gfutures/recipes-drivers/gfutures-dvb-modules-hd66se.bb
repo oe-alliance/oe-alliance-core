@@ -1,5 +1,5 @@
-KV = "4.4.35"
-SRCDATE = "20221213"
+KV = "4.4.176"
+SRCDATE = "20261126"
 
 RDEPENDS:${PN} = "libjpeg-turbo pulseaudio-lib-rtp"
 
@@ -7,8 +7,8 @@ require gfutures-dvb-modules.inc
 
 SRC_URI:append = " file://suspend.sh"
 
-SRC_URI[md5sum] = "4e28ae034919fc155baf8d7caecab98f"
-SRC_URI[sha256sum] = "eeeddb3447b6cd4ffd237bb77d15c2b0c650700bcc87a1187006eb6db4b25e8f"
+SRC_URI[md5sum] = "bad057461c5915da219a164ea3d0eda2"
+SRC_URI[sha256sum] = "ede90d6f037a506814f15bde21ba932411cdf6d93cc1db0e20e6f6a4e634263a"
 
 INITSCRIPT_NAME = "suspend"
 INITSCRIPT_PARAMS = "start 89 0 ."

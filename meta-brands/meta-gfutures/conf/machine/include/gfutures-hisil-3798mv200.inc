@@ -25,7 +25,7 @@ CMDLINE ?= "console=ttyAMA0,115200n8"
 
 KERNEL_MODULE_AUTOLOAD += "mali"
 
-PREFERRED_VERSION_linux-gfutures = "4.4.35"
+PREFERRED_VERSION_linux-gfutures = "4.4.176"
 
 IMAGEDIRRECOVERY ?= "${MACHINE}-recovery"
 

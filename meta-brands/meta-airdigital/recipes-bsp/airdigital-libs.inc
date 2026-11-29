@@ -4,10 +4,10 @@ PRIORITY = "required"
 require conf/license/license-close.inc
 DEPENDS = "zlib libpng freetype curl libxml2 libjpeg-turbo harfbuzz"
 RDEPENDS:${PN} = "libbluray openssl10"
+RPROVIDES:${PN} += "libhi_common.so"
 REV = "r1"
 PR = "${SRCDATE}.${REV}"
 
-SRC_URI:h8se = "https://source.mynonpublic.com/zgemma/zgemma-libs-${HICHIPSET}-${SRCDATE}.zip;name=${MACHINE}"
 SRC_URI = "https://source.mynonpublic.com/zgemma/zgemma-libs-${HICHIPSET}-${SRCDATE}.zip"
 
 S = "${UNPACKDIR}"

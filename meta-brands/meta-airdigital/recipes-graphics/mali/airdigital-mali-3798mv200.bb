@@ -1,8 +1,8 @@
-SRCDATE = "20211026"
+SRCDATE = "20261118"
 
 require airdigital-mali-utgard.inc
 
-SRC_URI[md5sum] = "d2f5ba6437c41e614400dc1fe11ff0ee"
-SRC_URI[sha256sum] = "a177c4f19d3178526da8c5614973b307dd8ed970cc8be554e07a7120ba912b11"
+SRC_URI[md5sum] = "127f9dcb2e0f0b131b81675ef24eead0"
+SRC_URI[sha256sum] = "b3c6d0cb134b807820ff0e677222b3041ceb44a9d1b5f3db797b7719459b4083"
 
 COMPATIBLE_MACHINE = "^h8se$|^h9$|^h9se$|^h9combo$|^h9combose$|^h10$|^i55plus$|^i55se$"
