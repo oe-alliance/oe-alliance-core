@@ -1,7 +1,7 @@
 SUMMARY = "Mali-G31 Bifrost kernel driver for the GTMedia GTX Combo"
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://../../../license.txt;md5=a8a201e4d223de5b4436b255157e7f6a"
-COMPATIBLE_MACHINE = "^gtxcombo$"
+COMPATIBLE_MACHINE = "^gtmedia-combo$"
 inherit gitpkgv module
 
 SRC_URI = "git://github.com/oe-alliance-kernels/gtx-mali.git;protocol=https;branch=5.15.196"

@@ -1,7 +1,7 @@
 SUMMARY = "Expose the running GTX raw-kernel system to OE-Alliance MultiBoot"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
-COMPATIBLE_MACHINE = "^gtxcombo$"
+COMPATIBLE_MACHINE = "^(gtcombo|gtxcombo)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 PR = "r3"
 SRC_URI = "file://gtx-multiboot"

@@ -1,6 +1,6 @@
-SUMMARY = "Chromium2 HbbTV extension for the GTX Combo"
+SUMMARY = "Chromium2 HbbTV extension for GTMedia Combo receivers"
 require conf/license/license-close.inc
-COMPATIBLE_MACHINE = "^gtxcombo$"
+COMPATIBLE_MACHINE = "^gtmedia-combo$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 require conf/python/python3-compileall.inc
 

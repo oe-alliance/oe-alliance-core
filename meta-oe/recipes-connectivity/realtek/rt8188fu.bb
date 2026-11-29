@@ -14,8 +14,8 @@ PR = "r1"
 SRC_URI = "git://github.com/oe-alliance-drivers/rtl8188fu.git;protocol=https;branch=master;destsuffix=s"
 
 # GTX vendor kernel compatibility.
-SRC_URI:append:gtxcombo = " file://0001-rt8188fu-gtx-cfg80211-backport.patch"
-PR:append:gtxcombo = ".gtx1"
+SRC_URI:append:gtmedia-combo = " file://0001-rt8188fu-gtx-cfg80211-backport.patch"
+PR:append:gtmedia-combo = ".gtx1"
 
 S = "${UNPACKDIR}/s"
 

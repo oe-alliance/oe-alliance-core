@@ -16,13 +16,14 @@ PKGV = "185+git${GITPKGV}"
 SRC_URI:openbh = "git://github.com/BlackHole/exteplayer3.git;branch=master;protocol=https"
 SRC_URI:openvix = "git://github.com/OpenViX/exteplayer3.git;branch=master;protocol=https"
 SRC_URI = "git://github.com/oe-alliance/exteplayer3.git;branch=master;protocol=https"
+SRC_URI:append:gtcombo:openatv = " file://0001-recognize-gtcombo.patch"
 
 EXTRA_OECONF = ""
 
 PACKAGECONFIG ??= ""
 PACKAGECONFIG:append:dreamone = " dreamnextgen"
 PACKAGECONFIG:append:dreamtwo = " dreamnextgen"
-PACKAGECONFIG:append:gtxcombo = " dreamnextgen"
+PACKAGECONFIG:append:gtmedia-combo = " dreamnextgen"
 PACKAGECONFIG[dreamnextgen] = "--enable-dreamnextgen,--disable-dreamnextgen,alsa-lib"
 
 LDFLAGS:append = " \

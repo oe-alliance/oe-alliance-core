@@ -1,0 +1,16 @@
+# BL33 runs this script at its loadaddr (0x01080000). Keep the compressed
+# image away from the script, the DTB and the kernel's 0x02000000 destination.
+if fatload mmc 0:1 0x06000000 kernel.img; then
+    if fatload mmc 0:1 ${dtb_mem_addr} dtb.img; then
+        setenv gt_saved_args "${bootargs}"
+        setenv bootargs "root=PARTUUID=@ROOT_PARTUUID@ rootfstype=ext4 rootwait rw console=ttyS0,115200n8 fbcon=map:9 vout=1080p60hz,dis"
+        if part uuid mmc 0:2 c20_probe_uuid; then
+            if test "x${c20_probe_uuid}" = "x@ROOT_PARTUUID@"; then setenv bootargs "${bootargs} gtcombo.sdpartuuid=1"; fi
+        fi
+        setenv c20_probe_uuid
+        if test -n "${ethaddr}"; then setenv bootargs "${bootargs} mac=${ethaddr}"; fi
+        bootm 0x06000000
+        setenv bootargs "${gt_saved_args}"
+        setenv gt_saved_args
+    fi
+fi

@@ -2,7 +2,7 @@ SUMMARY = "Infrared multiboot menu for the GTMedia GTX Combo"
 LICENSE = "Apache-2.0 AND GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${UNPACKDIR}/dream/LICENSE;md5=c79ff39f19dfec6d293b95dea7b07891 \
     file://${UNPACKDIR}/dream/fonts/LICENSE;md5=89aea4e17d99a7cacdbeed46a0096b10"
-COMPATIBLE_MACHINE = "^gtxcombo$"
+COMPATIBLE_MACHINE = "^(gtcombo|gtxcombo)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 inherit gitpkgv deploy python3native
 DEPENDS = "python3-pillow-native u-boot-tools-native"

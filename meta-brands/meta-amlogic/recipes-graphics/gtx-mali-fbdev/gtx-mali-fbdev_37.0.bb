@@ -1,6 +1,6 @@
 SUMMARY = "AArch64 Mali-G31 EGL and OpenGL ES for native framebuffer applications"
 require conf/license/license-close.inc
-COMPATIBLE_MACHINE = "^gtxcombo$"
+COMPATIBLE_MACHINE = "^gtmedia-combo$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 DEPENDS = "libdrm gtx-mali"
 PROVIDES += "virtual/egl virtual/libgles2"

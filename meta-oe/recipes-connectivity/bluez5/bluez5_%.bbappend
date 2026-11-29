@@ -3,8 +3,8 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 # BlueZ ships attach drivers for ST, TI, Atheros, Qualcomm, Intel and Broadcom
 # but none for Realtek, which receivers with a built-in Realtek module need.
 SRC_URI:append = " file://0001-tools-Add-support-for-rtk_h5-type.patch"
-SRC_URI:append:gtxcombo = " file://bluez-40-Add-support-for-sprd-type-in-hciattach.patch"
-SRC_URI:append:gtxcombo = " file://gtx-bluetooth-init.patch;apply=no"
+SRC_URI:append:gtmedia-combo = " file://bluez-40-Add-support-for-sprd-type-in-hciattach.patch"
+SRC_URI:append:gtmedia-combo = " file://gtx-bluetooth-init.patch;apply=no"
 
 # These libreader versions identify Bluetooth audio devices by their AVRCP
 # input name, which must contain the remote Bluetooth address.
@@ -42,6 +42,6 @@ do_install:append() {
     rm -f ${D}${sysconfdir}/bluetooth/main.conf
 }
 
-do_install:append:gtxcombo() {
+do_install:append:gtmedia-combo() {
     patch -p1 -d "${D}${sysconfdir}/init.d" < "${UNPACKDIR}/gtx-bluetooth-init.patch"
 }

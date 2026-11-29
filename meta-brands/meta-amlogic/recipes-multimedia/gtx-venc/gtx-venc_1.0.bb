@@ -1,7 +1,7 @@
 SUMMARY = "SM1 hardware AVC and HEVC encoder libraries"
 HOMEPAGE = "https://github.com/khadas/libencoder"
 require conf/license/license-close.inc
-COMPATIBLE_MACHINE = "^gtxcombo$"
+COMPATIBLE_MACHINE = "^gtmedia-combo$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 SRCREV = "bfee62dad4f7ebb6d1705df8522da871dcad861e"
