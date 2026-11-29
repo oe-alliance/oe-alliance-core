@@ -24,7 +24,6 @@ PR = "r1"
 SRC_URI:openbh = "git://github.com/BlackHole/exteplayer3.git;branch=master;protocol=https"
 SRC_URI:openvix = "git://github.com/OpenViX/exteplayer3.git;branch=master;protocol=https"
 SRC_URI = "git://github.com/oe-alliance/exteplayer3.git;branch=master;protocol=https"
-SRC_URI:append:gtcombo:openatv = " file://0001-recognize-gtcombo.patch"
 
 EXTRA_OECONF = ""
 
