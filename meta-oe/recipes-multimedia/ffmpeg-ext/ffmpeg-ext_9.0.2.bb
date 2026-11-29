@@ -26,7 +26,7 @@ SRC_URI = " \
     file://0002-ffbuild-common.mak-ensure-target-directories-are-cre.patch \
     file://makerace.patch \
 "
-SRCREV = "899f2ddd6be63ab4bcf4392faa721b7790862e73"
+SRCREV = "b06e7d1e0bb9f6cbb0316bc230b9dd8d877755aa"
 
 PV = "9.0.2+git"
 
