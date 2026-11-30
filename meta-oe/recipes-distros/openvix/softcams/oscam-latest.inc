@@ -6,7 +6,8 @@ DESCRIPTION:${PN} = "OSCam Open Source Softcam\n \
 SRC_URI += "gitsm://github.com/oscam-mirror/oscam.git;protocol=https;branch=master"
 SRC_URI:append:openvix = " file://oscam-latest-stale-ecm-info.patch"
 
-CAMNAME = "oscam-latest"
+CAMNAME ??= "oscam-latest"
+OSCAM_CONFDIR = "oscam-latest"
 
 EXTRA_OECMAKE += "\
 	-DHAVE_PCSC=0 \
@@ -20,7 +21,3 @@ SRCREV = "${AUTOREV}"
 
 PKGV = "${GITPKGVTAG}"
 PR = "r6"
-
-RPROVIDES:${PN} += "enigma2-plugin-softcams-oscam-openvix"
-RREPLACES:${PN} += "enigma2-plugin-softcams-oscam-openvix"
-RCONFLICTS:${PN} += "enigma2-plugin-softcams-oscam-openvix"
