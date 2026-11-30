@@ -18,7 +18,7 @@ LIC_FILES_CHKSUM = "file://COPYING.GPLv2;md5=b234ee4d69f5fce4486a80fdaf4a4263 \
                     file://COPYING.LGPLv2.1;md5=eed22b3456132611e3d4aa7a7ec64dac \
                     file://COPYING.LGPLv3;md5=e6a600fd5e1d9cbde2d983680233ad02"
 
-# skyjet18/FFmpeg release/9.0-patched: FFmpeg n9.0.2 with the OE-Alliance
+# skyjet18/FFmpeg release/9.0-patched: FFmpeg n9.0.3 with the OE-Alliance
 # patches (the set of ffmpeg_9.%.bbappend, ffmpeg_ac4 included) and the
 # playback patches of exteplayer3 (HLS, DASH, CENC, AC-4, WebVTT ...)
 SRC_URI = " \
@@ -26,9 +26,9 @@ SRC_URI = " \
     file://0002-ffbuild-common.mak-ensure-target-directories-are-cre.patch \
     file://makerace.patch \
 "
-SRCREV = "b06e7d1e0bb9f6cbb0316bc230b9dd8d877755aa"
+SRCREV = "4504bbb7e7d13fd7af77ed203b67513c633f32fa"
 
-PV = "9.0.2+git"
+PV = "9.0.3+git"
 
 # OpenBH and OpenViX build their own exteplayer3 trees (SRC_URI overrides in
 # exteplayer3.bb); their master branches do not build against FFmpeg 9 yet
