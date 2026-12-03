@@ -10,11 +10,12 @@ require conf/python/python3-compileall.inc
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "${GITPKGVTAG}"
-PR = "r4"
+PR = "r5"
 
 inherit gittag allarch
 
-SRC_URI = "git://github.com/kiddac/Bouquet_Maker_Xtream.git;protocol=https;branch=master"
+SRC_URI = "git://github.com/kiddac/Bouquet_Maker_Xtream.git;protocol=https;branch=master \
+           file://0001-fix-m3u-category-loading.patch"
 
 FILES:${PN} = " ${libdir}/enigma2/python/Plugins/Extensions/BouquetMakerXtream \
                 ${libdir}/enigma2/python/Components/Renderer \
