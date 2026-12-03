@@ -29,6 +29,13 @@ PACKAGE_ARCH = "${TUNE_PKGARCH}"
 DEPENDS += "libusb openssl ${@oe.utils.conditional('OSCAM_DVBCSA', '1', 'libdvbcsa', '', d)}"
 RDEPENDS:${PN} += "libusb1 ${@oe.utils.conditional('OSCAM_DVBCSA', '1', 'libdvbcsa', '', d)}"
 
+# without libdvbcsa the cam needs the dmxcsa module, and its loader in dmxcsa.
+# The RRECOMMENDS on the module adds nothing to install, but keeps the cam out
+# of the machine specific checksum of dmxcsa (see sstate_rundepfilter in
+# oe/sstatesig.py), so it is not rebuilt for every box.
+RDEPENDS:${PN} += "${@oe.utils.conditional('OSCAM_DVBCSA', '0', 'dmxcsa', '', d)}"
+RRECOMMENDS:${PN} += "${@oe.utils.conditional('OSCAM_DVBCSA', '0', 'kernel-module-dmxcsa', '', d)}"
+
 LDFLAGS:prepend = "${@oe.utils.conditional('OSCAM_DVBCSA', '1', '-ldvbcsa ', '', d)}"
 
 EXTRA_OECMAKE += "\

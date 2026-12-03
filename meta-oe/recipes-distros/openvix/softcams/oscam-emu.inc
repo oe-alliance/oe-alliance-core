@@ -20,4 +20,4 @@ inherit gittag
 SRCREV = "${AUTOREV}"
 
 PKGV = "${GITPKGVTAG}"
-PR = "r5"
+PR = "r6"
