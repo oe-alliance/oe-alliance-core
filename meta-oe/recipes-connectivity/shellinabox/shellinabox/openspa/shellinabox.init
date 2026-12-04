@@ -20,16 +20,6 @@ DAEMON=/usr/bin/shellinaboxd
 NAME=shellinabox
 DESC="Shell In A Box server"
 PIDFILE=/var/run/shellinabox.pid
-current_second=0
-while [ ! -e /dev/log ]; do
-    if [ "$current_second" -ge "5" ]; then
-        break # This will exit the loop
-    fi
-    sleep 1
-    ((current_second++))
-done
-sleep 1
-
 set -e
 
 test "$NO_START" = "0" || exit 0
@@ -37,13 +27,18 @@ test -x "$DAEMON" || exit 0
 
 case "$1" in
 	start)
+		current_second=0
+		while [ ! -e /dev/log ] && [ "$current_second" -lt 5 ]; do
+			sleep 1
+			current_second=$((current_second + 1))
+		done
 		echo -n "Starting $DESC: "
 		start-stop-daemon -S -p $PIDFILE -x "$DAEMON" -- --port="$SHELLINABOX_PORT" --background="$PIDFILE" $SHELLINABOX_ARGS
 		echo "$NAME."
 		;;
 	stop)
 		echo -n "Stopping $DESC: "
-		start-stop-daemon -K -x "$DAEMON" -p $PIDFILE
+		start-stop-daemon -K -o -x "$DAEMON" -p "$PIDFILE"
 		echo "$NAME."
 		;;
 	restart|reload)
