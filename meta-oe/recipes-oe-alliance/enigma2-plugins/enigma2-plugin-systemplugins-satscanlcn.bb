@@ -1,35 +1,40 @@
-# goes in oe-alliance-core/meta-oe/recipes-oe-alliance/enigma2-plugins/
-# add RDEPENDS to oe-alliance-core/meta-oe/recipes-oe-alliance/image/oe-alliance-feeds.bb
 SUMMARY = "Grab LCN bouquets from the DVB stream."
-DESCRIPTION = "Simple tool to grab and inspect LCN bouquets available on the DVB stream."
+DESCRIPTION = "Grab LCN bouquets from the DVB stream."
 MAINTAINER = "Huevos"
 LICENSE = "LicenseRef-Proprietary"
-LIC_FILES_CHKSUM = "file://LICENSE;md5=84dcc94da3adb52b53ae4fa38fe49e5d"
+LIC_FILES_CHKSUM = "file://SatScanLcn/src/LICENSE;md5=0016b062a4165b52a1e49b925027de00"
 require conf/python/python3-compileall.inc
 
-inherit autotools-brokensep gettext gitpkgv python3targetconfig python3native
+inherit allarch gitpkgv
+
+# allarch sets INHIBIT_DEFAULT_DEPS, so "inherit gettext" adds nothing: ask for msgfmt directly
+DEPENDS += "gettext-native"
 
 SRCREV = "${AUTOREV}"
 PV = "1.0+git"
 PKGV = "1.0+git${GITPKGV}"
-PR = "r0"
+PR = "r1"
 
 SRC_URI = "git://github.com/Huevos/SatScanLcn.git;protocol=https;branch=master"
 
-EXTRA_OECONF = " \
-    BUILD_SYS=${BUILD_SYS} \
-    HOST_SYS=${HOST_SYS} \
-    STAGING_INCDIR=${STAGING_INCDIR} \
-    STAGING_LIBDIR=${STAGING_LIBDIR} \
-    "
+pluginpath = "${libdir}/enigma2/python/Plugins/SystemPlugins/SatScanLcn"
 
-INSANE_SKIP:${PN} += "already-stripped build-deps ldflags"
-
-python populate_packages:prepend() {
-    enigma2_plugindir = bb.data.expand('${libdir}/enigma2/python/Plugins', d)
-    do_split_packages(d, enigma2_plugindir, '^(\w+/\w+)/[a-zA-Z0-9_]+.*$', 'enigma2-plugin-%s', '%s', recursive=True, match_path=True, prepend=True, extra_depends="enigma2")
-    do_split_packages(d, enigma2_plugindir, '^(\w+/\w+)/.*\.la$', 'enigma2-plugin-%s-dev', '%s (development)', recursive=True, match_path=True, prepend=True)
-    do_split_packages(d, enigma2_plugindir, '^(\w+/\w+)/.*\.a$', 'enigma2-plugin-%s-staticdev', '%s (static development)', recursive=True, match_path=True, prepend=True)
-    do_split_packages(d, enigma2_plugindir, '^(\w+/\w+)/(.*/)?\.debug/.*$', 'enigma2-plugin-%s-dbg', '%s (debug)', recursive=True, match_path=True, prepend=True)
-    do_split_packages(d, enigma2_plugindir, '^(\w+/\w+)/.*\/.*\.po$', 'enigma2-plugin-%s-po', '%s (translations)', recursive=True, match_path=True, prepend=True)
+do_compile() {
+	for po in ${S}/SatScanLcn/po/*.po; do
+		msgfmt -o ${B}/$(basename $po .po).mo $po
+	done
 }
+
+do_install() {
+	src=${S}/SatScanLcn
+	install -d ${D}${pluginpath}
+	install -m 0644 $src/src/*.py $src/src/LICENSE $src/src/LICENSE.GPLv2 ${D}${pluginpath}/
+	for po in $src/po/*.po; do
+		lang=$(basename $po .po)
+		install -D -m 0644 ${B}/$lang.mo ${D}${pluginpath}/locale/$lang/LC_MESSAGES/SatScanLcn.mo
+	done
+}
+
+RDEPENDS:${PN} = "dvbreader"
+
+FILES:${PN} = "${pluginpath}/"
