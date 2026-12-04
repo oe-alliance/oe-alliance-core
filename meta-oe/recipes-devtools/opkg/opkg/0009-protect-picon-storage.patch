@@ -3,7 +3,8 @@ Subject: [PATCH] opkg: protect flash when installing legacy picon packages
 
 Count the real IPK payload before changing files or running package scripts.
 Limit internal flash to 8000 files and 10 MiB with space/inode reserves;
-allow larger packages only on an actual HDD or USB-backed filesystem.
+apply these limits only to the payload written to protected storage.
+Recognize SATA, USB, NVMe and SD storage even for multiboot roots.
 Do not apply runtime storage policy while constructing an offline rootfs.
 
 Upstream-Status: Inappropriate [OpenATV receiver storage policy]
@@ -88,7 +89,7 @@ diff --git a/libopkg/picon_storage.c b/libopkg/picon_storage.c
 new file mode 100644
 --- /dev/null
 +++ b/libopkg/picon_storage.c
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,210 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/* Protect receiver flash from large legacy picon packages, including upgrades. */
 +#include "config.h"
@@ -127,6 +128,7 @@ new file mode 100644
 +    char name[PATH_MAX], path[PATH_MAX], subsystem[PATH_MAX], link[PATH_MAX];
 +    char *end;
 +    ssize_t length;
++    struct stat st;
 +
 +    snprintf(name, sizeof(name), "/sys/dev/block/%u:%u", major(device), minor(device));
 +    if (!realpath(name, path))
@@ -138,10 +140,28 @@ new file mode 100644
 +        if (length >= 0) {
 +            link[length] = '\0';
 +            end = strrchr(link, '/');
++            if (end && !strcmp(end + 1, "mmc")) {
++                char type[16] = {0};
++                FILE *file;
++                if (snprintf(subsystem, sizeof(subsystem), "%s/type", path) >= (int)sizeof(subsystem))
++                    return 0;
++                file = fopen(subsystem, "r");
++                if (!file)
++                    return 0;
++                if (!fgets(type, sizeof(type), file))
++                    type[0] = '\0';
++                fclose(file);
++                type[strcspn(type, "\r\n")] = '\0';
++                return !strcmp(type, "SD") || !strcmp(type, "SDcombo");
++            }
 +            if (end && (!strcmp(end + 1, "usb") || !strcmp(end + 1, "ata_port") ||
 +                        !strcmp(end + 1, "ide") || !strcmp(end + 1, "nvme")))
 +                return 1;
 +        }
++        /* libata exposes ata_port below ataN, not as an ancestor. */
++        if (snprintf(subsystem, sizeof(subsystem), "%s/ata_port", path) < (int)sizeof(subsystem) &&
++            !stat(subsystem, &st) && S_ISDIR(st.st_mode))
++            return 1;
 +        end = strrchr(path, '/');
 +        if (!end)
 +            break;
@@ -199,9 +219,10 @@ new file mode 100644
 +    struct stat st;
 +    char parent[PATH_MAX];
 +    unsigned int count = 0, index;
-+    uint64_t files = 0, bytes = 0, size, reserve;
++    uint64_t flash_files = 0, flash_bytes = 0, size, reserve;
 +    const char *name;
-+    int status, result = -1, flash = 0;
++    const char *reason = "Check the picon destination and the package archive.";
++    int status, result = -1;
 +    struct statvfs root_space;
 +
 +    if (strncmp(pkg->name, "enigma2-plugin-picons-", 22) || opkg_config->offline_root)
@@ -209,8 +230,10 @@ new file mode 100644
 +    /* Opkg must still be able to save its metadata when the icons live on USB. */
 +    if (statvfs(pkg->dest->root_dir, &root_space) || !root_space.f_frsize ||
 +        (root_space.f_flag & ST_RDONLY) || root_space.f_bavail < 1048576 / root_space.f_frsize + 1 ||
-+        (root_space.f_files && root_space.f_favail < 64))
++        (root_space.f_files && root_space.f_favail < 64)) {
++        reason = "Insufficient writable space or inodes for opkg metadata on the image filesystem.";
 +        goto failed;
++    }
 +    ar = ar_open_pkg_data_archive(pkg->local_filename);
 +    if (!ar)
 +        goto failed;
@@ -231,10 +254,13 @@ new file mode 100644
 +            ++count;
 +        }
 +        size = archive_entry_size(entry) > 0 ? (uint64_t)archive_entry_size(entry) : 0;
-+        if (UINT64_MAX - bytes < size)
-+            goto close;
-+        ++files;
-+        bytes += size;
++        if (!devices[index].disk) {
++            if (++flash_files > PICON_MAX_FILES || size > PICON_MAX_BYTES - flash_bytes) {
++                reason = "FLASH: Internal flash allows at most 8000 files and 10 MiB per package.";
++                goto close;
++            }
++            flash_bytes += size;
++        }
 +        ++devices[index].files;
 +        /* Include per-file allocation rounding, even for tiny logos. */
 +        if (!devices[index].space.f_frsize || size > UINT64_MAX - devices[index].space.f_frsize)
@@ -243,9 +269,6 @@ new file mode 100644
 +        if (UINT64_MAX - devices[index].bytes < size)
 +            goto close;
 +        devices[index].bytes += size;
-+        flash |= !devices[index].disk;
-+        if (flash && (files > PICON_MAX_FILES || bytes > PICON_MAX_BYTES))
-+            goto close;
 +    }
 +    if (status != ARCHIVE_EOF)
 +        goto close;
@@ -253,19 +276,27 @@ new file mode 100644
 +        struct picon_space *device = &devices[index];
 +        reserve = device->disk ? 1024 * 1024 : PICON_FLASH_RESERVE;
 +        if ((device->space.f_flag & ST_RDONLY) ||
-+            device->space.f_bavail < (device->bytes + reserve) / device->space.f_frsize + 1)
++            device->bytes > UINT64_MAX - reserve ||
++            device->space.f_bavail <= (device->bytes + reserve) / device->space.f_frsize) {
++            reason = "SPACE: Picon destination is read-only or has insufficient free space.";
 +            goto close;
++        }
 +        reserve = device->disk ? 64 : 2048;
 +        if (!device->disk && device->space.f_files / 10 > reserve)
 +            reserve = device->space.f_files / 10;
-+        if (device->space.f_files && device->space.f_favail < device->files + reserve)
++        if (device->space.f_files && device->space.f_favail < device->files + reserve) {
++            reason = "INODES: Not enough free file entries on the picon destination.";
++            opkg_msg(ERROR, "Device %u:%u needs %llu free inodes including reserve, %llu available.\n",
++                     major(device->device), minor(device->device),
++                     (unsigned long long)(device->files + reserve), (unsigned long long)device->space.f_favail);
 +            goto close;
++        }
 +    }
 +    result = 0;
 +close:
 +    ar_close(ar);
 +failed:
 +    if (result)
-+        opkg_msg(ERROR, "PICON_STORAGE: Cannot install %s. Connect an HDD or USB device and select it as the picon install location. Internal flash allows at most 1000 files and 10 MiB per package, with free space and inode reserves. Check that the selected device is mounted and writable.\n", pkg->name);
++        opkg_msg(ERROR, "PICON_STORAGE: %s Cannot install %s.\n", reason, pkg->name);
 +    return result;
 +}
