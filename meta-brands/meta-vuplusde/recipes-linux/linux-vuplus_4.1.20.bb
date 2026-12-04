@@ -9,7 +9,7 @@ COMPATIBLE_MACHINE = "^(vuduo4klite)$"
 
 inherit kernel machine_kernel_pr kernel-fixups
 
-MACHINE_KERNEL_PR = "r21"
+MACHINE_KERNEL_PR = "r22"
 
 SRC_DATE = "20250410"
 
@@ -47,6 +47,7 @@ SRC_URI += "https://source.mynonpublic.com/vuplus.de/linux/vuplus-linux-${PV}-${
     ${KERNEL_PATCH_DVB_MN88472_TYPO} \
     ${KERNEL_PATCH_DVB_MN88472_FINAL} \
     ${KERNEL_PATCH_DVB_WINTV_DUALHD} \
+    ${KERNEL_PATCHES_DVB_SI2168_D60} \
     ${KERNEL_PATCH_DVB_USB_A867} \
     ${KERNEL_PATCH_TBS_USB_41} \
     ${KERNEL_PATCH_TBS_USB_ENUM} \
