@@ -2,6 +2,10 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 
 PR = "r4"
 
+EXCLUDE_FROM_WORLD = "1"
+EXCLUDE_FROM_WORLD:openbh = ""
+EXCLUDE_FROM_WORLD:openvix = ""
+
 # Keep only downstream changes not supplied by release/6.1-patched.
 # ffmpeg_ac4.patch retains our Librempeg decoder, not the different upstream one.
 SRC_URI += "file://0009-ffmpeg-fix-edit-list-parsing.patch \

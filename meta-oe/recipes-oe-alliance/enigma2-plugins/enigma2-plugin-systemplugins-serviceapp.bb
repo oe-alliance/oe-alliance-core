@@ -24,7 +24,9 @@ inherit autotools gitpkgv python3native pkgconfig gettext python3targetconfig
 CXXFLAGS += "${@bb.utils.contains_any("DISTRO_NAME", "openatv openspa openvix openbh teamblue opendroid openhdf", "" , " -std=c++11", d)}"
 
 PV = "0.5+git"
-PKGV = "0.5+git${GITPKGV}"
+PV:openatv = "0.6+git"
+PV:openspa = "0.6+git"
+PKGV = "${PV}${GITPKGV}"
 
 PR = "r7"
 
