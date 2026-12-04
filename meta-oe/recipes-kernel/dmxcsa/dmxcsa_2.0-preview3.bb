@@ -23,7 +23,7 @@ S = "${UNPACKDIR}"
 # release, so the downloaded file carries the version.
 def dmxcsa_module_src(d):
     import subprocess
-    kv = subprocess.check_output(["make", "-s", "-C", d.getVar("STAGING_KERNEL_DIR"), "kernelversion"], text=True).strip()
+    kv = subprocess.check_output(["make", "-s", "-C", d.getVar("STAGING_KERNEL_DIR"), "kernelversion"], text=True, stderr=subprocess.DEVNULL).strip()
     ko = "%s-%s.ko" % (d.getVar("MACHINEBUILD"), kv)
     return " %s/dmxcsa-%s;downloadfilename=dmxcsa-%s-%s" % (d.getVar("DMXCSA_MODULE_URI"), ko, d.getVar("PV"), ko)
 
@@ -33,17 +33,31 @@ do_unpack[depends] += "virtual/kernel:do_shared_workdir"
 # one module per box and release: the recipe keeps no checksums for them
 BB_STRICT_CHECKSUM = "ignore"
 
+# The release is asked without credentials. With some from ~/.netrc, which the
+# fetcher's own check sends, GitHub redirects to a host that refuses the request.
+def dmxcsa_module_released(url, d):
+    import http.client
+    import urllib.request
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "bitbake/%s" % bb.__version__})
+    try:
+        with bb.utils.environment(**bb.fetch2.get_fetcher_environment(d)):
+            with urllib.request.urlopen(req, timeout=100):
+                return True
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+
 # A release may lack the module of a box, a new one or one with a new kernel.
 # That must not break the build of the box: warn and leave the packages empty.
 python do_fetch:prepend() {
     uri = dmxcsa_module_src(d)
-    fetcher = bb.fetch2.Fetch([uri], d)
-    try:
-        if not os.path.exists(fetcher.localpath(uri)):
-            fetcher.checkstatus()
+    url = uri.split(";")[0].strip()
+    found = os.path.exists(bb.fetch2.Fetch([uri], d).localpath(uri))
+    if not found and d.getVar("BB_NO_NETWORK") != "1":
+        found = dmxcsa_module_released(url, d)
+    if found:
         d.appendVar("SRC_URI", uri)
-    except bb.fetch2.FetchError:
-        bb.warn("dmxcsa: no module for this box and kernel in the release (%s), the packages stay empty" % uri.split(";")[0].strip())
+    else:
+        bb.warn("dmxcsa: no module for this box and kernel in the release (%s), the packages stay empty" % url)
 }
 
 python do_unpack:prepend() {
