@@ -1,6 +1,20 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 
-SRC_URI += "file://0001-makefile-add-demux-header.patch \
+# The OE-Alliance fork carries the target patches and parallel make fixes.
+inherit gitpkgv
+
+PV:class-target = "9.0.3+git"
+PKGV:class-target = "${PV}${GITPKGV}"
+SRCREV:class-target = "${AUTOREV}"
+SRC_URI:class-target = "git://github.com/oe-alliance/FFmpeg.git;protocol=https;branch=release/9.0-oe"
+
+# The fork's nearest local tag can be n6.2-dev. Use the release identifier
+# shipped in the source tree, as in the upstream release tarballs.
+do_configure:prepend:class-target() {
+    cp ${S}/RELEASE ${S}/VERSION
+}
+
+SRC_URI:append:class-native = " file://0001-makefile-add-demux-header.patch \
             file://0002-fix-mpegts.patch \
             file://0003-allow-to-choose-rtmp-impl-at-runtime.patch \
             file://0004-hls-replace-key-uri.patch \
