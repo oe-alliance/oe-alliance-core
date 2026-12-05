@@ -5,7 +5,7 @@ LIC_FILES_CHKSUM = "file://COPYING;md5=d7810fab7487fb0aad327b76f1be7cd7"
 
 KERNEL_RELEASE = "4.4.176"
 
-COMPATIBLE_MACHINE = "^(h8|h11|h8se|h9|h9se|h9combo|h9combose|h10|hzero|i55plus|i55se)$"
+COMPATIBLE_MACHINE = "^(h8|h11|h8se|h9|h9se|h9combo|h9combose|h10|i55plus|i55se)$"
 
 SRCDATE = "20210920"
 
@@ -62,7 +62,6 @@ KERNEL_EXTRA_ARGS = "EXTRA_CFLAGS=-Wno-attribute-alias"
 
 FILES:${KERNEL_PACKAGE_NAME}-image:h9 = " "
 FILES:${KERNEL_PACKAGE_NAME}-image:i5plus = " "
-FILES:${KERNEL_PACKAGE_NAME}-image:hzero = " "
 FILES:${KERNEL_PACKAGE_NAME}-image:h8 = " "
 FILES:${KERNEL_PACKAGE_NAME}-image:h8se = " "
 FILES:${KERNEL_PACKAGE_NAME}-image = "/${KERNEL_IMAGEDEST}/findkerneldevice.sh"
