@@ -1,5 +1,6 @@
 require kodi-addon-visualization.inc
 
 KODIADDONPLUGIN = "waveform"
-SRCREV = "8e62fef394ef8ad0c511c2b74eac3d55447e1573"
+SRCREV = "024541cfd3590ab8d56a71ca43ca479bc65b7757"
 PV = "22.1.1+gitr"
+PR = "r1"

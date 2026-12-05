@@ -5,7 +5,7 @@ HOMEPAGE = "https://repo.kodinerds.net/"
 require conf/license/license-gplv2.inc
 
 SRC_URI = "https://repo.kodinerds.net/addons/repository.kodinerds/repository.kodinerds-${PV}.zip"
-SRC_URI[sha256sum] = "690771ac6c21a7b726a58401de172799cbacc257c73b8ca17885d1bd5345e8ea"
+SRC_URI[sha256sum] = "2007a7e649ff22edcfa19e33468a36f69ebe5cf48c74232fca1b90c96303064e"
 
 inherit allarch
 
