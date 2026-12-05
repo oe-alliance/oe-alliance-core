@@ -1,4 +1,4 @@
-inherit image_types
+inherit image_types hisi-wqhd-startup
 
 IMAGE_ROOTFS = "${WORKDIR}/rootfs/linuxrootfs1"
 BOOTOPTIONS_PARTITION_SIZE = "2048"
@@ -10,6 +10,7 @@ do_image_zgemmafastboot8gb[depends] = " \
 	e2fsprogs-ext4sparse-native:do_populate_sysroot \
 	android-tools-native:do_populate_sysroot \
 	dosfstools-native:do_populate_sysroot \
+	airdigital-bootargs-${HICHIPSET}:do_deploy \
 	mtools-native:do_populate_sysroot \
 "
 
@@ -50,6 +51,7 @@ IMAGE_CMD:zgemmafastboot8gb () {
 	echo "#netmask 255.255.255.0" >> ${WORKDIR}/bootmenu.conf
 	echo "#gateway 192.168.1.1" >> ${WORKDIR}/bootmenu.conf
 	echo "#dns 192.168.1.1" >> ${WORKDIR}/bootmenu.conf
+	hisi_wqhd_startup "${DEPLOY_DIR_IMAGE}/zgemma-partitions-${MACHINE}/${MACHINE}/bootargs.bin"
 	mcopy -i ${WORKDIR}/bootoptions.img -v ${WORKDIR}/STARTUP ::
 	mcopy -i ${WORKDIR}/bootoptions.img -v ${WORKDIR}/STARTUP_ANDROID ::
 	mcopy -i ${WORKDIR}/bootoptions.img -v ${WORKDIR}/STARTUP_ANDROID_DISABLE_LINUXSE ::

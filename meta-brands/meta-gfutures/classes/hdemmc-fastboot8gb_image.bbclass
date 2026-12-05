@@ -1,4 +1,4 @@
-inherit image_types
+inherit image_types hisi-wqhd-startup
 
 IMAGE_TYPEDEP:hdfastboot8gb = "ext4 tar"
 BOOTOPTIONS_PARTITION_SIZE = "2048"
@@ -8,6 +8,7 @@ do_image_hdfastboot8gb[vardepsexclude] = "DATE DATETIME"
 do_image_hdfastboot8gb[depends] = " \
 	e2fsprogs-native:do_populate_sysroot \
 	dosfstools-native:do_populate_sysroot \
+	gfutures-bootargs-${MACHINE}:do_deploy \
 	mtools-native:do_populate_sysroot \
 "
 
@@ -41,6 +42,7 @@ IMAGE_CMD:hdfastboot8gb () {
     echo "#netmask 255.255.255.0" >> ${WORKDIR}/bootmenu.conf
     echo "#gateway 192.168.1.1" >> ${WORKDIR}/bootmenu.conf
     echo "#dns 192.168.1.1" >> ${WORKDIR}/bootmenu.conf
+    hisi_wqhd_startup "${DEPLOY_DIR_IMAGE}/gfutures-partitions-${MACHINE}/${MACHINE}/bootargs-8gb.bin"
     mcopy -i ${WORKDIR}/bootoptions.img -v ${WORKDIR}/STARTUP ::
     mcopy -i ${WORKDIR}/bootoptions.img -v ${WORKDIR}/STARTUP_ANDROID ::
     mcopy -i ${WORKDIR}/bootoptions.img -v ${WORKDIR}/STARTUP_ANDROID_DISABLE_LINUXSE ::
