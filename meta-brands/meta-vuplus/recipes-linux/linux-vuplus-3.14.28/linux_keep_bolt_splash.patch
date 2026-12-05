@@ -1,0 +1,168 @@
+brcmstb: keep the bootloader splash until the display is taken over
+
+BOLT leaves its boot splash running and the graphics feeders keep reading
+its HD and SD surfaces. Where these lie outside bmem (vuuno4k: 0xbfeae800
+and 0xbff57400, above bmem.1) they are RAM the kernel hands out, so the
+screen shows noise from the kernel start until the display driver takes
+over. Reserve the surfaces the RDC scratch registers point at and give the
+pages back once the display driver has reprogrammed those registers.
+
+--- a/arch/arm/mach-bcm/brcmstb.c
++++ b/arch/arm/mach-bcm/brcmstb.c
+@@ -21,12 +21,16 @@
+ #include <linux/export.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
++#include <linux/highmem.h>
+ #include <linux/jiffies.h>
++#include <linux/memblock.h>
++#include <linux/mm.h>
+ #include <linux/of_address.h>
+ #include <linux/of_irq.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/printk.h>
++#include <linux/workqueue.h>
+ #if defined(CONFIG_BRCMSTB)
+ #include <linux/brcmstb/bmem.h>
+ #include <linux/brcmstb/brcmstb.h>
+@@ -116,6 +120,130 @@
+ 	brcmstb_clocks_init();
+ 	clocksource_of_init();
+ }
++
++/*
++ * BOLT leaves its boot splash on screen: the graphics feeders keep reading
++ * the HD and SD surfaces whose addresses BOLT's display lists take from RDC
++ * scratch registers. Outside bmem these surfaces are plain RAM to the kernel,
++ * and whatever it puts there shows up on screen as noise until the display
++ * driver takes over. Keep them reserved until the scratch registers no longer
++ * point at them, then give the pages back.
++ */
++static const u32 splash_scratch[] = { 0x00603988, 0x006039a4 };	/* HD, SD */
++#define SPLASH_MAX_SIZE		(720 * 576 * 4)
++#define SPLASH_POLL_MS		200
++#define SPLASH_SETTLE_POLLS	5	/* wait 1 s after the takeover */
++
++static struct {
++	u32 addr[ARRAY_SIZE(splash_scratch)];
++	phys_addr_t start[ARRAY_SIZE(splash_scratch)];
++	phys_addr_t end[ARRAY_SIZE(splash_scratch)];
++	int nr;
++	int polls;
++} splash;
++
++static u32 splash_read(int i)
++{
++	return readl_relaxed((void __iomem *)BVIRTADDR(BRCMSTB_PERIPH_PHYS +
++						       splash_scratch[i]));
++}
++
++static void __init brcmstb_splash_reserve(void)
++{
++	int i, j;
++
++	for (i = 0; i < ARRAY_SIZE(splash_scratch); i++) {
++		u32 addr = splash_read(i);
++		phys_addr_t start = addr & PAGE_MASK;
++		phys_addr_t end = PAGE_ALIGN((phys_addr_t)addr + SPLASH_MAX_SIZE);
++
++		if (!addr || !memblock_is_memory(start))
++			continue;
++		while (end > start && !memblock_is_memory(end - 1))
++			end -= PAGE_SIZE;
++		/* merge with a surface already taken (HD and SD lie together) */
++		for (j = 0; j < splash.nr; j++) {
++			if (start <= splash.end[j] && end >= splash.start[j]) {
++				start = min(start, splash.start[j]);
++				end = max(end, splash.end[j]);
++				break;
++			}
++		}
++		/* in bmem or otherwise taken: nothing to protect or to give back */
++		if (memblock_is_region_reserved(start, end - start)) {
++			if (j == splash.nr)
++				continue;
++			start = splash.start[j];
++			end = splash.end[j];
++		}
++		splash.start[j] = start;
++		splash.end[j] = end;
++		splash.addr[i] = addr;
++		if (j == splash.nr)
++			splash.nr++;
++	}
++	for (j = 0; j < splash.nr; j++) {
++		memblock_reserve(splash.start[j], splash.end[j] - splash.start[j]);
++		pr_info("brcmstb: bootloader splash at %pa-%pa kept until the display is taken over\n",
++			&splash.start[j], &splash.end[j]);
++	}
++}
++
++static void brcmstb_splash_release(struct work_struct *work);
++static DECLARE_DELAYED_WORK(splash_work, brcmstb_splash_release);
++
++static void brcmstb_splash_release(struct work_struct *work)
++{
++	unsigned long pfn, freed = 0;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(splash_scratch); i++) {
++		if (splash.addr[i] && splash_read(i) == splash.addr[i]) {
++			splash.polls = 0;
++			schedule_delayed_work(&splash_work, msecs_to_jiffies(SPLASH_POLL_MS));
++			return;
++		}
++	}
++	if (++splash.polls < SPLASH_SETTLE_POLLS) {
++		schedule_delayed_work(&splash_work, msecs_to_jiffies(SPLASH_POLL_MS));
++		return;
++	}
++	for (i = 0; i < splash.nr; i++) {
++		for (pfn = PFN_DOWN(splash.start[i]); pfn < PFN_DOWN(splash.end[i]); pfn++) {
++			struct page *page;
++
++			if (!pfn_valid(pfn))
++				continue;
++			page = pfn_to_page(pfn);
++			if (!PageReserved(page))
++				continue;
++#ifdef CONFIG_HIGHMEM
++			if (PageHighMem(page))
++				free_highmem_page(page);
++			else
++#endif
++				free_reserved_page(page);
++			freed++;
++		}
++	}
++	pr_info("brcmstb: display taken over, %lu KB of the bootloader splash released\n",
++		freed << (PAGE_SHIFT - 10));
++}
++
++static int __init brcmstb_splash_release_init(void)
++{
++	if (splash.nr)
++		schedule_delayed_work(&splash_work, msecs_to_jiffies(SPLASH_POLL_MS));
++	return 0;
++}
++late_initcall(brcmstb_splash_release_init);
++
++static void __init brcmstb_splash_init_early(void)
++{
++	brcmstb_init_early();
++	/* io is mapped by now and the page allocator not set up yet */
++	brcmstb_splash_reserve();
++}
+ #endif /* CONFIG_BRCMSTB */
+ 
+ DT_MACHINE_START(BRCMSTB, "Broadcom STB (Flattened Device Tree)")
+@@ -124,7 +252,7 @@
+ 	.map_io		= brcmstb_map_io,
+ 	.reserve	= brcmstb_reserve,
+ 	.init_machine	= brcmstb_init_machine,
+-	.init_early	= brcmstb_init_early,
++	.init_early	= brcmstb_splash_init_early,
+ 	.init_irq	= brcmstb_init_irq,
+ 	.init_time	= brcmstb_init_time,
+ #endif
