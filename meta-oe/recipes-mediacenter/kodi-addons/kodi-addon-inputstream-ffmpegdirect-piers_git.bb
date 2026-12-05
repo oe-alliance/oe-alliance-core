@@ -9,9 +9,9 @@ inherit kodi-addon
 
 DEPENDS += "bzip2 ffmpeg zlib"
 
-SRCREV = "6982117566a501d60b388269ef4d7a72cb0e63a2"
+SRCREV = "6d2f3a368523d1e10787e5fd9df95e34f54f2cc5"
 PV = "22.2.11+gitr"
-PR = "r1"
+PR = "r2"
 
 KODIADDONBRANCH = "Piers"
 KODIADDONNAME = "inputstream.ffmpegdirect"

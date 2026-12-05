@@ -77,13 +77,13 @@ DEPENDS += " \
             ${@'libvupl' if d.getVar('VUPLUS_MIPSEL_STB') == '1' else ''} \
           "
 inherit gitpkgv
-# 22.0 Piers RC 2, upstream release tag 22.0rc2-Piers.
-SRCREV = "d686683a55d50e576dd282f53fb2bf9914931b38"
+# 22.0 Piers RC 2 release branch, including post-RC2 fixes.
+SRCREV = "04f6b7b0088651ca6d7127532467e8e74c4c7a13"
 
 # 'patch' doesn't support binary diffs
 PATCHTOOL = "git"
 
-PR = "r131"
+PR = "r132"
 
 PV = "22.0+gitr"
 # Piers has fewer commits than the previous master pin; keep upgrades monotonic.

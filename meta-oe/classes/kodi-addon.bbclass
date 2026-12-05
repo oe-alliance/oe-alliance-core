@@ -6,7 +6,11 @@ DEPENDS += "zip-native \
             kodi-platform \
           "
 
-inherit cmake pkgconfig gettext
+inherit cmake pkgconfig gettext gitpkgv
+
+# Keep same-version source updates sortable, independently of the commit hash.
+BB_GIT_SHALLOW = "0"
+PKGV = "${PV}${GITPKGV}"
 
 ASNEEDED = ""
 
