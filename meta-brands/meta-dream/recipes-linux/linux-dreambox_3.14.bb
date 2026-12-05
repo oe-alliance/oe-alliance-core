@@ -56,6 +56,12 @@ kernel_do_configure:prepend() {
 	install -m 0644 ${UNPACKDIR}/chkroot-multiboot.cpio.xz ${B}/
 }
 
+# Keep modpost with the matching DM900/DM920 kernel when the shared
+# build directory is recreated while make-mod-scripts is still stamped.
+do_shared_workdir:append() {
+	install -Dm 0755 ${B}/scripts/mod/modpost ${STAGING_KERNEL_BUILDDIR}/scripts/mod/modpost
+}
+
 BRCM_PATCHLEVEL = "1.17"
 
 LINUX_VERSION = "${PV}-${BRCM_PATCHLEVEL}-${MACHINEBUILD}"
