@@ -4,7 +4,7 @@ SRC_URI += "file://0001-build-fallthrough-issue-fixed.patch \
     file://version.patch \
 "
 
-PR = "r1"
+PR = "r2"
 
 export KCFLAGS += "-std=gnu17 \
                   -Wno-error=misleading-indentation \
