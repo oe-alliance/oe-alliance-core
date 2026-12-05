@@ -4,6 +4,7 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/${DISTRO_NAME}:"
 PR .= ".40"
 PR:append:openatv = ".3"
 PR:append:openspa = ".2"
+PACKAGE_ARCH:gtcombo = "${MACHINE_ARCH}"
 
 RDEPENDS:${PN}-autonet:append = "${@bb.utils.contains_any('DISTRO_NAME', 'openatv openspa', ' util-linux-flock', '', d)}"
 SRC_URI:append:openatv = " file://network-async.sh"
@@ -41,4 +42,11 @@ do_install:append() {
     if ${@bb.utils.contains_any('DISTRO_NAME','openvix openbh','true','false',d)}; then
         sed -i 's/iface \\+$INTERFACE/auto \\+$INTERFACE/' ${D}${sysconfdir}/udev/scripts/network.sh
     fi
+}
+
+# Android exposes partitions such as /dev/data outside the mmcblk name pattern.
+do_install:append:gtcombo() {
+    rules="${D}${sysconfdir}/udev/rules.d/automount.rules"
+    sed -i '1i SUBSYSTEM=="block", SUBSYSTEMS=="mmc", ATTRS{type}=="MMC", GOTO="gtcombo_automount_end"' "$rules"
+    echo 'LABEL="gtcombo_automount_end"' >> "$rules"
 }

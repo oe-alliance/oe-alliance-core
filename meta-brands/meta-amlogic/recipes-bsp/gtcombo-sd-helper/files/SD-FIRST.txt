@@ -1,0 +1,41 @@
+GTMedia GT Combo (C20) - Start from SD before internal Android
+
+Before you begin
+Wait for ORM to finish the full eMMC backup. Keep the USB drive with the
+backup separate from the SD card you select in Rufus. Rufus erases its target.
+
+Start the new recovery once
+1. On Windows, write the C20 recovery .img to an SD card with Rufus. Open the
+   GTBOOT volume and double-click Start-SD-Recovery.cmd. It copies the helper
+   and ADB to a folder named "GT Combo SD Recovery ..." on your desktop.
+2. Safely eject the SD card and insert it into the C20 running factory Android.
+   Turn on USB debugging. Connect the PC and the receiver to the same network.
+3. Open the new desktop folder and double-click Start-Recovery.cmd. Enter the
+   receiver's IPv4 address. If Android asks, allow USB debugging on the TV.
+   The receiver restarts. Wait for the ORM menu with "Back up eMMC".
+
+Save the boot order
+4. Select "SD boot order" > "Enable SD first" > "Save boot order".
+   Keep power connected while ORM saves. Wait for "Boot order saved".
+   ORM saves a copy of the current settings under gtcombo-env on the SD card
+   and reads the new settings back from the internal eMMC.
+   If ORM stops, record the exact message. Leave the backup intact.
+
+Cold-start tests (leave the Windows helper closed)
+5. In ORM select "Power" > "Power off". After shutdown, disconnect power.
+   Leave the recovery SD inserted and reconnect power. Expect the ORM menu.
+6. Power off from ORM again. After shutdown, disconnect power, remove the SD
+   and reconnect power. Expect the GTMedia Android home screen.
+   Record the actual result of each test separately.
+
+Restore the previous boot order
+7. Shut Android down, disconnect power, insert the same SD and power on.
+   In ORM select "SD boot order" > "Restore Android boot order" >
+   "Save boot order". Wait for "Boot order saved".
+8. Power off from ORM and disconnect power after shutdown. Leave the same SD
+   inserted and reconnect power. Expect the Android home screen. The Windows
+   helper can still request a one-time recovery start when you need it.
+
+If ORM says "This firmware will try this SD image first", the setting is
+paired with that image. For a different image, use its Windows helper for
+the first start and select "Use this SD image first" in ORM.

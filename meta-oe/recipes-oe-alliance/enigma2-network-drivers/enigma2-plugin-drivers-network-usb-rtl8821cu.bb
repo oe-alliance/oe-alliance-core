@@ -14,6 +14,8 @@ RRECOMMENDS:${PN} = " \
 		linux-firmware-8821cu \
 		${@'' if d.getVar('MACHINE') == 'inihdp' or d.getVar('MACHINEBUILD') == 'sf8008' else 'rtk-btusb'} \
 "
+RRECOMMENDS:${PN}:remove:gtmedia-combo = "rtk-btusb"
+RRECOMMENDS:${PN}:append:gtmedia-combo = " kernel-module-btusb"
 
 PV = "1.0"
 PR = "r4"

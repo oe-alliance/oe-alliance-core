@@ -28,6 +28,7 @@ RDEPENDS:${PN}:append:openvix = " ${LEGACY_RDEPENDS}"
 
 PACKAGECONFIG ??= ""
 PACKAGECONFIG:append:dms922x = " dreamnextgen"
+PACKAGECONFIG:append:gtmedia-combo = " dreamnextgen"
 PACKAGECONFIG[dreamnextgen] = "--enable-dreamnextgen,--disable-dreamnextgen,alsa-lib"
 
 FFMPEG_EXT_LDFLAGS = " \
