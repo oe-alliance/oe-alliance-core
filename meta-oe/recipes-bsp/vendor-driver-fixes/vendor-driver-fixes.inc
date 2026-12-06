@@ -9,6 +9,7 @@ SRC_URI += " \
     file://patch_dvb_ir.py \
     file://patch_nexus_hlg.py \
     file://patch_dvb_bcm7444_gamma.py \
+    file://patch_dvb_video_window.py \
 "
 
 vendor_driver_apply_patch() {
@@ -48,6 +49,17 @@ do_install:append() {
             bbnote "Vendor driver hash before fixes (${PN})"
             sha256sum "$driver_file"
             vendor_driver_apply_patch patch_dvb_bcm7444_gamma.py "$driver_file"
+            vendor_driver_apply_patch patch_dvb_video_window.py "$driver_file"
+            bbnote "Vendor driver hash after fixes (${PN})"
+            sha256sum "$driver_file"
+            ;;
+        vuplus4k)
+            set -- ${D}/lib/modules/${KV}/extra/dvb-bcm*.ko
+            [ $# -eq 1 ] && [ -f "$1" ] || bbfatal "Expected exactly one dvb-bcm*.ko for ${PN}, found: $*"
+            driver_file="$1"
+            bbnote "Vendor driver hash before fixes (${PN})"
+            sha256sum "$driver_file"
+            vendor_driver_apply_patch patch_dvb_video_window.py "$driver_file"
             bbnote "Vendor driver hash after fixes (${PN})"
             sha256sum "$driver_file"
             ;;

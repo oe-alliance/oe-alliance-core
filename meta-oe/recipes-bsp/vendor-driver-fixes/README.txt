@@ -4,7 +4,9 @@ Build-time vendor driver fixes
 Enabled only by these recipes:
   gigablue-platform-util-gb7252pro: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
   vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
-  vuplus-dvb-proxy-vuultimo4k: DVB gamma
+  vuplus-dvb-proxy-vuultimo4k: DVB gamma, video window at 2160p25
+  vuplus-dvb-proxy-vuduo4k, -vuduo4kse, -vusolo4k, -vuuno4k, -vuuno4kse,
+  -vuzero4k: video window at 2160p25 (profile vuplus4k)
 
 The recipes require vendor-driver-fixes.inc and select a fix profile.
 do_install first installs the vendor originals, then the append patches ${D}.
@@ -18,7 +20,7 @@ The Lite/Pro init scripts already copy the package's /home/root/platform files
 to the runtime locations on first boot. Patch that package source once rather
 than distributing loose copies of modules to several image paths.
 
-Ultimo's package revision has a local .1 suffix. The shared DVB proxy download
+The patched DVB proxy recipes carry a local PR suffix. The shared DVB proxy download
 URL uses SRCDATE.SRCDATE_PR instead of PR so package revisions do not change the
 vendor archive name. Other proxy recipes retain their current download names.
 
@@ -33,6 +35,8 @@ Supplied patchers and their source references:
     from "patch_nexus_hlg.py", extended for Pro 20261020 as documented below
   patch_dvb_bcm7444_gamma.py:
     from "patch_dvb_bcm7444_gamma Ultimo4K.py"
+  patch_dvb_video_window.py:
+    full size video window at 3840x2160p25, see its docstring and below
 
 The newer gamma scripts report new streams even when their gamma is unchanged.
 Their already-patched detection does not distinguish the older gamma variant;
@@ -111,3 +115,50 @@ Original nexus.ko SHA256:
   0aa67d870bb27dbb2d2399e0bb8a286ee747cc2613ceeba03068bdcbc38fcc58
 Patched nexus.ko SHA256:
   baa947b9c199497836e85e0765ed1fe8f8a0360c833a15e402e104acbc54d056
+
+Video window validation on 2026-12-05
+-------------------------------------
+In all seven VU+ 4K DVB drivers the table that change_video_windows_setting
+uses to scale /proc/stb/vmpeg/0/dst_* to the display has 1280x720 for Nexus
+format 46 (3840x2160p25); the other 3840x2160 formats and the same entry of
+the second window's table have 3840x2160. Each window update at 2160p25 (also
+at every enigma2 start) shrank the picture to 1280x720 in the top left corner.
+The patcher copies the second window's 3840x2160 into the affected entries of
+the main table, three bytes per driver. vusolo4k lacks the symbol of the split
+function part; it is reached through the tail branch of the named function.
+The Gigablue/Lite dvb.ko does not contain this code.
+
+  - vuuno4k 20250706.r1: reproduced without the patch (one dst_apply at
+    2160p25 gives 1280x720) and checked with the patched driver via HDMI
+    capture: boot at 2160p25, enigma2 restart at 2160p, dst_apply at 2160p25.
+  - The expanded do_install bodies of all seven recipes ran twice against the
+    extracted vendor archives with identical outputs; Ultimo's gamma step
+    still yields the reference hash above before the window step.
+  - The buildhost's BitBake parser resolves vuuno4k to PR 20250706.r1.1 with
+    profile vuplus4k and Ultimo to 20250706.r2.3 with profile ultimo4k.
+  - Already patched files are left alone; the Gigablue dvb.ko is refused.
+  - Python syntax, Ruff and git diff whitespace checks passed.
+The other six drivers were not tested on hardware.
+
+Original / patched dvb-bcm*.ko SHA256:
+  vuduo4k 20250706.r1 dvb-bcm7278.ko:
+    6a20f975df7886259bcb5a16937dd6c91de5d7a1f915408f7696a2f55b300bd5
+    c4bfe6b8ce70b05f7cb974ce1f9ea40e5956cdca47037690f2890c67a13ff282
+  vuduo4kse 20250706.r2 dvb-bcm7444.ko:
+    72724a90a64fbd2cfbe2758407fbec9cae97254cbe6fde716e1ee1a35f20fba8
+    265e3a21f301a665da9befbd74966bf7393ca79a44e240e56735b516abbc85b5
+  vusolo4k 20190424.r1 dvb-bcm7376.ko:
+    4339f1fb3bcc6b14359bb6822582edd4e1be225b5ed2857860726f20a875eef1
+    6b0b5e526cb7fedc949dafea32f1c18d0b5f60bdd81219451385ca9f0f4b86d3
+  vuultimo4k 20250706.r2 dvb-bcm7444.ko (gamma + window):
+    4b0d19550a20871af3adc0c9b7b9c02dcab7e5694f182b2fc0e3f9ddc4d555e9
+    09818cd4067cf3643e1e4cea74f08a6c203730b4d515ce9b7f131ef6fe5a433b
+  vuuno4k 20250706.r1 dvb-bcm7252s.ko:
+    b91384dc65d7986b47b24261594d436549e1b26543ecdc67237e4cba60d08633
+    d7d245ca92c154df648dd3a00935c652d52b82e13e4af0147c8f8799c2f3f9b4
+  vuuno4kse 20250706.r1 dvb-bcm7252sse.ko:
+    d67516fbbbcdacb1221ba811b67f9dec1ffa0c32ee2e12de145d60326fb576f1
+    52d04048f126925e3d4c45c27d83a256694e4ae3ac2f2b1cab72df7be62d7c39
+  vuzero4k 20210407.r1 dvb-bcm72604.ko:
+    a7e1856c9286e3c1d322e2ab9e60817131182692e03af394b206db52f49f8c29
+    f3e1fb68b73472a2b8e6360414ad1cfa37309cdca0544896019bb71a5a2e0827
