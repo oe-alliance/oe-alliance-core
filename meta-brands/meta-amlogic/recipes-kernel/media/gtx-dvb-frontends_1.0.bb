@@ -11,12 +11,14 @@ LIC_FILES_CHKSUM:append:gtcombo = " ${GTX_TUNER_FIRMWARE_LIC_FILES}"
 COMPATIBLE_MACHINE = "^gtmedia-combo$"
 
 GTMEDIA_KERNEL_BRANCH ?= "5.15.196"
-SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH}"
+SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH} \
+    file://0001-m88rs6060-add-hardware-fft-spectrum-scan.patch \
+    "
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
 PR = "r1"
-PR:gtcombo = "r5"
+PR:gtcombo = "r6"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 inherit gitpkgv module

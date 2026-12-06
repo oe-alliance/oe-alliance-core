@@ -1,0 +1,426 @@
+diff --git a/m88rs6060.c b/m88rs6060.c
+index b133a75..29cdba2 100644
+--- a/m88rs6060.c
++++ b/m88rs6060.c
+@@ -14,6 +14,9 @@
+ 
+ #include "m88rs6060_priv.h"
+ #include <linux/mutex.h>
++#include <linux/proc_fs.h>
++#include <linux/uaccess.h>
++#include <linux/fs.h>
+ #define HWTUNE
+ 
+ static LIST_HEAD(m88rs6060list);
+@@ -68,6 +71,9 @@ struct m88rs6060_dev {
+ 
+ };
+ 
++/* Device used by the /proc/gtx_spectrum test interface. */
++static struct m88rs6060_dev *gtx_spectrum_dev;
++
+ static u16 mes_log10[] = {
+ 	0, 3010, 4771, 6021, 6990, 7781, 8451, 9031, 9542, 10000,
+ 	10414, 10792, 11139, 11461, 11761, 12041, 12304, 12553, 12788, 13010,
+@@ -3873,7 +3879,8 @@ static int m88rs6060_probe(struct i2c_client *client)
+ 	dev_dbg(&client->dev, "found the chip of %s.", m88rs6060_ops.info.name);
+ 	//ready chip
+ 	m88rs6060_ready(dev);
+-	 
++	gtx_spectrum_dev = dev;
++
+ 	return 0;
+ 
+  err_regmap_exit:
+@@ -3901,7 +3908,9 @@ static int m88rs6060_remove(struct i2c_client *client)
+ 	struct m88rs6060_cfg *cfg = dev_get_platdata(&client->dev);
+ 
+ 	WRITE_ONCE(*cfg->fe, NULL);
+-	
++	if (READ_ONCE(gtx_spectrum_dev) == dev)
++		WRITE_ONCE(gtx_spectrum_dev, NULL);
++
+ 	dev_dbg(&client->dev, "\n");
+ 
+ 	dev->base->count --;
+@@ -3934,6 +3943,357 @@ static const struct i2c_device_id m88rs6060_id_table[] = {
+ 
+ MODULE_DEVICE_TABLE(i2c, m88rs6060_id_table);
+ 
++/* -------------------------------------------------------------------------
++ * Hardware FFT spectrum scan for blind-scan acceleration.
++ *
++ * Adapted from neumoDVB's m88rs6060_fft.c (Copyright (C) 2022-2025 Deep
++ * Thought, GPL-2.0-only).  The M88RS6060 contains an internal FFT/PSD engine:
++ * a 512 point spectrum with ~187 kHz resolution is captured for a band around
++ * the tuned centre frequency.  This is much faster than sweeping the band with
++ * individual blind acquisitions and is the basis for the vendor's fast blind
++ * scan.
++ * ------------------------------------------------------------------------- */
++
++#define GTX_FFT_SIZE		512
++#define GTX_FFT_RANGE_KHZ	96000
++#define GTX_FFT_BLIND_SR_KSS	45000
++#define GTX_PSD_AVE_TIMES	256
++#define GTX_PSD_DATA_LENGTH	512
++#define GTX_PSD_SCALE		0
++#define GTX_TUNER_SLIP_STEP	11
++#define GTX_FLAT_THR		28
++
++static char *gtx_spectrum_text;
++static DEFINE_MUTEX(gtx_spectrum_lock);
++
++static bool gtx_fft_wait_agc(struct m88rs6060_dev *dev)
++{
++	unsigned tmp;
++	bool locked = false;
++	int i;
++
++	for (i = 0; i < 50; ++i) {
++		regmap_read(dev->regmap, 0x0d, &tmp);
++		locked = !!(tmp & 0x01);
++		if (locked)
++			break;
++		msleep(10);
++	}
++	return locked;
++}
++
++static void gtx_fft_default_mclk(struct m88rs6060_dev *dev)
++{
++	u8 reg15;
++
++	/* Same register set as the tuner's default 96 MHz clock; the soft reset
++	 * in the FFT sequence clears it and the tuner PLL needs it. */
++	reg15 = rs6060_get_reg(dev, 0x15);
++	reg15 &= ~0x1;
++	rs6060_set_reg(dev, 0x15, reg15);
++	rs6060_set_reg(dev, 0x16, 96);
++	rs6060_set_reg(dev, 0x17, 0xc1);
++	rs6060_set_reg(dev, 0x17, 0x81);
++	msleep(5);
++	dev->mclk = 96000;
++}
++
++static int gtx_fft_init(struct m88rs6060_dev *dev)
++{
++	u32 tmp;
++	u8 sm_buf = 2;
++
++	regmap_write(dev->regmap, 0xb2, 0x01);
++	regmap_write(dev->regmap, 0x00, 0x01);
++	regmap_write(dev->regmap, 0x4a, 0x00);
++
++	regmap_read(dev->regmap, 0x4d, &tmp);
++	tmp |= 0x91;
++	regmap_write(dev->regmap, 0x4d, tmp);
++
++	regmap_read(dev->regmap, 0x90, &tmp);
++	tmp |= ((GTX_PSD_AVE_TIMES / 32 - 1) * 16 + (GTX_PSD_DATA_LENGTH / 128 - 1));
++	regmap_write(dev->regmap, 0x90, tmp);
++
++	regmap_write(dev->regmap, 0x91, 0x42);
++	tmp = (u8)((GTX_PSD_SCALE * 32) + sm_buf - 1);
++	tmp &= ~0x80;
++	regmap_write(dev->regmap, 0x92, tmp);
++	regmap_write(dev->regmap, 0x97, GTX_TUNER_SLIP_STEP * 16 + 0xf);
++	regmap_write(dev->regmap, 0x99, GTX_FLAT_THR);
++	regmap_write(dev->regmap, 0x4b, 0x04);
++	regmap_write(dev->regmap, 0x56, 0x01);
++	/* fixed 96 MHz demod clock for the FFT */
++	dev->mclk = 96000;
++	regmap_write(dev->regmap, 0xa0, 0x44);
++	/* blind-scan mode and access to all i2c registers */
++	regmap_write(dev->regmap, 0x08, 0x83);
++	regmap_write(dev->regmap, 0x70, 0x00);
++
++	regmap_read(dev->regmap, 0x4d, &tmp);
++	tmp &= ~0x02;
++	regmap_write(dev->regmap, 0x4d, tmp);
++	regmap_write(dev->regmap, 0x30, 0x88);
++
++	regmap_write(dev->regmap, 0x00, 0x00);
++	regmap_write(dev->regmap, 0xb2, 0x00);
++	return 0;
++}
++
++static int gtx_fft_one_band(struct m88rs6060_dev *dev, s32 center_khz,
++			    s32 range, u32 *freq, s32 *level, int fft_size)
++{
++	bool fft_done;
++	u32 tmp32;
++	s32 strength = 0;
++	int i, cnt;
++
++	if (!gtx_fft_wait_agc(dev))
++		return -EAGAIN;
++
++	regmap_write(dev->regmap, 0x9a, 0x80);
++	for (i = 0; i < 2; ++i) {
++		fft_done = false;
++		for (cnt = 0; cnt < 200; ++cnt) {
++			regmap_read(dev->regmap, 0x9a, &tmp32);
++			if ((tmp32 & 0x80) == 0x00) {
++				fft_done = true;
++				break;
++			}
++			msleep(1);
++		}
++		if (fft_done)
++			break;
++		if (i == 1)
++			msleep(100);
++		else
++			return -ETIMEDOUT;
++	}
++
++	m88rs6060_get_gain(dev, center_khz / 1000, &strength);
++
++	regmap_write(dev->regmap, 0x9a, 0x40);
++	for (i = 0; i < 32; ++i)
++		level[i] = 0;
++	for (i = 32; i < fft_size; ++i) {
++		u32 b0, b1;
++		int x;
++
++		freq[i] = ((i - fft_size / 2) * range) / fft_size + center_khz;
++		regmap_read(dev->regmap, 0x9b, &b0);
++		regmap_read(dev->regmap, 0x9b, &b1);
++		x = (b1 << 8) | b0;
++		if (x <= 0)
++			x = 1;
++		x = ((20000 * ((long long)intlog10(x))) >> 24) - 10 * strength
++			- 108370 + 7000;
++		level[i] = x;
++	}
++	for (; i < fft_size; ++i)
++		level[i] = 0;
++	return 0;
++}
++
++static int gtx_fft_set_tuner(struct m88rs6060_dev *dev, u32 if_khz)
++{
++	s32 offset_khz = (s32)if_khz - (s32)((if_khz / 1000) * 1000);
++	s32 tmp;
++	u8 buf[2];
++	int ret;
++
++	/* tuner AGC as used by the normal tuning path */
++	rs6060_set_reg(dev, 0x5b, 0x4c);
++	rs6060_set_reg(dev, 0x5c, 0x54);
++	rs6060_set_reg(dev, 0x60, 0x4b);
++
++	ret = rs6060_set_pll_freq(dev, (if_khz + 500) / 1000);
++	if (ret)
++		return ret;
++	ret = rs6060_set_bb(dev, GTX_FFT_BLIND_SR_KSS, 0);
++	if (ret)
++		return ret;
++	/* latch the tuner PLL: these go to the tuner through the demod
++	 * repeater, not to the demod itself (a demod 0x00 write would reset it
++	 * and discard the FFT setup). */
++	rs6060_set_reg(dev, 0x00, 0x01);
++	rs6060_set_reg(dev, 0x00, 0x00);
++
++	tmp = offset_khz * 0x10000;
++	tmp = (2 * tmp + dev->mclk) / (2 * dev->mclk);
++	buf[0] = tmp & 0xff;
++	buf[1] = (tmp >> 8) & 0xff;
++	regmap_write(dev->regmap, 0x5e, buf[0]);
++	regmap_write(dev->regmap, 0x5f, buf[1]);
++	return 0;
++}
++
++static int gtx_spectrum_scan(struct m88rs6060_dev *dev, s32 start_khz,
++			     s32 end_khz, u32 **freq_out, s32 **level_out,
++			     int *len_out)
++{
++	const int fft_size = GTX_FFT_SIZE;
++	int step = GTX_FFT_RANGE_KHZ / GTX_FFT_SIZE;
++	int range = step * GTX_FFT_SIZE;
++	int usable2 = ((GTX_FFT_SIZE * 6 / 10) + 1) / 2;
++	int lost = GTX_FFT_SIZE / 2 - usable2;
++	int len = (end_khz - start_khz + step - 1) / step;
++	u32 *ss_freq = NULL, *temp_freq = NULL;
++	s32 *ss_level = NULL, *temp_level = NULL;
++	s32 last_avg = 0;
++	int idx = 0, i, ret = 0;
++
++	if (len <= 0)
++		return -EINVAL;
++
++	ss_freq = kzalloc(len * sizeof(*ss_freq), GFP_KERNEL);
++	ss_level = kzalloc(len * sizeof(*ss_level), GFP_KERNEL);
++	temp_freq = kzalloc(fft_size * sizeof(*temp_freq), GFP_KERNEL);
++	temp_level = kzalloc(fft_size * sizeof(*temp_level), GFP_KERNEL);
++	if (!ss_freq || !ss_level || !temp_freq || !temp_level) {
++		ret = -ENOMEM;
++		goto out;
++	}
++
++	gtx_fft_default_mclk(dev);
++	gtx_fft_init(dev);
++
++	while (idx < len) {
++		s32 center = start_khz + (idx + usable2) * step;
++		s32 if_khz = (center + 500) / 1000 * 1000;
++		s32 current_avg = 0;
++		s32 correction;
++
++		ret = gtx_fft_set_tuner(dev, if_khz);
++		if (ret)
++			break;
++		ret = gtx_fft_one_band(dev, if_khz, range, temp_freq,
++				       temp_level, fft_size);
++		if (ret)
++			break;
++
++		for (i = lost - 5; i < lost + 5; ++i)
++			current_avg += temp_level[i];
++		current_avg /= 10;
++		correction = (idx == 0) ? 0 : -(current_avg - last_avg);
++
++		for (i = lost; i < fft_size - lost && idx < len; ++i, ++idx) {
++			ss_freq[idx] = temp_freq[i];
++			ss_level[idx] = temp_level[i] + correction;
++		}
++
++		last_avg = 0;
++		for (i = fft_size - lost - 5; i < fft_size - lost + 5; ++i)
++			last_avg += temp_level[i] + correction;
++		last_avg /= 10;
++	}
++
++	if (ret == 0) {
++		*freq_out = ss_freq;
++		*level_out = ss_level;
++		*len_out = len;
++		ss_freq = NULL;
++		ss_level = NULL;
++	}
++out:
++	kfree(ss_freq);
++	kfree(ss_level);
++	kfree(temp_freq);
++	kfree(temp_level);
++	return ret;
++}
++
++static ssize_t gtx_spectrum_proc_write(struct file *file,
++				       const char __user *ubuf,
++				       size_t count, loff_t *ppos)
++{
++	u32 *freq = NULL;
++	s32 *level = NULL;
++	struct m88rs6060_dev *dev;
++	char buf[128];
++	char *text = NULL;
++	int start, end, volt, tone;
++	int len = 0, i, ret;
++	size_t pos = 0;
++
++	if (count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	if (sscanf(buf, "%d %d %d %d", &start, &end, &volt, &tone) != 4)
++		return -EINVAL;
++	if (start < 950000 || end > 2150000 || end <= start)
++		return -EINVAL;
++
++	dev = READ_ONCE(gtx_spectrum_dev);
++	if (!dev)
++		return -ENODEV;
++
++	/* volt/tone < 0: leave the LNB state as the caller configured it. */
++	if (dev->warm && volt >= 0) {
++		enum fe_sec_voltage v = volt == 18 ? SEC_VOLTAGE_18 :
++			volt == 13 ? SEC_VOLTAGE_13 : SEC_VOLTAGE_OFF;
++
++		m88rs6060_set_voltage(&dev->fe, v);
++	}
++	if (dev->warm && tone >= 0)
++		m88rs6060_set_tone(&dev->fe,
++				   tone ? SEC_TONE_ON : SEC_TONE_OFF);
++
++	mutex_lock(&dev->base->i2c_mutex);
++	ret = gtx_spectrum_scan(dev, start, end, &freq, &level, &len);
++	mutex_unlock(&dev->base->i2c_mutex);
++
++	if (ret == 0) {
++		text = kvzalloc((size_t)len * 24 + 64, GFP_KERNEL);
++		if (!text) {
++			kfree(freq);
++			kfree(level);
++			return -ENOMEM;
++		}
++		for (i = 0; i < len; ++i)
++			pos += scnprintf(text + pos, (size_t)len * 24 + 64 - pos,
++					 "%u %d\n", freq[i], level[i]);
++	} else {
++		text = kasprintf(GFP_KERNEL, "ERR %d\n", ret);
++	}
++
++	mutex_lock(&gtx_spectrum_lock);
++	kfree(gtx_spectrum_text);
++	gtx_spectrum_text = text;
++	mutex_unlock(&gtx_spectrum_lock);
++
++	kfree(freq);
++	kfree(level);
++
++	/* Leave the demod in its previous normal tuning state. */
++	if (dev->warm)
++		m88rs6060_set_frontend(&dev->fe);
++
++	return count;
++}
++
++static ssize_t gtx_spectrum_proc_read(struct file *file, char __user *ubuf,
++				      size_t count, loff_t *ppos)
++{
++	ssize_t ret;
++
++	mutex_lock(&gtx_spectrum_lock);
++	if (!gtx_spectrum_text) {
++		mutex_unlock(&gtx_spectrum_lock);
++		return 0;
++	}
++	ret = simple_read_from_buffer(ubuf, count, ppos, gtx_spectrum_text,
++				      strlen(gtx_spectrum_text));
++	mutex_unlock(&gtx_spectrum_lock);
++	return ret;
++}
++
++static const struct proc_ops gtx_spectrum_proc_ops = {
++	.proc_read = gtx_spectrum_proc_read,
++	.proc_write = gtx_spectrum_proc_write,
++};
++
+ static struct i2c_driver m88rs6060_driver = {
+ 	.driver = {
+ 		   .name = "gtx-m88rs6060",
+@@ -3950,11 +4310,21 @@ static struct i2c_driver m88rs6060_driver = {
+ 
+ int m88rs6060_i2c_register(void)
+ {
+-	return i2c_add_driver(&m88rs6060_driver);
++	int ret = i2c_add_driver(&m88rs6060_driver);
++
++	if (ret)
++		return ret;
++	proc_create("gtx_spectrum", 0644, NULL, &gtx_spectrum_proc_ops);
++	return 0;
+ }
+ 
+ void m88rs6060_i2c_unregister(void)
+ {
++	remove_proc_entry("gtx_spectrum", NULL);
++	mutex_lock(&gtx_spectrum_lock);
++	kfree(gtx_spectrum_text);
++	gtx_spectrum_text = NULL;
++	mutex_unlock(&gtx_spectrum_lock);
+ 	i2c_del_driver(&m88rs6060_driver);
+ }
+ 
