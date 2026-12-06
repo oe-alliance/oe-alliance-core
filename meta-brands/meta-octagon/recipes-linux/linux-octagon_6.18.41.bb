@@ -62,6 +62,16 @@ SRC_URI += "https://www.kernel.org/pub/linux/kernel/v6.x/linux-${PV}.tar.gz \
     file://0047-media-histb-demux-present-four-demultiplexer-devices.patch \
     file://0048-drm-histb-vdp-model-the-display-channel-as-a-crtc-wi.patch \
     file://0049-drm-histb-vdp-add-the-video-overlay-plane.patch \
+    file://0050-clk-hisilicon-hi3798mv200-add-the-video-decoder-gate.patch \
+    file://0051-media-histb-vdec-claim-the-video-decoder.patch \
+    file://0052-media-histb-vdec-decode-H.264-through-the-stateless-.patch \
+    file://0053-clk-hisilicon-hi3798mv200-add-the-audio-interface-ga.patch \
+    file://0054-ALSA-arm-add-an-HDMI-output-driver-for-the-HiSTB-aud.patch \
+    file://0055-drm-hisilicon-histb-vdp-place-the-overlay-window-in-.patch \
+    file://0056-media-dvb-add-decoder-devices-for-set-top-box-usersp.patch \
+    file://0057-drm-hisilicon-histb-vdp-set-the-chroma-order-of-the-.patch \
+    file://0058-drm-hisilicon-histb-vdp-scale-the-video-layer.patch \
+    file://0059-media-dvb-av-compat-keep-the-video-source-per-open-f.patch \
 "
 SRC_URI[sha256sum] = "ec7efb5ce8406adfcf681cae40cfad58c2f91eea97736c2ef66124e9d2cf3cb7"
 

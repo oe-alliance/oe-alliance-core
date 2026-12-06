@@ -1,0 +1,98 @@
+From 2d3d40bba7b3595c6502d43db8230609d28ab2e6 Mon Sep 17 00:00:00 2001
+From: Tillmann Severin <tillmann.severin@mailbox.org>
+Date: Sat, 5 Dec 2026 22:55:20 +0100
+Subject: [PATCH 57/59] drm/hisilicon: histb-vdp: set the chroma order of the
+ video layer
+
+The video layer reads the chroma samples Cr first unless bit 11 of
+V0_CTRL is set, so NV12 was shown with red and blue swapped.  Set the
+bit for NV12 and NV16, and offer NV21 and NV61 with it cleared.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+---
+ .../gpu/drm/hisilicon/histb/histb_vdp_drv.c   | 31 +++++++++++--------
+ .../gpu/drm/hisilicon/histb/histb_vdp_reg.h   |  1 +
+ 2 files changed, 19 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c b/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c
+index ddf89e03b0fd..2bdeb3520637 100644
+--- a/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c
++++ b/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c
+@@ -359,17 +359,20 @@ static const struct drm_plane_funcs histb_vdp_plane_funcs = {
+  */
+ static const u32 histb_vdp_overlay_formats[] = {
+ 	DRM_FORMAT_NV12,
++	DRM_FORMAT_NV21,
+ 	DRM_FORMAT_NV16,
++	DRM_FORMAT_NV61,
+ };
+ 
+-static u32 histb_vdp_vid_ifmt(u32 format)
++static u32 histb_vdp_vid_ifmt(const struct drm_format_info *info)
+ {
+-	switch (format) {
+-	case DRM_FORMAT_NV16:
+-		return VDP_V0_IFMT_SP_422;
+-	default:
+-		return VDP_V0_IFMT_SP_420;
+-	}
++	return info->vsub == 2 ? VDP_V0_IFMT_SP_420 : VDP_V0_IFMT_SP_422;
++}
++
++/* The layer reads Cr first unless told otherwise. */
++static bool histb_vdp_vid_cb_first(u32 format)
++{
++	return format == DRM_FORMAT_NV12 || format == DRM_FORMAT_NV16;
+ }
+ 
+ static int histb_vdp_overlay_atomic_check(struct drm_plane *plane,
+@@ -413,7 +416,7 @@ static int histb_vdp_overlay_atomic_check(struct drm_plane *plane,
+ 	 */
+ 	if (drm_rect_width(&new_state->src) >> 16 & 1)
+ 		return -EINVAL;
+-	if (fb->format->format == DRM_FORMAT_NV12 &&
++	if (fb->format->vsub == 2 &&
+ 	    (drm_rect_height(&new_state->src) >> 16 & 1))
+ 		return -EINVAL;
+ 
+@@ -447,7 +450,7 @@ static void histb_vdp_overlay_atomic_update(struct drm_plane *plane,
+ 	y1 = new_state->dst.y1;
+ 	x2 = new_state->dst.x2 - 1;
+ 	y2 = new_state->dst.y2 - 1;
+-	subsampled = fb->format->format == DRM_FORMAT_NV12;
++	subsampled = fb->format->vsub == 2;
+ 
+ 	/*
+ 	 * The layer fetches through an address translator that nothing sets
+@@ -542,10 +545,12 @@ static void histb_vdp_overlay_atomic_update(struct drm_plane *plane,
+ 	       vdp->regs + VDP_V0_BK);
+ 
+ 	ctrl = readl(vdp->regs + VDP_V0_CTRL);
+-	ctrl &= ~(VDP_V0_CTRL_IFMT | VDP_V0_CTRL_CHM_RMODE |
+-		  VDP_V0_CTRL_LM_RMODE | VDP_V0_CTRL_IFIR_MODE);
+-	ctrl |= FIELD_PREP(VDP_V0_CTRL_IFMT,
+-			   histb_vdp_vid_ifmt(fb->format->format));
++	ctrl &= ~(VDP_V0_CTRL_IFMT | VDP_V0_CTRL_UV_ORDER |
++		  VDP_V0_CTRL_CHM_RMODE | VDP_V0_CTRL_LM_RMODE |
++		  VDP_V0_CTRL_IFIR_MODE);
++	ctrl |= FIELD_PREP(VDP_V0_CTRL_IFMT, histb_vdp_vid_ifmt(fb->format));
++	if (histb_vdp_vid_cb_first(fb->format->format))
++		ctrl |= VDP_V0_CTRL_UV_ORDER;
+ 	ctrl |= FIELD_PREP(VDP_V0_CTRL_CHM_RMODE, VDP_V0_RMODE_PROGRESSIVE);
+ 	ctrl |= FIELD_PREP(VDP_V0_CTRL_LM_RMODE, VDP_V0_RMODE_PROGRESSIVE);
+ 	ctrl |= FIELD_PREP(VDP_V0_CTRL_IFIR_MODE, VDP_V0_IFIRMODE_6TAPFIR);
+diff --git a/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h b/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h
+index 5675a589a576..6e6961606bef 100644
+--- a/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h
++++ b/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h
+@@ -81,6 +81,7 @@
+  */
+ #define VDP_V0_CTRL			0x0800
+ #define VDP_V0_CTRL_IFMT		GENMASK(3, 0)
++#define VDP_V0_CTRL_UV_ORDER		BIT(11)
+ #define VDP_V0_CTRL_CHM_RMODE		GENMASK(13, 12)
+ #define VDP_V0_CTRL_LM_RMODE		GENMASK(15, 14)
+ #define VDP_V0_CTRL_IFIR_MODE		GENMASK(19, 18)
+-- 
+2.56.1
+

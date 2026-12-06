@@ -1,0 +1,108 @@
+From de99a44cd6cccb5f960cd1f61655ed1779cda52c Mon Sep 17 00:00:00 2001
+From: Tillmann Severin <tillmann.severin@mailbox.org>
+Date: Sat, 5 Dec 2026 21:44:51 +0100
+Subject: [PATCH 55/59] drm/hisilicon: histb-vdp: place the overlay window in
+ the video layer
+
+The video port takes the output of the video layer as a plain stream of
+pixels the size of its own input, not as a canvas it crops a window out
+of.  Having the layer draw a full screen canvas and the port pick the
+window out of it therefore sheared the picture: only the first lines
+came out right, the rest was split across the port's lines.
+
+Do it the other way round.  Put both the display and the video area of
+the layer on the window in screen coordinates and let the port cover the
+whole screen.  Also set the crop and the output size of the layer's post
+processing, which come up as a single pixel, and give the layer a black
+background, as it shows green around the window otherwise.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+---
+ .../gpu/drm/hisilicon/histb/histb_vdp_drv.c   | 36 ++++++++++++++-----
+ .../gpu/drm/hisilicon/histb/histb_vdp_reg.h   |  5 +++
+ 2 files changed, 33 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c b/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c
+index cc00995e99aa..ddf89e03b0fd 100644
+--- a/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c
++++ b/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c
+@@ -509,18 +509,38 @@ static void histb_vdp_overlay_atomic_update(struct drm_plane *plane,
+ 	writel(VDP_V0_VRATIO_ONE, vdp->regs + VDP_V0_VSR);
+ 
+ 	/*
+-	 * The layer draws into the whole canvas of the port, at the position
+-	 * the display channel sends out.
++	 * Crop nothing, and since nothing is scaled the picture coming out of
++	 * the layer is exactly the size of the window.
+ 	 */
+-	writel(0, vdp->regs + VDP_V0_DFPOS);
+-	writel(FIELD_PREP(VDP_XY_X, mode->hdisplay - 1) |
+-	       FIELD_PREP(VDP_XY_Y, mode->vdisplay - 1),
++	writel(FIELD_PREP(VDP_V0_CPOS_XFPOS, 0) |
++	       FIELD_PREP(VDP_V0_CPOS_XLPOS, src_w - 1),
++	       vdp->regs + VDP_V0_CPOS);
++	writel(FIELD_PREP(VDP_XY_X, x2 - x1) | FIELD_PREP(VDP_XY_Y, y2 - y1),
++	       vdp->regs + VDP_V0_SRORESO);
++
++	/*
++	 * The layer places the picture on the screen itself: both its display
++	 * and its video area are the window, in screen coordinates.  The port
++	 * after it then simply covers the whole screen.  Placing the window in
++	 * the port instead, with the layer drawing a full screen canvas,
++	 * shears the picture, as the port takes the layer's output as a plain
++	 * stream of pixels.
++	 */
++	writel(FIELD_PREP(VDP_XY_X, x1) | FIELD_PREP(VDP_XY_Y, y1),
++	       vdp->regs + VDP_V0_DFPOS);
++	writel(FIELD_PREP(VDP_XY_X, x2) | FIELD_PREP(VDP_XY_Y, y2),
+ 	       vdp->regs + VDP_V0_DLPOS);
+ 	writel(FIELD_PREP(VDP_XY_X, x1) | FIELD_PREP(VDP_XY_Y, y1),
+ 	       vdp->regs + VDP_V0_VFPOS);
+ 	writel(FIELD_PREP(VDP_XY_X, x2) | FIELD_PREP(VDP_XY_Y, y2),
+ 	       vdp->regs + VDP_V0_VLPOS);
+ 
++	/* The area outside the window comes up green otherwise. */
++	writel(FIELD_PREP(VDP_MIXV0_BKG_Y, VDP_MIXV0_BKG_BLACK_Y) |
++	       FIELD_PREP(VDP_MIXV0_BKG_CB, VDP_MIXV0_BKG_BLACK_C) |
++	       FIELD_PREP(VDP_MIXV0_BKG_CR, VDP_MIXV0_BKG_BLACK_C),
++	       vdp->regs + VDP_V0_BK);
++
+ 	ctrl = readl(vdp->regs + VDP_V0_CTRL);
+ 	ctrl &= ~(VDP_V0_CTRL_IFMT | VDP_V0_CTRL_CHM_RMODE |
+ 		  VDP_V0_CTRL_LM_RMODE | VDP_V0_CTRL_IFIR_MODE);
+@@ -539,9 +559,9 @@ static void histb_vdp_overlay_atomic_update(struct drm_plane *plane,
+ 	writel(FIELD_PREP(VDP_XY_X, mode->hdisplay - 1) |
+ 	       FIELD_PREP(VDP_XY_Y, mode->vdisplay - 1),
+ 	       vdp->regs + VDP_VP0_DLPOS);
+-	writel(FIELD_PREP(VDP_XY_X, x1) | FIELD_PREP(VDP_XY_Y, y1),
+-	       vdp->regs + VDP_VP0_VFPOS);
+-	writel(FIELD_PREP(VDP_XY_X, x2) | FIELD_PREP(VDP_XY_Y, y2),
++	writel(0, vdp->regs + VDP_VP0_VFPOS);
++	writel(FIELD_PREP(VDP_XY_X, mode->hdisplay - 1) |
++	       FIELD_PREP(VDP_XY_Y, mode->vdisplay - 1),
+ 	       vdp->regs + VDP_VP0_VLPOS);
+ 
+ 	writel(VDP_V0_UPD_REGUP, vdp->regs + VDP_V0_UPD);
+diff --git a/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h b/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h
+index 79683f534412..5675a589a576 100644
+--- a/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h
++++ b/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h
+@@ -89,10 +89,15 @@
+ #define VDP_V0_UPD_REGUP		BIT(0)
+ #define VDP_V0_IRESO			0x0828
+ #define VDP_V0_ORESO			0x082c
++#define VDP_V0_SRORESO			0x083c
++#define VDP_V0_CPOS			0x0844
++#define VDP_V0_CPOS_XFPOS		GENMASK(11, 0)
++#define VDP_V0_CPOS_XLPOS		GENMASK(23, 12)
+ #define VDP_V0_DFPOS			0x0860
+ #define VDP_V0_DLPOS			0x0864
+ #define VDP_V0_VFPOS			0x0868
+ #define VDP_V0_VLPOS			0x086c
++#define VDP_V0_BK			0x0870
+ #define VDP_V0_ALPHA			0x0874
+ #define VDP_V0_HSP			0x08c0
+ #define VDP_V0_HSP_HRATIO		GENMASK(23, 0)
+-- 
+2.56.1
+
