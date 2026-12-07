@@ -11,6 +11,7 @@ SRC_URI = "git://bitbucket.org/majortom/blindscan-s2.git;protocol=http;branch=ma
 
 SRC_URI:append:gtmedia-combo = " file://0001-montage-blindscan.patch \
     file://0002-montage-use-fft-spectrum-for-candidates.patch \
+    file://0003-montage-fft-adjacent-feeds.patch \
     "
 
 inherit gitpkgv
