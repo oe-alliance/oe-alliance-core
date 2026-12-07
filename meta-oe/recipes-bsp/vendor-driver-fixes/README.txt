@@ -4,8 +4,9 @@ Build-time vendor driver fixes
 Enabled only by these recipes:
   gigablue-platform-util-gb7252pro: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
   vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
-  vuplus-dvb-proxy-vuultimo4k: DVB gamma, video window at 2160p25
-  vuplus-dvb-proxy-vuduo4k, -vuduo4kse, -vusolo4k, -vuuno4k, -vuuno4kse,
+  vuplus-dvb-proxy-vuultimo4k, -vuduo4kse: DVB gamma, DD+ / DTS-HD audio,
+  video window at 2160p25 (profiles ultimo4k and vuduo4kse)
+  vuplus-dvb-proxy-vuduo4k, -vusolo4k, -vuuno4k, -vuuno4kse,
   -vuzero4k: video window at 2160p25 (profile vuplus4k)
 
 The recipes require vendor-driver-fixes.inc and select a fix profile.
@@ -37,6 +38,10 @@ Supplied patchers and their source references:
     from "patch_dvb_bcm7444_gamma Ultimo4K.py"
   patch_dvb_video_window.py:
     full size video window at 3840x2160p25, see its docstring and below
+  patch_dvb_bcm7444_audio.py:
+    DD+ reconnect, DTS-HD passthrough and audio output timebase for
+    Ultimo 4K / Duo 4K SE,
+    see its docstring and below
 
 The newer gamma scripts report new streams even when their gamma is unchanged.
 Their already-patched detection does not distinguish the older gamma variant;
@@ -162,3 +167,47 @@ Original / patched dvb-bcm*.ko SHA256:
   vuzero4k 20210407.r1 dvb-bcm72604.ko:
     a7e1856c9286e3c1d322e2ab9e60817131182692e03af394b206db52f49f8c29
     f3e1fb68b73472a2b8e6360414ad1cfa37309cdca0544896019bb71a5a2e0827
+
+DD+ / DTS-HD audio for Ultimo 4K and Duo 4K SE on 2026-12-07
+--------------------------------------------------------------
+Both boxes use the same dvb-bcm7444.ko code at different offsets.  The
+20250706.r2 archives already carry the DD+ 4x HDMI connector fix.  The
+order is patch_dvb_bcm7444_gamma.py, patch_dvb_bcm7444_audio.py, then
+patch_dvb_video_window.py.  patch_dvb_bcm7444_audio.py adds:
+
+  - DD+ reconnect: when DD+ is routed to HDMI passthrough, the first picture
+    of the new channel makes the driver redo the normal routing once
+    (bcm7335_hdmi_audio_change, as a zap or an audio track change does).
+    Fixes silent DD+ on encrypted channels and, in most cases, when booting
+    onto a DD+ channel.  HDMI audio is never disconnected.
+  - Audio output timebase: the driver leaves the HDMI and S/PDIF audio
+    outputs on timebase 0, which follows the live stream's PCR, while the
+    decoders' STC runs on the free-running timebase 1.  The 25-30 ppm
+    difference makes DD+ passthrough drop or repeat one 32 ms frame every
+    18 to 21 minutes on live TV and IPTV.  When the DD+ reconnect fires, both
+    outputs are put on timebase 1 first, so decoder and outputs share one
+    clock until the next reboot.
+  - DTS-HD passthrough (mode 16 / codec 13) on the 16x HDMI connector when
+    the receiver supports it, DTS core otherwise; plain DTS is unchanged.
+
+The script only accepts known md5 sums of these two drivers and checks the
+result md5 before writing; anything else stops the build.  It refuses a file
+without the HDR fix, so the gamma patcher has to run first.
+
+Hardware tests on the Ultimo 4K with all three patchers, stcbind as usual:
+  IPTV DD+ for 21, 55 (and, without the window fix, 48) minutes without
+  dropouts; before the timebase fix the same IPTV channel dropped out after
+  about 18 minutes with and without the window fix.  Boot onto FTA and
+  encrypted DD+, zaps MPEG/AAC/DD to DD+, DD+ to DD+, encrypted DD+.
+  Known limitation: booting straight onto a DD+ channel is still silent on
+  about one boot in five; zapping away and back restores the sound.
+The Duo 4K SE output has the same code as the Ultimo one at its own offsets
+and has not been tested on hardware yet.
+
+Original / patched dvb-bcm7444.ko (gamma + audio + video window):
+  vuultimo4k 20250706.r2:
+    sha256 4b0d19550a20871af3adc0c9b7b9c02dcab7e5694f182b2fc0e3f9ddc4d555e9
+    sha256 5aec2c10e0cc6101bc584c9a388b42ef832995036cb9912c0fb0b2c0dad06a0f
+  vuduo4kse 20250706.r2:
+    sha256 72724a90a64fbd2cfbe2758407fbec9cae97254cbe6fde716e1ee1a35f20fba8
+    sha256 53f96820d24e6530eb990edcd3e0b0fe8761f6857c649a5f405293ca5ef73238
