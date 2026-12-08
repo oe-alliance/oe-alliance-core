@@ -1,6 +1,6 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 
-PR:append = ".1"
+PR:append = ".2"
 
 SRC_URI:append = "\
     file://0001_default_sqlite_caches.diff \
