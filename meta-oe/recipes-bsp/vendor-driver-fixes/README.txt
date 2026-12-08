@@ -184,9 +184,10 @@ patch_dvb_video_window.py.  patch_dvb_bcm7444_audio.py adds:
     outputs on timebase 0, which follows the live stream's PCR, while the
     decoders' STC runs on the free-running timebase 1.  The 25-30 ppm
     difference makes DD+ passthrough drop or repeat one 32 ms frame every
-    18 to 21 minutes on live TV and IPTV.  When the DD+ reconnect fires, both
-    outputs are put on timebase 1 first, so decoder and outputs share one
-    clock until the next reboot.
+    18 to 21 minutes on live TV and IPTV.  At the start of every audio
+    routing (zap, audio track change, downmix setting) both outputs are put
+    on timebase 1 for DD+ passthrough and on timebase 0 for everything else,
+    as before; PCM (MPEG, downmix) is silent on timebase 1.
   - DTS-HD passthrough (mode 16 / codec 13) on the 16x HDMI connector when
     the receiver supports it, DTS core otherwise; plain DTS is unchanged.
 
@@ -199,6 +200,8 @@ Hardware tests on the Ultimo 4K with all three patchers, stcbind as usual:
   dropouts; before the timebase fix the same IPTV channel dropped out after
   about 18 minutes with and without the window fix.  Boot onto FTA and
   encrypted DD+, zaps MPEG/AAC/DD to DD+, DD+ to DD+, encrypted DD+.
+  The DD+-only timebase choice (MPEG/PCM back on timebase 0) is not yet
+  hardware-tested.
   Known limitation: booting straight onto a DD+ channel is still silent on
   about one boot in five; zapping away and back restores the sound.
 The Duo 4K SE output has the same code as the Ultimo one at its own offsets
@@ -207,7 +210,7 @@ and has not been tested on hardware yet.
 Original / patched dvb-bcm7444.ko (gamma + audio + video window):
   vuultimo4k 20250706.r2:
     sha256 4b0d19550a20871af3adc0c9b7b9c02dcab7e5694f182b2fc0e3f9ddc4d555e9
-    sha256 5aec2c10e0cc6101bc584c9a388b42ef832995036cb9912c0fb0b2c0dad06a0f
+    sha256 6cb006b83125ac899759d5971a4314ddb9c3f996608c0fd70e557bfca086eb6f
   vuduo4kse 20250706.r2:
     sha256 72724a90a64fbd2cfbe2758407fbec9cae97254cbe6fde716e1ee1a35f20fba8
-    sha256 53f96820d24e6530eb990edcd3e0b0fe8761f6857c649a5f405293ca5ef73238
+    sha256 d0208a109ed53c83ab9f337d43736181ebfa12b856b15dd4b208368a378d6134

@@ -39,11 +39,14 @@ Audio output timebase
   runs on timebase 1, which is free-running.  The two clocks differ by some
   25 to 30 ppm; for DD+ passthrough on the 4x connector that adds up to one
   32 ms frame every 18 to 21 minutes, which the decoder has to drop or repeat:
-  the DD+ dropouts on live TV and IPTV.  When the DD+ reconnect fires, the
-  driver now first puts the HDMI and S/PDIF outputs on timebase 1 (word 2 of
-  NEXUS_AudioOutputSettings), so decoder and outputs share one clock; the
-  outputs keep that setting until the next reboot.  The code goes into unused
-  space just before BDBG_P_RegisterInstance.
+  the DD+ dropouts on live TV and IPTV.  At the start of every audio routing
+  (bcm7335_hdmi_audio_change: zap, audio track change, downmix setting) the
+  driver now puts the HDMI and S/PDIF outputs on timebase 1 for DD+
+  passthrough, so decoder and outputs share one clock, and back on timebase 0
+  for everything else, as before (word 2 of NEXUS_AudioOutputSettings; it is
+  only written when it changes).  PCM (MPEG, downmix) must stay on timebase 0:
+  with timebase 1 it is silent.  The code goes into unused space just before
+  BDBG_P_RegisterInstance.
 
 Only known driver files are touched.  The input must be the r2 driver with
 the gamma fix, matching the md5 in MACHINES byte for byte, every site is
@@ -75,7 +78,7 @@ MACHINES = (
     dict(
         name="vuultimo4k",
         input="ecfee704c1aad2189f7e72a727a7702d",
-        result="688617ef3a7a7e791e8e010c7e8fe653",
+        result="b27bda0cf905fd098b850810cc647c4c",
         dts=dict(canpass=0x8f34, hook=0x9040, hook_was=0xe5dd3011, back=0x9054, cave=0x4e510,
                  codec=2908, decoder=2888, bypass_edid=0x2129c),
         dpr=dict(dts_cave=0x4e510, vev=0xd360, nochange=0xd3f8, vev_was=(0xd320, 0xe5940aac), bss_lit=0x4e500,
@@ -85,7 +88,7 @@ MACHINES = (
     dict(
         name="vuduo4kse",
         input="36134b969df13890c6a3082c1ebf444c",
-        result="e4e502acfc53c89e743a3c707a46dfee",
+        result="6167a3366c4544634dfe2828a6df22f8",
         dts=dict(canpass=0x854c, hook=0x8658, hook_was=0xe5940650, back=0x866c, cave=0x4478c,
                  codec=1636, decoder=1616, bypass_edid=0x1fb5c),
         dpr=dict(dts_cave=0x4478c, vev=0xc9b0, nochange=0xca48, vev_was=(0xc970, 0xe59405b4), bss_lit=0x44780,
@@ -282,38 +285,47 @@ def apply_dpr(elf, m):
 
 
 def apply_otb(elf, m):
-    """Audio outputs on the decoder's timebase: when the DD+ reconnect fires,
-    put the HDMI and S/PDIF audio outputs on timebase 1 before redoing the
-    routing.  See "Audio output timebase" in the docstring."""
+    """Audio output timebase: at the start of every audio routing
+    (bcm7335_hdmi_audio_change) put the HDMI and S/PDIF audio outputs on
+    timebase 1 for DD+ passthrough and on timebase 0 for everything else."""
     t, o = m["dpr"], m["otb"]
     AL, EQ = 0xe, 0x0
-    vc = t["cave"] + 16
-    site = vc + 4 * 19
-    need(elf.u32(".text", site) == branch(AL, site, t["change"]) | 0x01000000,
-         "DD+ reconnect call is not as expected")
+    entry = t["change"]
+    need(elf.u32(".text", entry) == 0xe92d43f0, "audio routing does not start with the expected push")
+    for off, info, i in elf.rels(".rel.text"):
+        need(not (entry <= off < entry + 4) or (info & 0xff) == R_ARM_NONE,
+             "a relocation applies to the audio routing entry")
     lo, hi = o["span"]
-    H = lo
-    SET = H + 4 * 17
-    code = [0xe92d4070,                                          # push {r4, r5, r6, lr}
-            0xe1a04000, 0xe1a05001,                              # r4 = device, r5 = hdmi
-            0xe1a00005, 0xebfffffe,                              # NEXUS_HdmiOutput_GetAudioConnector(hdmi)
-            branch(AL, H + 20, SET) | 0x01000000,                # bl set
-            0xe2840a03, 0xe5900000 | o["spdif"],                 # S/PDIF output handle
-            0xe3500000, branch(EQ, H + 36, H + 48),
+    T = lo
+    SET = T + 4 * 23
+    code = [0xe92d401f,                                          # push {r0-r4, lr}
+            0xe3a04000,                                          # r4 = 0
+            0xe3520000, branch(EQ, T + 12, T + 32),              # passthrough off: timebase 0
+            0xe2803a03, 0xe5933000 | t["codec"],                 # codec
+            0xe3530008, 0x03a04001,                              # DD+: timebase 1
+            0xe1a00001, 0xebfffffe,                              # NEXUS_HdmiOutput_GetAudioConnector(hdmi)
+            0xe1a01004, branch(AL, T + 44, SET) | 0x01000000,    # set(connector, r4)
+            0xe59d0000, 0xe2800a03, 0xe5900000 | o["spdif"],     # S/PDIF output handle
+            0xe3500000, branch(EQ, T + 64, T + 80),
             0xebfffffe,                                          # NEXUS_SpdifOutput_GetConnector
-            branch(AL, H + 44, SET) | 0x01000000,                # bl set
-            0xe1a00004, 0xe1a01005, 0xe3a02001,                  # device, hdmi, 1
-            0xe8bd4070,                                          # pop {r4, r5, r6, lr}
-            branch(AL, H + 64, t["change"]),                     # b bcm7335_hdmi_audio_change
-            # set: r0 = audio output; its settings word 2 (timebase) = 1
-            0xe92d4010, 0xe24ddd02, 0xe1a04000,                  # push {r4, lr}; sub sp, #0x80
-            0xe1a0100d, 0xebfffffe,                              # NEXUS_AudioOutput_GetSettings
-            0xe3a03001, 0xe58d3008,                              # timebase = 1
-            0xe1a00004, 0xe1a0100d, 0xebfffffe,                  # NEXUS_AudioOutput_SetSettings
-            0xe28ddd02, 0xe8bd8010]                              # add sp, #0x80; pop {r4, pc}
+            0xe1a01004, branch(AL, T + 76, SET) | 0x01000000,    # set(connector, r4)
+            0xe8bd401f,                                          # pop {r0-r4, lr}
+            0xe92d43f0,                                          # the routing's own push
+            ]
+    code.append(branch(AL, T + 4 * len(code), entry + 4))        # back into the routing
+    assert T + 4 * len(code) == SET
+    code += [0xe92d4070, 0xe24ddd02,                             # set: push {r4-r6, lr}; sub sp, #0x80
+             0xe1a04000, 0xe1a05001,                             # r4 = output, r5 = timebase
+             0xe1a0100d, 0xebfffffe,                             # NEXUS_AudioOutput_GetSettings
+             0xe59d3008, 0xe1530005,                             # settings word 2 (timebase)
+             branch(EQ, SET + 32, SET + 52),                     # already right: leave it
+             0xe58d5008,
+             0xe1a00004, 0xe1a0100d, 0xebfffffe,                 # NEXUS_AudioOutput_SetSettings
+             0xe28ddd02, 0xe8bd8070]                             # add sp, #0x80; pop {r4-r6, pc}
+    need(lo + 4 * len(code) <= hi, "audio timebase code does not fit")
     code += [0xe320f000] * ((hi - lo) // 4 - len(code))          # nop: always the whole span
-    calls = ((H + 16, "NEXUS_HdmiOutput_GetAudioConnector"), (H + 40, "NEXUS_SpdifOutput_GetConnector"),
-             (SET + 16, "NEXUS_AudioOutput_GetSettings"), (SET + 36, "NEXUS_AudioOutput_SetSettings"))
+    calls = ((T + 36, "NEXUS_HdmiOutput_GetAudioConnector"), (T + 68, "NEXUS_SpdifOutput_GetConnector"),
+             (SET + 20, "NEXUS_AudioOutput_GetSettings"), (SET + 48, "NEXUS_AudioOutput_SetSettings"))
     syms = []
     for at, name in calls:
         hit = elf.sym_named(name, 0)
@@ -332,7 +344,7 @@ def apply_otb(elf, m):
         elf.set_rel(".rel.text", i, at, sym, R_ARM_CALL)
     for k, w in enumerate(code):
         elf.p32(".text", lo + 4 * k, w)
-    elf.p32(".text", site, branch(AL, site, H) | 0x01000000)
+    elf.p32(".text", entry, branch(AL, entry, T))
 
 
 def say(text):
