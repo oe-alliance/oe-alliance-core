@@ -59,10 +59,10 @@ SRC_URI += "https://source.mynonpublic.com/gigablue/linux/gigablue-linux-${PV}-$
     ${KERNEL_PATCH_BINUTILS241_V2} \
     ${KERNEL_PATCH_WIFI_EXTAUTH_41} \
     ${KERNEL_PATCH_WIFI_RT2800_MFP_41} \
+    ${KERNEL_PATCHES_DVB_SI2168_D60} \
 "
 
 SRC_URI:append:gbquad4kpro = " \
-    ${KERNEL_PATCHES_DVB_SI2168_D60} \
     ${KERNEL_PATCH_BRCM_AHCI_BUS_CTRL_41} \
     ${KERNEL_PATCH_BRCM_AHCI_PHY_RESET_41} \
     ${KERNEL_PATCH_ATA_CRUCIAL_BX_LPM_41} \
