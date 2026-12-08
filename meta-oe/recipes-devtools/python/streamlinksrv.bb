@@ -12,10 +12,10 @@ RDEPENDS:${PN} = "python3-core streamlink"
 inherit python3-dir gitpkgv
 
 SRCREV = "${AUTOREV}"
-PV = "1.8.4+git"
-PKGV = "1.8.4+git${GITPKGV}"
+PV = "1.8.5+git"
+PKGV = "1.8.5+git${GITPKGV}"
 
-SRC_URI = "git://github.com/oe-mirrors/livestreamersrv;protocol=https;branch=streamlinksrv"
+SRC_URI = "git://github.com/OpenPLi/livestreamersrv;protocol=https;branch=master"
 
 do_install:append() {
     install -d ${D}${sbindir}
