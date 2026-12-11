@@ -4,6 +4,7 @@ LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://COPYING;md5=d32239bcb673463ab874e80d47fae504"
 
 PACKAGE_ARCH = "${MACHINE_ARCH}"
+PACKAGE_ARCH:gb7252 = "${MACHINEBUILD}"
 
 inherit gitpkgv
 SRCREV = "${AUTOREV}"
@@ -14,7 +15,7 @@ PR = "r1"
 PROVIDES += "virtual/transtreamproxy"
 RPROVIDES:${PN} += "virtual-transtreamproxy"
 RDEPENDS:${PN} += "virtual-inetd"
-RDEPENDS:${PN}:append:gbue4k = " python3-core python3-fcntl python3-misc python3-netclient"
+RDEPENDS:${PN}:append:gbue4k = " python3-core python3-fcntl python3-misc python3-netclient python3-netserver"
 
 SRC_URI = "git://github.com/oe-mirrors/filestreamproxy.git;protocol=https;branch=transtreamproxy"
 
