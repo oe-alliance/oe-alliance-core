@@ -6,7 +6,7 @@ LIC_FILES_CHKSUM = "file://COPYING;md5=d54f298b276b8cc5f20168e43a0e8103"
 
 DEPENDS = "curl libevent gnutls openssl libtool intltool-native glib-2.0-native"
 
-SRCREV = "a6d907d9ea2313143af714d7830feb6c1b60b84c"
+SRCREV = "004527f8d1e96dd853a041fa56a88f699201ed79"
 
 SRC_URI = "gitsm://github.com/transmission/transmission;protocol=https;branch=4.1.x \
         file://init \
@@ -24,7 +24,7 @@ PACKAGECONFIG = "${@bb.utils.contains('DISTRO_FEATURES','systemd','systemd','',d
 PACKAGECONFIG[systemd] = "-DWITH_SYSTEMD=ON,-DWITH_SYSTEMD=OFF,systemd,"
 
 EXTRA_OECMAKE += " \
-    -DENABLE-GTK=OFF \
+    -DENABLE_GTK=OFF \
     -DENABLE_MAC=OFF \
     -DENABLE_TESTS=OFF \
     -DENABLE_CLI=ON \
