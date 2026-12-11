@@ -51,6 +51,7 @@ RRECOMMENDS:${PN} = "\
     enigma2-plugin-skins-blue-line-oe-4atv \
     enigma2-plugin-skins-blueaccents-fhd-4atv \
     enigma2-plugin-skins-pli-hd-fullnight-4atv \
+    enigma2-plugin-skins-plifullnightfhd-stein17-mod \
     enigma2-plugin-skins-plifullnightwqhd-stein17-mod \
     enigma2-plugin-skins-gradient-fhd-4atv \
     enigma2-plugin-skins-steampunk \
