@@ -175,6 +175,29 @@ do_configure() {
 		printf '%s\n' 'ccflags-y += -DTBS_NO_SCRAMBLING_SEQUENCE_INDEX=1' \
 			>> ${B}/tbs-kernel-compat.mk
 	fi
+	if ! grep -q '(\*set_property)' $dvb_frontend_header; then
+		printf '%s\n' 'ccflags-y += -DTBS_NO_DVB_SET_PROPERTY=1' \
+			>> ${B}/tbs-kernel-compat.mk
+	fi
+	# Inspect declarations instead of version numbers: receiver kernels can
+	# backport the new I2C callbacks and mux API independently.
+	if tr '\n' ' ' < ${STAGING_KERNEL_DIR}/include/linux/i2c.h | \
+		grep -Eq 'int[[:space:]]*\(\*probe\)[[:space:]]*\([^,;]*\)'; then
+		printf '%s\n' 'ccflags-y += -DTBS_I2C_PROBE_ONE_ARG=1' \
+			>> ${B}/tbs-kernel-compat.mk
+	fi
+	if grep -Eq 'void[[:space:]]*\(\*remove\)' \
+		${STAGING_KERNEL_DIR}/include/linux/i2c.h; then
+		printf '%s\n' 'ccflags-y += -DTBS_I2C_REMOVE_VOID=1' \
+			>> ${B}/tbs-kernel-compat.mk
+	fi
+	if grep -q 'i2c_mux_add_adapter' \
+		${STAGING_KERNEL_DIR}/include/linux/i2c-mux.h && \
+		! tr '\n' ' ' < ${STAGING_KERNEL_DIR}/include/linux/i2c-mux.h | \
+		grep -Eq 'i2c_mux_add_adapter\([^;]*class'; then
+		printf '%s\n' 'ccflags-y += -DTBS_I2C_MUX_NO_CLASS=1' \
+			>> ${B}/tbs-kernel-compat.mk
+	fi
 	if ! grep -q "i2c_new_client_device" \
 		${STAGING_KERNEL_DIR}/include/linux/i2c.h; then
 		printf '%s\n' 'ccflags-y += -DTBS_LEGACY_I2C_NEW_DEVICE=1' \

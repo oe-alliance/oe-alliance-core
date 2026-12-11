@@ -27,6 +27,7 @@ SRC_URI = " \
     file://0020-dvb-usb-guard-si2157-if_port-on-legacy-kernels.patch \
     file://0021-av201x-support-legacy-tuner-release-callback.patch \
     file://0022-tbs5881-guard-si2168-ts-clock-inversion.patch \
+    file://0023-media-support-current-DVB-and-I2C-APIs.patch \
 "
 SRCREV = "2ce787de9f6e81b4294692a45de15596ae2e1322"
 
