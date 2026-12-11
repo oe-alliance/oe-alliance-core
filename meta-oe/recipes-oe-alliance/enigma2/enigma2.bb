@@ -64,6 +64,7 @@ RRECOMMENDS:${PN} = " \
     libdvdcss \
     glib-networking \
     glibc-gconv-utf-16 \
+    glibc-gconv-utf-32 \
     ${@bb.utils.contains("MACHINE_FEATURES", "smallflash", "", "${NORMAL_IMAGE_RECOMMENDS}", d)} \
 "
 
