@@ -14,9 +14,7 @@ PR = "r6"
 
 inherit gittag allarch
 
-SRC_URI = "git://github.com/kiddac/Bouquet_Maker_Xtream.git;protocol=https;branch=master \
-           file://0001-fix-m3u-category-loading.patch \
-           file://0002-fix-external-playlist-name.patch"
+SRC_URI = "git://github.com/kiddac/Bouquet_Maker_Xtream.git;protocol=https;branch=master"
 
 FILES:${PN} = " ${libdir}/enigma2/python/Plugins/Extensions/BouquetMakerXtream \
                 ${libdir}/enigma2/python/Components/Renderer \
