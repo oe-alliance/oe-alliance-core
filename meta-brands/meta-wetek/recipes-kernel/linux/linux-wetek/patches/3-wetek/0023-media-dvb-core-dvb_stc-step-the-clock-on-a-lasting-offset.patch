@@ -1,0 +1,106 @@
+From 5d1130e5796325996a16ddb75444b00ec64c5745 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 12:03:21 +0000
+Subject: [PATCH] media: dvb-core: dvb_stc: step the clock on a lasting offset
+
+The PI loop of the system time clock follows the drift of the local
+clock: 8 s proportional, 32 s integral, at most 500 ppm. An offset below
+the 500 ms jump limit takes it minutes to work off. On the WeTek Play2
+the clock stood 260 ms ahead of the PCR shortly after a service started;
+the loop pulled it back at 0.5 ms a second, and meanwhile dreamaudio
+dropped every audio packet as late and the audio output underran.
+
+Step the clock when the PCR is off by more than 50 ms for 8 PCRs in a
+row (about 0.3 s), and set the integral term back to its value from
+before the offset, which wound it up.
+---
+ drivers/media/dvb-core/dvb_stc.c | 31 +++++++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/drivers/media/dvb-core/dvb_stc.c b/drivers/media/dvb-core/dvb_stc.c
+index 283e23d..8c04426 100644
+--- a/drivers/media/dvb-core/dvb_stc.c
++++ b/drivers/media/dvb-core/dvb_stc.c
+@@ -27,6 +27,9 @@
+ #define STC_TI_S		32
+ #define STC_MAX_PPB		500000			/* +-500 ppm */
+ #define STC_JUMP_NS		(500 * NSEC_PER_MSEC)
++/* an offset this large for STC_STEP_PCRS PCRs in a row moves the clock at once */
++#define STC_STEP_NS		(50 * NSEC_PER_MSEC)
++#define STC_STEP_PCRS		8
+ #define STC_STALE_NS		(2 * NSEC_PER_SEC)
+ #define STC_MAX_DT_NS		NSEC_PER_SEC
+ 
+@@ -45,6 +48,8 @@ static struct {
+ 	u64 base_ns;		/* unwrapped stream time at base_time */
+ 	s32 ppb;		/* rate correction */
+ 	s64 integ;		/* integral term of the loop, ppb */
++	s64 integ_ok;		/* integ before the offset of a step */
++	unsigned int off_pcrs;	/* PCRs in a row off by more than STC_STEP_NS */
+ 	ktime_t last_pcr;
+ 	u32 epoch;
+ } stc = {
+@@ -137,6 +142,7 @@ void dvb_stc_pcr_start(void)
+ 	stc.pcr = true;
+ 	stc.hold = false;
+ 	stc.state = STC_WAIT_PCR;
++	stc.off_pcrs = 0;
+ 	stc.epoch++;
+ 	write_sequnlock_irqrestore(&stc.lock, flags);
+ }
+@@ -154,6 +160,7 @@ void dvb_stc_pcr_update(u64 pcr, ktime_t time, bool discontinuity)
+ {
+ 	unsigned long flags;
+ 	s64 err_ns = 0;
++	bool step = false;
+ 	bool jump;
+ 
+ 	pcr &= DVB_STC_MASK;
+@@ -171,6 +178,25 @@ void dvb_stc_pcr_update(u64 pcr, ktime_t time, bool discontinuity)
+ 		err_ns = err < 0 ? -(s64)stc_90k_to_ns(-err) :
+ 				   (s64)stc_90k_to_ns(err);
+ 		jump = discontinuity || abs(err_ns) > STC_JUMP_NS;
++
++		/*
++		 * The loop follows the drift of the local clock. A lasting
++		 * offset (260 ms, seen shortly after a service started) would
++		 * take it minutes at STC_MAX_PPB, while the decoders drop
++		 * everything as late.
++		 */
++		if (abs(err_ns) <= STC_STEP_NS) {
++			stc.off_pcrs = 0;
++		} else if (!jump) {
++			if (!stc.off_pcrs++)
++				stc.integ_ok = stc.integ;
++			if (stc.off_pcrs >= STC_STEP_PCRS) {
++				/* the offset wound up the integral term */
++				stc.integ = stc.integ_ok;
++				jump = true;
++				step = true;
++			}
++		}
+ 	}
+ 
+ 	if (jump) {
+@@ -181,6 +207,7 @@ void dvb_stc_pcr_update(u64 pcr, ktime_t time, bool discontinuity)
+ 		if (stc.state == STC_RUNNING)
+ 			pr_debug("jump by %lld ms\n", div_s64(err_ns, NSEC_PER_MSEC));
+ 		stc.state = STC_RUNNING;
++		stc.off_pcrs = 0;
+ 		stc.epoch++;
+ 	} else {
+ 		s64 dt = ktime_to_ns(ktime_sub(time, stc.last_pcr));
+@@ -202,6 +229,10 @@ void dvb_stc_pcr_update(u64 pcr, ktime_t time, bool discontinuity)
+ 			jump ? " jump" : "");
+ out:
+ 	write_sequnlock_irqrestore(&stc.lock, flags);
++
++	if (step)
++		pr_info("offset of %lld ms, the clock steps\n",
++			div_s64(err_ns, NSEC_PER_MSEC));
+ }
+ EXPORT_SYMBOL(dvb_stc_pcr_update);
+ 
+-- 
+2.43.0
+

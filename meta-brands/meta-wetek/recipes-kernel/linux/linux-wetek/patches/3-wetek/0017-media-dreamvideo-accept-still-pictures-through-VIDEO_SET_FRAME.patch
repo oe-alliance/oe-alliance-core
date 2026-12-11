@@ -1,0 +1,174 @@
+From 7447fd2cde2162f15e60df491418e98f0fa1301b Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 09:36:57 +0000
+Subject: [PATCH] media: dreamvideo: accept still pictures through
+ VIDEO_SET_FRAME
+
+showiframe, which shows the boot logo, does not write the picture on
+64-bit Dreamboxes but hands it over with VIDEO_SET_FRAME (_IOWR('o', 64)):
+up to eight chunks, typically picture, sequence end and stuffing. The
+ioctl failed with -ENOTTY, so the box showed no boot logo.
+
+Feed each chunk the way of write(). A picture without PES header gets the
+header Enigma2 uses for still pictures. showiframe stops the decoder
+150 ms later, which drops a picture that is not on the screen yet, and
+the first picture after boot also waits for the decoder to open; so the
+ioctl returns once a new picture is shown, after two seconds at most.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/meson/meson_dreamvideo.c | 102 +++++++++++++++++++++--
+ 1 file changed, 97 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_dreamvideo.c b/drivers/gpu/drm/meson/meson_dreamvideo.c
+index 65579c3..571cbb8 100644
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -979,8 +979,19 @@ static void dreamvideo_player_pts(struct dreamvideo *dev, const u8 *pes)
+  * dropped, a full buffer blocks the writer unless it opened the device
+  * non-blocking.
+  */
+-static ssize_t dreamvideo_write(struct file *file, const char __user *buf,
+-				size_t count, loff_t *ppos)
++/* copies from the kernel buffer if there is one, else from the user's */
++static int dv_copy_in(void *dst, const u8 *kbuf, const char __user *buf,
++		      size_t off, size_t len)
++{
++	if (kbuf) {
++		memcpy(dst, kbuf + off, len);
++		return 0;
++	}
++	return copy_from_user(dst, buf + off, len) ? -EFAULT : 0;
++}
++
++static ssize_t dv_player_write(struct file *file, const u8 *kbuf,
++			       const char __user *buf, size_t count)
+ {
+ 	struct dreamvideo_file *f = file->private_data;
+ 	struct dreamvideo *dev = f->dev;
+@@ -996,7 +1007,7 @@ static ssize_t dreamvideo_write(struct file *file, const char __user *buf,
+ 		return -EPERM;
+ 	if (!count)
+ 		return 0;
+-	start = count >= 4 && !copy_from_user(head, buf, 4) &&
++	start = count >= 4 && !dv_copy_in(head, kbuf, buf, 0, 4) &&
+ 		!head[0] && !head[1] && head[2] == 1 && head[3] >= 0xbc;
+ 
+ 	/* a PES goes in whole: hold it back before its first byte */
+@@ -1006,7 +1017,7 @@ static ssize_t dreamvideo_write(struct file *file, const char __user *buf,
+ 		if (msleep_interruptible(PLAYER_POLL_MS))
+ 			return -ERESTARTSYS;
+ 	}
+-	if (start && count >= 14 && !copy_from_user(pes, buf, 14)) {
++	if (start && count >= 14 && !dv_copy_in(pes, kbuf, buf, 0, 14)) {
+ 		spin_lock_irqsave(&dev->lock, flags);
+ 		dreamvideo_player_pts(dev, pes);
+ 		spin_unlock_irqrestore(&dev->lock, flags);
+@@ -1038,7 +1049,7 @@ static ssize_t dreamvideo_write(struct file *file, const char __user *buf,
+ 				memset(ts + 6, 0xff, stuff - 2);
+ 			}
+ 		}
+-		if (copy_from_user(ts + 4 + stuff, buf + done, len))
++		if (dv_copy_in(ts + 4 + stuff, kbuf, buf, done, len))
+ 			return done ? done : -EFAULT;
+ 
+ 		spin_lock_irqsave(&dev->lock, flags);
+@@ -1057,6 +1068,85 @@ static ssize_t dreamvideo_write(struct file *file, const char __user *buf,
+ 	return done;
+ }
+ 
++static ssize_t dreamvideo_write(struct file *file, const char __user *buf,
++				size_t count, loff_t *ppos)
++{
++	return dv_player_write(file, NULL, buf, count);
++}
++
++/*
++ * VIDEO_SET_FRAME of the 64-bit Dreamboxes: showiframe hands a still picture
++ * as up to eight chunks (picture, sequence end, stuffing) instead of writing
++ * it. Each chunk goes the way of write(); a picture without PES header gets
++ * the one Enigma2 uses for still pictures (PTS 0). showiframe stops the
++ * decoder 150 ms later, which drops pictures not on the screen yet, so the
++ * call waits until a new picture is shown, for at most two seconds.
++ */
++struct dreamvideo_still {
++	__u64 pts;
++	__s64 bytes[8];
++	__u64 data[8];
++	__s32 is_phys_addr[8];
++};
++
++#define VIDEO_SET_FRAME		_IOWR('o', 64, struct dreamvideo_still)
++#define STILL_WAIT_MS		2000
++
++static long dreamvideo_set_frame(struct file *file, void __user *uarg)
++{
++	static const u8 pes[] = { 0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5,
++				  0x21, 0, 1, 0, 1 };
++	struct dreamvideo_file *f = file->private_data;
++	struct dreamvideo *dev = f->dev;
++	struct dreamvideo_still fr;
++	unsigned long flags, timeout;
++	bool first = true;
++	u64 shown;
++	ssize_t ret;
++	int i;
++
++	if (copy_from_user(&fr, uarg, sizeof(fr)))
++		return -EFAULT;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	shown = dev->status.shown;
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	for (i = 0; i < ARRAY_SIZE(fr.bytes); i++) {
++		const char __user *p = u64_to_user_ptr(fr.data[i]);
++		u8 head[4];
++
++		if (fr.bytes[i] <= 0)
++			continue;
++		if (fr.is_phys_addr[i])
++			return -EINVAL;
++		if (first && (fr.bytes[i] < 4 ||
++			      copy_from_user(head, p, 4) || head[0] ||
++			      head[1] || head[2] != 1 || head[3] < 0xbc)) {
++			ret = dv_player_write(file, pes, NULL, sizeof(pes));
++			if (ret < 0)
++				return ret;
++		}
++		first = false;
++		ret = dv_player_write(file, NULL, p, fr.bytes[i]);
++		if (ret < 0)
++			return ret;
++	}
++
++	timeout = jiffies + msecs_to_jiffies(STILL_WAIT_MS);
++	while (READ_ONCE(dev->service) && time_before(jiffies, timeout)) {
++		spin_lock_irqsave(&dev->lock, flags);
++		ret = dev->status.shown != shown;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		if (ret)
++			break;
++		if (msleep_interruptible(10))
++			return -ERESTARTSYS;
++	}
++
++	return 0;
++}
++
+ static __poll_t dreamvideo_poll(struct file *file, poll_table *wait)
+ {
+ 	struct dreamvideo_file *f = file->private_data;
+@@ -1207,6 +1297,8 @@ static long dreamvideo_ioctl(struct file *file, unsigned int cmd,
+ 	if (_IOC_TYPE(cmd) == 'o' && _IOC_NR(cmd) >= 0xd8 &&
+ 	    _IOC_NR(cmd) <= 0xdf)
+ 		return dreamvideo_service_ioctl(file, cmd, arg);
++	if (cmd == VIDEO_SET_FRAME)
++		return dreamvideo_set_frame(file, uarg);
+ 
+ 	/* queries */
+ 	switch (cmd) {
+-- 
+2.43.0
+

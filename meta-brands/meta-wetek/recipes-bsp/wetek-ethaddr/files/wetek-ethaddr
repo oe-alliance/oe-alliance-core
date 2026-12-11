@@ -1,0 +1,33 @@
+#!/bin/sh
+#
+# The WeTek u-boot reads the MAC address of the box from its key storage in
+# the eMMC (keyman) and boot.ini passes it as mac=. The mainline stmmac
+# driver does not look there, so set it on the interface given (eth0).
+#
+# udev calls this when the interface appears, before anything brings it up.
+# An interface that is up already goes down for the change and comes back
+# up: taking it down and leaving it there stranded the DHCP client of the
+# network hotplug, which then held the network lock for good.
+
+iface=${1:-eth0}
+mac=
+for x in $(cat /proc/cmdline); do
+	case "$x" in
+	mac=??:??:??:??:??:??)
+		mac=${x#mac=}
+		;;
+	esac
+done
+[ -n "$mac" ] && [ -e "/sys/class/net/$iface" ] || exit 0
+
+lower=$(echo "$mac" | tr 'A-F' 'a-f')
+[ "$(cat "/sys/class/net/$iface/address")" = "$lower" ] && exit 0
+
+up=
+ip link show dev "$iface" | grep -q '[<,]UP[,>]' && up=1
+[ -n "$up" ] && ip link set dev "$iface" down
+if ip link set dev "$iface" address "$mac"; then
+	echo "wetek-ethaddr: $iface: factory MAC $mac" > /dev/kmsg
+fi
+[ -n "$up" ] && ip link set dev "$iface" up
+exit 0

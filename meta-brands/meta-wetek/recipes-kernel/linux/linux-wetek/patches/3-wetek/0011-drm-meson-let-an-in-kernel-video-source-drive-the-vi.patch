@@ -1,0 +1,1134 @@
+From bcd08a816de40cf178b7f50517445ad7903d68b9 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 05:13:25 +0000
+Subject: [PATCH 11/12] drm/meson: let an in-kernel video source drive the
+ video layer
+
+A DVB decoder that presents its pictures by the system time clock (lip
+sync) cannot use the overlay plane from userspace while Enigma2 draws
+its OSD through the fbdev emulation: an atomic commit needs DRM master,
+which makes the fbdev emulation refuse to pan, and every pan of the
+fbdev emulation disables all planes but the primary one.
+
+Add meson_ext_video: a kernel module claims the video layer and is
+called at every vsync from the interrupt, before the registers are
+written, so a picture it puts up there shows from the next field on.
+The pictures are NV12/NV21 in contiguous memory, given by DMA address.
+The layer is set up by the same code as the overlay plane, split out of
+meson_overlay_atomic_update() into meson_overlay_program(), so the VD2
+scan-out on GX works the same. A picture stays up across mode sets and
+is set up again for the new mode. While claimed, the overlay plane
+refuses framebuffers, and the vsync interrupt keeps running without
+vblank users.
+
+While at it, apply the crop offsets of the overlay plane to the right
+axis; the left one moved the picture vertically and the top one
+horizontally.
+
+Not yet tested on hardware.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/meson/Makefile          |   2 +-
+ drivers/gpu/drm/meson/meson_crtc.c      |  32 +-
+ drivers/gpu/drm/meson/meson_crtc.h      |   1 +
+ drivers/gpu/drm/meson/meson_drv.c       |   6 +
+ drivers/gpu/drm/meson/meson_drv.h       |   2 +
+ drivers/gpu/drm/meson/meson_ext_video.c | 391 ++++++++++++++++++++++++
+ drivers/gpu/drm/meson/meson_ext_video.h | 126 ++++++++
+ drivers/gpu/drm/meson/meson_overlay.c   | 204 +++++++------
+ drivers/gpu/drm/meson/meson_overlay.h   |  37 +++
+ 9 files changed, 704 insertions(+), 97 deletions(-)
+ create mode 100644 drivers/gpu/drm/meson/meson_ext_video.c
+ create mode 100644 drivers/gpu/drm/meson/meson_ext_video.h
+
+diff --git a/drivers/gpu/drm/meson/Makefile b/drivers/gpu/drm/meson/Makefile
+index 43071bd..7f78f8d 100644
+--- a/drivers/gpu/drm/meson/Makefile
++++ b/drivers/gpu/drm/meson/Makefile
+@@ -1,7 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ meson-drm-y := meson_drv.o meson_plane.o meson_crtc.o meson_encoder_cvbs.o
+ meson-drm-y += meson_viu.o meson_vpp.o meson_venc.o meson_vclk.o meson_overlay.o
+-meson-drm-y += meson_rdma.o meson_osd_afbcd.o
++meson-drm-y += meson_rdma.o meson_osd_afbcd.o meson_ext_video.o
+ meson-drm-y += meson_encoder_hdmi.o meson_encoder_dsi.o
+ 
+ obj-$(CONFIG_DRM_MESON) += meson-drm.o
+diff --git a/drivers/gpu/drm/meson/meson_crtc.c b/drivers/gpu/drm/meson/meson_crtc.c
+index 21758bf..7be00dd 100644
+--- a/drivers/gpu/drm/meson/meson_crtc.c
++++ b/drivers/gpu/drm/meson/meson_crtc.c
+@@ -19,6 +19,7 @@
+ #include <drm/drm_vblank.h>
+ 
+ #include "meson_crtc.h"
++#include "meson_ext_video.h"
+ #include "meson_encoder_hdmi.h"
+ #include "meson_plane.h"
+ #include "meson_registers.h"
+@@ -63,6 +64,8 @@ struct meson_crtc {
+ 	unsigned int afbc_offset;
+ 	bool vsync_forced;
+ 	bool vsync_disabled;
++	/* an in-kernel video source runs off the vsync interrupt */
++	bool vsync_kept;
+ };
+ #define to_meson_crtc(x) container_of(x, struct meson_crtc, base)
+ 
+@@ -86,10 +89,26 @@ static void meson_crtc_disable_vblank(struct drm_crtc *crtc)
+ 
+ 	if (!meson_crtc->vsync_forced) {
+ 		meson_crtc->vsync_disabled = true;
+-		meson_venc_disable_vsync(priv);
++		if (!READ_ONCE(meson_crtc->vsync_kept))
++			meson_venc_disable_vsync(priv);
+ 	}
+ }
+ 
++/*
++ * Keep the vsync interrupt running without vblank users, for an in-kernel
++ * video source (meson_ext_video.c).
++ */
++void meson_crtc_keep_vsync(struct meson_drm *priv, bool keep)
++{
++	struct meson_crtc *meson_crtc = to_meson_crtc(priv->crtc);
++
++	WRITE_ONCE(meson_crtc->vsync_kept, keep);
++	if (keep)
++		meson_venc_enable_vsync(priv);
++	else if (meson_crtc->vsync_disabled && !meson_crtc->vsync_forced)
++		meson_venc_disable_vsync(priv);
++}
++
+ static const struct drm_crtc_funcs meson_crtc_funcs = {
+ 	.atomic_destroy_state	= drm_atomic_helper_crtc_destroy_state,
+ 	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
+@@ -135,6 +154,8 @@ static void meson_g12a_crtc_atomic_enable(struct drm_crtc *crtc,
+ 			crtc_state->mode.vdisplay,
+ 			priv->io_base + _REG(VPP_OUT_H_V_SIZE));
+ 
++	meson_ext_video_mode_set(priv, &crtc_state->adjusted_mode);
++
+ 	drm_crtc_vblank_on(crtc);
+ }
+ 
+@@ -163,6 +184,8 @@ static void meson_crtc_atomic_enable(struct drm_crtc *crtc,
+ 	writel_bits_relaxed(VPP_POSTBLEND_ENABLE, VPP_POSTBLEND_ENABLE,
+ 			    priv->io_base + _REG(VPP_MISC));
+ 
++	meson_ext_video_mode_set(priv, &crtc_state->adjusted_mode);
++
+ 	drm_crtc_vblank_on(crtc);
+ }
+ 
+@@ -176,6 +199,8 @@ static void meson_g12a_crtc_atomic_disable(struct drm_crtc *crtc,
+ 
+ 	drm_crtc_vblank_off(crtc);
+ 
++	meson_ext_video_mode_set(priv, NULL);
++
+ 	priv->viu.osd1_enabled = false;
+ 	priv->viu.osd1_commit = false;
+ 
+@@ -201,6 +226,8 @@ static void meson_crtc_atomic_disable(struct drm_crtc *crtc,
+ 
+ 	drm_crtc_vblank_off(crtc);
+ 
++	meson_ext_video_mode_set(priv, NULL);
++
+ 	priv->viu.osd1_enabled = false;
+ 	priv->viu.osd1_commit = false;
+ 
+@@ -367,6 +394,9 @@ void meson_crtc_irq(struct meson_drm *priv)
+ 	struct meson_crtc *meson_crtc = to_meson_crtc(priv->crtc);
+ 	unsigned long flags;
+ 
++	/* An in-kernel video source puts up its next picture */
++	meson_ext_video_irq(priv);
++
+ 	/* Update the OSD registers */
+ 	if (priv->viu.osd1_enabled && priv->viu.osd1_commit) {
+ 		writel_relaxed(priv->viu.osd1_ctrl_stat,
+diff --git a/drivers/gpu/drm/meson/meson_crtc.h b/drivers/gpu/drm/meson/meson_crtc.h
+index 8e3998c..9e3a06e 100644
+--- a/drivers/gpu/drm/meson/meson_crtc.h
++++ b/drivers/gpu/drm/meson/meson_crtc.h
+@@ -16,5 +16,6 @@
+ int meson_crtc_create(struct meson_drm *priv);
+ 
+ void meson_crtc_irq(struct meson_drm *priv);
++void meson_crtc_keep_vsync(struct meson_drm *priv, bool keep);
+ 
+ #endif /* __MESON_CRTC_H */
+diff --git a/drivers/gpu/drm/meson/meson_drv.c b/drivers/gpu/drm/meson/meson_drv.c
+index c213b43..2718d46 100644
+--- a/drivers/gpu/drm/meson/meson_drv.c
++++ b/drivers/gpu/drm/meson/meson_drv.c
+@@ -29,6 +29,7 @@
+ #include <drm/drm_vblank.h>
+ 
+ #include "meson_crtc.h"
++#include "meson_ext_video.h"
+ #include "meson_drv.h"
+ #include "meson_overlay.h"
+ #include "meson_plane.h"
+@@ -450,6 +451,8 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
+ 	if (ret)
+ 		goto exit_afbcd;
+ 
++	meson_ext_video_bind(priv);
++
+ 	drm_mode_config_reset(drm);
+ 
+ 	drm_kms_helper_poll_init(drm);
+@@ -465,6 +468,7 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
+ 	return 0;
+ 
+ uninstall_irq:
++	meson_ext_video_unbind(priv);
+ 	free_irq(priv->vsync_irq, drm);
+ exit_afbcd:
+ 	if (priv->afbcd.ops)
+@@ -500,6 +504,8 @@ static void meson_drv_unbind(struct device *dev)
+ 	struct meson_drm *priv = dev_get_drvdata(dev);
+ 	struct drm_device *drm = priv->drm;
+ 
++	meson_ext_video_unbind(priv);
++
+ 	if (priv->canvas) {
+ 		meson_canvas_free(priv->canvas, priv->canvas_id_osd1);
+ 		meson_canvas_free(priv->canvas, priv->canvas_id_vd1_0);
+diff --git a/drivers/gpu/drm/meson/meson_drv.h b/drivers/gpu/drm/meson/meson_drv.h
+index a50fea8..44736a9 100644
+--- a/drivers/gpu/drm/meson/meson_drv.h
++++ b/drivers/gpu/drm/meson/meson_drv.h
+@@ -101,6 +101,8 @@ struct meson_drm {
+ 		bool vd1_commit;
+ 		/* GX: the video plane is scanned out through VD2 */
+ 		bool vd2_overlay;
++		/* an in-kernel video source owns the video layer */
++		bool ext_video;
+ 		bool vd1_afbc;
+ 		bool vd1_10bit;
+ 		unsigned int vd1_planes;
+diff --git a/drivers/gpu/drm/meson/meson_ext_video.c b/drivers/gpu/drm/meson/meson_ext_video.c
+new file mode 100644
+index 0000000..f20202b
+--- /dev/null
++++ b/drivers/gpu/drm/meson/meson_ext_video.c
+@@ -0,0 +1,391 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * The video layer driven by an in-kernel video source, see
++ * meson_ext_video.h.
++ */
++
++#include <linux/export.h>
++#include <linux/interrupt.h>
++#include <linux/math64.h>
++#include <linux/mutex.h>
++#include <linux/spinlock.h>
++
++#include <drm/drm_device.h>
++#include <drm/drm_fourcc.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_modeset_lock.h>
++#include <drm/drm_plane.h>
++
++#include "meson_crtc.h"
++#include "meson_drv.h"
++#include "meson_ext_video.h"
++#include "meson_overlay.h"
++
++/* VPP limits for the video layer */
++#define EXT_MAX_WIDTH	4096
++#define EXT_MAX_HEIGHT	2304
++
++struct meson_ext_video {
++	/* protects all below, taken in the vsync interrupt */
++	spinlock_t lock;
++	/* serialises claim, release, bind and unbind */
++	struct mutex claim_lock;
++	struct meson_drm *priv;
++	const struct meson_ext_video_ops *ops;
++	void *data;
++	bool mode_valid;
++	struct meson_ext_mode mode;
++	/* the picture on the layer, and the mode it was set up for */
++	bool shown;
++	struct meson_ext_frame frame;
++	u32 shown_seq;
++};
++
++/* one display */
++static struct meson_ext_video meson_ext = {
++	.lock = __SPIN_LOCK_UNLOCKED(meson_ext.lock),
++	.claim_lock = __MUTEX_INITIALIZER(meson_ext.claim_lock),
++};
++
++/* ev->lock held, ev->priv set and the mode valid */
++static void meson_ext_video_program(struct meson_ext_video *ev)
++{
++	const struct meson_ext_frame *fr = &ev->frame;
++	const struct drm_format_info *info = drm_format_info(fr->format);
++	struct meson_drm *priv = ev->priv;
++	struct meson_overlay_frame f = {};
++	unsigned int i;
++
++	f.format = fr->format;
++	f.num_planes = 2;
++	for (i = 0; i < 2; i++) {
++		f.addr[i] = fr->addr[i];
++		f.pitch[i] = fr->pitch[i];
++		f.height[i] = drm_format_info_plane_height(info, fr->height, i);
++	}
++
++	if (fr->src_w > 0 && fr->src_h > 0) {
++		f.src_x = fr->src_x;
++		f.src_y = fr->src_y;
++		f.src_w = fr->src_w;
++		f.src_h = fr->src_h;
++	} else {
++		f.src_w = fr->width;
++		f.src_h = fr->height;
++	}
++
++	if (fr->dst_w > 0 && fr->dst_h > 0) {
++		f.dst_x = fr->dst_x;
++		f.dst_y = fr->dst_y;
++		f.dst_w = fr->dst_w;
++		f.dst_h = fr->dst_h;
++	} else {
++		f.dst_w = ev->mode.hdisplay;
++		f.dst_h = ev->mode.vdisplay;
++	}
++
++	f.crtc_w = ev->mode.hdisplay;
++	f.crtc_h = ev->mode.vdisplay;
++	f.interlace = ev->mode.interlace;
++
++	spin_lock(&priv->drm->event_lock);
++	meson_overlay_program(priv, &f, DRM_FORMAT_MOD_LINEAR);
++	priv->viu.vd1_commit = true;
++	spin_unlock(&priv->drm->event_lock);
++
++	ev->shown_seq = ev->mode.seq;
++}
++
++/* ev->lock held */
++static void meson_ext_video_off(struct meson_ext_video *ev)
++{
++	struct meson_drm *priv = ev->priv;
++
++	if (!ev->shown)
++		return;
++	ev->shown = false;
++	if (!priv)
++		return;
++
++	spin_lock(&priv->drm->event_lock);
++	priv->viu.vd1_commit = false;
++	meson_overlay_hw_disable(priv);
++	spin_unlock(&priv->drm->event_lock);
++}
++
++/**
++ * meson_ext_video_claim - take over the video layer
++ * @ops: callbacks
++ * @data: passed to the callbacks
++ *
++ * Fails with -ENODEV while no display is bound, with -EBUSY while the DRM
++ * overlay plane shows a framebuffer or another source has it.
++ */
++struct meson_ext_video *meson_ext_video_claim(const struct meson_ext_video_ops *ops,
++					      void *data)
++{
++	struct meson_ext_video *ev = &meson_ext;
++	struct meson_drm *priv;
++	struct drm_plane *plane;
++	int ret = 0;
++
++	if (!ops || !ops->vsync)
++		return ERR_PTR(-EINVAL);
++
++	mutex_lock(&ev->claim_lock);
++	priv = ev->priv;
++	if (!priv) {
++		ret = -ENODEV;
++		goto out;
++	}
++	if (ev->ops) {
++		ret = -EBUSY;
++		goto out;
++	}
++
++	plane = priv->overlay_plane;
++	drm_modeset_lock_all(priv->drm);
++	if (plane->state && plane->state->fb) {
++		ret = -EBUSY;
++	} else {
++		WRITE_ONCE(priv->viu.ext_video, true);
++		spin_lock_irq(&ev->lock);
++		ev->ops = ops;
++		ev->data = data;
++		ev->shown = false;
++		spin_unlock_irq(&ev->lock);
++	}
++	drm_modeset_unlock_all(priv->drm);
++
++	if (!ret)
++		meson_crtc_keep_vsync(priv, true);
++out:
++	mutex_unlock(&ev->claim_lock);
++
++	return ret ? ERR_PTR(ret) : ev;
++}
++EXPORT_SYMBOL_GPL(meson_ext_video_claim);
++
++/**
++ * meson_ext_video_release - give the video layer back
++ * @ev: from meson_ext_video_claim()
++ *
++ * Takes the picture down. The vsync callback has returned when this
++ * returns and is not called again.
++ */
++void meson_ext_video_release(struct meson_ext_video *ev)
++{
++	struct meson_drm *priv;
++
++	if (IS_ERR_OR_NULL(ev))
++		return;
++
++	mutex_lock(&ev->claim_lock);
++	priv = ev->priv;
++	spin_lock_irq(&ev->lock);
++	meson_ext_video_off(ev);
++	ev->ops = NULL;
++	ev->data = NULL;
++	spin_unlock_irq(&ev->lock);
++	if (priv) {
++		synchronize_irq(priv->vsync_irq);
++		meson_crtc_keep_vsync(priv, false);
++		WRITE_ONCE(priv->viu.ext_video, false);
++	}
++	mutex_unlock(&ev->claim_lock);
++}
++EXPORT_SYMBOL_GPL(meson_ext_video_release);
++
++/**
++ * meson_ext_video_dma_device - the device that reads the pictures
++ * @ev: from meson_ext_video_claim()
++ *
++ * For dma_buf_attach() of the picture buffers.
++ */
++struct device *meson_ext_video_dma_device(struct meson_ext_video *ev)
++{
++	struct meson_drm *priv = READ_ONCE(ev->priv);
++
++	return priv ? priv->dev : NULL;
++}
++EXPORT_SYMBOL_GPL(meson_ext_video_dma_device);
++
++/**
++ * meson_ext_video_get_mode - the current screen mode
++ * @ev: from meson_ext_video_claim()
++ * @mode: filled in
++ *
++ * Returns -EAGAIN while the display is off. Any context.
++ */
++int meson_ext_video_get_mode(struct meson_ext_video *ev,
++			     struct meson_ext_mode *mode)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	spin_lock_irqsave(&ev->lock, flags);
++	if (!ev->priv)
++		ret = -ENODEV;
++	else if (!ev->mode_valid)
++		ret = -EAGAIN;
++	else
++		*mode = ev->mode;
++	spin_unlock_irqrestore(&ev->lock, flags);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(meson_ext_video_get_mode);
++
++static bool meson_ext_frame_valid(const struct meson_ext_frame *f)
++{
++	if (f->format != DRM_FORMAT_NV12 && f->format != DRM_FORMAT_NV21)
++		return false;
++	if (!f->width || !f->height || f->width > EXT_MAX_WIDTH ||
++	    f->height > EXT_MAX_HEIGHT || (f->width | f->height) & 1)
++		return false;
++	if (f->pitch[0] < f->width || f->pitch[1] < f->width)
++		return false;
++	if (f->src_w > 0 &&
++	    (f->src_x < 0 || f->src_y < 0 || f->src_h <= 0 ||
++	     f->src_x + f->src_w > f->width ||
++	     f->src_y + f->src_h > f->height))
++		return false;
++	if (f->dst_w > 0 && f->dst_h <= 0)
++		return false;
++
++	return true;
++}
++
++/**
++ * meson_ext_video_show - put a picture on the layer
++ * @ev: from meson_ext_video_claim()
++ * @frame: the picture
++ *
++ * Any context. From the vsync callback the picture shows from the next
++ * field on, otherwise from the one after the next vsync. It stays up, also
++ * across mode sets, until the next call or meson_ext_video_hide().
++ */
++int meson_ext_video_show(struct meson_ext_video *ev,
++			 const struct meson_ext_frame *frame)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	if (!meson_ext_frame_valid(frame))
++		return -EINVAL;
++
++	spin_lock_irqsave(&ev->lock, flags);
++	if (!ev->priv || !ev->ops) {
++		ret = -ENODEV;
++	} else {
++		ev->frame = *frame;
++		ev->shown = true;
++		if (ev->mode_valid)
++			meson_ext_video_program(ev);
++		else
++			ev->shown_seq = ev->mode.seq - 1;
++	}
++	spin_unlock_irqrestore(&ev->lock, flags);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(meson_ext_video_show);
++
++/**
++ * meson_ext_video_hide - take the picture off the layer
++ * @ev: from meson_ext_video_claim()
++ *
++ * Any context; takes effect at once.
++ */
++void meson_ext_video_hide(struct meson_ext_video *ev)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&ev->lock, flags);
++	meson_ext_video_off(ev);
++	spin_unlock_irqrestore(&ev->lock, flags);
++}
++EXPORT_SYMBOL_GPL(meson_ext_video_hide);
++
++/* the display is up, its vsync interrupt requested */
++void meson_ext_video_bind(struct meson_drm *priv)
++{
++	struct meson_ext_video *ev = &meson_ext;
++
++	mutex_lock(&ev->claim_lock);
++	spin_lock_irq(&ev->lock);
++	ev->priv = priv;
++	ev->mode_valid = false;
++	spin_unlock_irq(&ev->lock);
++	mutex_unlock(&ev->claim_lock);
++}
++
++/* before the vsync interrupt goes; a claim left over is dropped silently */
++void meson_ext_video_unbind(struct meson_drm *priv)
++{
++	struct meson_ext_video *ev = &meson_ext;
++
++	mutex_lock(&ev->claim_lock);
++	spin_lock_irq(&ev->lock);
++	if (ev->priv == priv) {
++		ev->shown = false;
++		ev->ops = NULL;
++		ev->data = NULL;
++		ev->priv = NULL;
++		ev->mode_valid = false;
++	}
++	spin_unlock_irq(&ev->lock);
++	mutex_unlock(&ev->claim_lock);
++}
++
++/* the CRTC was enabled with @mode, or disabled (NULL) */
++void meson_ext_video_mode_set(struct meson_drm *priv,
++			      const struct drm_display_mode *mode)
++{
++	struct meson_ext_video *ev = &meson_ext;
++	unsigned long flags;
++	bool interlace;
++	u64 lines;
++
++	spin_lock_irqsave(&ev->lock, flags);
++	if (ev->priv == priv) {
++		ev->mode_valid = false;
++		if (mode) {
++			interlace = mode->flags & DRM_MODE_FLAG_INTERLACE;
++			lines = (u64)mode->htotal * mode->vtotal;
++			ev->mode.hdisplay = mode->hdisplay;
++			ev->mode.vdisplay = mode->vdisplay;
++			ev->mode.interlace = interlace;
++			ev->mode.refresh_mhz = lines ?
++				div64_u64((u64)mode->clock * 1000000 *
++					  (interlace ? 2 : 1), lines) : 0;
++			ev->mode_valid = mode->hdisplay && mode->vdisplay;
++		}
++		ev->mode.seq++;
++	}
++	spin_unlock_irqrestore(&ev->lock, flags);
++}
++
++/* vsync interrupt, before the registers are written */
++void meson_ext_video_irq(struct meson_drm *priv)
++{
++	struct meson_ext_video *ev = &meson_ext;
++	const struct meson_ext_video_ops *ops;
++	void *data;
++
++	spin_lock(&ev->lock);
++	ops = ev->priv == priv ? ev->ops : NULL;
++	data = ev->data;
++	spin_unlock(&ev->lock);
++	if (!ops)
++		return;
++
++	ops->vsync(data, ktime_get());
++
++	/* a mode set since: set the picture up for the new mode */
++	spin_lock(&ev->lock);
++	if (ev->ops && ev->shown && ev->mode_valid &&
++	    ev->shown_seq != ev->mode.seq)
++		meson_ext_video_program(ev);
++	spin_unlock(&ev->lock);
++}
+diff --git a/drivers/gpu/drm/meson/meson_ext_video.h b/drivers/gpu/drm/meson/meson_ext_video.h
+new file mode 100644
+index 0000000..f161216
+--- /dev/null
++++ b/drivers/gpu/drm/meson/meson_ext_video.h
+@@ -0,0 +1,126 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * meson_ext_video.h - the video layer of meson-drm driven from the kernel
++ *
++ * A decoder that presents its pictures by a clock of its own (the DVB
++ * system time clock for lip sync) cannot use the DRM overlay plane from
++ * userspace: an atomic commit needs DRM master, which takes the fbdev
++ * emulation (the OSD of Enigma2) off the screen, and every pan of the fbdev
++ * emulation disables all planes but the primary one.
++ *
++ * Such a decoder claims the video layer here instead. meson-drm then calls
++ * it at every vsync, from the interrupt, and it puts up the picture that is
++ * due. While claimed, the DRM overlay plane takes no framebuffers.
++ */
++
++#ifndef __MESON_EXT_VIDEO_H
++#define __MESON_EXT_VIDEO_H
++
++#include <linux/err.h>
++#include <linux/ktime.h>
++#include <linux/types.h>
++
++struct device;
++struct drm_display_mode;
++struct meson_drm;
++struct meson_ext_video;
++
++/**
++ * struct meson_ext_frame - a picture in memory the VPU reads directly
++ * @format: DRM_FORMAT_NV12 or DRM_FORMAT_NV21
++ * @width: buffer size in pixels
++ * @height: buffer size in pixels
++ * @addr: DMA address of the luma and the chroma plane, each contiguous
++ * @pitch: bytes per line of each plane
++ * @src_x: visible part in pixels; @src_w = 0 takes the whole buffer
++ * @src_y: visible part in pixels
++ * @src_w: visible part in pixels
++ * @src_h: visible part in pixels
++ * @dst_x: window on the screen; @dst_w = 0 takes the whole screen
++ * @dst_y: window on the screen
++ * @dst_w: window on the screen
++ * @dst_h: window on the screen
++ */
++struct meson_ext_frame {
++	u32 format;
++	u32 width, height;
++	dma_addr_t addr[2];
++	u32 pitch[2];
++	int src_x, src_y, src_w, src_h;
++	int dst_x, dst_y, dst_w, dst_h;
++};
++
++/**
++ * struct meson_ext_mode - the screen mode
++ * @hdisplay: visible pixels per line
++ * @vdisplay: visible lines
++ * @refresh_mhz: vsyncs per 1000 s; fields for an interlaced mode
++ * @interlace: interlaced mode
++ * @seq: changes with every mode set
++ */
++struct meson_ext_mode {
++	unsigned int hdisplay, vdisplay;
++	unsigned int refresh_mhz;
++	bool interlace;
++	u32 seq;
++};
++
++/**
++ * struct meson_ext_video_ops - callbacks of the video source
++ * @vsync: at every vsync, in hard interrupt context, with the time of the
++ *	interrupt; registers set by meson_ext_video_show() from here reach
++ *	the hardware in the same interrupt and so take effect for the next
++ *	field. The picture shown before that is free once the following
++ *	vsync has come.
++ */
++struct meson_ext_video_ops {
++	void (*vsync)(void *data, ktime_t time);
++};
++
++#if IS_REACHABLE(CONFIG_DRM_MESON)
++struct meson_ext_video *meson_ext_video_claim(const struct meson_ext_video_ops *ops,
++					      void *data);
++void meson_ext_video_release(struct meson_ext_video *ev);
++struct device *meson_ext_video_dma_device(struct meson_ext_video *ev);
++int meson_ext_video_get_mode(struct meson_ext_video *ev,
++			     struct meson_ext_mode *mode);
++int meson_ext_video_show(struct meson_ext_video *ev,
++			 const struct meson_ext_frame *frame);
++void meson_ext_video_hide(struct meson_ext_video *ev);
++#else
++static inline struct meson_ext_video *
++meson_ext_video_claim(const struct meson_ext_video_ops *ops, void *data)
++{
++	return ERR_PTR(-ENODEV);
++}
++
++static inline void meson_ext_video_release(struct meson_ext_video *ev) {}
++
++static inline struct device *meson_ext_video_dma_device(struct meson_ext_video *ev)
++{
++	return NULL;
++}
++
++static inline int meson_ext_video_get_mode(struct meson_ext_video *ev,
++					   struct meson_ext_mode *mode)
++{
++	return -ENODEV;
++}
++
++static inline int meson_ext_video_show(struct meson_ext_video *ev,
++				       const struct meson_ext_frame *frame)
++{
++	return -ENODEV;
++}
++
++static inline void meson_ext_video_hide(struct meson_ext_video *ev) {}
++#endif
++
++/* for meson-drm itself */
++void meson_ext_video_bind(struct meson_drm *priv);
++void meson_ext_video_unbind(struct meson_drm *priv);
++void meson_ext_video_mode_set(struct meson_drm *priv,
++			      const struct drm_display_mode *mode);
++void meson_ext_video_irq(struct meson_drm *priv);
++
++#endif /* __MESON_EXT_VIDEO_H */
+diff --git a/drivers/gpu/drm/meson/meson_overlay.c b/drivers/gpu/drm/meson/meson_overlay.c
+index 4ce3a87..5733d4c 100644
+--- a/drivers/gpu/drm/meson/meson_overlay.c
++++ b/drivers/gpu/drm/meson/meson_overlay.c
+@@ -174,11 +174,16 @@ static int meson_overlay_atomic_check(struct drm_plane *plane,
+ {
+ 	struct drm_plane_state *new_plane_state = drm_atomic_get_new_plane_state(state,
+ 										 plane);
++	struct meson_drm *priv = to_meson_overlay(plane)->priv;
+ 	struct drm_crtc_state *crtc_state;
+ 
+ 	if (!new_plane_state->crtc)
+ 		return 0;
+ 
++	/* the video layer belongs to an in-kernel video source */
++	if (new_plane_state->fb && READ_ONCE(priv->viu.ext_video))
++		return -EBUSY;
++
+ 	crtc_state = drm_atomic_get_crtc_state(state,
+ 					       new_plane_state->crtc);
+ 	if (IS_ERR(crtc_state))
+@@ -230,12 +235,10 @@ static void meson_overlay_get_vertical_phase(unsigned int ratio_y, int *phase,
+ }
+ 
+ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+-					      struct drm_plane *plane,
+-					      bool interlace_mode)
++					      const struct meson_overlay_frame *f)
+ {
+-	struct drm_crtc_state *crtc_state = priv->crtc->state;
+ 	int video_top, video_left, video_width, video_height;
+-	struct drm_plane_state *state = plane->state;
++	bool interlace_mode = f->interlace;
+ 	unsigned int vd_start_lines, vd_end_lines;
+ 	unsigned int hd_start_lines, hd_end_lines;
+ 	unsigned int crtc_height, crtc_width;
+@@ -251,23 +254,18 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 	int afbc_top, afbc_bottom;
+ 	int temp, start, end;
+ 
+-	if (!crtc_state) {
+-		DRM_ERROR("Invalid crtc_state\n");
+-		return;
+-	}
+-
+-	crtc_height = crtc_state->mode.vdisplay;
+-	crtc_width = crtc_state->mode.hdisplay;
++	crtc_height = f->crtc_h;
++	crtc_width = f->crtc_w;
+ 
+-	w_in = fixed16_to_int(state->src_w);
+-	h_in = fixed16_to_int(state->src_h);
+-	crop_top = fixed16_to_int(state->src_y);
+-	crop_left = fixed16_to_int(state->src_x);
++	w_in = f->src_w;
++	h_in = f->src_h;
++	crop_top = f->src_y;
++	crop_left = f->src_x;
+ 
+-	video_top = state->crtc_y;
+-	video_left = state->crtc_x;
+-	video_width = state->crtc_w;
+-	video_height = state->crtc_h;
++	video_top = f->dst_y;
++	video_left = f->dst_x;
++	video_width = f->dst_w;
++	video_height = f->dst_h;
+ 
+ 	DRM_DEBUG("crtc_width %d crtc_height %d interlace %d\n",
+ 		  crtc_width, crtc_height, interlace_mode);
+@@ -313,8 +311,8 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 	temp = vd_start_lines + (temp_height * ratio_y >> 18);
+ 	vd_end_lines = (temp <= (h_in - 1)) ? temp : (h_in - 1);
+ 
+-	vd_start_lines += crop_left;
+-	vd_end_lines += crop_left;
++	vd_start_lines += crop_top;
++	vd_end_lines += crop_top;
+ 
+ 	/*
+ 	 * TOFIX: Input frames are handled and scaled like progressive frames,
+@@ -372,8 +370,8 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 	hsc_endp = min_t(int, end, min_t(int, crtc_width - 1,
+ 					 video_left + video_width - 1));
+ 
+-	hd_start_lines += crop_top;
+-	hd_end_lines += crop_top;
++	hd_start_lines += crop_left;
++	hd_end_lines += crop_left;
+ 
+ 	DRM_DEBUG("hsc startp %d endp %d start_lines %d end_lines %d\n",
+ 		 hsc_startp, hsc_endp, hd_start_lines, hd_end_lines);
+@@ -472,25 +470,15 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 	priv->viu.vpp_vsc_start_phase_step = ratio_y << 6;
+ }
+ 
+-static void meson_overlay_atomic_update(struct drm_plane *plane,
+-					struct drm_atomic_commit *state)
++/*
++ * Work out the video layer registers for a picture; the vsync interrupt
++ * writes them. Also used by an in-kernel video source (meson_ext_video.c),
++ * possibly from that interrupt.
++ */
++void meson_overlay_program(struct meson_drm *priv,
++			   const struct meson_overlay_frame *f, u64 modifier)
+ {
+-	struct meson_overlay *meson_overlay = to_meson_overlay(plane);
+-	struct drm_plane_state *new_state = drm_atomic_get_new_plane_state(state,
+-									   plane);
+-	struct drm_framebuffer *fb = new_state->fb;
+-	struct meson_drm *priv = meson_overlay->priv;
+-	struct drm_gem_dma_object *gem;
+-	unsigned long flags;
+-	bool interlace_mode;
+-
+-	DRM_DEBUG_DRIVER("\n");
+-
+-	interlace_mode = new_state->crtc->mode.flags & DRM_MODE_FLAG_INTERLACE;
+-
+-	spin_lock_irqsave(&priv->drm->event_lock, flags);
+-
+-	if ((fb->modifier & DRM_FORMAT_MOD_AMLOGIC_FBC(0, 0)) ==
++	if ((modifier & DRM_FORMAT_MOD_AMLOGIC_FBC(0, 0)) ==
+ 			    DRM_FORMAT_MOD_AMLOGIC_FBC(0, 0)) {
+ 		priv->viu.vd1_afbc = true;
+ 		priv->viu.vd1_10bit = false;
+@@ -499,11 +487,11 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
+ 					  AFBC_HOLD_LINE_NUM(8) |
+ 					  AFBC_BURST_LEN(2);
+ 
+-		if ((fb->modifier >> __fourcc_mod_amlogic_options_shift) &
++		if ((modifier >> __fourcc_mod_amlogic_options_shift) &
+ 		    AMLOGIC_FBC_OPTION_MEM_SAVING)
+ 			priv->viu.vd1_afbc_mode |= AFBC_BLK_MEM_MODE;
+ 
+-		if ((fb->modifier & __fourcc_mod_amlogic_layout_mask) ==
++		if ((modifier & __fourcc_mod_amlogic_layout_mask) ==
+ 				AMLOGIC_FBC_LAYOUT_SCATTER)
+ 			priv->viu.vd1_afbc_mode |= AFBC_SCATTER_MODE;
+ 
+@@ -531,7 +519,7 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
+ 						  AFBC_VERT_PHASE_STEP(8) |
+ 						  AFBC_VERT_FMT_EN;
+ 
+-		switch (fb->format->format) {
++		switch (f->format) {
+ 		/* AFBC Only formats */
+ 		case DRM_FORMAT_YUV420_10BIT:
+ 			priv->viu.vd1_10bit = true;
+@@ -562,11 +550,11 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
+ 	}
+ 
+ 	/* Setup scaler params */
+-	meson_overlay_setup_scaler_params(priv, plane, interlace_mode);
++	meson_overlay_setup_scaler_params(priv, f);
+ 
+ 	priv->viu.vd1_if0_repeat_loop = 0;
+-	priv->viu.vd1_if0_luma0_rpt_pat = interlace_mode ? 8 : 0;
+-	priv->viu.vd1_if0_chroma0_rpt_pat = interlace_mode ? 8 : 0;
++	priv->viu.vd1_if0_luma0_rpt_pat = f->interlace ? 8 : 0;
++	priv->viu.vd1_if0_chroma0_rpt_pat = f->interlace ? 8 : 0;
+ 	priv->viu.vd1_range_map_y = 0;
+ 	priv->viu.vd1_range_map_cb = 0;
+ 	priv->viu.vd1_range_map_cr = 0;
+@@ -576,7 +564,7 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
+ 	priv->viu.viu_vd1_fmt_ctrl = 0;
+ 
+ 	/* None will match for AFBC Only formats */
+-	switch (fb->format->format) {
++	switch (f->format) {
+ 	/* TOFIX DRM_FORMAT_RGB888 should be supported */
+ 	case DRM_FORMAT_YUYV:
+ 		priv->viu.vd1_if0_gen_reg |= VD_BYTES_PER_PIXEL(1);
+@@ -598,7 +586,7 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
+ 					CANVAS_ADDR2(priv->canvas_id_vd1_1) |
+ 					CANVAS_ADDR1(priv->canvas_id_vd1_1) |
+ 					CANVAS_ADDR0(priv->canvas_id_vd1_0);
+-		if (fb->format->format == DRM_FORMAT_NV12)
++		if (f->format == DRM_FORMAT_NV12)
+ 			priv->viu.vd1_if0_gen_reg2 = VD_COLOR_MAP(1);
+ 		else
+ 			priv->viu.vd1_if0_gen_reg2 = VD_COLOR_MAP(2);
+@@ -619,7 +607,7 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
+ 					CANVAS_ADDR2(priv->canvas_id_vd1_2) |
+ 					CANVAS_ADDR1(priv->canvas_id_vd1_1) |
+ 					CANVAS_ADDR0(priv->canvas_id_vd1_0);
+-		switch (fb->format->format) {
++		switch (f->format) {
+ 		case DRM_FORMAT_YUV422:
+ 			priv->viu.viu_vd1_fmt_ctrl =
+ 					VD_HORZ_Y_C_RATIO(1) | /* /2 */
+@@ -661,45 +649,21 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
+ 	}
+ 
+ 	/* Update Canvas with buffer address */
+-	priv->viu.vd1_planes = fb->format->num_planes;
+-
+-	switch (priv->viu.vd1_planes) {
+-	case 3:
+-		gem = drm_fb_dma_get_gem_obj(fb, 2);
+-		priv->viu.vd1_addr2 = gem->dma_addr + fb->offsets[2];
+-		priv->viu.vd1_stride2 = fb->pitches[2];
+-		priv->viu.vd1_height2 =
+-			drm_format_info_plane_height(fb->format,
+-						fb->height, 2);
+-		DRM_DEBUG("plane 2 addr 0x%x stride %d height %d\n",
+-			 priv->viu.vd1_addr2,
+-			 priv->viu.vd1_stride2,
+-			 priv->viu.vd1_height2);
+-		fallthrough;
+-	case 2:
+-		gem = drm_fb_dma_get_gem_obj(fb, 1);
+-		priv->viu.vd1_addr1 = gem->dma_addr + fb->offsets[1];
+-		priv->viu.vd1_stride1 = fb->pitches[1];
+-		priv->viu.vd1_height1 =
+-			drm_format_info_plane_height(fb->format,
+-						fb->height, 1);
+-		DRM_DEBUG("plane 1 addr 0x%x stride %d height %d\n",
+-			 priv->viu.vd1_addr1,
+-			 priv->viu.vd1_stride1,
+-			 priv->viu.vd1_height1);
+-		fallthrough;
+-	case 1:
+-		gem = drm_fb_dma_get_gem_obj(fb, 0);
+-		priv->viu.vd1_addr0 = gem->dma_addr + fb->offsets[0];
+-		priv->viu.vd1_stride0 = fb->pitches[0];
+-		priv->viu.vd1_height0 =
+-			drm_format_info_plane_height(fb->format,
+-						     fb->height, 0);
+-		DRM_DEBUG("plane 0 addr 0x%x stride %d height %d\n",
+-			 priv->viu.vd1_addr0,
+-			 priv->viu.vd1_stride0,
+-			 priv->viu.vd1_height0);
+-	}
++	priv->viu.vd1_planes = f->num_planes;
++	priv->viu.vd1_addr0 = f->addr[0];
++	priv->viu.vd1_stride0 = f->pitch[0];
++	priv->viu.vd1_height0 = f->height[0];
++	priv->viu.vd1_addr1 = f->addr[1];
++	priv->viu.vd1_stride1 = f->pitch[1];
++	priv->viu.vd1_height1 = f->height[1];
++	priv->viu.vd1_addr2 = f->addr[2];
++	priv->viu.vd1_stride2 = f->pitch[2];
++	priv->viu.vd1_height2 = f->height[2];
++	DRM_DEBUG("planes %u addr 0x%x/0x%x/0x%x stride %d/%d/%d\n",
++		  priv->viu.vd1_planes, priv->viu.vd1_addr0,
++		  priv->viu.vd1_addr1, priv->viu.vd1_addr2,
++		  priv->viu.vd1_stride0, priv->viu.vd1_stride1,
++		  priv->viu.vd1_stride2);
+ 
+ 	if (priv->viu.vd1_afbc) {
+ 		if (priv->viu.vd1_afbc_mode & AFBC_SCATTER_MODE) {
+@@ -731,20 +695,61 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
+ 	}
+ 
+ 	priv->viu.vd1_enabled = true;
+-
+-	spin_unlock_irqrestore(&priv->drm->event_lock, flags);
+-
+-	DRM_DEBUG_DRIVER("\n");
+ }
+ 
+-static void meson_overlay_atomic_disable(struct drm_plane *plane,
+-				       struct drm_atomic_commit *state)
++static void meson_overlay_atomic_update(struct drm_plane *plane,
++					struct drm_atomic_commit *state)
+ {
+ 	struct meson_overlay *meson_overlay = to_meson_overlay(plane);
++	struct drm_plane_state *new_state = drm_atomic_get_new_plane_state(state,
++									   plane);
++	struct drm_framebuffer *fb = new_state->fb;
+ 	struct meson_drm *priv = meson_overlay->priv;
++	struct drm_crtc_state *crtc_state = priv->crtc->state;
++	struct meson_overlay_frame f = {};
++	struct drm_gem_dma_object *gem;
++	unsigned long flags;
++	unsigned int i;
+ 
+ 	DRM_DEBUG_DRIVER("\n");
+ 
++	if (!crtc_state) {
++		DRM_ERROR("Invalid crtc_state\n");
++		return;
++	}
++
++	f.format = fb->format->format;
++	f.num_planes = min_t(unsigned int, fb->format->num_planes,
++			     ARRAY_SIZE(f.addr));
++	for (i = 0; i < f.num_planes; i++) {
++		gem = drm_fb_dma_get_gem_obj(fb, i);
++		f.addr[i] = gem->dma_addr + fb->offsets[i];
++		f.pitch[i] = fb->pitches[i];
++		f.height[i] = drm_format_info_plane_height(fb->format,
++							   fb->height, i);
++	}
++	f.src_x = fixed16_to_int(new_state->src_x);
++	f.src_y = fixed16_to_int(new_state->src_y);
++	f.src_w = fixed16_to_int(new_state->src_w);
++	f.src_h = fixed16_to_int(new_state->src_h);
++	f.dst_x = new_state->crtc_x;
++	f.dst_y = new_state->crtc_y;
++	f.dst_w = new_state->crtc_w;
++	f.dst_h = new_state->crtc_h;
++	f.crtc_w = crtc_state->mode.hdisplay;
++	f.crtc_h = crtc_state->mode.vdisplay;
++	f.interlace = new_state->crtc->mode.flags & DRM_MODE_FLAG_INTERLACE;
++
++	spin_lock_irqsave(&priv->drm->event_lock, flags);
++	meson_overlay_program(priv, &f, fb->modifier);
++	spin_unlock_irqrestore(&priv->drm->event_lock, flags);
++
++	DRM_DEBUG_DRIVER("\n");
++}
++
++/* take the video layer off the screen */
++void meson_overlay_hw_disable(struct meson_drm *priv)
++{
+ 	priv->viu.vd1_enabled = false;
+ 
+ 	/* Disable VD1 */
+@@ -766,7 +771,16 @@ static void meson_overlay_atomic_disable(struct drm_plane *plane,
+ 		writel_bits_relaxed(VPP_VD1_POSTBLEND | VPP_VD1_PREBLEND, 0,
+ 				    priv->io_base + _REG(VPP_MISC));
+ 	}
++}
++
++static void meson_overlay_atomic_disable(struct drm_plane *plane,
++				       struct drm_atomic_commit *state)
++{
++	struct meson_overlay *meson_overlay = to_meson_overlay(plane);
++
++	DRM_DEBUG_DRIVER("\n");
+ 
++	meson_overlay_hw_disable(meson_overlay->priv);
+ }
+ 
+ static const struct drm_plane_helper_funcs meson_overlay_helper_funcs = {
+diff --git a/drivers/gpu/drm/meson/meson_overlay.h b/drivers/gpu/drm/meson/meson_overlay.h
+index dae24f5..c841265 100644
+--- a/drivers/gpu/drm/meson/meson_overlay.h
++++ b/drivers/gpu/drm/meson/meson_overlay.h
+@@ -7,8 +7,45 @@
+ #ifndef __MESON_OVERLAY_H
+ #define __MESON_OVERLAY_H
+ 
++#include <linux/types.h>
++
+ #include "meson_drv.h"
+ 
++/**
++ * struct meson_overlay_frame - one picture for the video layer
++ * @format: DRM fourcc
++ * @num_planes: memory planes of @format
++ * @addr: DMA address of each plane
++ * @pitch: bytes per line of each plane
++ * @height: lines of each plane
++ * @src_x: visible part of the picture, in pixels
++ * @src_y: visible part of the picture, in pixels
++ * @src_w: visible part of the picture, in pixels
++ * @src_h: visible part of the picture, in pixels
++ * @dst_x: where it goes on the screen
++ * @dst_y: where it goes on the screen
++ * @dst_w: where it goes on the screen
++ * @dst_h: where it goes on the screen
++ * @crtc_w: size of the screen
++ * @crtc_h: size of the screen
++ * @interlace: the screen mode is interlaced
++ */
++struct meson_overlay_frame {
++	u32 format;
++	unsigned int num_planes;
++	dma_addr_t addr[3];
++	u32 pitch[3];
++	u32 height[3];
++	int src_x, src_y, src_w, src_h;
++	int dst_x, dst_y, dst_w, dst_h;
++	unsigned int crtc_w, crtc_h;
++	bool interlace;
++};
++
+ int meson_overlay_create(struct meson_drm *priv);
++/* priv->drm->event_lock held */
++void meson_overlay_program(struct meson_drm *priv,
++			   const struct meson_overlay_frame *f, u64 modifier);
++void meson_overlay_hw_disable(struct meson_drm *priv);
+ 
+ #endif /* __MESON_OVERLAY_H */
+-- 
+2.43.0
+

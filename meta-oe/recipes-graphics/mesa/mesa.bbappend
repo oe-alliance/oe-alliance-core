@@ -1,6 +1,9 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 
 SRC_URI += "file://0003-Allow-enable-DRI-without-DRI-drivers.patch"
+# Mesa as the GL implementation (MESA_SOC_GL = "0") needs the GL entry
+# points in eglGetProcAddress that 0003 drops
+SRC_URI += "${@'file://0004-egl-look-up-GL-entry-points-for-Mesa-GL.patch' if d.getVar('MESA_SOC_GL') == '0' else ''}"
 
 PACKAGECONFIG[dri-no-drivers] = "-Ddri=true -Ddri-drivers=${@strip_comma('${DRIDRIVERS}')}, -Ddri=false -Ddri-drivers='', xorgproto libdrm"
 
@@ -13,7 +16,12 @@ do_configure:prepend() {
     ln -sfr ${S}/src/mesa/glapi/new/genCommon.py ${S}/src/mapi/new/genCommon.py
 }
 
+# Most receivers take EGL, GLES and GBM from the SoC vendor. Machines whose
+# GPU runs on Mesa itself (e.g. Lima on Amlogic) set MESA_SOC_GL = "0".
+MESA_SOC_GL ??= "1"
+
 do_install:append() {
+    [ "${MESA_SOC_GL}" = "1" ] || return 0
     # Remove Mesa libraries (EGL, GLESv1, GLESv2, GBM)
     # provided by SOC
     rm -f ${D}${libdir}/libGLESv1_CM.*
@@ -26,7 +34,7 @@ do_install:append() {
     rm -f ${D}${libdir}/libGLESv2.so
 }
 
-PROVIDES:remove = "virtual/libgles1 virtual/libgles2 virtual/egl virtual/libgbm"
+PROVIDES:remove = "${@'virtual/libgles1 virtual/libgles2 virtual/egl virtual/libgbm' if d.getVar('MESA_SOC_GL') == '1' else ''}"
 PROVIDES += "virtual/egl-native virtual/nativesdk-egl"
 
 REQUIRED_DISTRO_FEATURES = ""

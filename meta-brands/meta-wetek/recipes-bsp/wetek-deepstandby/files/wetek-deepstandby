@@ -1,0 +1,36 @@
+#!/bin/sh
+# Deep standby of Enigma2 on WeTek boxes: suspend to RAM instead of power off.
+#
+# enigma2.sh runs this when Enigma2 quits for deep standby. The kernel sets
+# the RTC alarm from /proc/stb/fp/wakeup_time; the firmware of the sleeping
+# system wakes the box on that alarm or on the power key of the remote.
+# On return init starts Enigma2 again, which finds /etc/enigma2/.deep and
+# reads /proc/stb/fp/was_timer_wakeup. A non-zero exit status makes
+# enigma2.sh fall back to /sbin/halt.
+
+DWC2=/sys/bus/platform/drivers/dwc2
+
+grep -qw mem /sys/power/state 2>/dev/null || exit 1
+
+sync
+
+# dwc2 does not come back from suspend: unmount USB storage and detach the
+# controllers, attaching them again brings the devices back
+for m in $(awk '$1 ~ /^\/dev\/sd/ { print $2 }' /proc/mounts); do
+	umount "$m" 2>/dev/null || umount -l "$m"
+done
+usb=""
+for d in "$DWC2"/*.usb; do
+	[ -e "$d" ] || continue
+	d=${d##*/}
+	echo "$d" > "$DWC2/unbind" && usb="$usb $d"
+done
+
+echo mem > /sys/power/state
+ret=$?
+
+for d in $usb; do
+	echo "$d" > "$DWC2/bind"
+done
+
+exit $ret

@@ -1,0 +1,31 @@
+state.WETEKPLAY2 {
+	control.1 {
+		iface MIXER
+		name Master
+		value.0 80
+		value.1 80
+		comment {
+			access 'read write user'
+			type INTEGER
+			count 2
+			range '0 - 100'
+			tlv '0000000100000008ffffec1400000033'
+			dbmin -5100
+			dbmax 0
+			dbvalue.0 -1020
+			dbvalue.1 -1020
+		}
+	}
+	control.2 {
+		iface MIXER
+		name 'SPDIF SRC SEL'
+		value SPDIF
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 SPDIF
+			item.1 I2S
+		}
+	}
+}

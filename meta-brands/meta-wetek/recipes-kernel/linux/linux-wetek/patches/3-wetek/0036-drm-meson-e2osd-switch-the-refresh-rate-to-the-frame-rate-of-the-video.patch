@@ -1,0 +1,341 @@
+From a5e5603205eda77472b3c964482ebdc2559ad0c7 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 20:46:43 +0000
+Subject: [PATCH] drm/meson: e2osd: switch the refresh rate to the frame rate
+ of the video
+
+For the rates "auto" and "multi" Enigma2 writes the modes for 24, 50 and
+60 Hz to /proc/stb/video/videomode_{24,50,60}hz and then the 50 Hz one
+to videomode. Only the GT boxes match the refresh rate in Enigma2 itself;
+on all others it is left to the driver, which picks the entry of the
+frame rate of the video. e2osd only stored the entries, so a 23.976 fps
+film played at 2160p50 and stuttered.
+
+Let dreamvideo report the frame rate of the stream and switch the output
+to the matching entry in a work item. Without video the mode Enigma2 set
+comes back, after 3 s so that zapping does not switch twice. A videomode
+write without the entries written just before, a fixed rate in Enigma2,
+turns the switching off. Integer rates only for now: 23.976 fps plays
+at 24 Hz.
+---
+ drivers/gpu/drm/meson/meson_dreamvideo.c |   7 +
+ drivers/gpu/drm/meson/meson_e2osd.c      | 180 ++++++++++++++++++++---
+ drivers/gpu/drm/meson/meson_e2osd.h      |   3 +
+ 3 files changed, 166 insertions(+), 24 deletions(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_dreamvideo.c b/drivers/gpu/drm/meson/meson_dreamvideo.c
+index f645b25..ac91ada 100644
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -44,6 +44,7 @@
+ #include <media/dmxdev_av.h>
+ #include <media/dvb_stc.h>
+ 
++#include "meson_e2osd.h"
+ #include "meson_ext_video.h"
+ 
+ #define TS_SIZE		188
+@@ -231,6 +232,8 @@ static void dv_invalidate(struct dreamvideo *dev)
+ {
+ 	dev->info_valid = false;
+ 	dev->event_count = 0;
++	/* the output back to the mode of Enigma2 */
++	meson_e2osd_video_rate(0);
+ }
+ 
+ /* caller holds dev->lock: drop the queued pictures */
+@@ -735,6 +738,8 @@ static int dreamvideo_set_info(struct dreamvideo *dev,
+ 			ev.u.frame_rate = info.frame_rate;
+ 			dv_event(dev, &ev);
+ 		}
++		/* the output to the refresh rate of the video */
++		meson_e2osd_video_rate(info.frame_rate);
+ 		if (info.progressive >= 0 &&
+ 		    (!was_valid || old.progressive != info.progressive)) {
+ 			memset(&ev, 0, sizeof(ev));
+@@ -749,6 +754,8 @@ static int dreamvideo_set_info(struct dreamvideo *dev,
+ 			ev.u.frame_rate = info.gamma;
+ 			dv_event(dev, &ev);
+ 		}
++	} else {
++		meson_e2osd_video_rate(0);
+ 	}
+ 	spin_unlock_irqrestore(&dev->lock, flags);
+ 
+diff --git a/drivers/gpu/drm/meson/meson_e2osd.c b/drivers/gpu/drm/meson/meson_e2osd.c
+index 55f6fab..3c79dbc 100644
+--- a/drivers/gpu/drm/meson/meson_e2osd.c
++++ b/drivers/gpu/drm/meson/meson_e2osd.c
+@@ -26,6 +26,7 @@
+  * drivers add their entries to it.
+  */
+ 
++#include <linux/atomic.h>
+ #include <linux/ctype.h>
+ #include <linux/fb.h>
+ #include <linux/module.h>
+@@ -37,6 +38,7 @@
+ #include <linux/string.h>
+ #include <linux/uaccess.h>
+ #include <linux/vmalloc.h>
++#include <linux/workqueue.h>
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_uapi.h>
+@@ -166,6 +168,16 @@ struct meson_e2osd {
+ 	u32 win[WIN_N];
+ 	/* video/videomode_*hz, empty: the current mode */
+ 	char rate_mode[RATE_N][MODE_NAME_LEN];
++	/* the mode Enigma2 wrote to video/videomode */
++	char base_name[MODE_NAME_LEN];
++	/*
++	 * Refresh rate switching: Enigma2 writes videomode_*hz and then
++	 * videomode for the rates "auto" and "multi", videomode alone for a
++	 * fixed rate. With the rates written, the mode follows the frame rate
++	 * of the video.
++	 */
++	bool rate_written;
++	bool rate_switch;
+ 	struct proc_dir_entry *stb;
+ };
+ 
+@@ -457,6 +469,120 @@ out_ctx:
+ 	return ret;
+ }
+ 
++/* caller holds osd->lock: switch to the mode of a name */
++static int e2osd_set_mode(struct meson_e2osd *osd, const char *name)
++{
++	struct drm_display_mode old = osd->mode;
++	bool old_valid = osd->mode_valid;
++	int ret;
++
++	ret = e2osd_find_mode(osd, name, &osd->mode);
++	if (ret)
++		return ret;
++	osd->mode_valid = true;
++	ret = e2osd_commit(osd);
++	if (ret == -EBUSY) {
++		/* set when the DRM master lets go */
++		ret = 0;
++	} else if (ret) {
++		osd->mode = old;
++		osd->mode_valid = old_valid;
++	}
++	if (!ret)
++		strscpy(osd->mode_name, name, MODE_NAME_LEN);
++
++	return ret;
++}
++
++/*
++ * Refresh rate switching. Set-top box drivers switch the output to the
++ * videomode_*hz entry of the frame rate of the video; Enigma2 relies on that
++ * for its rates "auto" and "multi". The video decoder reports the frame
++ * rate, the switch runs in a work item. Without video the mode Enigma2 set
++ * comes back, only after a while so that zapping does not switch twice.
++ */
++#define E2OSD_RATE_RESTORE	(3 * HZ)
++
++static void e2osd_rate_work_fn(struct work_struct *work);
++static DECLARE_DELAYED_WORK(e2osd_rate_work, e2osd_rate_work_fn);
++/* the one OSD client, under e2osd_dev_lock */
++static DEFINE_MUTEX(e2osd_dev_lock);
++static struct meson_e2osd *e2osd_dev;
++/* RATE_* of the video, -1 without */
++static atomic_t e2osd_video_rate = ATOMIC_INIT(-1);
++
++/* the rates of the streams, with room for the rounding of the decoder */
++static int e2osd_rate_class(unsigned int frame_rate)
++{
++	static const struct {
++		unsigned int min, max;
++		int rate;
++	} classes[] = {
++		{ 23900, 24100, RATE_24 },	/* 23.976, 24 */
++		{ 24900, 25100, RATE_50 },
++		{ 29900, 30100, RATE_60 },	/* 29.97, 30 */
++		{ 49900, 50100, RATE_50 },
++		{ 59800, 60100, RATE_60 },	/* 59.94, 60 */
++	};
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(classes); i++)
++		if (frame_rate >= classes[i].min && frame_rate <= classes[i].max)
++			return classes[i].rate;
++	return -1;
++}
++
++/* caller holds osd->lock: the mode for the video, Enigma2's without */
++static const char *e2osd_rate_target(struct meson_e2osd *osd)
++{
++	int rate = atomic_read(&e2osd_video_rate);
++
++	if (osd->rate_switch && rate >= 0 && osd->rate_mode[rate][0])
++		return osd->rate_mode[rate];
++	return osd->base_name;
++}
++
++static void e2osd_rate_work_fn(struct work_struct *work)
++{
++	struct meson_e2osd *osd;
++	const char *name;
++	int ret;
++
++	mutex_lock(&e2osd_dev_lock);
++	osd = e2osd_dev;
++	if (osd) {
++		mutex_lock(&osd->lock);
++		name = e2osd_rate_target(osd);
++		if (name[0] && osd->mode_valid && strcmp(name, osd->mode_name)) {
++			drm_dbg_kms(osd->client.dev, "e2osd: rate mode %s\n",
++				    name);
++			ret = e2osd_set_mode(osd, name);
++			if (ret)
++				drm_warn(osd->client.dev,
++					 "e2osd: no mode %s: %d\n", name, ret);
++		}
++		mutex_unlock(&osd->lock);
++	}
++	mutex_unlock(&e2osd_dev_lock);
++}
++
++/**
++ * meson_e2osd_video_rate - the frame rate of the video has changed
++ * @frame_rate: frames per 1000 seconds, 0 without video
++ *
++ * Callable in atomic context.
++ */
++void meson_e2osd_video_rate(unsigned int frame_rate)
++{
++	int rate = e2osd_rate_class(frame_rate);
++
++	if (atomic_xchg(&e2osd_video_rate, rate) == rate)
++		return;
++	mod_delayed_work(system_dfl_wq, &e2osd_rate_work,
++			 rate < 0 ? E2OSD_RATE_RESTORE : 0);
++}
++EXPORT_SYMBOL_GPL(meson_e2osd_video_rate);
++
+ /* fbdev */
+ 
+ static void e2osd_fill_var(struct fb_var_screeninfo *var)
+@@ -835,35 +961,31 @@ static ssize_t e2osd_videomode_write(struct file *file, const char __user *ubuf,
+ 				     size_t len, loff_t *ppos)
+ {
+ 	struct meson_e2osd *osd = pde_data(file_inode(file));
+-	char name[MODE_NAME_LEN];
+-	struct drm_display_mode old;
+-	bool old_valid;
++	char buf[MODE_NAME_LEN], *name;
++	const char *target;
++	bool rate_switch;
+ 	int ret;
+ 
+-	if (!len || len >= sizeof(name))
++	if (!len || len >= sizeof(buf))
+ 		return -EINVAL;
+-	if (copy_from_user(name, ubuf, len))
++	if (copy_from_user(buf, ubuf, len))
+ 		return -EFAULT;
+-	name[len] = '\0';
+-	strim(name);
++	buf[len] = '\0';
++	name = strim(buf);
++	if (e2osd_mode_index(name) < 0)
++		return -EINVAL;
+ 
+ 	mutex_lock(&osd->lock);
+-	old = osd->mode;
+-	old_valid = osd->mode_valid;
+-	ret = e2osd_find_mode(osd, strim(name), &osd->mode);
+-	if (!ret) {
+-		osd->mode_valid = true;
+-		ret = e2osd_commit(osd);
+-		if (ret == -EBUSY) {
+-			/* set when the DRM master lets go */
+-			ret = 0;
+-		} else if (ret) {
+-			osd->mode = old;
+-			osd->mode_valid = old_valid;
+-		}
+-		if (!ret)
+-			strscpy(osd->mode_name, strim(name), MODE_NAME_LEN);
+-	}
++	/* videomode_*hz written just before: the rate is "auto" or "multi" */
++	rate_switch = osd->rate_written;
++	osd->rate_written = false;
++	osd->rate_switch = rate_switch;
++	strscpy(osd->base_name, name, MODE_NAME_LEN);
++	/* while a video plays straight to the mode of its frame rate */
++	target = e2osd_rate_target(osd);
++	ret = e2osd_set_mode(osd, target);
++	if (ret && target != osd->base_name)
++		ret = e2osd_set_mode(osd, name);
+ 	mutex_unlock(&osd->lock);
+ 
+ 	return ret ? ret : len;
+@@ -898,7 +1020,7 @@ static int e2osd_rate_open(struct inode *inode, struct file *file)
+ 	return single_open(file, e2osd_rate_show, pde_data(inode));
+ }
+ 
+-/* stored only: Enigma2 matches the refresh rate and writes videomode */
++/* used from the next videomode write on, see e2osd_rate_target() */
+ static ssize_t e2osd_rate_write(struct file *file, const char __user *ubuf,
+ 				size_t len, loff_t *ppos)
+ {
+@@ -920,6 +1042,7 @@ static ssize_t e2osd_rate_write(struct file *file, const char __user *ubuf,
+ 
+ 	mutex_lock(&osd->lock);
+ 	strscpy(osd->rate_mode[i], strim(name), MODE_NAME_LEN);
++	osd->rate_written = true;
+ 	mutex_unlock(&osd->lock);
+ 
+ 	return len;
+@@ -1151,6 +1274,11 @@ static void e2osd_client_unregister(struct drm_client_dev *client)
+ 	struct meson_e2osd *osd = container_of(client, struct meson_e2osd,
+ 					       client);
+ 
++	mutex_lock(&e2osd_dev_lock);
++	e2osd_dev = NULL;
++	mutex_unlock(&e2osd_dev_lock);
++	cancel_delayed_work_sync(&e2osd_rate_work);
++
+ 	proc_remove(osd->stb);
+ 	if (osd->info) {
+ 		/* no copy into the scanout buffer once it is gone */
+@@ -1233,6 +1361,10 @@ int meson_e2osd_init(struct meson_drm *priv)
+ 	/* sets the first mode through the hotplug callback */
+ 	drm_client_register(&osd->client);
+ 
++	mutex_lock(&e2osd_dev_lock);
++	e2osd_dev = osd;
++	mutex_unlock(&e2osd_dev_lock);
++
+ 	return 0;
+ 
+ err_release:
+diff --git a/drivers/gpu/drm/meson/meson_e2osd.h b/drivers/gpu/drm/meson/meson_e2osd.h
+index 1e02d49..28b0a42 100644
+--- a/drivers/gpu/drm/meson/meson_e2osd.h
++++ b/drivers/gpu/drm/meson/meson_e2osd.h
+@@ -15,6 +15,7 @@ struct meson_drm;
+ bool meson_e2osd_enabled(void);
+ /* after drm_dev_register(), in place of drm_client_setup() */
+ int meson_e2osd_init(struct meson_drm *priv);
++void meson_e2osd_video_rate(unsigned int frame_rate);
+ #else
+ static inline bool meson_e2osd_enabled(void)
+ {
+@@ -25,6 +26,8 @@ static inline int meson_e2osd_init(struct meson_drm *priv)
+ {
+ 	return -ENODEV;
+ }
++
++static inline void meson_e2osd_video_rate(unsigned int frame_rate) {}
+ #endif
+ 
+ #endif /* __MESON_E2OSD_H */
+-- 
+2.43.0
+

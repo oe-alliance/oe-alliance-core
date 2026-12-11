@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Mon, 7 Dec 2026 09:00:00 +0000
+Subject: [PATCH] media: meson-demux: descramble all PIDs of a CA index
+
+A softcam (OSCam dvbapi) found the control words of a scrambled service,
+but the picture stayed black, for two reasons:
+
+- The CA API puts several PIDs on one descrambler index and sets the
+  keys per index; OSCam puts all streams of a service (video, audio,
+  teletext, ...) on index 0. The driver took the index as a hardware
+  channel with a single PID, so it kept the first PID and dropped the
+  others. Now every PID gets a hardware channel of its own that remembers
+  its index, a key goes to all channels of the index, and the keys are
+  kept for PIDs added later. CA_SET_PID with index -1 still frees the
+  channel of the PID, and PID 0x1fff frees all channels of the index.
+
+- The descrambler sat in front of no demux ("bypass-bypass" in
+  /sys/class/stb/dscN_source). The vendor middleware set the routing
+  through sysfs; Enigma2 and OSCam know nothing of it. Put descrambler n
+  in front of demux n at probe, as the CA API pairs caN with demuxN.
+
+Tested on the WeTek Play 2 with OSCam 2.26 (dvbapi, pmt_mode 6) and an
+HD+ card (CAID 186A) in a USB reader: RTL HD descrambles in 1080p,
+seven PIDs on seven channels; free-to-air services through the
+descrambler and zapping between both kinds keep working.
+---
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
+@@ -111,6 +111,7 @@
+ 	struct aml_dsc *dsc;
+ 	int work_mode;
+ 	int mode;
++	int index;	/* descrambler of the CA API (ca_pid, ca_descr) */
+ };
+ 
+ struct aml_dsc {
+@@ -121,6 +122,9 @@
+ 	struct aml_dvb *dvb;
+ 	int id;
+ 	int work_mode;
++	/* last key per descrambler index and key type, for later PIDs */
++	struct ca_descr_ex key[DSC_COUNT][CA_CW_TYPE_MAX];
++	u32 key_set[DSC_COUNT];
+ };
+ 
+ struct aml_smallsec {
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -484,6 +484,7 @@
+ 	ch->set = 0;
+ 	ch->work_mode = -1;
+ 	ch->mode = -1;
++	ch->index = -1;
+ }
+ 
+ static void dsc_reset(struct aml_dsc *dsc)
+@@ -492,6 +493,7 @@
+ 
+ 	for (i = 0; i < DSC_COUNT; i++)
+ 		dsc_channel_free(&dsc->channel[i]);
++	memset(dsc->key_set, 0, sizeof(dsc->key_set));
+ }
+ 
+ static int get_dsc_key_work_mode(enum ca_cw_type cw_type)
+@@ -549,15 +551,9 @@
+ 	}
+ }
+ 
+-static int dsc_set_cw(struct aml_dsc *dsc, struct ca_descr_ex *d)
++static void dsc_channel_set_cw(struct aml_dsc_channel *ch,
++			       struct ca_descr_ex *d)
+ {
+-	struct aml_dsc_channel *ch;
+-
+-	if (d->index >= DSC_COUNT)
+-		return -EINVAL;
+-
+-	ch = &dsc->channel[d->index];
+-
+ 	switch (d->type) {
+ 	case CA_CW_DVB_CSA_EVEN:
+ 	case CA_CW_AES_EVEN:
+@@ -592,7 +588,84 @@
+ 	/*do key set*/
+ 	dsc_set_key(ch, d->flags, d->type, d->cw);
+ 	dsc_ciplus_switch_check(ch, d->type);
++}
++
++/*
++ * The CA API puts several PIDs on one descrambler index (OSCam: all
++ * streams of a service on index 0) and sets the keys per index. A hardware
++ * channel matches a single PID with its own key slots, so every PID gets a
++ * channel of its own that remembers its index, and a key goes to all
++ * channels of the index. The keys are kept for PIDs added later.
++ */
++static void dsc_channel_load_keys(struct aml_dsc *dsc,
++				  struct aml_dsc_channel *ch)
++{
++	int t;
++
++	for (t = 0; t < CA_CW_TYPE_MAX; t++)
++		if (dsc->key_set[ch->index] & (1u << t))
++			dsc_channel_set_cw(ch, &dsc->key[ch->index][t]);
++}
++
++static int dsc_set_cw(struct aml_dsc *dsc, struct ca_descr_ex *d)
++{
++	struct aml_dsc_channel *ch;
++	int i;
++
++	if (d->index >= DSC_COUNT || d->type >= CA_CW_TYPE_MAX)
++		return -EINVAL;
++
++	dsc->key[d->index][d->type] = *d;
++	dsc->key_set[d->index] |= 1u << d->type;
++
++	for (i = 0; i < DSC_COUNT; i++) {
++		ch = &dsc->channel[i];
++		if (ch->used && ch->index == d->index)
++			dsc_channel_set_cw(ch, d);
++	}
++	return 0;
++}
++
++static int dsc_ca_set_pid(struct aml_dsc *dsc, struct ca_pid *pi)
++{
++	struct aml_dsc_channel *ch, *free = NULL;
++	int i;
++
++	if (pi->index == -1) {
++		for (i = 0; i < DSC_COUNT; i++) {
++			ch = &dsc->channel[i];
++			if (ch->used && ch->pid == pi->pid)
++				dsc_channel_free(ch);
++		}
++		return 0;
++	}
++	if (pi->index < 0 || pi->index >= DSC_COUNT)
++		return -EINVAL;
++
++	if (pi->pid >= 0x1fff) {
++		for (i = 0; i < DSC_COUNT; i++) {
++			ch = &dsc->channel[i];
++			if (ch->used && ch->index == pi->index)
++				dsc_channel_free(ch);
++		}
++		return 0;
++	}
+ 
++	for (i = 0; i < DSC_COUNT; i++) {
++		ch = &dsc->channel[i];
++		if (ch->used && ch->pid == pi->pid)
++			break;
++		if (!ch->used && !free)
++			free = ch;
++	}
++	if (i == DSC_COUNT) {
++		if (!free)
++			return -EBUSY;
++		ch = free;
++		dsc_channel_alloc(dsc, ch - dsc->channel, pi->pid);
++	}
++	ch->index = pi->index;
++	dsc_channel_load_keys(dsc, ch);
+ 	return 0;
+ }
+ 
+@@ -601,7 +674,6 @@
+ 	struct dvb_device *dvbdev = file->private_data;
+ 	struct aml_dsc *dsc = dvbdev->priv;
+ 	struct aml_dvb *dvb = dsc->dvb;
+-	struct aml_dsc_channel *ch;
+ 	int ret = 0;
+ 	unsigned long flags;
+ 
+@@ -648,36 +720,9 @@
+ 		ret = dsc_set_cw(dsc, &dex);
+ 		break;
+ 	}
+-	case CA_SET_PID: {
+-		struct ca_pid *pi = parg;
+-		int i;
+-
+-		if (pi->index == -1) {
+-			for (i = 0; i < DSC_COUNT; i++) {
+-				ch = &dsc->channel[i];
+-
+-				if (ch->used && (ch->pid == pi->pid)) {
+-					dsc_channel_free(ch);
+-					break;
+-				}
+-			}
+-		} else if ((pi->index >= 0) && (pi->index < DSC_COUNT)) {
+-			ch = &dsc->channel[pi->index];
+-
+-			if (pi->pid < 0x1fff) {
+-				if (!ch->used) {
+-					dsc_channel_alloc(dsc, pi->index,
+-							  pi->pid);
+-				}
+-			} else {
+-				if (ch->used)
+-					dsc_channel_free(ch);
+-			}
+-		} else {
+-			ret = -EINVAL;
+-		}
++	case CA_SET_PID:
++		ret = dsc_ca_set_pid(dsc, parg);
+ 		break;
+-	}
+ 	case CA_SET_DESCR_EX: {
+ 		struct ca_descr_ex *d = parg;
+ 
+@@ -867,6 +912,7 @@
+ 		dsc->channel[i].set = 0;
+ 		dsc->channel[i].pid = 0x1fff;
+ 		dsc->channel[i].dsc = dsc;
++		dsc->channel[i].index = -1;
+ 	}
+ 	dsc->dvb = advb;
+ 	dsc->id = id;
+@@ -3059,6 +3105,17 @@
+ 		ts++;
+ 	}
+ 
++	/*
++	 * Put descrambler n in front of demux n, as the CA API pairs caN
++	 * with demuxN. The vendor middleware set this through
++	 * /sys/class/stb/dscN_source; Enigma2 and OSCam know nothing of it,
++	 * so the streams stayed scrambled.
++	 */
++	for (i = 0; i < DSC_DEV_COUNT && i < DMX_DEV_COUNT; i++)
++		aml_dsc_hw_set_source(&advb->dsc[i],
++				      DMX_SOURCE_FRONT0_OFFSET + i,
++				      DMX_SOURCE_FRONT0_OFFSET + i);
++
+ 	aml_regist_dmx_class();
+ 
+ 	if (class_register(&aml_stb_class) < 0) {

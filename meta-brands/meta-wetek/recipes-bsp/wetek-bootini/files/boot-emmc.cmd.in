@@ -1,0 +1,106 @@
+# meta-wetek multiboot boot script of the eMMC for the WeTek vendor U-Boot
+# (2015.01). Layout and boot flow: docs/RECOVERY.md
+#
+# The GXBB boot ROM checks the whole of sector 0 of the eMMC as part of the
+# loader, so the eMMC has no MBR or GPT and U-Boot cannot find its
+# partitions. Everything this script needs is read raw:
+#
+#   4 MiB    p1 FAT WETEKBOOT (@P1_SECTOR@, 32 MiB), the files Enigma2 and
+#            the recovery write: read whole to @P1_ADDR@, the boot menu
+#            (go --fat) copies STARTUP, STARTUP_ONCE, settings.txt,
+#            bootconfig.txt and STARTUP_1..32 into the boot data at
+#            0x22000000: "WETEKBD1", NUL padded records STARTUP (0x400),
+#            STARTUP_ONCE (0x800), settings.txt (0x1000), bootconfig.txt
+#            (0x2000), STARTUP_1..32 (0x4000 + 0x400 each)
+#   620 MiB  this script (@SCRIPT_SECTOR@), started by the U-Boot variable
+#            wetek_emmc ("mmc read" and "autoscr") from bootcmd
+#   +256 KiB marker "WETEKBD1" of the installation (@BD_SECTOR@)
+#   +1 MiB   bootmenu.bin (@MENU_SECTOR@, below 1 MiB - 4 KiB)
+#   +2 MiB   splash.bmp (@SPLASH_SECTOR@, at most 4 MiB)
+#   108 MiB  p2 kernel.bin, raw (32 MiB)
+#   140 MiB  p4 recovery.img, raw (@REC_SECTOR@, 32 MiB)
+#
+# The files at 620 MiB come with the image (wetek-bootsync copies them from
+# p1 after an update), nothing a user changes is kept raw.
+#
+# itest.l on memory (itest.l *addr) reads 8 bytes on this 64-bit U-Boot
+# (unsigned long in evalexp) and never matches a 32-bit value (measured
+# 10.12.2026): memory is compared with itest.b and itest.w only.
+# Linux gets the partitions from wetek_emmcparts (blkdevparts) in the
+# U-Boot environment. The test command of this U-Boot always fails on -n
+# and -z, empty strings are compared as "x${var}" = "x".
+
+setenv wetekdev "1"
+setenv loadaddr "0x8000000"
+setenv textaddr "0x7800000"
+
+# Boot menu and boot data from p1; without them no slot can start and only
+# the recovery is left (it can repair p1)
+setenv wetekbd ""
+setenv wetekmenu ""
+if mmc dev 1; then if mmc read 0x3000000 @MENU_SECTOR@ 0x7f8; then if itest.w *0x3000000 == @MENU_LO@ && itest.w *0x3000002 == @MENU_HI@; then setenv wetekmenu 1; fi; fi; fi
+if test "x${wetekmenu}" != "x"; then if mmc read @P1_ADDR@ @P1_SECTOR@ @P1_SECTORS@; then if go 0x3000000 --fat @P1_ADDR@ @P1_SECTORS@; then setenv wetekbd 1; fi; fi; fi
+if test "x${wetekbd}" = "x"; then setenv wetekmenu ""; fi
+
+# Defaults, settings.txt overrides them (name=value lines)
+setenv video ""
+setenv vd2 "0"
+setenv osd "e2"
+setenv cma "1024M"
+setenv condev "console=ttyAML0,115200n8 console=tty0"
+setenv extraargs ""
+if test "x${wetekbd}" != "x"; then if itest.b *0x22001000 != 0; then env import -t 0x22001000 0xfa0; fi; fi
+
+if test "${osd}" = "e2"; then setenv osdargs "fbcon=map:1"; else setenv osdargs "meson_drm.e2osd=0"; fi
+setenv baseargs "${condev} ${video} meson_drm.overlay_vd2=${vd2} ${osdargs} no_console_suspend fsck.repair=yes net.ifnames=0 cma=${cma} ${wetek_emmcparts} ${extraargs}"
+setenv recargs "${condev} meson_drm.e2osd=0 no_console_suspend net.ifnames=0 cma=64M ${wetek_emmcparts} wetek.recovery=1"
+if keyman init 0x1234; then if keyman read mac ${textaddr} str; then setenv baseargs "${baseargs} mac=${mac}"; setenv recargs "${recargs} mac=${mac}"; fi; fi
+
+# The recovery in p4, checked by its uImage magic; without a recovery and a
+# slot bootcmd goes on with cfgload (SD card)
+setenv wetekrec ""
+if mmc dev 1; then if mmc read 0x22010000 @REC_SECTOR@ 1; then if itest.w *0x22010000 == 0x0527 && itest.w *0x22010002 == 0x5619; then setenv wetekrec 1; fi; fi; fi
+
+# One-time recovery (STARTUP_ONCE "wetekboot=orm recovery")
+setenv wetekboot ""
+if test "x${wetekbd}" != "x"; then if itest.b *0x22000800 != 0; then env import -t 0x22000800 0x3e8; fi; fi
+if test "x${wetekboot}" != "x" && test "x${wetekrec}" != "x"; then if mmc dev 1; then if mmc read ${loadaddr} @REC_SECTOR@ @REC_SECTORS@; then setenv bootargs "${recargs}"; bootm ${loadaddr}; fi; fi; fi
+
+# Distribution splash over the WeTek logo, the boot menu draws on it
+if mmc dev 1; then if mmc read ${loadaddr} @SPLASH_SECTOR@ 0x2000; then if itest.w *${loadaddr} == 0x4d42; then bmp display ${loadaddr}; bmp scale; fi; fi; fi
+
+# Boot menu: the slots of the eMMC and of the SD card, the recovery of the
+# eMMC, 5 s countdown on the slot in STARTUP. The choice comes back as
+# wetekselected and wetekmedium (0 SD, 1 eMMC).
+setenv wetekselected ""
+setenv wetekmedium ""
+setenv weteksd ""
+if mmc dev 0; then if fatsize mmc 0:1 boot.ini; then setenv weteksd 1; fi; fi
+setenv wetekmsd ""
+if test "x${wetekmenu}" != "x"; then cp.b 0x22000400 0x3200000 0x3e8; go 0x3000000 --init 3e8 ${fb_addr} ${fb_width} ${fb_height} ${display_bpp}; fi
+if test "x${wetekmenu}" != "x" && test "x${weteksd}" != "x"; then setenv wetekmsd 1; fi
+@EMMC_MENU_SLOTS@
+@SD_MENU_SLOTS_EMMC@
+if test "x${wetekmenu}" != "x" && test "x${wetekrec}" != "x"; then go 0x3000000 --add R 0 1; fi
+if test "x${wetekmenu}" != "x"; then if itest.b *0x22002000 != 0; then cp.b 0x22002000 0x3202000 0x1f00; go 0x3000000 --names 1f00; fi; fi
+if test "x${wetekmsd}" != "x"; then if fatsize mmc 0:1 bootconfig.txt && itest.l ${filesize} -le 0x1f00 && fatload mmc 0:1 0x3202000 bootconfig.txt; then go 0x3000000 --names ${filesize}; fi; fi
+if test "x${wetekmenu}" != "x"; then if go 0x3000000 --menu; then env import -t 0x3101000 0x80; fi; fi
+if test "${wetekselected}" = "R" && test "x${wetekrec}" != "x"; then if mmc dev 1; then if mmc read ${loadaddr} @REC_SECTOR@ @REC_SECTORS@; then setenv bootargs "${recargs}"; bootm ${loadaddr}; fi; fi; fi
+
+# The slot: STARTUP_N of the menu from its medium, else STARTUP of the eMMC,
+# else its slot 1 (STARTUP_1 at 0x4000). env import makes the whole line after "root=" the
+# variable root. The kernel is read from p2 of the same medium.
+setenv root ""
+setenv wetekkdev "1"
+if test "${wetekmedium}" = "0"; then setenv wetekkdev 0; fi
+if test "${wetekkdev}" = "0" && test "x${wetekselected}" != "x"; then if fatload mmc 0:1 ${textaddr} STARTUP_${wetekselected}; then env import -t ${textaddr} ${filesize}; fi; fi
+@EMMC_SELECT_SLOT@
+if test "x${root}" = "x"; then setenv wetekkdev "1"; if test "x${wetekbd}" != "x"; then if itest.b *0x22000400 != 0; then env import -t 0x22000400 0x3e8; fi; fi; fi
+if test "x${root}" = "x"; then if test "x${wetekbd}" != "x"; then if itest.b *0x22004000 != 0; then env import -t 0x22004000 0x3e8; fi; fi; fi
+# No readable slot: the recovery, never a kernel without root
+if test "x${root}" = "x" && test "x${wetekrec}" != "x"; then if mmc dev 1; then if mmc read ${loadaddr} @REC_SECTOR@ @REC_SECTORS@; then setenv bootargs "${recargs}"; bootm ${loadaddr}; fi; fi; fi
+if test "x${root}" != "x"; then setenv wetekkstart "@SD_KERNEL_START@"; if test "${wetekkdev}" = "1"; then setenv wetekkstart "@EMMC_KERNEL_START@"; fi; fi
+if test "x${root}" != "x"; then setenv bootargs "root=${root} ${baseargs}"; if mmc dev ${wetekkdev}; then if mmc read ${loadaddr} ${wetekkstart} @KERNEL_SECTORS@; then bootm ${loadaddr}; fi; fi; fi
+
+# No kernel or no system: the recovery; else back to bootcmd (cfgload)
+if test "x${wetekrec}" != "x"; then if mmc dev 1; then if mmc read ${loadaddr} @REC_SECTOR@ @REC_SECTORS@; then setenv bootargs "${recargs}"; bootm ${loadaddr}; fi; fi; fi

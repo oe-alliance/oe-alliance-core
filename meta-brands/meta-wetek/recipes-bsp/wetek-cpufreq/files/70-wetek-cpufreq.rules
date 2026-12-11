@@ -1,0 +1,9 @@
+# The SCP firmware of the S905 offers 1.75 and 2.0 GHz, but runs the cores at
+# 1.536 GHz for both: measured with a fixed CPU load, 1536, 1752 and 2016 MHz
+# take the same time, and 1296 and 1000 MHz scale as expected. Cap the policy
+# there, so the firmware gets no step it does not deliver.
+#
+# Run at that speed all the time instead of ondemand (which mostly sat at
+# 1.0-1.2 GHz): with all four cores busy for 90 s the SoC stayed at 60 C,
+# and the thermal zone still throttles the CPU from 80 C (passive trip).
+ACTION=="add", SUBSYSTEM=="cpu", KERNEL=="cpu0", TEST=="cpufreq/scaling_max_freq", ATTR{cpufreq/scaling_max_freq}="1536000", ATTR{cpufreq/scaling_governor}="performance"

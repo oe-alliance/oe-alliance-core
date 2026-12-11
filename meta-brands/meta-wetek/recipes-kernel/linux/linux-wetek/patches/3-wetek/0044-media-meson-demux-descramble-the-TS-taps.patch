@@ -1,0 +1,2499 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Mon, 7 Dec 2026 10:00:00 +0000
+Subject: [PATCH] media: meson-demux: descramble the TS taps
+
+The hardware descrambler works on the whole stream behind it, the async
+FIFO and with it the TS taps included, but leaves the
+transport_scrambling_control bits set. Recordings (DMX_OUT_TSDEMUX_TAP)
+and the A/V decoder taps of Enigma2 got clear payload marked as
+scrambled.
+
+Since 0042 the CA API takes all PIDs of a CA index, and with several
+services on one transponder they exceed the 8 descrambler channels.
+Keep the PIDs announced per CA index in a table and give hardware
+channels only to PIDs that run on the demux, a hardware channel or a
+TS tap. Channels are re-assigned when feeds start or stop.
+
+For the taps:
+ - PIDs with a hardware channel and a key get the scrambling bits
+   cleared.
+ - Other announced PIDs are queued, descrambled in a worker with the
+   software DVB-CSA of libdvbcsa (bitslice, 64 packets per pass, about
+   12 us per packet on one Cortex-A53 core) and passed on in order.
+   TS_PAYLOAD_ONLY taps of those stay scrambled.
+
+csa/ holds the bitslice files of libdvbcsa (GPL-2.0-or-later) from
+https://github.com/glenvt18/libdvbcsa commit 2a1e61e569a6 unchanged,
+dvbcsa_pv.h and dvbcsa/dvbcsa.h replace the userspace headers.
+
+Module parameters:
+ - soft_csa (default Y): descramble taps of PIDs without a channel in
+   software.
+ - dsc_channels (default 8): hardware channels to use, 0 descrambles
+   all taps in software.
+
+Tested on the WeTek Play 2 with OSCam and a local card: recording of
+RTL HD while watching VOX HD on the same transponder, the recording has
+no scrambling bits set and PES start codes, both play. With
+dsc_channels=0 live TV runs from the software path, about 15 % of one
+core for an HD service. Software CSA output checked against libdvbcsa.
+---
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/aml_csa.c b/drivers/media/platform/amlogic/meson-demux/aml_csa.c
+--- a/drivers/media/platform/amlogic/meson-demux/aml_csa.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_csa.c
+@@ -0,0 +1,170 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * DVB-CSA descrambling of transport stream packets in software
++ *
++ * Uses the parallel bitslice implementation of libdvbcsa in csa/ (64
++ * packets per pass in 64 bit words). The key schedule permutes the control
++ * word bit by bit instead of using the 16 KiB lookup table of libdvbcsa.
++ *
++ * (c) 2006-2008 Alexandre Becoulet <alexandre.becoulet@free.fr>
++ */
++
++#include <linux/build_bug.h>
++#include <linux/slab.h>
++
++#include "csa/dvbcsa/dvbcsa.h"
++#include "csa/dvbcsa_bs.h"
++#include "aml_csa.h"
++
++static_assert(sizeof(struct aml_csa_key) == sizeof(struct dvbcsa_bs_key_s));
++static_assert(BS_BATCH_SIZE == AML_CSA_BATCH);
++
++struct aml_csa_batch {
++	struct dvbcsa_bs_pkt_buf buf;
++};
++
++/* used by csa/dvbcsa_bs_block.c */
++const uint8_t dvbcsa_block_sbox[256] = {
++	0x3a, 0xea, 0x68, 0xfe, 0x33, 0xe9, 0x88, 0x1a,
++	0x83, 0xcf, 0xe1, 0x7f, 0xba, 0xe2, 0x38, 0x12,
++	0xe8, 0x27, 0x61, 0x95, 0x0c, 0x36, 0xe5, 0x70,
++	0xa2, 0x06, 0x82, 0x7c, 0x17, 0xa3, 0x26, 0x49,
++	0xbe, 0x7a, 0x6d, 0x47, 0xc1, 0x51, 0x8f, 0xf3,
++	0xcc, 0x5b, 0x67, 0xbd, 0xcd, 0x18, 0x08, 0xc9,
++	0xff, 0x69, 0xef, 0x03, 0x4e, 0x48, 0x4a, 0x84,
++	0x3f, 0xb4, 0x10, 0x04, 0xdc, 0xf5, 0x5c, 0xc6,
++	0x16, 0xab, 0xac, 0x4c, 0xf1, 0x6a, 0x2f, 0x3c,
++	0x3b, 0xd4, 0xd5, 0x94, 0xd0, 0xc4, 0x63, 0x62,
++	0x71, 0xa1, 0xf9, 0x4f, 0x2e, 0xaa, 0xc5, 0x56,
++	0xe3, 0x39, 0x93, 0xce, 0x65, 0x64, 0xe4, 0x58,
++	0x6c, 0x19, 0x42, 0x79, 0xdd, 0xee, 0x96, 0xf6,
++	0x8a, 0xec, 0x1e, 0x85, 0x53, 0x45, 0xde, 0xbb,
++	0x7e, 0x0a, 0x9a, 0x13, 0x2a, 0x9d, 0xc2, 0x5e,
++	0x5a, 0x1f, 0x32, 0x35, 0x9c, 0xa8, 0x73, 0x30,
++	0x29, 0x3d, 0xe7, 0x92, 0x87, 0x1b, 0x2b, 0x4b,
++	0xa5, 0x57, 0x97, 0x40, 0x15, 0xe6, 0xbc, 0x0e,
++	0xeb, 0xc3, 0x34, 0x2d, 0xb8, 0x44, 0x25, 0xa4,
++	0x1c, 0xc7, 0x23, 0xed, 0x90, 0x6e, 0x50, 0x00,
++	0x99, 0x9e, 0x4d, 0xd9, 0xda, 0x8d, 0x6f, 0x5f,
++	0x3e, 0xd7, 0x21, 0x74, 0x86, 0xdf, 0x6b, 0x05,
++	0x8e, 0x5d, 0x37, 0x11, 0xd2, 0x28, 0x75, 0xd6,
++	0xa7, 0x77, 0x24, 0xbf, 0xf0, 0xb0, 0x02, 0xb7,
++	0xf8, 0xfc, 0x81, 0x09, 0xb1, 0x01, 0x76, 0x91,
++	0x7d, 0x0f, 0xc8, 0xa0, 0xf2, 0xcb, 0x78, 0x60,
++	0xd1, 0xf7, 0xe0, 0xb5, 0x98, 0x22, 0xb3, 0x20,
++	0x1d, 0xa6, 0xdb, 0x7b, 0x59, 0x9f, 0xae, 0x31,
++	0xfb, 0xd3, 0xb6, 0xca, 0x43, 0x72, 0x07, 0xf4,
++	0xd8, 0x41, 0x14, 0x55, 0x0d, 0x54, 0x8b, 0xb9,
++	0xad, 0x46, 0x0b, 0xaf, 0x80, 0x52, 0x2c, 0xfa,
++	0x8c, 0x89, 0x66, 0xfd, 0xb2, 0xa9, 0x9b, 0xc0,
++};
++
++/* destination bit of key bit i in the key schedule permutation */
++static const u8 csa_key_perm[64] = {
++	0x13, 0x1b, 0x37, 0x2e, 0x01, 0x0f, 0x24, 0x16,
++	0x38, 0x3d, 0x27, 0x15, 0x36, 0x3a, 0x32, 0x1c,
++	0x07, 0x1d, 0x33, 0x06, 0x21, 0x23, 0x14, 0x10,
++	0x2f, 0x1e, 0x20, 0x3f, 0x0a, 0x0b, 0x04, 0x26,
++	0x3e, 0x1a, 0x28, 0x12, 0x0c, 0x34, 0x25, 0x35,
++	0x17, 0x3b, 0x29, 0x11, 0x1f, 0x00, 0x19, 0x2b,
++	0x2c, 0x0e, 0x02, 0x0d, 0x2d, 0x30, 0x03, 0x3c,
++	0x31, 0x08, 0x22, 0x05, 0x09, 0x2a, 0x39, 0x18,
++};
++
++static u64 csa_key_permute(u64 k)
++{
++	u64 n = 0;
++	int i;
++
++	for (i = 0; i < 64; i++)
++		if (k & BIT_ULL(i))
++			n |= BIT_ULL(csa_key_perm[i]);
++	return n;
++}
++
++void dvbcsa_key_schedule_block(const dvbcsa_cw_t cw, uint8_t *kk)
++{
++	u64 k[7];
++	int i, j;
++
++	k[6] = get_unaligned_le64(cw);
++	for (i = 6; i > 0; i--)
++		k[i - 1] = csa_key_permute(k[i]);
++	for (i = 0; i < 7; i++)
++		for (j = 0; j < 8; j++)
++			kk[i * 8 + j] = (u8)(k[i] >> (j * 8)) ^ i;
++}
++
++void aml_csa_key_set(struct aml_csa_key *key, const u8 *cw)
++{
++	dvbcsa_bs_key_set(cw, (struct dvbcsa_bs_key_s *)key);
++}
++
++struct aml_csa_batch *aml_csa_batch_alloc(void)
++{
++	return kmalloc(sizeof(struct aml_csa_batch), GFP_KERNEL);
++}
++
++void aml_csa_batch_free(struct aml_csa_batch *batch)
++{
++	kfree(batch);
++}
++
++/* Offset of the payload in a TS packet, 188 if it has none. */
++static unsigned int csa_payload(const u8 *pkt)
++{
++	unsigned int off = 4;
++
++	if (!(pkt[3] & 0x10))
++		return 188;
++	if (pkt[3] & 0x20)
++		off += 1 + pkt[4];
++	return min(off, 188u);
++}
++
++/*
++ * Descrambles up to AML_CSA_BATCH TS packets in place with one key and
++ * clears their scrambling control bits. Payloads below 8 bytes are not
++ * scrambled.
++ */
++void aml_csa_decrypt_packets(struct aml_csa_batch *batch,
++			     const struct aml_csa_key *key, u8 **pkts,
++			     unsigned int count)
++{
++	struct dvbcsa_bs_pkt_buf *buf = &batch->buf;
++	dvbcsa_bs_block8_t *block = buf->data;
++	unsigned int i, n = 0, maxlen = 0;
++	u8 *data[AML_CSA_BATCH];
++	unsigned int len[AML_CSA_BATCH];
++
++	for (i = 0; i < count && i < AML_CSA_BATCH; i++) {
++		unsigned int off = csa_payload(pkts[i]);
++
++		pkts[i][3] &= 0x3f;
++		if (188 - off < 8)
++			continue;
++
++		data[n] = pkts[i] + off;
++		len[n] = 188 - off;
++		buf->len8[n] = len[n] & ~7u;
++		memcpy(block, data[n], len[n]);
++		maxlen = max(maxlen, len[n]);
++		block += BS_PKT_BLOCKS8;
++		n++;
++	}
++	if (!n)
++		return;
++
++	buf->n_packets = n;
++	maxlen = ALIGN(maxlen, 8);
++	buf->maxlen = maxlen;
++
++	dvbcsa_bs_stream_cipher_batch((const struct dvbcsa_bs_key_s *)key, buf,
++				      maxlen);
++	dvbcsa_bs_block_decrypt_batch((const struct dvbcsa_bs_key_s *)key, buf,
++				      maxlen);
++
++	block = buf->data;
++	for (i = 0; i < n; i++, block += BS_PKT_BLOCKS8)
++		memcpy(data[i], block, len[i]);
++}
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/aml_csa.h b/drivers/media/platform/amlogic/meson-demux/aml_csa.h
+--- a/drivers/media/platform/amlogic/meson-demux/aml_csa.h
++++ b/drivers/media/platform/amlogic/meson-demux/aml_csa.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * DVB-CSA descrambling of transport stream packets in software
++ */
++#ifndef _AML_CSA_H_
++#define _AML_CSA_H_
++
++#include <linux/types.h>
++
++/* packets descrambled together */
++#define AML_CSA_BATCH 64
++
++/* layout of struct dvbcsa_bs_key_s with 64 bit words */
++struct aml_csa_key {
++	u64 block[56];
++	u64 stream[64];
++};
++
++struct aml_csa_batch;
++
++struct aml_csa_batch *aml_csa_batch_alloc(void);
++void aml_csa_batch_free(struct aml_csa_batch *batch);
++void aml_csa_key_set(struct aml_csa_key *key, const u8 *cw);
++void aml_csa_decrypt_packets(struct aml_csa_batch *batch,
++			     const struct aml_csa_key *key, u8 **pkts,
++			     unsigned int count);
++
++#endif
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/aml_dmx.c b/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
+@@ -27,6 +27,8 @@
+ #include <linux/dma-mapping.h>
+ #include <linux/pinctrl/pinmux.h>
+ #include <linux/vmalloc.h>
++#include <linux/slab.h>
++#include <linux/workqueue.h>
+ //#include <linux/amlogic/media/codec_mm/codec_mm.h>
+ //#include <linux/amlogic/media/codec_mm/configs.h>
+ //#include "../../amports/streambuf.h"
+@@ -1512,11 +1514,254 @@
+ 		dmx_enable(dmx);
+ }
+ 
++/*
++ * Descrambling of the TS taps
++ *
++ * The descrambler works on the whole stream behind it, the async FIFO
++ * included, but leaves the transport_scrambling_control bits set. Packets
++ * of PIDs with a hardware descrambler channel only get these bits cleared.
++ * The CA API (caN) can announce more PIDs than there are channels (all
++ * streams of several services); taps of such PIDs are queued here,
++ * descrambled in a worker with the keys of their index and then passed on
++ * in their order. TS_PAYLOAD_ONLY taps (DMX_OUT_TAP) of those stay
++ * scrambled.
++ */
++#define DMX_CSA_RING	2048	/* packets, 0.3 s at 10 Mbit/s */
++#define DMX_CSA_CHUNK	256
++/* collect full batches, the bitslice code always computes AML_CSA_BATCH */
++#define DMX_CSA_DELAY	msecs_to_jiffies(40)
++
++struct dmx_csa_pkt {
++	struct dvb_demux_feed *feed;
++	s8 key;
++	u8 data[188];
++};
++
++struct aml_dmx_csa {
++	unsigned int rd, wr;
++	unsigned long drops;
++	struct aml_csa_batch *batch;
++	struct aml_csa_key keys[DSC_COUNT * 2];
++	struct dmx_csa_pkt ring[DMX_CSA_RING];
++};
++
++static bool soft_csa = true;
++module_param(soft_csa, bool, 0644);
++MODULE_PARM_DESC(soft_csa, "descramble TS taps of CA PIDs in software");
++
++/* The descrambler in front of the demux. Under dvb->slock. */
++static struct aml_dsc *dmx_csa_dsc(struct aml_dmx *dmx)
++{
++	struct aml_dvb *dvb = (struct aml_dvb *)dmx->demux.priv;
++	int i;
++
++	for (i = 0; i < DSC_DEV_COUNT; i++)
++		if (dvb->dsc[i].id >= 0 &&
++		    dvb->dsc[i].dst == AM_TS_SRC_DMX0 + dmx->id)
++			return &dvb->dsc[i];
++	return NULL;
++}
++
++/* Process context, before the tap is set up. */
++static void dmx_csa_alloc(struct aml_dmx *dmx)
++{
++	struct aml_dvb *dvb = (struct aml_dvb *)dmx->demux.priv;
++	struct aml_dmx_csa *csa;
++	unsigned long flags;
++
++	if (dmx->csa || !soft_csa)
++		return;
++
++	csa = kvzalloc(sizeof(*csa), GFP_KERNEL);
++	if (!csa)
++		return;
++	csa->batch = aml_csa_batch_alloc();
++	if (!csa->batch) {
++		kvfree(csa);
++		return;
++	}
++
++	spin_lock_irqsave(&dvb->slock, flags);
++	if (!dmx->csa) {
++		dmx->csa = csa;
++		csa = NULL;
++	}
++	spin_unlock_irqrestore(&dvb->slock, flags);
++
++	if (csa) {
++		aml_csa_batch_free(csa->batch);
++		kvfree(csa);
++	}
++}
++
++static void dmx_csa_free(struct aml_dmx *dmx)
++{
++	if (!dmx->csa)
++		return;
++
++	cancel_delayed_work_sync(&dmx->csa_work);
++	aml_csa_batch_free(dmx->csa->batch);
++	kvfree(dmx->csa);
++	dmx->csa = NULL;
++}
++
++/* Under dvb->slock, from the FIFO tasklet. */
++static void dmx_csa_queue(struct aml_dmx *dmx, struct dvb_demux_feed *feed,
++			  const u8 *pkt)
++{
++	struct aml_dmx_csa *csa = dmx->csa;
++	struct dmx_csa_pkt *p;
++	unsigned int queued;
++
++	if (csa->wr - csa->rd >= DMX_CSA_RING) {
++		if (!csa->drops++)
++			pr_error("demux %d: software descrambler overrun\n",
++				 dmx->id);
++		return;
++	}
++
++	p = &csa->ring[csa->wr % DMX_CSA_RING];
++	p->feed = feed;
++	memcpy(p->data, pkt, 188);
++	queued = ++csa->wr - csa->rd;
++	if (queued == 1)
++		queue_delayed_work(system_dfl_wq, &dmx->csa_work,
++				   DMX_CSA_DELAY);
++	else if (queued == 2 * AML_CSA_BATCH)
++		mod_delayed_work(system_dfl_wq, &dmx->csa_work, 0);
++}
++
++static void dmx_csa_work(struct work_struct *work)
++{
++	struct aml_dmx *dmx = container_of(to_delayed_work(work),
++					   struct aml_dmx, csa_work);
++	struct aml_dvb *dvb = (struct aml_dvb *)dmx->demux.priv;
++	struct aml_dmx_csa *csa = dmx->csa;
++	u8 *pkts[AML_CSA_BATCH];
++	unsigned long flags;
++	unsigned int rd, n, i, cnt;
++	u32 keys;
++	int key;
++
++	for (;;) {
++		struct aml_dsc *dsc;
++
++		/* pick the keys of the queued packets */
++		spin_lock_irqsave(&dvb->slock, flags);
++		rd = csa->rd;
++		n = min_t(unsigned int, csa->wr - rd, DMX_CSA_CHUNK);
++		if (!n) {
++			spin_unlock_irqrestore(&dvb->slock, flags);
++			return;
++		}
++		dsc = dmx_csa_dsc(dmx);
++		keys = 0;
++		for (i = 0; i < n; i++) {
++			struct dmx_csa_pkt *p = &csa->ring[(rd + i) %
++							   DMX_CSA_RING];
++			int index, parity = (p->data[3] >> 6) & 1;
++
++			p->key = -1;
++			if (!p->feed || !dsc || !(p->data[3] & 0x80))
++				continue;
++			index = aml_dsc_pid_index(dsc, p->feed->pid);
++			if (index < 0 || !(dsc->csa_set[index] & BIT(parity)))
++				continue;
++
++			p->key = index * 2 + parity;
++			if (!(keys & BIT(p->key))) {
++				csa->keys[p->key] = dsc->csa[index][parity];
++				keys |= BIT(p->key);
++			}
++		}
++		spin_unlock_irqrestore(&dvb->slock, flags);
++
++		/* the tasklet only appends, the packets stay put */
++		while (keys) {
++			key = __ffs(keys);
++			keys &= ~BIT(key);
++			cnt = 0;
++			for (i = 0; i < n; i++) {
++				struct dmx_csa_pkt *p = &csa->ring[(rd + i) %
++								   DMX_CSA_RING];
++
++				if (p->key != key)
++					continue;
++				pkts[cnt++] = p->data;
++				if (cnt == AML_CSA_BATCH) {
++					aml_csa_decrypt_packets(csa->batch,
++								&csa->keys[key],
++								pkts, cnt);
++					cnt = 0;
++				}
++			}
++			if (cnt)
++				aml_csa_decrypt_packets(csa->batch,
++							&csa->keys[key], pkts,
++							cnt);
++		}
++
++		spin_lock_irqsave(&dvb->slock, flags);
++		for (i = 0; i < n; i++) {
++			struct dmx_csa_pkt *p = &csa->ring[(rd + i) %
++							   DMX_CSA_RING];
++
++			if (p->feed)
++				p->feed->cb.ts(p->data, 188, NULL, 0,
++					       &p->feed->feed.ts,
++					       &p->feed->buffer_flags);
++		}
++		csa->rd = rd + n;
++		spin_unlock_irqrestore(&dvb->slock, flags);
++	}
++}
++
++/* The tap of the feed is gone: drop its queued packets, free its PID. */
++static void dmx_tap_closed(struct aml_dmx *dmx, struct dvb_demux_feed *feed)
++{
++	struct aml_dvb *dvb = (struct aml_dvb *)dmx->demux.priv;
++	struct aml_dmx_csa *csa = dmx->csa;
++	unsigned long flags;
++	unsigned int i;
++
++	spin_lock_irqsave(&dvb->slock, flags);
++	if (csa)
++		for (i = csa->rd; i != csa->wr; i++)
++			if (csa->ring[i % DMX_CSA_RING].feed == feed)
++				csa->ring[i % DMX_CSA_RING].feed = NULL;
++	aml_dsc_dmx_changed(dvb, dmx);
++	spin_unlock_irqrestore(&dvb->slock, flags);
++}
++
++/* Under dvb->slock, from the FIFO tasklet. */
+ static int dmx_tap_forward(const u8 *buf1, size_t len1, const u8 *buf2,
+ 			   size_t len2, struct dmx_ts_feed *tap, u32 *flags)
+ {
+ 	struct dvb_demux_feed *feed = tap->priv;
++	struct aml_dmx *dmx = (struct aml_dmx *)feed->demux;
++	struct aml_dsc *dsc = dmx_csa_dsc(dmx);
++	int pid = feed->pid & 0x1fff;
++	u8 pkt[188];
++
++	if (!dsc || !dsc->soft_count || len1 != 188 || len2 ||
++	    (feed->ts_type & TS_PAYLOAD_ONLY) ||
++	    !test_bit(pid, dsc->soft_pids))
++		goto out;
++
++	if (test_bit(pid, dsc->hw_pids)) {
++		/* descrambled by the hardware */
++		if (!(buf1[3] & 0xc0))
++			goto out;
++		memcpy(pkt, buf1, 188);
++		pkt[3] &= 0x3f;
++		return feed->cb.ts(pkt, 188, NULL, 0, &feed->feed.ts, flags);
++	}
+ 
++	if (soft_csa && dmx->csa) {
++		dmx_csa_queue(dmx, feed, buf1);
++		return 0;
++	}
++out:
+ 	return feed->cb.ts(buf1, len1, buf2, len2, &feed->feed.ts, flags);
+ }
+ 
+@@ -1526,6 +1771,8 @@
+ 	struct dmx_ts_feed *tap;
+ 	int ret;
+ 
++	dmx_csa_alloc(dmx);
++
+ 	ret = sw->allocate_ts_feed(sw, &tap, dmx_tap_forward);
+ 	if (ret < 0)
+ 		return ret;
+@@ -1556,6 +1803,7 @@
+ 	tap->stop_filtering(tap);
+ 	sw->release_ts_feed(sw, tap);
+ 	dmx->tap_feeds[feed->index] = NULL;
++	dmx_tap_closed(dmx, feed);
+ }
+ 
+ /*
+@@ -1660,6 +1908,7 @@
+ 	/* one tap per feed of the hardware demux, plus the PCR tap */
+ 	sw->feednum = sw->filternum = FILTER_COUNT + 1;
+ 	sw->priv = dmx;
++	INIT_DELAYED_WORK(&dmx->csa_work, dmx_csa_work);
+ 	sw->start_feed = dmx_tap_start_feed;
+ 	sw->stop_feed = dmx_tap_stop_feed;
+ 	ret = dvb_dmx_init(sw);
+@@ -1676,6 +1925,8 @@
+ 	if (!dmx->tap_demux.feed)
+ 		return;
+ 
++	dmx_csa_free(dmx);
++
+ 	dvb_dmx_release(&dmx->tap_demux);
+ 	dmx->tap_demux.feed = NULL;
+ }
+@@ -3722,6 +3973,23 @@
+ 	return -1;
+ }
+ 
++/* A hardware channel or a TS tap of the demux uses the PID. Under dvb->slock. */
++bool aml_dmx_pid_running(struct aml_dmx *dmx, int pid)
++{
++	int i;
++
++	if (dmx_get_chan(dmx, pid) >= 0)
++		return true;
++
++	for (i = 0; i < SW_FILTER_COUNT; i++) {
++		struct dmx_ts_feed *tap = dmx->tap_feeds[i];
++
++		if (tap && ((struct dvb_demux_feed *)tap->priv)->pid == pid)
++			return true;
++	}
++	return false;
++}
++
+ /* Get the channel target */
+ static u32 dmx_get_chan_target(struct aml_dmx *dmx, int cid)
+ {
+@@ -5492,8 +5760,12 @@
+ 	spin_lock_irqsave(&dvb->slock, flags);
+ 	if (tap) {
+ 		ret = dmx_tap_get(dmx);
++		if (!ret)
++			aml_dsc_dmx_changed(dvb, dmx);
+ 	} else {
+ 		ret = dmx_add_feed(dmx, dvbdmxfeed);
++		if (!ret)
++			aml_dsc_dmx_changed(dvb, dmx);
+ 		if (!ret && pcr) {
+ 			int cid = dmx_get_chan(dmx, dvbdmxfeed->pid);
+ 
+@@ -5552,6 +5824,7 @@
+ 			pcr_stop = true;
+ 		}
+ 		dmx_remove_feed(dmx, dvbdmxfeed);
++		aml_dsc_dmx_changed(dvb, dmx);
+ 	}
+ 	spin_unlock_irqrestore(&dvb->slock, flags);
+ 
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -494,6 +494,10 @@
+ 	for (i = 0; i < DSC_COUNT; i++)
+ 		dsc_channel_free(&dsc->channel[i]);
+ 	memset(dsc->key_set, 0, sizeof(dsc->key_set));
++	memset(dsc->csa_set, 0, sizeof(dsc->csa_set));
++	dsc->soft_count = 0;
++	bitmap_zero(dsc->soft_pids, 0x2000);
++	bitmap_zero(dsc->hw_pids, 0x2000);
+ }
+ 
+ static int get_dsc_key_work_mode(enum ca_cw_type cw_type)
+@@ -607,6 +611,8 @@
+ 			dsc_channel_set_cw(ch, &dsc->key[ch->index][t]);
+ }
+ 
++static void dsc_update_hw_pids(struct aml_dsc *dsc);
++
+ static int dsc_set_cw(struct aml_dsc *dsc, struct ca_descr_ex *d)
+ {
+ 	struct aml_dsc_channel *ch;
+@@ -618,54 +624,175 @@
+ 	dsc->key[d->index][d->type] = *d;
+ 	dsc->key_set[d->index] |= 1u << d->type;
+ 
++	if (d->type == CA_CW_DVB_CSA_EVEN || d->type == CA_CW_DVB_CSA_ODD) {
++		int parity = d->type == CA_CW_DVB_CSA_ODD;
++
++		aml_csa_key_set(&dsc->csa[d->index][parity], d->cw);
++		dsc->csa_set[d->index] |= BIT(parity);
++	}
++
+ 	for (i = 0; i < DSC_COUNT; i++) {
+ 		ch = &dsc->channel[i];
+ 		if (ch->used && ch->index == d->index)
+ 			dsc_channel_set_cw(ch, d);
+ 	}
++	dsc_update_hw_pids(dsc);
+ 	return 0;
+ }
+ 
+-static int dsc_ca_set_pid(struct aml_dsc *dsc, struct ca_pid *pi)
++/*
++ * Every PID of the CA API is kept in the soft table with its index. A
++ * descrambler has only DSC_COUNT hardware channels while Enigma2 and the
++ * softcam announce all streams of every service, so a PID gets a channel
++ * only while a feed of the demux behind the descrambler uses it (hardware
++ * channel or TS tap). The hardware descrambles the payload of the whole
++ * stream but keeps the scrambling control bits; aml_dmx.c clears them in
++ * the TS taps and descrambles the PIDs left without a channel in software.
++ */
++static int dsc_channels = DSC_COUNT;
++module_param(dsc_channels, int, 0644);
++MODULE_PARM_DESC(dsc_channels,
++		 "hardware descrambler channels to use, the rest in software");
++
++static struct aml_dmx *dsc_dmx(struct aml_dsc *dsc)
++{
++	int id = dsc->dst - AM_TS_SRC_DMX0;
++
++	if ((int)dsc->dst == -1 || id < 0 || id >= DMX_DEV_COUNT)
++		return NULL;
++	return &dsc->dvb->dmx[id];
++}
++
++static int dsc_soft_find(struct aml_dsc *dsc, int pid)
+ {
+-	struct aml_dsc_channel *ch, *free = NULL;
+ 	int i;
+ 
+-	if (pi->index == -1) {
+-		for (i = 0; i < DSC_COUNT; i++) {
+-			ch = &dsc->channel[i];
+-			if (ch->used && ch->pid == pi->pid)
+-				dsc_channel_free(ch);
++	for (i = 0; i < dsc->soft_count; i++)
++		if (dsc->soft[i].pid == pid)
++			return i;
++	return -1;
++}
++
++static void dsc_soft_remove(struct aml_dsc *dsc, int i)
++{
++	clear_bit(dsc->soft[i].pid, dsc->soft_pids);
++	dsc->soft[i] = dsc->soft[--dsc->soft_count];
++}
++
++/* Under dvb->slock. */
++int aml_dsc_pid_index(struct aml_dsc *dsc, int pid)
++{
++	int i = dsc_soft_find(dsc, pid);
++
++	return i < 0 ? -1 : dsc->soft[i].index;
++}
++
++/* Under dvb->slock. */
++static void dsc_update_hw_pids(struct aml_dsc *dsc)
++{
++	int i;
++
++	bitmap_zero(dsc->hw_pids, 0x2000);
++	for (i = 0; i < DSC_COUNT; i++) {
++		struct aml_dsc_channel *ch = &dsc->channel[i];
++
++		if (ch->used && ch->index >= 0 && dsc->key_set[ch->index])
++			set_bit(ch->pid, dsc->hw_pids);
++	}
++}
++
++static void dsc_sync_channels(struct aml_dsc *dsc)
++{
++	struct aml_dmx *dmx = dsc_dmx(dsc);
++	struct aml_dsc_channel *ch, *free;
++	int i, s, used = 0;
++
++	for (i = 0; i < DSC_COUNT; i++) {
++		ch = &dsc->channel[i];
++		if (!ch->used)
++			continue;
++		s = dsc_soft_find(dsc, ch->pid);
++		if (s < 0 || !dmx || !aml_dmx_pid_running(dmx, ch->pid) ||
++		    used >= dsc_channels) {
++			dsc_channel_free(ch);
++			continue;
++		}
++		used++;
++		if (ch->index != dsc->soft[s].index) {
++			ch->index = dsc->soft[s].index;
++			dsc_channel_load_keys(dsc, ch);
+ 		}
+-		return 0;
+ 	}
+-	if (pi->index < 0 || pi->index >= DSC_COUNT)
+-		return -EINVAL;
++	if (!dmx)
++		goto out;
++
++	for (s = 0; s < dsc->soft_count; s++) {
++		int pid = dsc->soft[s].pid;
++
++		if (!aml_dmx_pid_running(dmx, pid))
++			continue;
+ 
+-	if (pi->pid >= 0x1fff) {
++		free = NULL;
+ 		for (i = 0; i < DSC_COUNT; i++) {
+ 			ch = &dsc->channel[i];
+-			if (ch->used && ch->index == pi->index)
+-				dsc_channel_free(ch);
++			if (ch->used && ch->pid == pid)
++				break;
++			if (!ch->used && !free)
++				free = ch;
+ 		}
+-		return 0;
++		if (i < DSC_COUNT)
++			continue;
++		if (!free || used >= dsc_channels) {
++			pr_debug("dsc%d: PID 0x%x descrambled in software\n",
++				 dsc->id, pid);
++			continue;
++		}
++		dsc_channel_alloc(dsc, free - dsc->channel, pid);
++		used++;
++		free->index = dsc->soft[s].index;
++		dsc_channel_load_keys(dsc, free);
+ 	}
++out:
++	dsc_update_hw_pids(dsc);
++}
+ 
+-	for (i = 0; i < DSC_COUNT; i++) {
+-		ch = &dsc->channel[i];
+-		if (ch->used && ch->pid == pi->pid)
+-			break;
+-		if (!ch->used && !free)
+-			free = ch;
+-	}
+-	if (i == DSC_COUNT) {
+-		if (!free)
+-			return -EBUSY;
+-		ch = free;
+-		dsc_channel_alloc(dsc, ch - dsc->channel, pi->pid);
++/* Hardware channels of the demux changed. Under dvb->slock. */
++void aml_dsc_dmx_changed(struct aml_dvb *dvb, struct aml_dmx *dmx)
++{
++	int i;
++
++	for (i = 0; i < DSC_DEV_COUNT; i++)
++		if (dvb->dsc[i].id >= 0 && dsc_dmx(&dvb->dsc[i]) == dmx)
++			dsc_sync_channels(&dvb->dsc[i]);
++}
++
++static int dsc_ca_set_pid(struct aml_dsc *dsc, struct ca_pid *pi)
++{
++	int i;
++
++	if (pi->index == -1) {
++		i = dsc_soft_find(dsc, pi->pid);
++		if (i >= 0)
++			dsc_soft_remove(dsc, i);
++	} else if (pi->index < 0 || pi->index >= DSC_COUNT) {
++		return -EINVAL;
++	} else if (pi->pid >= 0x1fff) {
++		for (i = dsc->soft_count - 1; i >= 0; i--)
++			if (dsc->soft[i].index == pi->index)
++				dsc_soft_remove(dsc, i);
++	} else {
++		i = dsc_soft_find(dsc, pi->pid);
++		if (i < 0) {
++			if (dsc->soft_count == DSC_SOFT_PIDS)
++				return -EBUSY;
++			i = dsc->soft_count++;
++			dsc->soft[i].pid = pi->pid;
++			set_bit(pi->pid, dsc->soft_pids);
++		}
++		dsc->soft[i].index = pi->index;
+ 	}
+-	ch->index = pi->index;
+-	dsc_channel_load_keys(dsc, ch);
++
++	dsc_sync_channels(dsc);
+ 	return 0;
+ }
+ 
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/aml_dvb.h b/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
+@@ -41,6 +41,7 @@
+ #include <linux/dvb/aml_ca_ext.h>
+ 
+ #include "aml_demod_gt.h"
++#include "aml_csa.h"
+ 
+ #define TS_IN_COUNT		4
+ #define S2P_COUNT 		3
+@@ -123,6 +124,13 @@
+ 	int index;	/* descrambler of the CA API (ca_pid, ca_descr) */
+ };
+ 
++#define DSC_SOFT_PIDS 32
++
++struct aml_dsc_pid {
++	u16 pid;
++	s8 index;
++};
++
+ struct aml_dsc {
+ 	struct dvb_device *dev;
+ 	struct aml_dsc_channel channel[DSC_COUNT];
+@@ -134,6 +142,15 @@
+ 	/* last key per descrambler index and key type, for later PIDs */
+ 	struct ca_descr_ex key[DSC_COUNT][CA_CW_TYPE_MAX];
+ 	u32 key_set[DSC_COUNT];
++	/* PIDs of the CA API with their descrambler index (dsc_ca_set_pid) */
++	struct aml_dsc_pid soft[DSC_SOFT_PIDS];
++	int soft_count;
++	DECLARE_BITMAP(soft_pids, 0x2000);
++	/* soft PIDs with a hardware channel and a key */
++	DECLARE_BITMAP(hw_pids, 0x2000);
++	/* CSA keys per index and parity for the TS taps (aml_csa.c) */
++	struct aml_csa_key csa[DSC_COUNT][2];
++	u8 csa_set[DSC_COUNT];
+ };
+ 
+ struct aml_smallsec {
+@@ -239,6 +256,10 @@
+ 	u32 pcr_hw;
+ 	ktime_t pcr_hw_time;
+ 	struct dmx_ts_feed *pcr_tap;
++
++	/* TS tap packets of CA PIDs, descrambled in software */
++	struct aml_dmx_csa *csa;
++	struct delayed_work csa_work;
+ };
+ 
+ struct aml_dvr_block {
+@@ -347,6 +368,9 @@
+ 					 int dump_ts_select);
+ extern int aml_dmx_taps_init(struct aml_dmx *dmx);
+ extern void aml_dmx_taps_release(struct aml_dmx *dmx);
++extern bool aml_dmx_pid_running(struct aml_dmx *dmx, int pid);
++extern void aml_dsc_dmx_changed(struct aml_dvb *dvb, struct aml_dmx *dmx);
++extern int aml_dsc_pid_index(struct aml_dsc *dsc, int pid);
+ extern int aml_dvb_pcr_divider(void);
+ 
+ extern int dmx_alloc_chan(struct aml_dmx *dmx, int type, int pes_type, int pid);
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa/dvbcsa.h b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa/dvbcsa.h
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa/dvbcsa.h
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa/dvbcsa.h
+@@ -0,0 +1,19 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Kernel replacement for the public header of libdvbcsa, reduced to the
++ * parallel bitslice API used by aml_csa.c.
++ *
++ * (c) 2006-2008 Alexandre Becoulet <alexandre.becoulet@free.fr>
++ */
++#ifndef LIBDVBCSA_H_
++#define LIBDVBCSA_H_
++
++typedef unsigned char dvbcsa_cw_t[8];
++
++#define DVBCSA_BS_MAX_PACKET_LEN 184
++
++struct dvbcsa_bs_key_s;
++
++void dvbcsa_bs_key_set(const dvbcsa_cw_t cw, struct dvbcsa_bs_key_s *key);
++
++#endif
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_block.c b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_block.c
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_block.c
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_block.c
+@@ -0,0 +1,393 @@
++/*
++
++    This file is part of libdvbcsa.
++
++    libdvbcsa is free software; you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published
++    by the Free Software Foundation; either version 2 of the License,
++    or (at your option) any later version.
++
++    libdvbcsa is distributed in the hope that it will be useful, but
++    WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++    General Public License for more details.
++
++    You should have received a copy of the GNU General Public License
++    along with libdvbcsa; if not, write to the Free Software
++    Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA
++    02111-1307 USA
++
++    Based on FFdecsa, Copyright (C) 2003-2004  fatih89r
++
++    (c) 2006-2008 Alexandre Becoulet <alexandre.becoulet@free.fr>
++
++*/
++
++#include "dvbcsa/dvbcsa.h"
++#include "dvbcsa_bs.h"
++
++#ifdef DVBCSA_USE_ALT_SBOX
++
++#ifdef DVBCSA_ENDIAN_LITTLE
++#define BLOCK_ALT_SBOX_LOAD(src, a, b, c, d) \
++    a = (src) & 0xff; \
++    b = ((src) >>  8) & 0xff; \
++    c = ((src) >> 16) & 0xff; \
++    d = ((src) >> 24) & 0xff;
++#else
++#define BLOCK_ALT_SBOX_LOAD(src, a, b, c, d) \
++    a = ((src) >> 24) & 0xff; \
++    b = ((src) >> 16) & 0xff; \
++    c = ((src) >>  8) & 0xff; \
++    d = (src) & 0xff;
++#endif
++
++#endif
++
++/* SIMD targets which support loading streams of two interleaved bytes */
++#ifdef BS_LOAD_DEINTERLEAVE_8
++
++/*
++  sbox + permute table - both values at one look-up
++
++  LSB: sbox output
++  MSB: permuted sbox output
++*/
++static const uint16_t dvbcsa_block_sbox_perm[256] =
++  {
++    0xd43a, 0xd9ea, 0x5168, 0xfdfe, 0xc633, 0x5be9, 0x1888, 0x941a,
++    0x8a83, 0xbbcf, 0x4be1, 0xf77f, 0xdcba, 0xc9e2, 0x5438, 0x8412,
++    0x59e8, 0xe227, 0x4361, 0x2e95, 0x300c, 0xe436, 0x6be5, 0x4570,
++    0xc8a2, 0xa006, 0x8882, 0x757c, 0xa617, 0xcaa3, 0xe026, 0x1349,
++    0xfcbe, 0xd57a, 0x736d, 0xa347, 0x0bc1, 0x0751, 0xba8f, 0xcff3,
++    0x39cc, 0x975b, 0xe367, 0x7ebd, 0x3bcd, 0x1418, 0x1008, 0x1bc9,
++    0xffff, 0x5369, 0xfbef, 0x8203, 0xb14e, 0x1148, 0x914a, 0x2884,
++    0xf63f, 0x6cb4, 0x0410, 0x2004, 0x3ddc, 0x6ff5, 0x355c, 0xa9c6,
++    0xa416, 0xdaab, 0x78ac, 0x314c, 0x4ff1, 0xd16a, 0xf22f, 0x743c,
++    0xd63b, 0x2dd4, 0x2fd5, 0x2c94, 0x0dd0, 0x29c4, 0xc363, 0xc162,
++    0x4771, 0x4aa1, 0x5ff9, 0xb34f, 0xf02e, 0xd8aa, 0x2bc5, 0xa556,
++    0xcbe3, 0x5639, 0x8e93, 0xb9ce, 0x6365, 0x6164, 0x69e4, 0x1558,
++    0x716c, 0x1619, 0x8142, 0x5779, 0x3fdd, 0xf9ee, 0xac96, 0xedf6,
++    0x988a, 0x79ec, 0xb41e, 0x2a85, 0x8753, 0x2345, 0xbdde, 0xdebb,
++    0xf57e, 0x900a, 0x9c9a, 0x8613, 0xd02a, 0x3e9d, 0x89c2, 0xb55e,
++    0x955a, 0xb61f, 0xc432, 0x6635, 0x3c9c, 0x58a8, 0xc773, 0x4430,
++    0x5229, 0x763d, 0xebe7, 0x8c92, 0xaa87, 0x961b, 0xd22b, 0x934b,
++    0x6aa5, 0xa757, 0xae97, 0x0140, 0x2615, 0xe9e6, 0x7cbc, 0xb00e,
++    0xdbeb, 0x8bc3, 0x6434, 0x722d, 0x5cb8, 0x2144, 0x6225, 0x68a4,
++    0x341c, 0xabc7, 0xc223, 0x7bed, 0x0c90, 0xf16e, 0x0550, 0x0000,
++    0x1e99, 0xbc9e, 0x334d, 0x1fd9, 0x9dda, 0x3a8d, 0xf36f, 0xb75f,
++    0xf43e, 0xafd7, 0x4221, 0x6574, 0xa886, 0xbfdf, 0xd36b, 0x2205,
++    0xb88e, 0x375d, 0xe637, 0x0611, 0x8dd2, 0x5028, 0x6775, 0xadd6,
++    0xeaa7, 0xe777, 0x6024, 0xfebf, 0x4df0, 0x4cb0, 0x8002, 0xeeb7,
++    0x5df8, 0x7dfc, 0x0a81, 0x1209, 0x4eb1, 0x0201, 0xe576, 0x0e91,
++    0x777d, 0xb20f, 0x19c8, 0x48a0, 0xcdf2, 0x9bcb, 0x5578, 0x4160,
++    0x0fd1, 0xeff7, 0x49e0, 0x6eb5, 0x1c98, 0xc022, 0xceb3, 0x4020,
++    0x361d, 0xe8a6, 0x9fdb, 0xd77b, 0x1759, 0xbe9f, 0xf8ae, 0x4631,
++    0xdffb, 0x8fd3, 0xecb6, 0x99ca, 0x8343, 0xc572, 0xa207, 0x6df4,
++    0x1dd8, 0x0341, 0x2414, 0x2755, 0x320d, 0x2554, 0x9a8b, 0x5eb9,
++    0x7aad, 0xa146, 0x920b, 0xfaaf, 0x0880, 0x8552, 0x702c, 0xddfa,
++    0x388c, 0x1a89, 0xe166, 0x7ffd, 0xccb2, 0x5aa9, 0x9e9b, 0x09c0,
++  };
++
++#ifdef DVBCSA_USE_ALT_SBOX
++
++#define BLOCK_SBOX_PERMUTE(in_buf, out_buf) \
++    { \
++    dvbcsa_u32_aliasing_t *src = (dvbcsa_u32_aliasing_t *)in_buf; \
++    dvbcsa_u16_aliasing_t *dst = (dvbcsa_u16_aliasing_t *)out_buf; \
++    uint32_t a, b, c, d; \
++    uint32_t s; \
++    int j; \
++    s = *src; \
++    for (j = 0; j < BS_BATCH_BYTES/4 * 8 - 1;) \
++      { \
++        j++; \
++        BLOCK_ALT_SBOX_LOAD(s, a, b, c, d) \
++        s = src[j]; \
++        dst[0] = dvbcsa_block_sbox_perm[a]; \
++        dst[1] = dvbcsa_block_sbox_perm[b]; \
++        dst[2] = dvbcsa_block_sbox_perm[c]; \
++        dst[3] = dvbcsa_block_sbox_perm[d]; \
++        dst += 4; \
++      } \
++      BLOCK_ALT_SBOX_LOAD(s, a, b, c, d) \
++      dst[0] = dvbcsa_block_sbox_perm[a]; \
++      dst[1] = dvbcsa_block_sbox_perm[b]; \
++      dst[2] = dvbcsa_block_sbox_perm[c]; \
++      dst[3] = dvbcsa_block_sbox_perm[d]; \
++    }
++
++#else
++
++#ifndef BLOCK_SBOX_PERMUTE
++
++#define BLOCK_SBOX_PERMUTE(in_buf, out_buf) \
++    { \
++    dvbcsa_u8_aliasing_t *src = (dvbcsa_u8_aliasing_t *)in_buf; \
++    dvbcsa_u16_aliasing_t *dst = (dvbcsa_u16_aliasing_t *)out_buf; \
++    uint8_t a, b, c, d; \
++    int j; \
++    for (j = 0; j < BS_BATCH_BYTES * 8; j += 4) \
++      { \
++        a = src[j + 0]; \
++        b = src[j + 1]; \
++        c = src[j + 2]; \
++        d = src[j + 3]; \
++        dst[j + 0] = dvbcsa_block_sbox_perm[a]; \
++        dst[j + 1] = dvbcsa_block_sbox_perm[b]; \
++        dst[j + 2] = dvbcsa_block_sbox_perm[c]; \
++        dst[j + 3] = dvbcsa_block_sbox_perm[d]; \
++      } \
++    }
++
++#endif /* ifndef BLOCK_SBOX_PERMUTE */
++
++#endif /* USE_ALT_SBOX */
++
++#else /* no BS_LOAD_DEINTERLEAVE_8 */
++
++#ifdef DVBCSA_USE_ALT_SBOX
++
++#define BLOCK_SBOX(in_buf, out_buf) \
++    { \
++    dvbcsa_u32_aliasing_t *src = (dvbcsa_u32_aliasing_t *)in_buf; \
++    dvbcsa_u8_aliasing_t *dst = (dvbcsa_u8_aliasing_t *)out_buf; \
++    uint32_t a, b, c, d; \
++    uint32_t s; \
++    int j; \
++    s = *src; \
++    for (j = 0; j < BS_BATCH_BYTES/4 * 8 - 1;) \
++      { \
++        j++; \
++        BLOCK_ALT_SBOX_LOAD(s, a, b, c, d) \
++        s = src[j]; \
++        dst[0] = dvbcsa_block_sbox[a]; \
++        dst[1] = dvbcsa_block_sbox[b]; \
++        dst[2] = dvbcsa_block_sbox[c]; \
++        dst[3] = dvbcsa_block_sbox[d]; \
++        dst += 4; \
++      } \
++      BLOCK_ALT_SBOX_LOAD(s, a, b, c, d) \
++      dst[0] = dvbcsa_block_sbox[a]; \
++      dst[1] = dvbcsa_block_sbox[b]; \
++      dst[2] = dvbcsa_block_sbox[c]; \
++      dst[3] = dvbcsa_block_sbox[d]; \
++    }
++
++#else
++
++#define BLOCK_SBOX(in_buf, out_buf) \
++    { \
++    dvbcsa_u8_aliasing_t *src = (dvbcsa_u8_aliasing_t *)in_buf; \
++    dvbcsa_u8_aliasing_t *dst = (dvbcsa_u8_aliasing_t *)out_buf; \
++    uint8_t a, b, c, d; \
++    int j; \
++    for (j = 0; j < BS_BATCH_BYTES * 8; j += 4) \
++      { \
++        a = src[j + 0]; \
++        b = src[j + 1]; \
++        c = src[j + 2]; \
++        d = src[j + 3]; \
++        dst[j + 0] = dvbcsa_block_sbox[a]; \
++        dst[j + 1] = dvbcsa_block_sbox[b]; \
++        dst[j + 2] = dvbcsa_block_sbox[c]; \
++        dst[j + 3] = dvbcsa_block_sbox[d]; \
++      } \
++    }
++
++#endif /* DVBCSA_USE_ALT_SBOX */
++
++#define BLOCK_PERMUTE_LOGIC(in, out) \
++    { \
++    out = BS_OR( \
++        BS_OR( \
++              BS_OR (BS_SHL (BS_AND (in, BS_VAL8(29)), 1), \
++                     BS_SHL (BS_AND (in, BS_VAL8(02)), 6)), \
++              BS_OR (BS_SHL (BS_AND (in, BS_VAL8(04)), 3), \
++                     BS_SHR (BS_AND (in, BS_VAL8(10)), 2))), \
++        BS_OR(       BS_SHR (BS_AND (in, BS_VAL8(40)), 6), \
++                     BS_SHR (BS_AND (in, BS_VAL8(80)), 4))); \
++    }
++
++#endif /* BS_LOAD_DEINTERLEAVE_8 */
++
++DVBCSA_INLINE static inline void
++dvbcsa_bs_block_decrypt_register (const dvbcsa_bs_word_t *block, dvbcsa_bs_word_t *r)
++{
++  dvbcsa_bs_word_t scratch1[8];
++#ifdef BS_LOAD_DEINTERLEAVE_8
++  dvbcsa_bs_word_t scratch2[8 * 2];
++#else
++  dvbcsa_bs_word_t scratch2[8];
++#endif
++  int i, g;
++
++  r += 8 * 56;
++
++  /* loop over kk[55]..kk[0] */
++  for (i = 55; i >= 0; i--)
++    {
++      dvbcsa_bs_word_t *r6_N = r + 8 * 6;
++
++      r -= 8;   /* virtual shift of registers */
++
++      for (g = 0; g < 8; g++)
++        scratch1[g] = BS_XOR(block[i], r6_N[g]);
++
++#ifdef BS_LOAD_DEINTERLEAVE_8
++      /* sbox + bit permutation */
++      BLOCK_SBOX_PERMUTE(scratch1, scratch2);
++#else
++      /* only sbox */
++      BLOCK_SBOX(scratch1, scratch2);
++#endif
++
++      for (g = 0; g < 8; g++)
++        {
++          dvbcsa_bs_word_t sbox_out, perm_out, w, tmp1, tmp2, tmp3, tmp4;
++
++#ifdef BS_LOAD_DEINTERLEAVE_8
++          BS_LOAD_DEINTERLEAVE_8(scratch2 + g * 2, sbox_out, perm_out);
++#else
++          sbox_out = scratch2[g];
++          BLOCK_PERMUTE_LOGIC(sbox_out, perm_out);
++#endif
++          /*
++              w = r[8 * 8 + g] ^ sbox_out;
++              r[8 * 0 + g] = w;
++              r[8 * 2 + g] ^= w;
++              r[8 * 3 + g] ^= w;
++              r[8 * 4 + g] ^ =w;
++              r[8 * 6 + g] ^= perm_out;
++          */
++
++          w = r[8 * 8 + g];
++          tmp1 = r[8 * 2 + g];
++          tmp2 = r[8 * 3 + g];
++          tmp3 = r[8 * 4 + g];
++          w = BS_XOR(w, sbox_out);
++          tmp4 = r[8 * 6 + g];
++          tmp1 = BS_XOR(tmp1, w);
++          tmp2 = BS_XOR(tmp2, w);
++          tmp3 = BS_XOR(tmp3, w);
++          r[8 * 0 + g] = w;
++          r[8 * 2 + g] = tmp1;
++          tmp4 = BS_XOR(tmp4, perm_out);
++          r[8 * 3 + g] = tmp2;
++          r[8 * 4 + g] = tmp3;
++          r[8 * 6 + g] = tmp4;
++        }
++    }
++}
++
++DVBCSA_INLINE static inline void
++dvbcsa_bs_block_decrypt_block(const struct dvbcsa_bs_key_s *key,
++                              struct dvbcsa_bs_pkt_buf *pkt_buf,
++                              unsigned int offset)
++{
++  dvbcsa_bs_word_t r[8 * (8 + 56)];
++
++  dvbcsa_bs_block_transpose_in(r + 8 * 56, pkt_buf, offset);
++  dvbcsa_bs_block_decrypt_register(key->block, r);
++  dvbcsa_bs_block_transpose_out_and_xor(r, pkt_buf, offset, 0);
++}
++
++void dvbcsa_bs_block_decrypt_batch(const struct dvbcsa_bs_key_s *key,
++                                   struct dvbcsa_bs_pkt_buf *pkt_buf,
++                                   unsigned int maxlen)
++{
++  unsigned int i;
++
++  for (i = 0; i < maxlen; i += 8)
++    dvbcsa_bs_block_decrypt_block(key, pkt_buf, i);
++}
++
++DVBCSA_INLINE static inline void
++dvbcsa_bs_block_encrypt_register (const dvbcsa_bs_word_t *block, dvbcsa_bs_word_t *r)
++{
++  dvbcsa_bs_word_t scratch1[8];
++#ifdef BS_LOAD_DEINTERLEAVE_8
++  dvbcsa_bs_word_t scratch2[8 * 2];
++#else
++  dvbcsa_bs_word_t scratch2[8];
++#endif
++  int i, g;
++
++  /* loop over kk[55]..kk[0] */
++  for (i = 0; i < 56; i++)
++    {
++      dvbcsa_bs_word_t *r7_N = r + 8 * 7;
++
++      r += 8;   /* virtual shift of registers */
++
++      for (g = 0; g < 8; g++)
++         scratch1[g] = BS_XOR(block[i], r7_N[g]);
++
++#ifdef BS_LOAD_DEINTERLEAVE_8
++      /* sbox + bit permutation */
++      BLOCK_SBOX_PERMUTE(scratch1, scratch2);
++#else
++      /* only sbox */
++      BLOCK_SBOX(scratch1, scratch2);
++#endif
++
++      for (g = 0; g < 8; g++)
++        {
++          dvbcsa_bs_word_t sbox_out, perm_out, w, tmp1, tmp2, tmp3, tmp4;
++
++#ifdef BS_LOAD_DEINTERLEAVE_8
++          BS_LOAD_DEINTERLEAVE_8(scratch2 + g * 2, sbox_out, perm_out);
++#else
++          sbox_out = scratch2[g];
++          BLOCK_PERMUTE_LOGIC(sbox_out, perm_out);
++#endif
++          /*
++              w = r[-8 * 1 + g];
++              r[8 * 7 + g] = w ^ sbox_out;
++              r[8 * 1 + g] ^= w;
++              r[8 * 2 + g] ^= w;
++              r[8 * 3 + g] ^ =w;
++              r[8 * 5 + g] ^= perm_out;
++          */
++
++          w = r[-8 * 1 + g];
++          tmp1 = r[8 * 1 + g];
++          tmp2 = r[8 * 2 + g];
++          tmp3 = r[8 * 3 + g];
++          sbox_out = BS_XOR(sbox_out, w);
++          tmp4 = r[8 * 5 + g];
++          tmp1 = BS_XOR(tmp1, w);
++          tmp2 = BS_XOR(tmp2, w);
++          tmp3 = BS_XOR(tmp3, w);
++          r[8 * 7 + g] = sbox_out;
++          r[8 * 1 + g] = tmp1;
++          tmp4 = BS_XOR(tmp4, perm_out);
++          r[8 * 2 + g] = tmp2;
++          r[8 * 3 + g] = tmp3;
++          r[8 * 5 + g] = tmp4;
++        }
++    }
++}
++
++DVBCSA_INLINE static inline void
++dvbcsa_bs_block_encrypt_block(const struct dvbcsa_bs_key_s *key,
++                              struct dvbcsa_bs_pkt_buf *pkt_buf,
++                              unsigned int offset)
++{
++  dvbcsa_bs_word_t r[8 * (8 + 56)];
++
++  dvbcsa_bs_block_transpose_in(r, pkt_buf, offset);
++  dvbcsa_bs_block_encrypt_register(key->block, r);
++  dvbcsa_bs_block_transpose_out_and_xor(r + 8 * 56, pkt_buf, offset, 1);
++}
++
++void dvbcsa_bs_block_encrypt_batch(const struct dvbcsa_bs_key_s *key,
++                                   struct dvbcsa_bs_pkt_buf *pkt_buf,
++                                   unsigned int maxlen)
++{
++  int   i;
++
++  for (i = maxlen - 8; i >= 0; i -= 8)
++    dvbcsa_bs_block_encrypt_block(key, pkt_buf, i);
++}
++
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs.h b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs.h
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs.h
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs.h
+@@ -0,0 +1,115 @@
++/*
++
++    This file is part of libdvbcsa.
++
++    libdvbcsa is free software; you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published
++    by the Free Software Foundation; either version 2 of the License,
++    or (at your option) any later version.
++
++    libdvbcsa is distributed in the hope that it will be useful, but
++    WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++    General Public License for more details.
++
++    You should have received a copy of the GNU General Public License
++    along with libdvbcsa; if not, write to the Free Software
++    Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA
++    02111-1307 USA
++
++    Based on FFdecsa, Copyright (C) 2003-2004  fatih89r
++
++    (c) 2006-2008 Alexandre Becoulet <alexandre.becoulet@free.fr>
++
++*/
++
++#ifndef DVBCSA_BS_H_
++#define DVBCSA_BS_H_
++
++#include "dvbcsa/dvbcsa.h"
++#include "dvbcsa_pv.h"
++
++#if defined(DVBCSA_USE_UINT64)
++# include "dvbcsa_bs_uint64.h"
++
++#elif defined(DVBCSA_USE_UINT32)
++# include "dvbcsa_bs_uint32.h"
++
++#elif defined(DVBCSA_USE_MMX)
++# include "dvbcsa_bs_mmx.h"
++
++#elif defined(DVBCSA_USE_SSE)
++# include "dvbcsa_bs_sse.h"
++
++#elif defined(DVBCSA_USE_SSSE3)
++# include "dvbcsa_bs_sse.h"
++
++#elif defined(DVBCSA_USE_AVX2)
++# include "dvbcsa_bs_avx2.h"
++
++#elif defined(DVBCSA_USE_ALTIVEC)
++# include "dvbcsa_bs_altivec.h"
++
++#elif defined(DVBCSA_USE_NEON)
++# include "dvbcsa_bs_neon.h"
++
++#else
++# error No dvbcsa word size defined
++#endif
++
++#define DVBCSA_UNROLL2(op...) op op
++#define DVBCSA_UNROLL4(op...) DVBCSA_UNROLL2(op) DVBCSA_UNROLL2(op)
++#define DVBCSA_UNROLL8(op...) DVBCSA_UNROLL4(op) DVBCSA_UNROLL4(op)
++#define DVBCSA_UNROLL16(op...) DVBCSA_UNROLL8(op) DVBCSA_UNROLL8(op)
++
++struct dvbcsa_bs_key_s
++{
++  dvbcsa_bs_word_t      block[DVBCSA_KEYSBUFF_SIZE];
++  dvbcsa_bs_word_t      stream[DVBCSA_CWBITS_SIZE];
++};
++
++#if DVBCSA_BS_MAX_PACKET_LEN % 8 != 0
++#error DVBCSA_BS_MAX_PACKET_LEN must be a multiple of 8
++#endif
++
++#define BS_PKT_BLOCKS8  DVBCSA_BS_MAX_PACKET_LEN / 8
++
++typedef union {
++  uint64_t u64;
++  uint32_t u32[2];
++} dvbcsa_bs_block8_t;
++
++struct dvbcsa_bs_pkt_buf {
++  int n_packets;
++  unsigned int maxlen;
++  unsigned int len8[BS_BATCH_SIZE];
++  dvbcsa_bs_block8_t data[BS_BATCH_SIZE * BS_PKT_BLOCKS8];
++};
++
++void dvbcsa_bs_stream_cipher_batch(const struct dvbcsa_bs_key_s *key,
++                                   struct dvbcsa_bs_pkt_buf *pkt_buf,
++                                   unsigned int maxlen);
++
++void dvbcsa_bs_block_decrypt_batch(const struct dvbcsa_bs_key_s *key,
++                                   struct dvbcsa_bs_pkt_buf *pkt_buf,
++                                   unsigned int maxlen);
++
++void dvbcsa_bs_block_encrypt_batch(const struct dvbcsa_bs_key_s *key,
++                                   struct dvbcsa_bs_pkt_buf *pkt_buf,
++                                   unsigned int maxlen);
++
++void dvbcsa_bs_block_transpose_in(dvbcsa_bs_word_t *out, const struct dvbcsa_bs_pkt_buf *pkt_buf,
++                                   unsigned int offset);
++
++void dvbcsa_bs_block_transpose_out_and_xor(dvbcsa_bs_word_t *in, struct dvbcsa_bs_pkt_buf *pkt_buf,
++                                   unsigned int offset, int encrypt);
++
++void dvbcsa_bs_stream_transpose_out(struct dvbcsa_bs_pkt_buf *pkt_buf,
++                                   unsigned int index, dvbcsa_bs_word_t *row);
++
++void dvbcsa_bs_stream_transpose_in(const struct dvbcsa_bs_pkt_buf *pkt_buf,
++                                   dvbcsa_bs_word_t *row);
++
++
++#endif
++
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_key.c b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_key.c
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_key.c
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_key.c
+@@ -0,0 +1,65 @@
++/*
++
++    This file is part of libdvbcsa.
++
++    libdvbcsa is free software; you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published
++    by the Free Software Foundation; either version 2 of the License,
++    or (at your option) any later version.
++
++    libdvbcsa is distributed in the hope that it will be useful, but
++    WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++    General Public License for more details.
++
++    You should have received a copy of the GNU General Public License
++    along with libdvbcsa; if not, write to the Free Software
++    Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA
++    02111-1307 USA
++
++    Based on FFdecsa, Copyright (C) 2003-2004  fatih89r
++
++    (c) 2006-2011 Alexandre Becoulet <alexandre.becoulet@free.fr>
++
++*/
++
++#include "dvbcsa/dvbcsa.h"
++#include "dvbcsa_bs.h"
++
++void
++dvbcsa_bs_key_set (const dvbcsa_cw_t cw, struct dvbcsa_bs_key_s *key)
++{
++  dvbcsa_keys_t kk;
++  int i;
++
++  /* precalculations for stream */
++
++  uint64_t ck = dvbcsa_load_le64(cw);
++
++  for (i = 0; i < DVBCSA_CWBITS_SIZE; i++)
++    key->stream[i] = (ck >> (i^4)) & 1 ? BS_VAL8(ff) : BS_VAL8(00);
++
++  /* precalculations for block */
++
++  dvbcsa_key_schedule_block(cw, kk);
++
++  for (i = 0; i < DVBCSA_KEYSBUFF_SIZE; i++)
++    {
++#if BS_BATCH_SIZE == 32
++      *(dvbcsa_u32_aliasing_t *)(key->block + i) = kk[i] * 0x01010101;
++
++#elif BS_BATCH_SIZE == 64
++      *(dvbcsa_u64_aliasing_t *)(key->block + i) = kk[i] * 0x0101010101010101ULL;
++
++#elif BS_BATCH_SIZE > 64 && BS_BATCH_SIZE % 64 == 0
++      uint64_t v = kk[i] * 0x0101010101010101ULL;
++      int j;
++
++      for (j = 0; j < BS_BATCH_BYTES / 8; j++)
++        *((dvbcsa_u64_aliasing_t *)(key->block + i) + j) = v;
++#else
++# error
++#endif
++    }
++}
++
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream.c b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream.c
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream.c
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream.c
+@@ -0,0 +1,87 @@
++/*
++
++    This file is part of libdvbcsa.
++
++    libdvbcsa is free software; you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published
++    by the Free Software Foundation; either version 2 of the License,
++    or (at your option) any later version.
++
++    libdvbcsa is distributed in the hope that it will be useful, but
++    WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++    General Public License for more details.
++
++    You should have received a copy of the GNU General Public License
++    along with libdvbcsa; if not, write to the Free Software
++    Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA
++    02111-1307 USA
++
++    Based on FFdecsa, Copyright (C) 2003-2004  fatih89r
++
++    (c) 2006-2008 Alexandre Becoulet <alexandre.becoulet@free.fr>
++
++*/
++
++#include "dvbcsa/dvbcsa.h"
++#include "dvbcsa_bs.h"
++#include "dvbcsa_bs_stream_kernel.h"
++
++#define DVBCSA_BS_STREAM_KERNEL_INIT 
++#include "dvbcsa_bs_stream_kernel.inc"
++#undef DVBCSA_BS_STREAM_KERNEL_INIT 
++#include "dvbcsa_bs_stream_kernel.inc"
++
++void
++dvbcsa_bs_stream_cipher_batch(const struct dvbcsa_bs_key_s *key,
++                              struct dvbcsa_bs_pkt_buf *pkt_buf,
++                              unsigned int maxlen)
++{
++  struct dvbcsa_bs_stream_regs_s regs;
++
++  int i, b;
++  unsigned int h;
++
++  dvbcsa_bs_stream_transpose_in(pkt_buf, regs.sb);
++
++  for (b = 0; b < 4; b++)
++    {
++      for (i = 0; i < 8; i++)
++        {
++          regs.A[32 + i][b] = key->stream[b + i * 4];
++          regs.B[32 + i][b] = key->stream[b + i * 4 + 32];
++        }
++
++      // all other regs = 0
++      regs.A[32 + 8][b] = BS_VAL8(00);
++      regs.A[32 + 9][b] = BS_VAL8(00);
++      regs.B[32 + 8][b] = BS_VAL8(00);
++      regs.B[32 + 9][b] = BS_VAL8(00);
++
++      regs.X[b] = BS_VAL8(00);
++      regs.Y[b] = BS_VAL8(00);
++      regs.Z[b] = BS_VAL8(00);
++      regs.D[b] = BS_VAL8(00);
++      regs.E[b] = BS_VAL8(00);
++      regs.F[b] = BS_VAL8(00);
++    }
++
++  regs.p = BS_VAL8(00);
++  regs.q = BS_VAL8(00);
++  regs.r = BS_VAL8(00);
++
++  /* Stream INIT */
++
++  dvbcsa_bs_stream_cipher_kernel_init(&regs);
++
++
++  /* Stream GEN */
++
++  for (h = 8; h < maxlen; h += 8)
++    {
++      dvbcsa_bs_stream_cipher_kernel(&regs);
++      dvbcsa_bs_stream_transpose_out(pkt_buf, h, regs.sb);
++    }
++
++}
++
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream_kernel.h b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream_kernel.h
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream_kernel.h
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream_kernel.h
+@@ -0,0 +1,22 @@
++#ifndef DVBCSA_BS_STREAM_KERNEL_H_
++#define DVBCSA_BS_STREAM_KERNEL_H_
++
++#include "dvbcsa_bs.h"
++
++struct dvbcsa_bs_stream_regs_s {
++  dvbcsa_bs_word_t A[32 + 10][4];
++  dvbcsa_bs_word_t B[32 + 10][4];
++  dvbcsa_bs_word_t X[4];
++  dvbcsa_bs_word_t Y[4];
++  dvbcsa_bs_word_t Z[4];
++  dvbcsa_bs_word_t D[4];
++  dvbcsa_bs_word_t E[4];
++  dvbcsa_bs_word_t F[4];
++  dvbcsa_bs_word_t sb[64];
++  dvbcsa_bs_word_t p;
++  dvbcsa_bs_word_t q;
++  dvbcsa_bs_word_t r;
++};
++
++#endif
++
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream_kernel.inc b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream_kernel.inc
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream_kernel.inc
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_stream_kernel.inc
+@@ -0,0 +1,261 @@
++#ifdef DVBCSA_BS_STREAM_KERNEL_INIT
++
++static void DVBCSA_INLINE inline
++dvbcsa_bs_stream_sbox1(dvbcsa_bs_word_t fa, dvbcsa_bs_word_t fb,
++                       dvbcsa_bs_word_t fc, dvbcsa_bs_word_t fd,
++                       dvbcsa_bs_word_t fe,
++                       dvbcsa_bs_word_t *sa, dvbcsa_bs_word_t *sb)
++{
++  dvbcsa_bs_word_t tmp0, tmp1, tmp2, tmp3;
++
++  tmp0 = BS_XOR (fa, BS_XOR (fb, BS_NOT (BS_OR (BS_XOR (BS_OR (fa, fb), fc), BS_XOR (fc, fd)))));
++  tmp1 = BS_XOR (BS_OR (fa, fb), BS_NOT (BS_AND (fc, BS_OR (fa, BS_XOR (fb, fd)))));
++  tmp2 = BS_XOR (fa, BS_XOR (BS_AND (fb, fd), BS_OR (BS_AND (fa, fd), fc)));
++  tmp3 = BS_XOR (BS_AND (fa, fc), BS_XOR (fa, BS_OR (BS_AND (fa, fb), fd)));
++
++  *sa = BS_XOR (tmp0, BS_AND (fe, tmp1));
++  *sb = BS_XOR (tmp2, BS_AND (fe, tmp3));
++}
++
++static void DVBCSA_INLINE inline
++dvbcsa_bs_stream_sbox2(dvbcsa_bs_word_t fa, dvbcsa_bs_word_t fb,
++                       dvbcsa_bs_word_t fc, dvbcsa_bs_word_t fd,
++                       dvbcsa_bs_word_t fe,
++                       dvbcsa_bs_word_t *sa, dvbcsa_bs_word_t *sb)
++{
++  dvbcsa_bs_word_t tmp0, tmp1, tmp2, tmp3;
++
++  tmp0 = BS_XOR (fa, BS_XOR (BS_AND (fb, BS_OR (fc, fd)), BS_XOR (fc, BS_NOT (fd))));
++  tmp1 = BS_OR (BS_AND (fa, BS_XOR (fb, fd)), BS_AND (BS_OR (fa, fb), fc));
++  tmp2 = BS_XOR (BS_AND (fb, fd), BS_OR (BS_AND (fa, fd), BS_XOR (fb, BS_NOT (fc))));
++  tmp3 = BS_OR (BS_AND (fa, fd), BS_XOR (fa, BS_XOR (fb, BS_AND (fc, fd))));
++
++  *sa = BS_XOR (tmp0, BS_AND (fe, tmp1));
++  *sb = BS_XOR (tmp2, BS_AND (fe, tmp3));
++}
++
++static void DVBCSA_INLINE inline
++dvbcsa_bs_stream_sbox3(dvbcsa_bs_word_t fa, dvbcsa_bs_word_t fb,
++                       dvbcsa_bs_word_t fc, dvbcsa_bs_word_t fd,
++                       dvbcsa_bs_word_t fe,
++                       dvbcsa_bs_word_t *sa, dvbcsa_bs_word_t *sb)
++{
++  dvbcsa_bs_word_t tmp0, tmp1, tmp2;
++
++  tmp0 = BS_XOR (fa, BS_XOR (fb, BS_XOR (BS_AND (fc, BS_OR (fa, fd)), fd)));
++  tmp1 = BS_XOR (BS_AND (fa, fc), BS_OR (BS_XOR (fa, fd), BS_XOR (BS_OR (fb, fc), BS_NOT (fd))));
++  tmp2 = BS_XOR (fa, BS_XOR (BS_AND (BS_XOR (fb, fc), fd), fc));
++
++  *sa = BS_XOR (tmp0, BS_AND (BS_NOT (fe), tmp1));
++  *sb = BS_XOR (tmp2, fe);
++}
++
++static void DVBCSA_INLINE inline
++dvbcsa_bs_stream_sbox4(dvbcsa_bs_word_t fa, dvbcsa_bs_word_t fb,
++                       dvbcsa_bs_word_t fc, dvbcsa_bs_word_t fd,
++                       dvbcsa_bs_word_t fe,
++                       dvbcsa_bs_word_t *sa, dvbcsa_bs_word_t *sb)
++{
++  dvbcsa_bs_word_t tmp0, tmp1, tmp2;
++
++  tmp0 = BS_XOR (fa, BS_OR (BS_AND (fc, BS_XOR (fa, fd)), BS_XOR (fb, BS_OR (fc, BS_NOT (fd)))));
++  tmp1 = BS_XOR (BS_AND (fa, fb), BS_XOR (fb, BS_XOR (BS_AND (BS_OR (fa, fc), fd), fc)));
++  tmp2 = BS_XOR (fa, BS_OR (BS_AND (fb, fc), BS_XOR (BS_OR (BS_AND (fa, BS_XOR (fb, fd)), fc), fd)));
++
++  *sa = BS_XOR (tmp0, BS_AND (fe, BS_XOR (tmp1, tmp0)));
++  *sb = BS_XOR (BS_XOR (*sa, tmp2), fe);
++}
++
++static void DVBCSA_INLINE inline
++dvbcsa_bs_stream_sbox5(dvbcsa_bs_word_t fa, dvbcsa_bs_word_t fb,
++                       dvbcsa_bs_word_t fc, dvbcsa_bs_word_t fd,
++                       dvbcsa_bs_word_t fe,
++                       dvbcsa_bs_word_t *sa, dvbcsa_bs_word_t *sb)
++{
++  dvbcsa_bs_word_t tmp0, tmp1, tmp2, tmp3;
++
++  tmp0 = BS_OR (BS_XOR (BS_AND (fa, BS_OR (fb, fc)), fb), BS_XOR (BS_OR (BS_XOR (fa, fc), fd), BS_VAL8(ff)));
++  tmp1 = BS_XOR (fb, BS_AND (BS_XOR (fc, fd), BS_XOR (fc, BS_OR (fb, BS_XOR (fa, fd)))));
++  tmp2 = BS_XOR (BS_AND (fa, fc), BS_XOR (fb, BS_AND (BS_OR (fb, BS_XOR (fa, fc)), fd)));
++  tmp3 = BS_OR (BS_AND (BS_XOR (fa, fb), BS_XOR (fc, BS_VAL8(ff))), fd);
++
++  *sa = BS_XOR (tmp0, BS_AND (fe, tmp1));
++  *sb = BS_XOR (tmp2, BS_AND (fe, tmp3));
++}
++
++static void DVBCSA_INLINE inline
++dvbcsa_bs_stream_sbox6(dvbcsa_bs_word_t fa, dvbcsa_bs_word_t fb,
++                       dvbcsa_bs_word_t fc, dvbcsa_bs_word_t fd,
++                       dvbcsa_bs_word_t fe,
++                       dvbcsa_bs_word_t *sa, dvbcsa_bs_word_t *sb)
++{
++  dvbcsa_bs_word_t tmp0, tmp1, tmp2, tmp3;
++
++  tmp0 = BS_XOR (BS_AND (BS_AND (fa, fc), fd), BS_XOR (BS_AND (fb, BS_OR (fa, fd)), fc));
++  tmp1 = BS_NOT (BS_AND (BS_XOR (fa, fc), fd));
++  tmp2 = BS_XOR (BS_AND (fa, BS_OR (fb, fc)), BS_XOR (fb, BS_OR (BS_AND (fb, fc), fd)));
++  tmp3 = BS_AND (fc, BS_XOR (BS_AND (fa, BS_XOR (fb, fd)), BS_OR (fb, fd)));
++
++  *sa = BS_XOR (tmp0, BS_AND (fe, tmp1));
++  *sb = BS_XOR (tmp2, BS_AND (fe, tmp3));
++}
++
++static void DVBCSA_INLINE inline
++dvbcsa_bs_stream_sbox7(dvbcsa_bs_word_t fa, dvbcsa_bs_word_t fb,
++                       dvbcsa_bs_word_t fc, dvbcsa_bs_word_t fd,
++                       dvbcsa_bs_word_t fe,
++                       dvbcsa_bs_word_t *sa, dvbcsa_bs_word_t *sb)
++{
++  dvbcsa_bs_word_t tmp0, tmp1, tmp2, tmp3;
++
++  tmp0 = BS_XOR (fb, BS_OR (BS_AND (fc, fd), BS_XOR (fa, BS_XOR (fc, fd))));
++  tmp1 = BS_AND (BS_OR (fb, fd), BS_OR (BS_AND (fa, fc), BS_XOR (fb, BS_XOR (fc, fd))));
++  tmp2 = BS_XOR (BS_OR (fa, fb), BS_XOR (BS_AND (fc, BS_OR (fb, fd)), fd));
++  tmp3 = BS_OR (fd, BS_XOR (BS_AND (fa, fc), BS_VAL8(ff)));
++
++  *sa = BS_XOR (tmp0, BS_AND (fe, tmp1));
++  *sb = BS_XOR (tmp2, BS_AND (fe, tmp3));
++}
++
++static void
++dvbcsa_bs_stream_cipher_kernel_init(struct dvbcsa_bs_stream_regs_s *regs)
++
++#else
++
++static void
++dvbcsa_bs_stream_cipher_kernel(struct dvbcsa_bs_stream_regs_s *regs)
++
++#endif
++
++{
++  dvbcsa_bs_word_t extra_B[4];
++  dvbcsa_bs_word_t (*A)[4], (*B)[4];
++  int i, j, b;
++
++  A = regs->A + 32;
++  B = regs->B + 32;
++
++  for (i = 0; i < 8; i++)
++    {
++      for (j = 0; j < 4; j++)
++        {
++          // use 4x4 xor to produce extra nibble for T3
++
++          extra_B[3] = BS_XOR (BS_XOR (BS_XOR (B[2][0], B[5][1]), B[6][2]), B[8][3]);
++          extra_B[2] = BS_XOR (BS_XOR (BS_XOR (B[5][0], B[7][1]), B[2][3]), B[3][2]);
++          extra_B[1] = BS_XOR (BS_XOR (BS_XOR (B[4][3], B[7][2]), B[3][0]), B[4][1]);
++          extra_B[0] = BS_XOR (BS_XOR (BS_XOR (B[8][2], B[5][3]), B[2][1]), B[7][0]);
++
++          // T1 = xor all inputs
++          // in1, in2, D are only used in T1 during initialisation, not generation
++          for (b = 0; b < 4; b++)
++            {
++              A[-1][b] = BS_XOR (A[9][b], regs->X[b]);
++#ifdef DVBCSA_BS_STREAM_KERNEL_INIT
++              //A[-1][b] = BS_XOR (BS_XOR (A[-1][b], D[b]), ((j % 2) ? in2[b] : in1[b]));
++              A[-1][b] = BS_XOR (BS_XOR (A[-1][b], regs->D[b]), ((j % 2) ? regs->sb[8 * i + b] : regs->sb[8 * i + 4 + b]));
++#endif
++            }
++
++          // T2 =  xor all inputs
++          // in1, in2 are only used in T1 during initialisation, not generation
++          // if p=0, use this, if p=1, rotate the result left
++          for (b = 0; b < 4; b++)
++            {
++              B[-1][b] = BS_XOR (BS_XOR (B[6][b], B[9][b]), regs->Y[b]);
++#ifdef DVBCSA_BS_STREAM_KERNEL_INIT
++              //B[-1][b] = BS_XOR (B[-1][b], ((j % 2) ? in1[b] : in2[b]));
++              B[-1][b] = BS_XOR (B[-1][b], ((j % 2) ? regs->sb[8 * i + 4 + b]: regs->sb[8 * i + b]));
++#endif
++            }
++
++          // if p=1, rotate left (yes, this is what we're doing)
++          {
++          dvbcsa_bs_word_t tmp0, tmp1, tmp2, tmp3, tmp4;
++
++          tmp3 = B[-1][3];
++          tmp2 = B[-1][2];
++          tmp4 = regs->p;
++          tmp1 = B[-1][1];
++          tmp0 = B[-1][0];
++          B[-1][3] = BS_XOR (tmp3, BS_AND (BS_XOR (tmp3, tmp2), tmp4));
++          B[-1][2] = BS_XOR (tmp2, BS_AND (BS_XOR (tmp2, tmp1), tmp4));
++          B[-1][1] = BS_XOR (tmp1, BS_AND (BS_XOR (tmp1, tmp0), tmp4));
++          B[-1][0] = BS_XOR (tmp0, BS_AND (BS_XOR (tmp0, tmp3), tmp4));
++          }
++
++          // T3 = xor all inputs
++          //   D = E ^ Z ^ extra_B
++          // T4 = sum, carry of Z + E + r
++          //   also E' = F
++          {
++          dvbcsa_bs_word_t tmp0, tmp1, tmp2, tmp3, tmp4;
++
++          tmp0 = BS_XOR (regs->Z[0], regs->E[0]);
++          tmp1 = BS_AND (regs->Z[0], regs->E[0]);
++          tmp2 = regs->F[0];
++          regs->F[0] = BS_XOR (regs->E[0], BS_AND (regs->q, BS_XOR (regs->Z[0], regs->r)));
++          regs->D[0] = BS_XOR (extra_B[0], tmp0);
++          tmp3 = BS_AND (tmp0, regs->r);
++          regs->E[0] = tmp2;
++          tmp4 = BS_OR (tmp1, tmp3);
++
++          tmp0 = BS_XOR (regs->Z[1], regs->E[1]);
++          tmp1 = BS_AND (regs->Z[1], regs->E[1]);
++          tmp2 = regs->F[1];
++          regs->F[1] = BS_XOR (regs->E[1], BS_AND (regs->q, BS_XOR (regs->Z[1], tmp4)));
++          regs->D[1] = BS_XOR (extra_B[1], tmp0);
++          tmp3 = BS_AND (tmp0, tmp4);
++          regs->E[1] = tmp2;
++          tmp4 = BS_OR (tmp1, tmp3);
++
++          tmp0 = BS_XOR (regs->Z[2], regs->E[2]);
++          tmp1 = BS_AND (regs->Z[2], regs->E[2]);
++          tmp2 = regs->F[2];
++          regs->F[2] = BS_XOR (regs->E[2], BS_AND (regs->q, BS_XOR (regs->Z[2], tmp4)));
++          regs->D[2] = BS_XOR (extra_B[2], tmp0);
++          tmp3 = BS_AND (tmp0, tmp4);
++          regs->E[2] = tmp2;
++          tmp4 = BS_OR (tmp1, tmp3);
++
++          tmp0 = BS_XOR (regs->Z[3], regs->E[3]);
++          tmp1 = BS_AND (regs->Z[3], regs->E[3]);
++          tmp2 = regs->F[3];
++          regs->F[3] = BS_XOR (regs->E[3], BS_AND (regs->q, BS_XOR (regs->Z[3], tmp4)));
++          regs->D[3] = BS_XOR (extra_B[3], tmp0);
++          tmp3 = BS_AND (tmp0, tmp4);
++          regs->E[3] = tmp2;
++          regs->r = BS_XOR (regs->r, BS_AND (regs->q, BS_XOR (BS_OR (tmp1, tmp3), regs->r)));   // ultimate carry
++          }
++
++          dvbcsa_bs_stream_sbox1(A[0][2], A[5][1], A[6][3], A[8][0], A[3][0], &regs->X[0], &regs->Z[2]);
++          dvbcsa_bs_stream_sbox2(A[2][2], A[5][3], A[6][0], A[8][1], A[1][1], &regs->X[1], &regs->Z[3]);
++          dvbcsa_bs_stream_sbox3(A[1][0], A[4][1], A[4][3], A[5][2], A[0][3], &regs->Y[0], &regs->X[2]);
++          dvbcsa_bs_stream_sbox4(A[0][1], A[1][3], A[3][2], A[7][0], A[2][3], &regs->Y[1], &regs->X[3]);
++          dvbcsa_bs_stream_sbox5(A[3][3], A[5][0], A[7][1], A[8][2], A[4][2], &regs->Z[0], &regs->Y[2]);
++          dvbcsa_bs_stream_sbox6(A[3][1], A[4][0], A[6][2], A[8][3], A[2][1], &regs->Z[1], &regs->Y[3]);
++          dvbcsa_bs_stream_sbox7(A[2][0], A[6][1], A[7][2], A[7][3], A[1][2], &regs->p, &regs->q);
++
++          A--;
++          B--;
++
++#ifndef DVBCSA_BS_STREAM_KERNEL_INIT
++
++          // require 4 loops per output byte
++          // 2 output bits are a function of the 4 bits of D
++          // xor 2 by 2
++          regs->sb[i * 8 + 7 - 2 * j] = BS_XOR (regs->D[2], regs->D[3]);
++          regs->sb[i * 8 + 6 - 2 * j] = BS_XOR (regs->D[0], regs->D[1]);
++
++#endif
++        }  // INTERNAL LOOP
++    }   // EXTERNAL LOOP
++
++    for (i = 0; i < 10; i++)
++        for (b = 0; b < 4; b++)
++            regs->A[32 + i][b] = regs->A[i][b];
++    for (i = 0; i < 10; i++)
++        for (b = 0; b < 4; b++)
++            regs->B[32 + i][b] = regs->B[i][b];
++}
++
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose_block.c b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose_block.c
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose_block.c
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose_block.c
+@@ -0,0 +1,175 @@
++/*
++
++    This file is part of libdvbcsa.
++
++    libdvbcsa is free software; you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published
++    by the Free Software Foundation; either version 2 of the License,
++    or (at your option) any later version.
++
++    libdvbcsa is distributed in the hope that it will be useful, but
++    WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++    General Public License for more details.
++
++    You should have received a copy of the GNU General Public License
++    along with libdvbcsa; if not, write to the Free Software
++    Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA
++    02111-1307 USA
++
++    Based on FFdecsa, Copyright (C) 2003-2004  fatih89r
++
++    (c) 2006-2008 Alexandre Becoulet <alexandre.becoulet@free.fr>
++
++*/
++
++#include "dvbcsa/dvbcsa.h"
++#include "dvbcsa_bs.h"
++#include "dvbcsa_bs_transpose.h"
++
++/*
++  Block cipher transpose
++*/
++
++DVBCSA_INLINE static inline void 
++dvbcsa_bs_matrix_transpose_block(dvbcsa_bs_word_t *row)
++{
++  int j;
++
++  for (j = 0; j < 64; j += 32)
++    {
++      int i;
++      for (i = 0; i < 8; i++)
++        {
++          dvbcsa_bs_word_t a0, a1, a2, a3;
++
++          a0 = row[j + i + 0];
++          a1 = row[j + i + 8];
++          a2 = row[j + i + 16];
++          a3 = row[j + i + 24];
++
++          BS_SWAP8(a0, a1);
++          BS_SWAP8(a2, a3);
++          BS_SWAP16(a0, a2);
++          BS_SWAP16(a1, a3);
++
++          row[j + i + 0] = a0;
++          row[j + i + 8] = a1;
++          row[j + i + 16] = a2;
++          row[j + i + 24] = a3;
++        }
++    }
++}
++
++void dvbcsa_bs_block_transpose_in(dvbcsa_bs_word_t *out,
++                const struct dvbcsa_bs_pkt_buf *pkt_buf,
++                unsigned int offset)
++{
++  dvbcsa_u32_aliasing_t *ri = (dvbcsa_u32_aliasing_t *)out;
++  const dvbcsa_bs_block8_t *block = pkt_buf->data + offset / 8;
++  int i;
++
++  int n_pkt4 = pkt_buf->n_packets & (unsigned)~0x3;
++  for (i = 0; i < n_pkt4;)
++    {
++      uint32_t a, b, c, d;
++      DVBCSA_UNROLL2(
++        a = block[0].u32[0];
++        b = block[0].u32[1];
++        c = block[BS_PKT_BLOCKS8].u32[0];
++        d = block[BS_PKT_BLOCKS8].u32[1];
++        ri[i] = a;
++        ri[i + BS_BATCH_SIZE] = b;
++        ri[i + 1] = c;
++        ri[i + 1 + BS_BATCH_SIZE] = d;
++        i += 2;
++        block += BS_PKT_BLOCKS8 * 2;
++      )
++    }
++  for (; i < pkt_buf->n_packets; i++, block += BS_PKT_BLOCKS8)
++    {
++      ri[i] = block->u32[0];
++      ri[i + BS_BATCH_SIZE] = block->u32[1];
++    }
++
++  dvbcsa_bs_matrix_transpose_block(out);
++}
++
++/* output transpose and chained cipher XOR 2-in-1 */
++
++void dvbcsa_bs_block_transpose_out_and_xor(dvbcsa_bs_word_t *in,
++                struct dvbcsa_bs_pkt_buf *pkt_buf,
++                unsigned int offset, int encrypt)
++{
++  dvbcsa_u32_aliasing_t *ri = (dvbcsa_u32_aliasing_t *)in;
++  dvbcsa_bs_block8_t *block = pkt_buf->data + offset / 8;
++  int i;
++
++  dvbcsa_bs_matrix_transpose_block(in);
++
++  if (offset == 0)
++    {
++      for (i = 0; i < pkt_buf->n_packets; i++, block += BS_PKT_BLOCKS8)
++        if (pkt_buf->len8[i])
++          {
++            block->u32[0] = ri[i];
++            block->u32[1] = ri[i + BS_BATCH_SIZE];
++          }
++    }
++  else if (encrypt)
++    {
++      int n_pkt4 = pkt_buf->n_packets & (unsigned)~0x3;
++      for (i = 0; i < n_pkt4;)
++        {
++          DVBCSA_UNROLL4(
++            if (offset < pkt_buf->len8[i])
++              {
++                dvbcsa_bs_block8_t b;
++                b.u32[0] = ri[i];
++                b.u32[1] = ri[i + BS_BATCH_SIZE];
++                block[-1].u64 ^= b.u64;
++                block[0].u64 = b.u64;
++              }
++            i++;
++            block += BS_PKT_BLOCKS8;
++          )
++        }
++      for (; i < pkt_buf->n_packets; i++, block += BS_PKT_BLOCKS8)
++        if (offset < pkt_buf->len8[i])
++          {
++            dvbcsa_bs_block8_t b;
++            b.u32[0] = ri[i];
++            b.u32[1] = ri[i + BS_BATCH_SIZE];
++            block[-1].u64 ^= b.u64;
++            block[0].u64 = b.u64;
++          }
++    }
++  else
++    {
++      int n_pkt4 = pkt_buf->n_packets & (unsigned)~0x3;
++      for (i = 0; i < n_pkt4;)
++        {
++          DVBCSA_UNROLL4(
++            if (offset < pkt_buf->len8[i])
++              {
++                dvbcsa_bs_block8_t b;
++                b.u32[0] = ri[i];
++                b.u32[1] = ri[i + BS_BATCH_SIZE];
++                block[-1].u64 ^= block[0].u64;
++                block[0].u64 = b.u64;
++              }
++            i++;
++            block += BS_PKT_BLOCKS8;
++          )
++        }
++      for (; i < pkt_buf->n_packets; i++, block += BS_PKT_BLOCKS8)
++        if (offset < pkt_buf->len8[i])
++          {
++            dvbcsa_bs_block8_t b;
++            b.u32[0] = ri[i];
++            b.u32[1] = ri[i + BS_BATCH_SIZE];
++            block[-1].u64 ^= block[0].u64;
++            block[0].u64 = b.u64;
++          }
++    }
++}
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose.h b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose.h
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose.h
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose.h
+@@ -0,0 +1,71 @@
++#ifndef DVBCSA_BS_TRANSPOSE_H_
++#define DVBCSA_BS_TRANSPOSE_H_
++
++#include "dvbcsa_bs.h"
++
++/*
++    2x2 matrix transpose swap operation:
++
++    t = |a b  c d|  =>  |f b  h d|
++    b = |e f  g h|  =>  |e a  g c|
++
++    'a' and 'e' are MSB of dvbcsa_bs_word_t.
++    (little-endian transpose)
++
++    tmp = (b ^ (t>>j)) & m;
++    b = b ^ tmp;
++    t = t ^ (tmp<<j);
++*/
++
++#define BS_SWAP_BITS_LE(t, b, shift, mask) \
++    { \
++    dvbcsa_bs_word_t tmp; \
++    tmp = BS_AND(BS_XOR(BS_SHR(t, shift), b), mask); \
++    (b) = BS_XOR((b), tmp); \
++    (t) = BS_XOR((t), BS_SHL(tmp, shift)); \
++    }
++
++#ifndef BS_SWAP32_LE
++#define BS_SWAP32_LE(t, b) BS_SWAP_BITS_LE(t, b, 32, BS_VAL64(00000000ffffffff))
++#endif
++
++#ifndef BS_SWAP16_LE
++#define BS_SWAP16_LE(t, b) BS_SWAP_BITS_LE(t, b, 16, BS_VAL32(0000ffff))
++#endif
++
++#ifndef BS_SWAP8_LE
++#define BS_SWAP8_LE(t, b) BS_SWAP_BITS_LE(t, b, 8, BS_VAL16(00ff))
++#endif
++
++#ifndef BS_SWAP4_LE
++#define BS_SWAP4_LE(t, b) BS_SWAP_BITS_LE(t, b, 4, BS_VAL8(0f))
++#endif
++
++#ifndef BS_SWAP2_LE
++#define BS_SWAP2_LE(t, b) BS_SWAP_BITS_LE(t, b, 2, BS_VAL8(33))
++#endif
++
++#ifndef BS_SWAP1_LE
++#define BS_SWAP1_LE(t, b) BS_SWAP_BITS_LE(t, b, 1, BS_VAL8(55))
++#endif
++
++#define BS_SWAP4(t, b)   BS_SWAP4_LE(t, b)
++#define BS_SWAP2(t, b)   BS_SWAP2_LE(t, b)
++#define BS_SWAP1(t, b)   BS_SWAP1_LE(t, b)
++
++#ifdef DVBCSA_ENDIAN_LITTLE
++
++#define BS_SWAP32(t, b)  BS_SWAP32_LE(t, b)
++#define BS_SWAP16(t, b)  BS_SWAP16_LE(t, b)
++#define BS_SWAP8(t, b)   BS_SWAP8_LE(t, b)
++
++#else
++
++#define BS_SWAP32(t, b)  BS_SWAP32_LE(b, t)
++#define BS_SWAP16(t, b)  BS_SWAP16_LE(b, t)
++#define BS_SWAP8(t, b)   BS_SWAP8_LE(b, t)
++
++#endif
++
++#endif
++
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose_stream.c b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose_stream.c
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose_stream.c
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_transpose_stream.c
+@@ -0,0 +1,235 @@
++/*
++
++    This file is part of libdvbcsa.
++
++    libdvbcsa is free software; you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published
++    by the Free Software Foundation; either version 2 of the License,
++    or (at your option) any later version.
++
++    libdvbcsa is distributed in the hope that it will be useful, but
++    WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++    General Public License for more details.
++
++    You should have received a copy of the GNU General Public License
++    along with libdvbcsa; if not, write to the Free Software
++    Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA
++    02111-1307 USA
++
++    Based on FFdecsa, Copyright (C) 2003-2004  fatih89r
++
++    (c) 2006-2008 Alexandre Becoulet <alexandre.becoulet@free.fr>
++
++*/
++
++#include "dvbcsa/dvbcsa.h"
++#include "dvbcsa_bs.h"
++#include "dvbcsa_bs_transpose.h"
++
++/*
++  Stream cipher transpose for dvbcsa_bs_word_t sizes = 64, 128, 256, ... bits.
++*/
++
++static void dvbcsa_bs_matrix_transpose_64x(dvbcsa_bs_word_t *row)
++{
++  int j;
++
++#if defined(__i386__)
++
++  /* short of registers  */
++
++  for (j = 0; j < 16; j++)
++    {
++      dvbcsa_bs_word_t a0, a1, a2, a3;
++  
++      a0 = row[j + 0];
++      a1 = row[j + 16];
++      a2 = row[j + 32];
++      a3 = row[j + 48];
++
++      BS_SWAP16(a0, a1);
++      BS_SWAP16(a2, a3);
++      BS_SWAP32(a0, a2);
++      BS_SWAP32(a1, a3);
++
++      row[j + 0]  = a0;
++      row[j + 16] = a1;
++      row[j + 32] = a2;
++      row[j + 48] = a3;
++    }
++
++  for (j = 0; j < 64; j += 16)
++    {
++      int i;
++      for (i = 0; i < 4; i++)
++        {
++          dvbcsa_bs_word_t a0, a1, a2, a3;
++
++          a0 = row[j + i + 0];
++          a1 = row[j + i + 4];
++          a2 = row[j + i + 8];
++          a3 = row[j + i + 12];
++
++          BS_SWAP4(a0, a1);
++          BS_SWAP4(a2, a3);
++          BS_SWAP8(a0, a2);
++          BS_SWAP8(a1, a3);
++
++          row[j + i + 0] = a0;
++          row[j + i + 4] = a1;
++          row[j + i + 8] = a2;
++          row[j + i + 12] = a3;
++        }
++    }
++
++  for (j = 0; j < 64; j += 4)
++    {
++      dvbcsa_bs_word_t a0, a1, a2, a3;
++      
++      a0 = row[j + 0];
++      a1 = row[j + 1];
++      a2 = row[j + 2];
++      a3 = row[j + 3];
++
++      BS_SWAP1(a0, a1);
++      BS_SWAP1(a2, a3);
++      BS_SWAP2(a0, a2);
++      BS_SWAP2(a1, a3);
++
++      row[j + 0] = a0;
++      row[j + 1] = a1;
++      row[j + 2] = a2;
++      row[j + 3] = a3;
++    }
++
++#else
++
++  for (j = 0; j < 64; j += 8)
++    {
++      dvbcsa_bs_word_t a0, a1, a2, a3, b0, b1, b2, b3;
++      
++      a0 = row[j + 0];
++      a1 = row[j + 1];
++      a2 = row[j + 2];
++      a3 = row[j + 3];
++
++      b0 = row[j + 4];
++      b1 = row[j + 5];
++      b2 = row[j + 6];
++      b3 = row[j + 7];
++
++      BS_SWAP1(a0, a1);
++      BS_SWAP1(a2, a3);
++      BS_SWAP1(b0, b1);
++      BS_SWAP1(b2, b3);
++
++      BS_SWAP2(a0, a2);
++      BS_SWAP2(a1, a3);
++      BS_SWAP2(b0, b2);
++      BS_SWAP2(b1, b3);
++
++      BS_SWAP4(a0, b0);
++      BS_SWAP4(a1, b1);
++      BS_SWAP4(a2, b2);
++      BS_SWAP4(a3, b3);
++
++      row[j + 0] = a0;
++      row[j + 1] = a1;
++      row[j + 2] = a2;
++      row[j + 3] = a3;
++
++      row[j + 4] = b0;
++      row[j + 5] = b1;
++      row[j + 6] = b2;
++      row[j + 7] = b3;
++    }
++
++  for (j = 0; j < 8; j++)
++    {
++      dvbcsa_bs_word_t a0, a1, a2, a3, b0, b1, b2, b3;
++
++      a0 = row[j + 0];
++      a1 = row[j + 8];
++      a2 = row[j + 16];
++      a3 = row[j + 24];
++
++      b0 = row[j + 32];
++      b1 = row[j + 40];
++      b2 = row[j + 48];
++      b3 = row[j + 56];
++
++      BS_SWAP8(a0, a1);
++      BS_SWAP8(a2, a3);
++      BS_SWAP8(b0, b1);
++      BS_SWAP8(b2, b3);
++
++      BS_SWAP16(a0, a2);
++      BS_SWAP16(a1, a3);
++      BS_SWAP16(b0, b2);
++      BS_SWAP16(b1, b3);
++
++      BS_SWAP32(a0, b0);
++      BS_SWAP32(a1, b1);
++      BS_SWAP32(a2, b2);
++      BS_SWAP32(a3, b3);
++
++      row[j + 0]  = a0;
++      row[j + 8]  = a1;
++      row[j + 16] = a2;
++      row[j + 24] = a3;
++                      
++      row[j + 32] = b0;
++      row[j + 40] = b1;
++      row[j + 48] = b2;
++      row[j + 56] = b3;
++    }
++
++#endif
++}
++
++void dvbcsa_bs_stream_transpose_in(const struct dvbcsa_bs_pkt_buf *pkt_buf,
++                                   dvbcsa_bs_word_t *row)
++{
++  dvbcsa_u64_aliasing_t *p = (dvbcsa_u64_aliasing_t *)row;
++  const dvbcsa_bs_block8_t *block = pkt_buf->data;
++  int i;
++
++  for (i = 0; i < pkt_buf->n_packets; i++)
++    {
++      *p++ = block->u64;
++      block += BS_PKT_BLOCKS8;
++    }
++
++  dvbcsa_bs_matrix_transpose_64x(row);
++}
++
++void dvbcsa_bs_stream_transpose_out(struct dvbcsa_bs_pkt_buf *pkt_buf,
++                                   unsigned int index, dvbcsa_bs_word_t *row)
++{
++  dvbcsa_u64_aliasing_t *p = (dvbcsa_u64_aliasing_t *)row;
++  dvbcsa_bs_block8_t *block = pkt_buf->data + index / 8;
++  int i, n_pkt2;
++
++  dvbcsa_bs_matrix_transpose_64x(row);
++
++  n_pkt2 = pkt_buf->n_packets & (unsigned)~0x1;
++  for (i = 0; i < n_pkt2;)
++    {
++      uint64_t a, b, c, d;
++      a = block[0].u64;
++      b = p[i + 0];
++      c = block[BS_PKT_BLOCKS8].u64;
++      d = p[i + 1];
++      block[0].u64 = a ^ b;
++      block[BS_PKT_BLOCKS8].u64 = c ^ d;
++      block += BS_PKT_BLOCKS8 * 2;
++      i += 2;
++    }
++  for (; i < pkt_buf->n_packets; i++)
++    {
++      block->u64 ^= p[i];
++      block += BS_PKT_BLOCKS8;
++    }
++}
++
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_uint64.h b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_uint64.h
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_uint64.h
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_bs_uint64.h
+@@ -0,0 +1,58 @@
++/*
++
++    This file is part of libdvbcsa.
++
++    libdvbcsa is free software; you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published
++    by the Free Software Foundation; either version 2 of the License,
++    or (at your option) any later version.
++
++    libdvbcsa is distributed in the hope that it will be useful, but
++    WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++    General Public License for more details.
++
++    You should have received a copy of the GNU General Public License
++    along with libdvbcsa; if not, write to the Free Software
++    Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA
++    02111-1307 USA
++
++    Based on FFdecsa, Copyright (C) 2003-2004  fatih89r
++
++    (c) 2006-2008 Alexandre Becoulet <alexandre.becoulet@free.fr>
++
++*/
++
++#ifndef DVBCSA_UINT64_H_
++#define DVBCSA_UINT64_H_
++
++typedef uint64_t dvbcsa_bs_word_t;
++
++#define BS_BATCH_SIZE 64
++#define BS_BATCH_BYTES 8
++
++#define BS_VAL(n)       ((dvbcsa_bs_word_t)(n))
++
++#if SIZEOF_LONG == 8
++#define BS_VAL64(n)     BS_VAL(0x##n##UL)
++#else
++#define BS_VAL64(n)     BS_VAL(0x##n##ULL)
++#endif
++
++#define BS_VAL32(n)     BS_VAL64(n##n)
++#define BS_VAL16(n)     BS_VAL32(n##n)
++#define BS_VAL8(n)      BS_VAL16(n##n)
++
++#define BS_AND(a, b)    ((a) & (b))
++#define BS_OR(a, b)     ((a) | (b))
++#define BS_XOR(a, b)    ((a) ^ (b))
++#define BS_NOT(a)       (~(a))
++
++#define BS_SHL(a, n)    ((a) << (n))
++#define BS_SHR(a, n)    ((a) >> (n))
++#define BS_EXTRACT8(a, n) ((a) >> (8 * (n)))
++
++#define BS_EMPTY()
++
++#endif
++
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_pv.h b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_pv.h
+--- a/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_pv.h
++++ b/drivers/media/platform/amlogic/meson-demux/csa/dvbcsa_pv.h
+@@ -0,0 +1,49 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Kernel replacement for the private header of libdvbcsa
++ * (https://github.com/glenvt18/libdvbcsa, commit 2a1e61e569a6). The files
++ * dvbcsa_bs*.{c,h,inc} next to it are unchanged copies from there and
++ * implement the parallel bitslice descrambler with 64 bit words.
++ *
++ * (c) 2006-2008 Alexandre Becoulet <alexandre.becoulet@free.fr>
++ */
++#ifndef DVBCSA_PV_H_
++#define DVBCSA_PV_H_
++
++#include <asm/byteorder.h>
++#include <linux/string.h>
++#include <linux/types.h>
++#include <linux/unaligned.h>
++
++#define DVBCSA_USE_UINT64	1
++#define SIZEOF_LONG		8
++#if defined(__LITTLE_ENDIAN)
++#define DVBCSA_ENDIAN_LITTLE	1
++#elif !defined(__BIG_ENDIAN)
++#error unknown byte order
++#endif
++
++#define DVBCSA_INLINE __attribute__ ((always_inline))
++
++typedef uint8_t  __attribute__((may_alias)) dvbcsa_u8_aliasing_t;
++typedef uint16_t __attribute__((may_alias)) dvbcsa_u16_aliasing_t;
++typedef uint32_t __attribute__((may_alias)) dvbcsa_u32_aliasing_t;
++typedef uint64_t __attribute__((may_alias)) dvbcsa_u64_aliasing_t;
++
++#define DVBCSA_DATA_SIZE	8
++#define DVBCSA_KEYSBUFF_SIZE	56
++#define DVBCSA_CWBITS_SIZE	64
++
++typedef uint8_t dvbcsa_block_t[DVBCSA_DATA_SIZE];
++typedef uint8_t dvbcsa_keys_t[DVBCSA_KEYSBUFF_SIZE];
++
++/* in aml_csa.c */
++extern const uint8_t dvbcsa_block_sbox[256];
++void dvbcsa_key_schedule_block(const dvbcsa_cw_t cw, uint8_t *kk);
++
++static inline uint64_t dvbcsa_load_le64(const uint8_t *p)
++{
++	return get_unaligned_le64(p);
++}
++
++#endif
+diff -ruN a/drivers/media/platform/amlogic/meson-demux/Makefile b/drivers/media/platform/amlogic/meson-demux/Makefile
+--- a/drivers/media/platform/amlogic/meson-demux/Makefile
++++ b/drivers/media/platform/amlogic/meson-demux/Makefile
+@@ -7,6 +7,15 @@
+ 
+ meson_demux-objs += aml_dvb.o
+ meson_demux-objs += aml_dmx.o
++meson_demux-objs += aml_csa.o
++
++# software DVB-CSA for the TS taps, bitslice code of libdvbcsa
++csa-objs := dvbcsa_bs_block.o dvbcsa_bs_key.o dvbcsa_bs_stream.o \
++            dvbcsa_bs_transpose_block.o dvbcsa_bs_transpose_stream.o
++meson_demux-objs += $(addprefix csa/,$(csa-objs))
++$(foreach o,$(csa-objs),$(eval CFLAGS_csa/$(o) += -Wframe-larger-than=8192 \
++	-Wno-declaration-after-statement -Wno-missing-prototypes \
++	-Wno-old-style-declaration))
+ 
+ obj-$(CONFIG_DVB_MESON_VTUNER) += meson_vtuner.o
+ meson_vtuner-objs := aml_vtuner.o

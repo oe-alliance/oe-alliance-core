@@ -1,0 +1,48 @@
+#!/bin/sh
+#
+# Video decoding service for the WeTek Play2: the kernel presents the frames,
+# the player drives the kernel's video decoder device and this service
+# decodes for it on the stateless Amlogic decoder.
+
+PIDFILE=/var/run/dreamvideod.pid
+
+case "$1" in
+start)
+	# started before populate-volatile.sh (boot logo): /var/run may not
+	# exist yet
+	mkdir -p "$(readlink -f /var/run)"
+	if [ -f $PIDFILE ]; then
+		grep -qs dreamvideod /proc/$(cat $PIDFILE)/cmdline && exit 0
+		rm -f $PIDFILE
+	fi
+	# restarted if it ends; the reason goes to the syslog. A session of
+	# its own keeps the loop out of the process group of the boot scripts.
+	setsid /bin/sh -c '
+		while true; do
+			/usr/bin/dreamvideod
+			rc=$?
+			if [ $rc -gt 128 ]; then
+				logger -p daemon.err -t dreamvideod "killed by signal $((rc - 128)), restarting"
+			else
+				logger -p daemon.err -t dreamvideod "exited with code $rc, restarting"
+			fi
+			sleep 1
+		done' </dev/null >/dev/null 2>&1 &
+	echo $! > $PIDFILE
+	;;
+stop)
+	[ -f $PIDFILE ] && kill $(cat $PIDFILE) 2>/dev/null
+	rm -f $PIDFILE
+	start-stop-daemon -K -q -x /usr/bin/dreamvideod
+	;;
+restart)
+	$0 stop
+	$0 start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac
+
+exit 0

@@ -1,0 +1,80 @@
+From 2561867db8324cdd5bfae8042866eb7b3f9332f0 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sat, 5 Dec 2026 21:35:26 +0000
+Subject: [PATCH 10/10] media: meson-demux: select the demux input with
+ DMX_SET_SOURCE
+
+Implement the set_source callback of dmxdev so that Enigma2 can route
+its frontends and dvr0 to the demuxes.
+
+Frontend n feeds the n-th enabled TS input. Boards with fewer TS inputs
+than frontends put the remaining frontends on the last input; the WeTek
+Play2 has a single TS input that all NIM types share. dvr0 is accepted
+without touching the hardware, because while the dvr device is written
+the demux filters in software. A frontend cannot be selected while the
+dvr device owns the demux.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../platform/amlogic/meson-demux/aml_dvb.c    | 40 +++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+index 0a6ca6e..2610622 100644
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -243,6 +243,45 @@ static void aml_dvb_dmx_release(struct aml_dvb *advb, struct aml_dmx *dmx)
+ 	pr_inf("[dmx_kpi] %s Exit.\n", __func__);
+ }
+ 
++/*
++ * DMX_SET_SOURCE of Enigma2. Frontend n feeds the n-th enabled TS input;
++ * boards with fewer TS inputs than frontends (the WeTek Play2 has one,
++ * shared by all NIM types) put the remaining frontends on the last input.
++ * dvr0 needs no hardware change: while the dvr device is written the
++ * demux filters in software and no feed touches the hardware.
++ */
++static int aml_dvb_set_source(struct dmxdev *dmxdev, unsigned int source)
++{
++	struct aml_dmx *dmx = container_of(dmxdev, struct aml_dmx, dmxdev);
++	struct aml_dvb *advb = dmx->demux.priv;
++	int i, port = -1, n = 0;
++
++	if (source == DMX_SOURCE_DVR0)
++		return dmxdev->demux->write ? 0 : -EOPNOTSUPP;
++	if (source >= DMX_SOURCE_DVR1 && source <= DMX_SOURCE_DVR3)
++		return -EOPNOTSUPP;
++	if (source > DMX_SOURCE_FRONT3)
++		return -EINVAL;
++	if (source >= advb->fe_count)
++		return -ENODEV;
++	/* the dvr device owns the demux until its writer closes it */
++	if (dmxdev->demux->frontend &&
++	    dmxdev->demux->frontend->source == DMX_MEMORY_FE)
++		return -EBUSY;
++
++	for (i = 0; i < advb->ts_in_total_count; i++) {
++		if (advb->ts[i].mode == AM_TS_DISABLE)
++			continue;
++		port = i;
++		if (n++ == source)
++			break;
++	}
++	if (port < 0)
++		return -ENODEV;
++
++	return aml_dmx_hw_set_source(dmxdev->demux, DMX_SOURCE_FRONT0 + port);
++}
++
+ static int aml_dvb_dmx_init(struct aml_dvb *advb, struct aml_dmx *dmx, int id)
+ {
+ 	int i, ret;
+@@ -303,6 +342,7 @@ static int aml_dvb_dmx_init(struct aml_dvb *advb, struct aml_dmx *dmx, int id)
+ 	dmx->dmxdev.filternum = dmx->demux.feednum;
+ 	dmx->dmxdev.demux = &dmx->demux.dmx;
+ 	dmx->dmxdev.capabilities = 0;
++	dmx->dmxdev.set_source = aml_dvb_set_source;
+ 	ret = dvb_dmxdev_init(&dmx->dmxdev, padapter);
+ 	if (ret < 0) {
+ 		pr_error("dvb_dmxdev_init failed: error %d\n", ret);

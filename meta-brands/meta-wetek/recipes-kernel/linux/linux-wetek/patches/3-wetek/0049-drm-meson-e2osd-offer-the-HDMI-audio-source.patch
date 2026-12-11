@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Tue, 8 Dec 2026 19:00:00 +0000
+Subject: [PATCH] drm/meson: e2osd: offer the HDMI audio source
+
+Enigma2 offers "HDMI audio source" (PCM or S/PDIF) when
+/proc/stb/hdmi/audio_source exists. On the WeTek Play 2 HDMI and the
+optical output play the same AIU S/PDIF FIFO, so the setting cannot
+route two signals. It tells the audio service whose capabilities count:
+with pcm it goes by the EDID of the HDMI sink and decodes what the sink
+does not list, with spdif it goes by the audio settings alone, for an
+AV receiver on the optical output. bluetooth sends decoded PCM to the
+A2DP device that BTDevicesManager connected, through bluez-alsa.
+
+Add the entry and its choices next to the audio settings, stored the
+same way for dreamaudiod to read.
+---
+ drivers/gpu/drm/meson/meson_e2osd.c | 23 +++++++++++++++++++++--
+ 1 file changed, 21 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/meson/meson_e2osd.c
++++ b/drivers/gpu/drm/meson/meson_e2osd.c
+@@ -144,6 +144,15 @@ static struct e2osd_setting e2osd_audio[
+ 	{ "dtshd", "downmix use_hdmi_caps hdmi_best", "downmix" },
+ 	{ "aac_transcode", "off force_ac3", "off" },
+ };
++
++/*
++ * Enigma2 offers "HDMI audio source" with this entry. HDMI and the optical
++ * output share the S/PDIF FIFO: pcm lets the audio service go by the HDMI
++ * sink, spdif by the settings alone; bluetooth plays PCM to A2DP.
++ */
++static struct e2osd_setting e2osd_hdmi[] = {
++	{ "audio_source", "pcm spdif bluetooth", "pcm" },
++};
+ static DEFINE_MUTEX(e2osd_setting_lock);
+ 
+ struct meson_e2osd {
+@@ -1209,7 +1218,7 @@ static const char *e2osd_chipset(struct
+ 
+ static int e2osd_proc_create(struct meson_e2osd *osd)
+ {
+-	struct proc_dir_entry *info, *video, *audio, *fb;
++	struct proc_dir_entry *info, *video, *audio, *hdmi, *fb;
+ 	char name[32];
+ 	int i;
+ 
+@@ -1219,8 +1228,9 @@ static int e2osd_proc_create(struct meso
+ 	info = proc_mkdir("info", osd->stb);
+ 	video = proc_mkdir("video", osd->stb);
+ 	audio = proc_mkdir("audio", osd->stb);
++	hdmi = proc_mkdir("hdmi", osd->stb);
+ 	fb = proc_mkdir("fb", osd->stb);
+-	if (!info || !video || !audio || !fb)
++	if (!info || !video || !audio || !hdmi || !fb)
+ 		goto err;
+ 
+ 	if (!proc_create_single_data("model", 0444, info, e2osd_show_str,
+@@ -1254,6 +1264,15 @@ static int e2osd_proc_create(struct meso
+ 			goto err;
+ 	}
+ 
++	for (i = 0; i < ARRAY_SIZE(e2osd_hdmi); i++) {
++		snprintf(name, sizeof(name), "%s_choices", e2osd_hdmi[i].name);
++		if (!proc_create_data(e2osd_hdmi[i].name, 0644, hdmi,
++				      &e2osd_setting_ops, &e2osd_hdmi[i]) ||
++		    !proc_create_single_data(name, 0444, hdmi, e2osd_show_str,
++					     (void *)e2osd_hdmi[i].choices))
++			goto err;
++	}
++
+ 	for (i = 0; i < WIN_N; i++)
+ 		if (!proc_create_data(e2osd_win_names[i], 0644, fb,
+ 				      &e2osd_win_ops, osd))
+-- 
+2.43.0

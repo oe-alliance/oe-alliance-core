@@ -1,0 +1,993 @@
+From 981ebf4f714e9cb27b1b8956353bb9bac9cdec46 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sat, 5 Dec 2026 21:27:41 +0000
+Subject: [PATCH 8/8] ASoC: meson: add the dreamaudio DVB audio decoder device
+
+The S905 has no audio decoder. Enigma2 and dvbmediasink drive audio
+through the DVB audio API, like on the Dreambox DreamOne/Two and the
+GTMedia GTX, where a userspace service decodes it.
+
+Add the dreamaudio devices from the GTMedia GTX kernel:
+/dev/dvb/adapter0/dreamaudio0..1 with the DVB audio ioctls, plus aliases
+dreamaudio2..5 for the mosaic decoders. The audio decoder filters of the
+demux deliver their transport stream through a dmxdev_av sink; a player
+writes PES, which is packed into TS. The decoding service claims a
+device with DREAMAUDIO_SERVICE, reads the packets, follows the player
+state through DREAMAUDIO_GET_STATE and plays the audio with its PTS
+through the paced AIU output. Demux audio already behind the system
+clock is skipped, a player is held two seconds ahead of the output, and
+pause holds the free-running clock. /proc/stb/audio/audio_delay_pcm and
+audio_delay_bitstream set the lip sync delay of the user.
+
+AUDIO_GET_PTS returns the PTS the output plays. Mainline dropped it
+from the uapi header; add it back with the number OpenEmbedded's
+linux-libc-headers and Enigma2 use (_IOR('o', 19, __u64)).
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/uapi/linux/dvb/audio.h      |   1 +
+ include/uapi/linux/dvb/dreamaudio.h |  34 ++
+ sound/soc/meson/Kconfig             |  10 +
+ sound/soc/meson/Makefile            |   2 +
+ sound/soc/meson/dreamaudio.c        | 857 ++++++++++++++++++++++++++++
+ 5 files changed, 904 insertions(+)
+ create mode 100644 include/uapi/linux/dvb/dreamaudio.h
+ create mode 100644 sound/soc/meson/dreamaudio.c
+
+diff --git a/include/uapi/linux/dvb/audio.h b/include/uapi/linux/dvb/audio.h
+index 77fb866..68d2109 100644
+--- a/include/uapi/linux/dvb/audio.h
++++ b/include/uapi/linux/dvb/audio.h
+@@ -81,6 +81,7 @@ typedef struct audio_status {
+ #define AUDIO_SET_ID               _IO('o', 13)
+ #define AUDIO_SET_MIXER            _IOW('o', 14, audio_mixer_t)
+ #define AUDIO_SET_STREAMTYPE       _IO('o', 15)
++#define AUDIO_GET_PTS              _IOR('o', 19, __u64)
+ #define AUDIO_BILINGUAL_CHANNEL_SELECT _IO('o', 20)
+ 
+ #endif /* _DVBAUDIO_H_ */
+diff --git a/include/uapi/linux/dvb/dreamaudio.h b/include/uapi/linux/dvb/dreamaudio.h
+new file mode 100644
+index 0000000..c058be1
+--- /dev/null
++++ b/include/uapi/linux/dvb/dreamaudio.h
+@@ -0,0 +1,34 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later WITH Linux-syscall-note */
++/*
++ * dreamaudio.h - audio decoder device run by a userspace decoding service
++ *
++ * The device takes the DVB audio API from the player and the transport
++ * stream packets of PES filters with decoder output for its audio decoder.
++ * A decoding service reads both and plays through the ALSA driver, which
++ * paces the output by the PTS.
++ */
++
++#ifndef _UAPI_DVBDREAMAUDIO_H_
++#define _UAPI_DVBDREAMAUDIO_H_
++
++#include <linux/types.h>
++
++struct dreamaudio_state {
++	__u32 seq;		/* changes with every command */
++	__u32 clear_seq;	/* AUDIO_CLEAR_BUFFER and stream restarts */
++	__u32 play_state;	/* audio_play_state_t */
++	__u32 source;		/* audio_stream_source_t */
++	__s32 bypass;		/* AUDIO_SET_BYPASS_MODE value */
++	__u32 channel;		/* audio_channel_select_t */
++	__u32 mute;
++	__u32 av_sync;
++	__u32 overflows;	/* transport stream packets lost */
++};
++
++/* the caller becomes the decoding service; read() then returns the
++ * transport stream packets, poll() signals POLLPRI on a state change
++ */
++#define DREAMAUDIO_SERVICE	_IO('o', 0xd0)
++#define DREAMAUDIO_GET_STATE	_IOR('o', 0xd1, struct dreamaudio_state)
++
++#endif
+diff --git a/sound/soc/meson/Kconfig b/sound/soc/meson/Kconfig
+index 9d8589b..2c79b9b 100644
+--- a/sound/soc/meson/Kconfig
++++ b/sound/soc/meson/Kconfig
+@@ -17,6 +17,16 @@ config SND_MESON_AIU
+ 	  Select Y or M to add support for the Audio output subsystem found
+ 	  in the Amlogic Meson8, Meson8b and GX SoC families
+ 
++config SND_MESON_DREAMAUDIO
++	tristate "DVB audio decoder device for a userspace decoder"
++	depends on SND_MESON_AIU && DVB_CORE
++	help
++	  Select Y or M to add the dreamaudio devices used by Enigma2: the
++	  DVB audio API on /dev/dvb/adapter0/dreamaudioN, fed with the
++	  transport stream of the audio decoder filters of the demux. A
++	  userspace decoding service (dreamaudiod) decodes the audio and
++	  plays it through the AIU, paced by the DVB system time clock.
++
+ config SND_MESON_AUDIN
+ 	tristate "Amlogic AUDIN"
+ 	select REGMAP_MMIO
+diff --git a/sound/soc/meson/Makefile b/sound/soc/meson/Makefile
+index 7e47d15..0d6d3ae 100644
+--- a/sound/soc/meson/Makefile
++++ b/sound/soc/meson/Makefile
+@@ -10,6 +10,7 @@ snd-soc-meson-aiu-y += aiu-fifo.o
+ snd-soc-meson-aiu-y += aiu-fifo-i2s.o
+ snd-soc-meson-aiu-y += aiu-fifo-spdif.o
+ snd-soc-meson-aiu-y += aiu-avsync.o
++snd-soc-meson-dreamaudio-y := dreamaudio.o
+ snd-soc-meson-gx-formatter-y := gx-formatter.o
+ snd-soc-meson-audin-y := audin.o
+ snd-soc-meson-audin-y += audin-formatter-i2s.o
+@@ -33,6 +34,7 @@ snd-soc-meson-g12a-tohdmitx-y := g12a-tohdmitx.o
+ snd-soc-meson-t9015-y := t9015.o
+ 
+ obj-$(CONFIG_SND_MESON_AIU) += snd-soc-meson-aiu.o
++obj-$(CONFIG_SND_MESON_DREAMAUDIO) += snd-soc-meson-dreamaudio.o
+ obj-$(CONFIG_SND_MESON_GX_FORMATTER) += snd-soc-meson-gx-formatter.o
+ obj-$(CONFIG_SND_MESON_AUDIN) += snd-soc-meson-audin.o
+ obj-$(CONFIG_SND_MESON_AXG_FIFO) += snd-soc-meson-axg-fifo.o
+diff --git a/sound/soc/meson/dreamaudio.c b/sound/soc/meson/dreamaudio.c
+new file mode 100644
+index 0000000..9370585
+--- /dev/null
++++ b/sound/soc/meson/dreamaudio.c
+@@ -0,0 +1,857 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * dreamaudio - DVB audio decoder device run by a userspace decoding service
++ *
++ * The SoC has no audio decoder. Enigma2 and dvbmediasink use the DVB audio
++ * API on /dev/dvb/adapter0/audioN (a udev link to dreamaudioN); the
++ * transport stream packets of the audio decoder filters come from dmxdev,
++ * PES of a player through write(). A decoding service (dreamaudiod) reads
++ * both, decodes and writes the audio with its PTS to the AIU output, which
++ * paces it by the DVB system time clock.
++ *
++ * From the GTMedia GTX kernel, moved to dmxdev_av and dvb_stc.
++ */
++
++#include <linux/kernel.h>
++#include <linux/delay.h>
++#include <linux/module.h>
++#include <linux/fs.h>
++#include <linux/kfifo.h>
++#include <linux/miscdevice.h>
++#include <linux/mutex.h>
++#include <linux/poll.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/timer.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++#include <linux/wait.h>
++#include <linux/dvb/audio.h>
++#include <linux/dvb/dreamaudio.h>
++#include <media/dmxdev_av.h>
++#include <media/dvb_stc.h>
++
++#include "aiu-avsync.h"
++
++#define TS_SIZE		188
++/* a few seconds of a high bitrate audio stream */
++#define FIFO_SIZE	(2 * 1024 * 1024)
++#define READ_CHUNK	(TS_SIZE * 256)
++/* a player stays this far ahead of the audio playing, in 90 kHz; more than
++ * PLAYER_JUMP is a jump */
++#define PLAYER_LEAD	(2 * 90000)
++#define PLAYER_JUMP	(10 * 90000)
++#define PLAYER_POLL_MS	20
++/* one device per audio decoder of the demux API, DMX_PES_AUDIO0..1 */
++#define DEVICES		2
++/*
++ * dreamaudio2..5 belong to the mosaic decoders video2..5. Only the window
++ * in focus plays its audio, so they all lead to the first device, and so do
++ * DMX_PES_AUDIO2..3.
++ */
++#define MOSAIC_FIRST	2
++#define MOSAIC_DEVICES	4
++
++struct dreamaudio {
++	struct miscdevice misc;
++	char name[16];
++	char nodename[32];
++	spinlock_t lock;
++	struct kfifo fifo;
++	wait_queue_head_t wait;
++	struct dreamaudio_state state;
++	struct file *service;
++	/* files that control playback; the last one closed stops it */
++	unsigned int players;
++	/* a player writing PES (AUDIO_SOURCE_MEMORY) waits here for room */
++	wait_queue_head_t room;
++	u8 mem_cc;
++	/* PTS of the first and the newest PES of a player since a clear */
++	bool mem_valid;
++	u32 mem_first_pts;
++	u32 mem_last_pts;
++	/* wakes a player held back by its lead */
++	struct timer_list room_timer;
++	/* PTS of the newest PES from the demux, before the service reads it */
++	bool input_valid;
++	u32 input_pts;
++};
++
++struct dreamaudio_file {
++	struct dreamaudio *dev;
++	struct mutex read_lock;
++	u8 *chunk;
++	u32 seen_seq;
++	bool player;
++	/* the PES read now is skipped */
++	bool stale;
++};
++
++static struct dreamaudio dreamaudio[DEVICES];
++
++struct dreamaudio_alias {
++	struct miscdevice misc;
++	char name[16];
++	char nodename[32];
++};
++
++static struct dreamaudio_alias dreamaudio_alias[MOSAIC_DEVICES];
++
++static struct dreamaudio *dreamaudio_index(int index)
++{
++	return &dreamaudio[index < DEVICES ? index : 0];
++}
++
++/* caller holds dev->lock */
++static void dreamaudio_changed(struct dreamaudio *dev)
++{
++	dev->state.seq++;
++	wake_up_interruptible(&dev->wait);
++}
++
++/* caller holds dev->lock */
++static void dreamaudio_clear(struct dreamaudio *dev)
++{
++	kfifo_reset(&dev->fifo);
++	dev->mem_valid = false;
++	wake_up_interruptible(&dev->room);
++	dev->state.clear_seq++;
++	dreamaudio_changed(dev);
++}
++
++static void dreamaudio_sink_start(void *priv, int index)
++{
++	struct dreamaudio *dev = dreamaudio_index(index);
++	unsigned long flags;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	dreamaudio_clear(dev);
++	dev->input_valid = false;
++	spin_unlock_irqrestore(&dev->lock, flags);
++}
++
++/* the PTS of a PES starting in the packet */
++static bool dreamaudio_pes_pts(const u8 *ts, u32 *pts)
++{
++	const u8 *pes = ts + 4;
++
++	if (ts[0] != 0x47 || !(ts[1] & 0x40) || !(ts[3] & 0x10))
++		return false;
++	if (ts[3] & 0x20)
++		pes += 1 + ts[4];
++	if (pes + 14 > ts + TS_SIZE || pes[0] || pes[1] || pes[2] != 1 ||
++	    !(pes[7] & 0x80))
++		return false;
++	*pts = ((u32)(pes[9] & 0x06) << 29) | (pes[10] << 22) |
++	       ((pes[11] & 0xfe) << 14) | (pes[12] << 7) | (pes[13] >> 1);
++	return true;
++}
++
++/* caller holds dev->lock: note the PTS of a PES starting in the packet */
++static void dreamaudio_input_packet(struct dreamaudio *dev, const u8 *ts)
++{
++	if (dreamaudio_pes_pts(ts, &dev->input_pts))
++		dev->input_valid = true;
++}
++
++/* caller holds dev->lock: the packets of a write, split by the ring */
++static void dreamaudio_input(struct dreamaudio *dev, const u8 *buf1,
++			     size_t len1, const u8 *buf2, size_t len2)
++{
++	u8 ts[TS_SIZE];
++	size_t pos, n;
++
++	for (pos = 0; pos + TS_SIZE <= len1 + len2; pos += TS_SIZE) {
++		if (pos + TS_SIZE <= len1) {
++			dreamaudio_input_packet(dev, buf1 + pos);
++		} else if (pos >= len1) {
++			dreamaudio_input_packet(dev, buf2 + pos - len1);
++		} else {
++			n = len1 - pos;
++			memcpy(ts, buf1 + pos, n);
++			memcpy(ts + n, buf2, TS_SIZE - n);
++			dreamaudio_input_packet(dev, ts);
++		}
++	}
++}
++
++static void dreamaudio_sink_write(void *priv, int index, const u8 *buf1,
++				  size_t len1, const u8 *buf2, size_t len2)
++{
++	struct dreamaudio *dev = dreamaudio_index(index);
++	unsigned long flags;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	if (!dev->service) {
++		spin_unlock_irqrestore(&dev->lock, flags);
++		return;
++	}
++	dreamaudio_input(dev, buf1, len1, buf2, len2);
++	if (kfifo_avail(&dev->fifo) < len1 + len2) {
++		dev->state.overflows += (len1 + len2) / TS_SIZE;
++	} else {
++		kfifo_in(&dev->fifo, buf1, len1);
++		if (len2)
++			kfifo_in(&dev->fifo, buf2, len2);
++	}
++	spin_unlock_irqrestore(&dev->lock, flags);
++	wake_up_interruptible(&dev->wait);
++}
++
++static void dreamaudio_sink_stop(void *priv, int index)
++{
++}
++
++static const struct dmxdev_av_sink dreamaudio_sink = {
++	.start = dreamaudio_sink_start,
++	.write = dreamaudio_sink_write,
++	.stop = dreamaudio_sink_stop,
++};
++
++/* the same operations, told apart to open the first device */
++static const struct file_operations dreamaudio_alias_fops;
++
++static int dreamaudio_open(struct inode *inode, struct file *file)
++{
++	struct miscdevice *misc = file->private_data;
++	struct dreamaudio_file *f = kzalloc(sizeof(*f), GFP_KERNEL);
++
++	if (!f)
++		return -ENOMEM;
++	if (misc->fops == &dreamaudio_alias_fops)
++		f->dev = &dreamaudio[0];
++	else
++		f->dev = container_of(misc, struct dreamaudio, misc);
++	mutex_init(&f->read_lock);
++	file->private_data = f;
++
++	return nonseekable_open(inode, file);
++}
++
++static int dreamaudio_release(struct inode *inode, struct file *file)
++{
++	struct dreamaudio_file *f = file->private_data;
++	struct dreamaudio *dev = f->dev;
++	unsigned long flags;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	if (dev->service == file) {
++		dev->service = NULL;
++		kfifo_reset(&dev->fifo);
++		wake_up_interruptible(&dev->room);
++	}
++	if (f->player && !--dev->players &&
++	    (dev->state.play_state != AUDIO_STOPPED ||
++	     dev->state.source != AUDIO_SOURCE_DEMUX)) {
++		dev->state.play_state = AUDIO_STOPPED;
++		dev->state.source = AUDIO_SOURCE_DEMUX;
++		kfifo_reset(&dev->fifo);
++		wake_up_interruptible(&dev->room);
++		dreamaudio_changed(dev);
++	}
++	spin_unlock_irqrestore(&dev->lock, flags);
++	kfree(f->chunk);
++	kfree(f);
++
++	return 0;
++}
++
++/*
++ * A played recording pushes ahead after a jump, and the PCR runs ahead with
++ * it; the audio from the start of the jump would play seconds behind the
++ * picture. Skip it a whole PES at a time.
++ */
++static unsigned int dreamaudio_skip_stale(struct dreamaudio_file *f,
++					  unsigned int n)
++{
++	unsigned int pos, out = 0, skipped = 0;
++	u32 pts;
++
++	for (pos = 0; pos + TS_SIZE <= n; pos += TS_SIZE) {
++		if (dreamaudio_pes_pts(f->chunk + pos, &pts))
++			f->stale = aiu_avsync_stale(pts);
++		if (f->stale) {
++			skipped++;
++			continue;
++		}
++		if (out != pos)
++			memmove(f->chunk + out, f->chunk + pos, TS_SIZE);
++		out += TS_SIZE;
++	}
++	if (skipped)
++		pr_info_ratelimited("dreamaudio: skipped %u late packets\n",
++				    skipped);
++
++	return out;
++}
++
++static ssize_t dreamaudio_read(struct file *file, char __user *buf,
++			       size_t count, loff_t *ppos)
++{
++	struct dreamaudio_file *f = file->private_data;
++	struct dreamaudio *dev = f->dev;
++	unsigned long flags;
++	unsigned int n;
++	bool sync;
++	ssize_t ret;
++
++	if (dev->service != file)
++		return -EPERM;
++	count = rounddown(min_t(size_t, count, READ_CHUNK), TS_SIZE);
++	if (!count)
++		return -EINVAL;
++
++	mutex_lock(&f->read_lock);
++	for (;;) {
++		spin_lock_irqsave(&dev->lock, flags);
++		n = kfifo_out(&dev->fifo, f->chunk, count);
++		sync = dev->state.av_sync &&
++		       dev->state.source == AUDIO_SOURCE_DEMUX;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		if (n && sync)
++			n = dreamaudio_skip_stale(f, n);
++		else
++			f->stale = false;
++		if (n)
++			break;
++		if (sync && !kfifo_is_empty(&dev->fifo))
++			continue;
++		if (file->f_flags & O_NONBLOCK) {
++			mutex_unlock(&f->read_lock);
++			return -EAGAIN;
++		}
++		ret = wait_event_interruptible(dev->wait,
++			!kfifo_is_empty(&dev->fifo) ||
++			READ_ONCE(dev->state.seq) != f->seen_seq);
++		if (ret) {
++			mutex_unlock(&f->read_lock);
++			return ret;
++		}
++		/* a state change ends a blocking read */
++		if (READ_ONCE(dev->state.seq) != f->seen_seq &&
++		    kfifo_is_empty(&dev->fifo)) {
++			mutex_unlock(&f->read_lock);
++			return -EAGAIN;
++		}
++	}
++	ret = copy_to_user(buf, f->chunk, n) ? -EFAULT : n;
++	mutex_unlock(&f->read_lock);
++	wake_up_interruptible(&dev->room);
++
++	return ret;
++}
++
++static void dreamaudio_room_timer(struct timer_list *timer)
++{
++	struct dreamaudio *dev = timer_container_of(dev, timer, room_timer);
++
++	wake_up_interruptible(&dev->room);
++}
++
++/*
++ * A player writes as fast as the buffer takes it; at a low bitrate that is
++ * a minute of audio, which a flush throws away and the position of the sink
++ * runs ahead by. Hold it PLAYER_LEAD ahead of the audio playing. Before the
++ * audio starts, the system clock the video of a player runs stands in;
++ * while either is still at the position before a flush, the first PES
++ * since. Without both (audio only to Bluetooth) the buffer alone limits it.
++ */
++static bool dreamaudio_ahead(struct dreamaudio *dev)
++{
++	struct dvb_stc_sample stc;
++	unsigned long flags;
++	u32 first, last, ref;
++	u64 pts;
++	s32 lead;
++	bool valid;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	valid = dev->mem_valid && dev->service &&
++		dev->state.source == AUDIO_SOURCE_MEMORY &&
++		dev->state.play_state != AUDIO_STOPPED;
++	first = dev->mem_first_pts;
++	last = dev->mem_last_pts;
++	spin_unlock_irqrestore(&dev->lock, flags);
++	if (!valid)
++		return false;
++	if (!aiu_avsync_output_pts(&pts))
++		ref = (u32)pts;
++	else if (!dvb_stc_read(&stc) && !(stc.flags & DVB_STC_HOLD))
++		ref = (u32)stc.stc;
++	else
++		return false;
++	/* still at the position before a flush */
++	if (abs((s32)(last - ref)) >= PLAYER_JUMP)
++		ref = first;
++	lead = (s32)(last - ref);
++
++	return lead > PLAYER_LEAD && lead < PLAYER_JUMP;
++}
++
++/* caller holds dev->lock: the PTS of a PES a player starts */
++static void dreamaudio_player_pts(struct dreamaudio *dev, const u8 *pes)
++{
++	u32 pts;
++
++	if (!(pes[7] & 0x80))
++		return;
++	pts = ((u32)(pes[9] & 0x06) << 29) | (pes[10] << 22) |
++	      ((pes[11] & 0xfe) << 14) | (pes[12] << 7) | (pes[13] >> 1);
++	if (!dev->mem_valid)
++		dev->mem_first_pts = pts;
++	dev->mem_last_pts = pts;
++	dev->mem_valid = true;
++}
++
++/* PES of a player (AUDIO_SOURCE_MEMORY), in TS packets as the demux hands
++ * them to the service; a write that starts with a start code starts a PES.
++ * Without a service the data is dropped, a full buffer blocks the writer
++ * unless it opened the device non-blocking.
++ */
++static ssize_t dreamaudio_write(struct file *file, const char __user *buf,
++				size_t count, loff_t *ppos)
++{
++	struct dreamaudio_file *f = file->private_data;
++	struct dreamaudio *dev = f->dev;
++	u8 ts[TS_SIZE];
++	unsigned long flags;
++	size_t done = 0;
++	bool start;
++	u8 head[3];
++	u8 pes[14];
++	int ret;
++
++	if (dev->service == file)
++		return -EPERM;
++	if (!count)
++		return 0;
++	start = count >= 3 && !copy_from_user(head, buf, 3) &&
++		!head[0] && !head[1] && head[2] == 1;
++
++	/* a PES goes in whole: hold it back before its first byte */
++	while (dreamaudio_ahead(dev)) {
++		if (file->f_flags & O_NONBLOCK)
++			return -EAGAIN;
++		if (msleep_interruptible(PLAYER_POLL_MS))
++			return -ERESTARTSYS;
++	}
++	if (start && count >= 14 && !copy_from_user(pes, buf, 14)) {
++		spin_lock_irqsave(&dev->lock, flags);
++		dreamaudio_player_pts(dev, pes);
++		spin_unlock_irqrestore(&dev->lock, flags);
++	}
++
++	while (done < count) {
++		size_t len = min_t(size_t, count - done, TS_SIZE - 4);
++		size_t stuff = TS_SIZE - 4 - len;
++
++		if ((file->f_flags & O_NONBLOCK) && READ_ONCE(dev->service) &&
++		    kfifo_avail(&dev->fifo) < TS_SIZE)
++			return done ? done : -EAGAIN;
++		ret = wait_event_interruptible(dev->room,
++			!READ_ONCE(dev->service) ||
++			kfifo_avail(&dev->fifo) >= TS_SIZE);
++		if (ret)
++			return done ? done : ret;
++		if (!READ_ONCE(dev->service))
++			return count;
++
++		ts[0] = 0x47;
++		ts[1] = (start && !done ? 0x40 : 0) | 0x01;
++		ts[2] = 0x00;
++		if (stuff) {
++			/* the adaptation field fills a short packet */
++			ts[4] = stuff - 1;
++			if (stuff > 1) {
++				ts[5] = 0;
++				memset(ts + 6, 0xff, stuff - 2);
++			}
++		}
++		if (copy_from_user(ts + 4 + stuff, buf + done, len))
++			return done ? done : -EFAULT;
++
++		spin_lock_irqsave(&dev->lock, flags);
++		if (kfifo_avail(&dev->fifo) < TS_SIZE) {
++			/* the demux filled it meanwhile */
++			spin_unlock_irqrestore(&dev->lock, flags);
++			continue;
++		}
++		ts[3] = (stuff ? 0x30 : 0x10) | (dev->mem_cc++ & 0x0f);
++		kfifo_in(&dev->fifo, ts, TS_SIZE);
++		spin_unlock_irqrestore(&dev->lock, flags);
++		wake_up_interruptible(&dev->wait);
++		done += len;
++	}
++
++	return done;
++}
++
++static unsigned int dreamaudio_poll(struct file *file, poll_table *wait)
++{
++	struct dreamaudio_file *f = file->private_data;
++	struct dreamaudio *dev = f->dev;
++	unsigned int mask = 0;
++
++	if (dev->service != file) {
++		/* a player waits for room, and for its lead to shrink */
++		poll_wait(file, &dev->room, wait);
++		if (dreamaudio_ahead(dev))
++			mod_timer(&dev->room_timer, jiffies +
++				  msecs_to_jiffies(PLAYER_POLL_MS));
++		else if (!READ_ONCE(dev->service) ||
++			 kfifo_avail(&dev->fifo) >= TS_SIZE)
++			mask |= POLLOUT | POLLWRNORM;
++		return mask;
++	}
++	poll_wait(file, &dev->wait, wait);
++	if (!kfifo_is_empty(&dev->fifo))
++		mask |= POLLIN | POLLRDNORM;
++	if (READ_ONCE(dev->state.seq) != f->seen_seq)
++		mask |= POLLPRI;
++
++	return mask;
++}
++
++static const struct proc_ops dreamaudio_delay_fops;
++
++static DEFINE_MUTEX(dreamaudio_proc_lock);
++static bool dreamaudio_proc_done;
++
++/* /proc/stb/audio belongs to another driver, maybe loaded later */
++static void dreamaudio_add_proc(void)
++{
++	bool done;
++
++	mutex_lock(&dreamaudio_proc_lock);
++	done = dreamaudio_proc_done;
++	if (!done &&
++	    proc_create_data("stb/audio/audio_delay_pcm", 0644, NULL,
++			     &dreamaudio_delay_fops, &aiu_avsync_delay_pcm)) {
++		proc_create_data("stb/audio/audio_delay_bitstream", 0644, NULL,
++				 &dreamaudio_delay_fops, &aiu_avsync_delay_raw);
++		dreamaudio_proc_done = true;
++	}
++	mutex_unlock(&dreamaudio_proc_lock);
++}
++
++static int dreamaudio_service(struct file *file)
++{
++	struct dreamaudio_file *f = file->private_data;
++	struct dreamaudio *dev = f->dev;
++	unsigned long flags;
++	int ret = 0;
++
++	dreamaudio_add_proc();
++	if (!f->chunk) {
++		f->chunk = kmalloc(READ_CHUNK, GFP_KERNEL);
++		if (!f->chunk)
++			return -ENOMEM;
++	}
++	spin_lock_irqsave(&dev->lock, flags);
++	if (dev->service && dev->service != file)
++		ret = -EBUSY;
++	else
++		dev->service = file;
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	return ret;
++}
++
++static long dreamaudio_ioctl(struct file *file, unsigned int cmd,
++			     unsigned long arg)
++{
++	struct dreamaudio_file *f = file->private_data;
++	struct dreamaudio *dev = f->dev;
++	struct dreamaudio_state *st = &dev->state;
++	void __user *uarg = (void __user *)arg;
++	unsigned long flags;
++	struct audio_status status;
++	struct dreamaudio_state copy;
++	u64 pts;
++	int hold = -1;
++	int ret = 0;
++
++	switch (cmd) {
++	case DREAMAUDIO_SERVICE:
++		return dreamaudio_service(file);
++	case DREAMAUDIO_GET_STATE:
++		spin_lock_irqsave(&dev->lock, flags);
++		copy = *st;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		f->seen_seq = copy.seq;
++		return copy_to_user(uarg, &copy, sizeof(copy)) ? -EFAULT : 0;
++	case AUDIO_GET_PTS:
++		ret = aiu_avsync_output_pts(&pts);
++		if (ret)
++			return ret;
++		return copy_to_user(uarg, &pts, sizeof(pts)) ? -EFAULT : 0;
++	case AUDIO_GET_STATUS:
++		memset(&status, 0, sizeof(status));
++		spin_lock_irqsave(&dev->lock, flags);
++		status.AV_sync_state = st->av_sync;
++		status.mute_state = st->mute;
++		status.play_state = st->play_state;
++		status.stream_source = st->source;
++		status.channel_select = st->channel;
++		status.bypass_mode = st->bypass;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		return copy_to_user(uarg, &status, sizeof(status)) ? -EFAULT : 0;
++	case AUDIO_GET_CAPABILITIES:
++		return put_user(AUDIO_CAP_LPCM | AUDIO_CAP_MP1 | AUDIO_CAP_MP2 |
++				AUDIO_CAP_MP3 | AUDIO_CAP_AAC | AUDIO_CAP_AC3 |
++				AUDIO_CAP_DTS, (unsigned int __user *)uarg);
++	}
++
++	spin_lock_irqsave(&dev->lock, flags);
++	if (!f->player) {
++		f->player = true;
++		dev->players++;
++	}
++	switch (cmd) {
++	case AUDIO_STOP:
++		st->play_state = AUDIO_STOPPED;
++		kfifo_reset(&dev->fifo);
++		dev->mem_valid = false;
++		wake_up_interruptible(&dev->room);
++		break;
++	case AUDIO_PLAY:
++		st->play_state = AUDIO_PLAYING;
++		break;
++	case AUDIO_PAUSE:
++		if (st->play_state == AUDIO_PLAYING) {
++			st->play_state = AUDIO_PAUSED;
++			if (st->source == AUDIO_SOURCE_MEMORY)
++				hold = 1;
++		}
++		break;
++	case AUDIO_CONTINUE:
++		if (st->play_state == AUDIO_PAUSED) {
++			st->play_state = AUDIO_PLAYING;
++			if (st->source == AUDIO_SOURCE_MEMORY)
++				hold = 0;
++		}
++		break;
++	case AUDIO_SELECT_SOURCE:
++		st->source = arg;
++		dev->mem_valid = false;
++		break;
++	case AUDIO_SET_MUTE:
++		st->mute = !!arg;
++		break;
++	case AUDIO_SET_AV_SYNC:
++		st->av_sync = !!arg;
++		break;
++	case AUDIO_SET_BYPASS_MODE:
++		st->bypass = arg;
++		break;
++	case AUDIO_CHANNEL_SELECT:
++		st->channel = arg;
++		break;
++	case AUDIO_CLEAR_BUFFER:
++		dreamaudio_clear(dev);
++		spin_unlock_irqrestore(&dev->lock, flags);
++		return 0;
++	case AUDIO_SET_ID:
++	case AUDIO_SET_MIXER:
++	case AUDIO_SET_STREAMTYPE:
++		spin_unlock_irqrestore(&dev->lock, flags);
++		return 0;
++	default:
++		ret = -ENOTTY;
++		break;
++	}
++	if (!ret)
++		dreamaudio_changed(dev);
++	spin_unlock_irqrestore(&dev->lock, flags);
++	/*
++	 * A player's video freezes with the pause; hold the system clock the
++	 * audio follows with it.
++	 */
++	if (hold >= 0)
++		aiu_avsync_hold_clock(hold);
++
++	return ret;
++}
++
++/* /proc/stb/audio/audio_delay_pcm and audio_delay_bitstream, hex 90 kHz */
++static int dreamaudio_delay_show(struct seq_file *m, void *v)
++{
++	seq_printf(m, "%x\n", *(int *)m->private);
++	return 0;
++}
++
++static int dreamaudio_delay_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, dreamaudio_delay_show, pde_data(inode));
++}
++
++static ssize_t dreamaudio_delay_write(struct file *file,
++				      const char __user *buf, size_t count,
++				      loff_t *ppos)
++{
++	int *delay = ((struct seq_file *)file->private_data)->private;
++	char s[16];
++	unsigned int v;
++
++	if (count >= sizeof(s))
++		return -EINVAL;
++	if (copy_from_user(s, buf, count))
++		return -EFAULT;
++	s[count] = 0;
++	if (kstrtouint(strim(s), 16, &v))
++		return -EINVAL;
++	WRITE_ONCE(*delay, (int)v);
++
++	return count;
++}
++
++static const struct proc_ops dreamaudio_delay_fops = {
++	.proc_open = dreamaudio_delay_open,
++	.proc_read = seq_read,
++	.proc_write = dreamaudio_delay_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static const struct file_operations dreamaudio_fops = {
++	.owner = THIS_MODULE,
++	.open = dreamaudio_open,
++	.release = dreamaudio_release,
++	.read = dreamaudio_read,
++	.write = dreamaudio_write,
++	.poll = dreamaudio_poll,
++	.unlocked_ioctl = dreamaudio_ioctl,
++	.compat_ioctl = dreamaudio_ioctl,
++};
++
++static const struct file_operations dreamaudio_alias_fops = {
++	.owner = THIS_MODULE,
++	.open = dreamaudio_open,
++	.release = dreamaudio_release,
++	.read = dreamaudio_read,
++	.write = dreamaudio_write,
++	.poll = dreamaudio_poll,
++	.unlocked_ioctl = dreamaudio_ioctl,
++	.compat_ioctl = dreamaudio_ioctl,
++};
++
++static int __init dreamaudio_add(struct dreamaudio *dev, int index)
++{
++	void *buf;
++	int ret;
++
++	spin_lock_init(&dev->lock);
++	init_waitqueue_head(&dev->wait);
++	init_waitqueue_head(&dev->room);
++	timer_setup(&dev->room_timer, dreamaudio_room_timer, 0);
++	dev->state.play_state = AUDIO_STOPPED;
++	dev->state.source = AUDIO_SOURCE_DEMUX;
++	dev->state.av_sync = 1;
++
++	buf = vmalloc(FIFO_SIZE);
++	if (!buf)
++		return -ENOMEM;
++	ret = kfifo_init(&dev->fifo, buf, FIFO_SIZE);
++	if (ret)
++		goto err;
++
++	snprintf(dev->name, sizeof(dev->name), "dreamaudio%d", index);
++	snprintf(dev->nodename, sizeof(dev->nodename),
++		 "dvb/adapter0/dreamaudio%d", index);
++	dev->misc.minor = MISC_DYNAMIC_MINOR;
++	dev->misc.name = dev->name;
++	dev->misc.nodename = dev->nodename;
++	dev->misc.mode = 0660;
++	dev->misc.fops = &dreamaudio_fops;
++	ret = misc_register(&dev->misc);
++	if (ret)
++		goto err;
++
++	return 0;
++
++err:
++	vfree(buf);
++	return ret;
++}
++
++static void dreamaudio_del(struct dreamaudio *dev)
++{
++	misc_deregister(&dev->misc);
++	timer_shutdown_sync(&dev->room_timer);
++	vfree(dev->fifo.kfifo.data);
++}
++
++static int __init dreamaudio_alias_add(struct dreamaudio_alias *alias,
++				       int index)
++{
++	snprintf(alias->name, sizeof(alias->name), "dreamaudio%d", index);
++	snprintf(alias->nodename, sizeof(alias->nodename),
++		 "dvb/adapter0/dreamaudio%d", index);
++	alias->misc.minor = MISC_DYNAMIC_MINOR;
++	alias->misc.name = alias->name;
++	alias->misc.nodename = alias->nodename;
++	alias->misc.mode = 0660;
++	alias->misc.fops = &dreamaudio_alias_fops;
++	return misc_register(&alias->misc);
++}
++
++static void dreamaudio_remove_proc(void)
++{
++	mutex_lock(&dreamaudio_proc_lock);
++	if (dreamaudio_proc_done) {
++		remove_proc_entry("stb/audio/audio_delay_pcm", NULL);
++		remove_proc_entry("stb/audio/audio_delay_bitstream", NULL);
++		dreamaudio_proc_done = false;
++	}
++	mutex_unlock(&dreamaudio_proc_lock);
++}
++
++static int __init dreamaudio_init(void)
++{
++	int i, j, ret;
++
++	for (i = 0; i < DEVICES; i++) {
++		ret = dreamaudio_add(&dreamaudio[i], i);
++		if (ret)
++			goto err_dev;
++	}
++	for (j = 0; j < MOSAIC_DEVICES; j++) {
++		ret = dreamaudio_alias_add(&dreamaudio_alias[j],
++					   MOSAIC_FIRST + j);
++		if (ret)
++			goto err_alias;
++	}
++
++	ret = dmxdev_av_sink_register(DMXDEV_AV_AUDIO, &dreamaudio_sink);
++	if (ret)
++		goto err_alias;
++
++	return 0;
++
++err_alias:
++	while (j--)
++		misc_deregister(&dreamaudio_alias[j].misc);
++err_dev:
++	while (i--)
++		dreamaudio_del(&dreamaudio[i]);
++	return ret;
++}
++module_init(dreamaudio_init);
++
++static void __exit dreamaudio_exit(void)
++{
++	int i;
++
++	dmxdev_av_sink_unregister(DMXDEV_AV_AUDIO, &dreamaudio_sink);
++	dreamaudio_remove_proc();
++	for (i = 0; i < MOSAIC_DEVICES; i++)
++		misc_deregister(&dreamaudio_alias[i].misc);
++	for (i = 0; i < DEVICES; i++)
++		dreamaudio_del(&dreamaudio[i]);
++}
++module_exit(dreamaudio_exit);
++
++MODULE_DESCRIPTION("DVB audio decoder device for a userspace decoding service");
++MODULE_LICENSE("GPL");

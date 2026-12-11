@@ -1,0 +1,106 @@
+From e3396ff1e1661ea918f28c192b009abc0e1c4e9b Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 19:28:05 +0000
+Subject: [PATCH] irqchip/meson-gpio: restore the channel mux after suspend
+
+While the S905 sleeps, its SCP firmware (bl30) programs the GPIO
+interrupt channels for its own wakeup sources. On the WeTek Play2,
+channel 0 carried the interrupt of the Ethernet PHY (pin 29, level
+low) before suspend and pin 0x7f afterwards; channel 1 was set to an
+edge on pin 0x71. The PHY interrupt never arrived again, phylib never
+saw the link come up and the network stayed down after resume.
+
+Save the registers of the controller in syscore suspend and write them
+back in syscore resume, before any device resumes.
+---
+ drivers/irqchip/irq-meson-gpio.c | 56 ++++++++++++++++++++++++++++++++
+ 1 file changed, 56 insertions(+)
+
+diff --git a/drivers/irqchip/irq-meson-gpio.c b/drivers/irqchip/irq-meson-gpio.c
+index e0329ef..625eb57 100644
+--- a/drivers/irqchip/irq-meson-gpio.c
++++ b/drivers/irqchip/irq-meson-gpio.c
+@@ -15,6 +15,7 @@
+ #include <linux/irqchip.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
++#include <linux/syscore_ops.h>
+ 
+ #define MAX_NUM_CHANNEL 64
+ #define MAX_INPUT_MUX 256
+@@ -245,6 +246,9 @@ struct meson_gpio_irq_controller {
+ 	u32 channel_irqs[MAX_NUM_CHANNEL];
+ 	DECLARE_BITMAP(channel_map, MAX_NUM_CHANNEL);
+ 	raw_spinlock_t lock;
++	struct syscore syscore;
++	unsigned int nr_regs;
++	u32 *saved_regs;
+ };
+ 
+ static void meson_gpio_irq_update_bits(struct meson_gpio_irq_controller *ctl,
+@@ -659,6 +663,56 @@ static int meson_gpio_irq_parse_dt(struct device_node *node, struct meson_gpio_i
+ 	return 0;
+ }
+ 
++/*
++ * The firmware that runs the system while it sleeps programs the channels
++ * for its own wakeup sources, so the mux settings of Linux are gone on
++ * resume and the interrupts of the remapped pins never arrive.
++ */
++static int meson_gpio_irq_suspend(void *data)
++{
++	struct meson_gpio_irq_controller *ctl = data;
++	unsigned int i;
++
++	for (i = 0; i < ctl->nr_regs; i++)
++		ctl->saved_regs[i] = readl_relaxed(ctl->base + i * 4);
++
++	return 0;
++}
++
++static void meson_gpio_irq_resume(void *data)
++{
++	struct meson_gpio_irq_controller *ctl = data;
++	unsigned int i;
++
++	for (i = 0; i < ctl->nr_regs; i++)
++		writel_relaxed(ctl->saved_regs[i], ctl->base + i * 4);
++}
++
++static const struct syscore_ops meson_gpio_irq_syscore_ops = {
++	.suspend	= meson_gpio_irq_suspend,
++	.resume		= meson_gpio_irq_resume,
++};
++
++static void meson_gpio_irq_init_pm(struct device_node *node,
++				   struct meson_gpio_irq_controller *ctl)
++{
++	struct resource res;
++
++	if (of_address_to_resource(node, 0, &res))
++		return;
++
++	ctl->nr_regs = resource_size(&res) / 4;
++	ctl->saved_regs = kcalloc(ctl->nr_regs, sizeof(u32), GFP_KERNEL);
++	if (!ctl->saved_regs) {
++		pr_warn("no memory to save the registers in suspend\n");
++		return;
++	}
++
++	ctl->syscore.ops = &meson_gpio_irq_syscore_ops;
++	ctl->syscore.data = ctl;
++	register_syscore(&ctl->syscore);
++}
++
+ static int meson_gpio_irq_probe(struct platform_device *pdev, struct device_node *parent)
+ {
+ 	struct device_node *node = pdev->dev.of_node;
+@@ -704,6 +758,8 @@ static int meson_gpio_irq_probe(struct platform_device *pdev, struct device_node
+ 		goto free_channel_irqs;
+ 	}
+ 
++	meson_gpio_irq_init_pm(node, ctl);
++
+ 	pr_info("%d to %d gpio interrupt mux initialized\n",
+ 		ctl->params->nr_hwirq, ctl->params->nr_channels);
+ 

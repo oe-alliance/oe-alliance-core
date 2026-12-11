@@ -1,0 +1,4 @@
+# Factory MAC address on eth0 as soon as the interface appears. Rules files
+# run in name order, so this comes before autonet.rules, whose hotplug
+# worker brings eth0 up and starts the DHCP client.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0", RUN+="/usr/sbin/wetek-ethaddr %k"

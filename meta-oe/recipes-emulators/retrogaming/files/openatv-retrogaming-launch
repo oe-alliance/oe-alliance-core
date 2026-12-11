@@ -91,6 +91,8 @@ fi
         # hardware slave. Use native PCM with RetroArch's RW_INTERLEAVED
         # writes instead; keep other receiver audio configurations untouched.
         printf 'audio_device = "hw:0,0"\n'
+    elif [ -f /usr/share/retrogaming/kms ]; then
+        printf 'video_context_driver = "kms"\n'
     else
         printf 'video_context_driver = "fbdev_mali"\n'
     fi

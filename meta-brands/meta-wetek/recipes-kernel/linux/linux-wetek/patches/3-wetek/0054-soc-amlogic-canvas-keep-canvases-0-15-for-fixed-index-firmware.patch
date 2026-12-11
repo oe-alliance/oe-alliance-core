@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Tue, 8 Dec 2026 23:30:00 +0000
+Subject: [PATCH] soc: amlogic: canvas: keep canvases 0-15 for fixed-index
+ firmware
+
+The single-instance AVS firmware of GXBB/GXL (gxl_avs.bin) writes its
+eight picture buffers through the canvases 0-15 and ignores the canvas
+base the driver passes. Those IDs went to the first dynamic users: the
+OSD and the video plane of meson-drm. The AVS pictures then landed in
+the OSD and in the frame on screen, and the decoder's own buffers kept
+garbage (green picture with bit patterns).
+
+Hand out dynamic canvases from ID 16 and let such a decoder claim the
+low IDs with meson_canvas_alloc_fixed().
+---
+diff -uNr a/drivers/soc/amlogic/meson-canvas.c b/drivers/soc/amlogic/meson-canvas.c
+--- a/drivers/soc/amlogic/meson-canvas.c	2026-12-08 22:14:03.581781918 +0000
++++ b/drivers/soc/amlogic/meson-canvas.c	2026-12-08 22:14:03.762782080 +0000
+@@ -16,6 +16,13 @@
+ #include <linux/io.h>
+ 
+ #define NUM_CANVAS 256
++/*
++ * Some vdec firmware addresses its picture buffers by fixed canvas IDs
++ * (the GXBB/GXL AVS firmware uses 0-15) instead of IDs the driver passes.
++ * Keep those out of the dynamic pool; such a decoder takes them with
++ * meson_canvas_alloc_fixed().
++ */
++#define NUM_CANVAS_FIXED 16
+ 
+ /* DMC Registers */
+ #define DMC_CAV_LUT_DATAL	0x00
+@@ -130,7 +137,7 @@
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&canvas->lock, flags);
+-	for (i = 0; i < NUM_CANVAS; ++i) {
++	for (i = NUM_CANVAS_FIXED; i < NUM_CANVAS; ++i) {
+ 		if (!canvas->used[i]) {
+ 			canvas->used[i] = 1;
+ 			spin_unlock_irqrestore(&canvas->lock, flags);
+@@ -145,6 +152,25 @@
+ }
+ EXPORT_SYMBOL_GPL(meson_canvas_alloc);
+ 
++int meson_canvas_alloc_fixed(struct meson_canvas *canvas, u8 canvas_index)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	if (canvas_index >= NUM_CANVAS_FIXED)
++		return -EINVAL;
++
++	spin_lock_irqsave(&canvas->lock, flags);
++	if (canvas->used[canvas_index])
++		ret = -EBUSY;
++	else
++		canvas->used[canvas_index] = 1;
++	spin_unlock_irqrestore(&canvas->lock, flags);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(meson_canvas_alloc_fixed);
++
+ int meson_canvas_free(struct meson_canvas *canvas, u8 canvas_index)
+ {
+ 	unsigned long flags;
+diff -uNr a/include/linux/soc/amlogic/meson-canvas.h b/include/linux/soc/amlogic/meson-canvas.h
+--- a/include/linux/soc/amlogic/meson-canvas.h	2026-12-08 22:14:03.583781919 +0000
++++ b/include/linux/soc/amlogic/meson-canvas.h	2026-12-08 22:14:03.762782080 +0000
+@@ -39,6 +39,19 @@
+ int meson_canvas_alloc(struct meson_canvas *canvas, u8 *canvas_index);
+ 
+ /**
++ * meson_canvas_alloc_fixed() - take ownership of a reserved canvas
++ *
++ * For decoder firmware that addresses fixed canvas IDs. These IDs (0-15)
++ * are never handed out by meson_canvas_alloc().
++ *
++ * @canvas: canvas provider instance retrieved from meson_canvas_get()
++ * @canvas_index: the canvas ID, below 16
++ *
++ * Return: 0, -EBUSY when the canvas is taken, -EINVAL for other IDs
++ */
++int meson_canvas_alloc_fixed(struct meson_canvas *canvas, u8 canvas_index);
++
++/**
+  * meson_canvas_free() - remove ownership from a canvas
+  *
+  * @canvas: canvas provider instance retrieved from meson_canvas_get()
+-- 
+2.43.0
+

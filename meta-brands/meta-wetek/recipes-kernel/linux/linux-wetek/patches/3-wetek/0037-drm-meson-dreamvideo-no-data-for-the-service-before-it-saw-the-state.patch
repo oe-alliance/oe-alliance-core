@@ -1,0 +1,56 @@
+From 4a4460e3ab1baf3d89ae9dcff9097fa56487ed67 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 21:23:29 +0000
+Subject: [PATCH] drm/meson: dreamvideo: no data for the service before it
+ saw the state
+
+The service polls, fetches the state with DREAMVIDEO_GET_STATE and then
+reads. A player that clears the buffer (source, stream type, clear) and
+writes right after can slip in between: the service reads the first
+data of the new stream, feeds it to the decoder session of the old one
+and drops it with the reset it does when it sees the new clear_seq.
+
+Return -EAGAIN from read while the service has not seen the current
+state, so data after a state change only reaches it after GET_STATE.
+---
+ drivers/gpu/drm/meson/meson_dreamvideo.c | 17 +++++++++++------
+ 1 file changed, 11 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_dreamvideo.c b/drivers/gpu/drm/meson/meson_dreamvideo.c
+index ac91ada..e16fe71 100644
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -912,6 +912,17 @@ static ssize_t dreamvideo_read(struct file *file, char __user *buf,
+ 	mutex_lock(&f->read_lock);
+ 	for (;;) {
+ 		spin_lock_irqsave(&dev->lock, flags);
++		/*
++		 * Data only for the state the service has seen: after a clear
++		 * it would otherwise feed the first picture of the new stream
++		 * to the old decoder session and drop it with the reset that
++		 * follows DREAMVIDEO_GET_STATE.
++		 */
++		if (dev->state.seq != f->seen_seq) {
++			spin_unlock_irqrestore(&dev->lock, flags);
++			mutex_unlock(&f->read_lock);
++			return -EAGAIN;
++		}
+ 		n = kfifo_out(&dev->fifo, f->chunk, count);
+ 		spin_unlock_irqrestore(&dev->lock, flags);
+ 		if (n)
+@@ -927,12 +938,6 @@ static ssize_t dreamvideo_read(struct file *file, char __user *buf,
+ 			mutex_unlock(&f->read_lock);
+ 			return ret;
+ 		}
+-		/* a state change ends a blocking read */
+-		if (READ_ONCE(dev->state.seq) != f->seen_seq &&
+-		    kfifo_is_empty(&dev->fifo)) {
+-			mutex_unlock(&f->read_lock);
+-			return -EAGAIN;
+-		}
+ 	}
+ 	ret = copy_to_user(buf, f->chunk, n) ? -EFAULT : n;
+ 	mutex_unlock(&f->read_lock);
+-- 
+2.43.0
+

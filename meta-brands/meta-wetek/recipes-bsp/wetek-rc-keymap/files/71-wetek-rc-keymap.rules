@@ -1,0 +1,5 @@
+# Replace the Kodi keymap of the kernel (rc-wetek-play2) with the Enigma2
+# keymap and move the IR interrupt off CPU 0. 70-infrared.rules loads the
+# default table on the add event of the input device and sets .rc_sysdev
+# there; this rule matches the same event, so its RUN comes after that one.
+ACTION=="add", SUBSYSTEM=="input", KERNEL=="event*", DRIVERS=="meson-ir", ENV{.rc_sysdev}=="?*", RUN+="/usr/sbin/wetek-ir-keymap $env{.rc_sysdev}"

@@ -1,0 +1,1271 @@
+From 4d42300d6bfb8065781b45c8b2744b66299580d3 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 15:11:11 +0000
+Subject: [PATCH] media: meson-demux: vtuner devices for Enigma2
+
+Enigma2 adds USB tuners and SAT>IP clients through /dev/vtunerN: it
+registers a frontend for each in adapter 0, behind the built-in one,
+selects a demux of adapter 0 for it with DMX_SET_SOURCE and writes the
+transport stream of the real tuner into the vtuner device.
+
+dvb-core: dmxdev asks a registered virtual input first when
+DMX_SET_SOURCE names a frontend, and gives the demux back on another
+source or its release. /proc/bus/nim_sockets lists adapter 0 only;
+Enigma2 counts the virtual frontends from it and takes the other
+adapters for USB tuners.
+
+meson_vtuner: two vtuner devices (module parameter devices, up to 4).
+A demux routed to a virtual frontend takes its input from memory, so
+dvb_demux filters the written stream in software as on DVR playback
+and the decoder sinks get their packets as from the hardware. The PIDs
+of all filters go back to Enigma2 as MSG_PIDLIST, the whole stream
+(0x2000) beyond 30. The PCR of the decoder feeds drives dvb_stc, timed
+by the arrival rate of the stream. For SAT>IP clients the frontend
+forwards tuning, tone, voltage and DiSEqC as vtuner messages.
+---
+ drivers/media/dvb-core/Kconfig                |    5 +-
+ drivers/media/dvb-core/dmxdev.c               |   67 +-
+ drivers/media/dvb-core/dvbdev.c               |    9 +-
+ .../platform/amlogic/meson-demux/Kconfig      |   11 +
+ .../platform/amlogic/meson-demux/Makefile     |    3 +
+ .../platform/amlogic/meson-demux/aml_vtuner.c | 1015 +++++++++++++++++
+ include/media/dmxdev.h                        |   23 +
+ 7 files changed, 1125 insertions(+), 8 deletions(-)
+ create mode 100644 drivers/media/platform/amlogic/meson-demux/aml_vtuner.c
+
+diff --git a/drivers/media/dvb-core/Kconfig b/drivers/media/dvb-core/Kconfig
+index 631c1e6..a21351f 100644
+--- a/drivers/media/dvb-core/Kconfig
++++ b/drivers/media/dvb-core/Kconfig
+@@ -61,8 +61,9 @@ config DVB_NIM_SOCKETS
+ 	help
+ 	  Enigma2, the user interface of many set-top boxes, finds its
+ 	  tuners in /proc/bus/nim_sockets, a file the vendor drivers of
+-	  these boxes provide. This option lists the frontends of all
+-	  DVB adapters there in that format.
++	  these boxes provide. This option lists the frontends of DVB
++	  adapter 0 there in that format; Enigma2 takes other adapters
++	  for USB tuners behind a vtuner.
+ 
+ 	  Say Y only for Enigma2 on a box with mainline DVB drivers.
+ 
+diff --git a/drivers/media/dvb-core/dmxdev.c b/drivers/media/dvb-core/dmxdev.c
+index ca1786e..d7d7149 100644
+--- a/drivers/media/dvb-core/dmxdev.c
++++ b/drivers/media/dvb-core/dmxdev.c
+@@ -76,6 +76,61 @@ void dmxdev_av_sink_unregister(enum dmxdev_av_type type,
+ }
+ EXPORT_SYMBOL(dmxdev_av_sink_unregister);
+ 
++/* virtual inputs, see <media/dmxdev.h> */
++static const struct dmxdev_vsource_ops *dmxdev_vsource;
++static DEFINE_MUTEX(dmxdev_vsource_lock);
++
++int dmxdev_vsource_register(const struct dmxdev_vsource_ops *ops)
++{
++	int ret = 0;
++
++	mutex_lock(&dmxdev_vsource_lock);
++	if (dmxdev_vsource)
++		ret = -EBUSY;
++	else
++		dmxdev_vsource = ops;
++	mutex_unlock(&dmxdev_vsource_lock);
++
++	return ret;
++}
++EXPORT_SYMBOL(dmxdev_vsource_register);
++
++/* the provider detaches its demuxes itself before */
++void dmxdev_vsource_unregister(const struct dmxdev_vsource_ops *ops)
++{
++	mutex_lock(&dmxdev_vsource_lock);
++	if (dmxdev_vsource == ops)
++		dmxdev_vsource = NULL;
++	mutex_unlock(&dmxdev_vsource_lock);
++}
++EXPORT_SYMBOL(dmxdev_vsource_unregister);
++
++/* dmxdev->mutex held */
++static void dvb_dmxdev_vsource_detach(struct dmxdev *dmxdev)
++{
++	mutex_lock(&dmxdev_vsource_lock);
++	if (dmxdev->vsource && dmxdev_vsource)
++		dmxdev_vsource->detach(dmxdev);
++	dmxdev->vsource = 0;
++	mutex_unlock(&dmxdev_vsource_lock);
++}
++
++/* dmxdev->mutex held; -ENOENT if @source is no virtual input */
++static int dvb_dmxdev_vsource_attach(struct dmxdev *dmxdev,
++				     unsigned int source)
++{
++	int ret = -ENOENT;
++
++	mutex_lock(&dmxdev_vsource_lock);
++	if (dmxdev_vsource && source <= 15) {
++		ret = dmxdev_vsource->attach(dmxdev, source);
++		dmxdev->vsource = !ret;
++	}
++	mutex_unlock(&dmxdev_vsource_lock);
++
++	return ret;
++}
++
+ /* decoder type and index of a PES filter, false if it has no external sink */
+ static bool dvb_dmxdev_av_lookup(struct dmxdev_filter *filter,
+ 				 u8 *type, u8 *index)
+@@ -1212,9 +1267,16 @@ static int dvb_demux_do_ioctl(struct file *file,
+ 
+ 	switch (cmd) {
+ 	case DMX_SET_SOURCE_LEGACY:
+-		if (dmxdev->exit)
++		if (dmxdev->exit) {
+ 			ret = -ENODEV;
+-		else if (!dmxdev->set_source)
++			break;
++		}
++		/* a virtual frontend (vtuner) first, then the driver */
++		dvb_dmxdev_vsource_detach(dmxdev);
++		ret = dvb_dmxdev_vsource_attach(dmxdev, *(unsigned int *)parg);
++		if (ret != -ENOENT)
++			break;
++		if (!dmxdev->set_source)
+ 			ret = -ENOTTY;
+ 		else
+ 			ret = dmxdev->set_source(dmxdev, *(unsigned int *)parg);
+@@ -1626,6 +1688,7 @@ void dvb_dmxdev_release(struct dmxdev *dmxdev)
+ {
+ 	mutex_lock(&dmxdev->mutex);
+ 	dmxdev->exit = 1;
++	dvb_dmxdev_vsource_detach(dmxdev);
+ 	mutex_unlock(&dmxdev->mutex);
+ 
+ 	if (dmxdev->dvbdev->users > 1) {
+diff --git a/drivers/media/dvb-core/dvbdev.c b/drivers/media/dvb-core/dvbdev.c
+index 6d355df..4b5e514 100644
+--- a/drivers/media/dvb-core/dvbdev.c
++++ b/drivers/media/dvb-core/dvbdev.c
+@@ -1087,9 +1087,10 @@ static char *dvb_devnode(const struct device *dev, umode_t *mode)
+ #ifdef CONFIG_DVB_NIM_SOCKETS
+ /*
+  * /proc/bus/nim_sockets: the tuners in the format Enigma2 reads them from
+- * the drivers of set-top boxes. Each frontend is one socket, counted over
+- * the adapters in the order of their numbers, which is the order Enigma2
+- * numbers its frontends in. Enigma2 finds the other delivery systems of a
++ * the drivers of set-top boxes. Each frontend of adapter 0 is one socket.
++ * Enigma2 takes the other adapters for USB tuners: it links each to a
++ * virtual frontend (vtuner) it expects next in adapter 0, numbered from
++ * the sockets listed here. Enigma2 finds the other delivery systems of a
+  * frontend by DTV_ENUM_DELSYS itself, the type here is the main one.
+  */
+ static const char *dvb_nim_type(const struct dvb_frontend *fe)
+@@ -1146,7 +1147,7 @@ static int dvb_nim_sockets_show(struct seq_file *m, void *v)
+ 	int num, id, max_id, slot = 0;
+ 
+ 	mutex_lock(&dvbdev_register_lock);
+-	for (num = 0; num < DVB_MAX_ADAPTERS; num++) {
++	for (num = 0; num < 1; num++) {
+ 		list_for_each_entry(adap, &dvb_adapter_list, list_head) {
+ 			if (adap->num != num)
+ 				continue;
+diff --git a/drivers/media/platform/amlogic/meson-demux/Kconfig b/drivers/media/platform/amlogic/meson-demux/Kconfig
+index 2cc40f0..cf69169 100644
+--- a/drivers/media/platform/amlogic/meson-demux/Kconfig
++++ b/drivers/media/platform/amlogic/meson-demux/Kconfig
+@@ -12,3 +12,14 @@ config DVB_MESON
+ 	help
+ 	  This is a DVB demux driver for Amlogic.
+ 
++
++config DVB_MESON_VTUNER
++	tristate "Virtual frontends (vtuner) for Enigma2"
++	depends on DVB_MESON
++	help
++	  Adds /dev/vtunerN devices through which Enigma2 adds USB tuners and
++	  SAT>IP clients as frontends of adapter 0. The demuxes of meson-demux
++	  filter their transport stream in software.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called meson_vtuner.
+diff --git a/drivers/media/platform/amlogic/meson-demux/Makefile b/drivers/media/platform/amlogic/meson-demux/Makefile
+index f9c6fda..615d4a2 100644
+--- a/drivers/media/platform/amlogic/meson-demux/Makefile
++++ b/drivers/media/platform/amlogic/meson-demux/Makefile
+@@ -7,3 +7,6 @@ ccflags-y += -I$(srctree)/include/media \
+ 
+ meson_demux-objs += aml_dvb.o
+ meson_demux-objs += aml_dmx.o
++
++obj-$(CONFIG_DVB_MESON_VTUNER) += meson_vtuner.o
++meson_vtuner-objs := aml_vtuner.o
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_vtuner.c b/drivers/media/platform/amlogic/meson-demux/aml_vtuner.c
+new file mode 100644
+index 0000000..a559acf
+--- /dev/null
++++ b/drivers/media/platform/amlogic/meson-demux/aml_vtuner.c
+@@ -0,0 +1,1015 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * meson-vtuner - virtual frontends (vtuner) for Enigma2 on meson-demux
++ *
++ * Enigma2 drives USB tuners and SAT>IP clients through /dev/misc/vtunerN:
++ * it tells the device the tuner type, the kernel registers a frontend for
++ * it in adapter 0 next to the built-in one, and Enigma2 writes the
++ * transport stream of the real tuner into the device. For the virtual
++ * frontend Enigma2 takes the next free demux of adapter 0 and selects it
++ * with DMX_SET_SOURCE. That demux then filters the written stream in
++ * software (the dvr path of meson-demux), so sections, recordings and the
++ * decoder filters of dreamvideo/dreamaudio work as with the built-in
++ * tuner. The PIDs the demux filters go back to Enigma2 as MSG_PIDLIST; it
++ * sets them on the real tuner. The PCR of the programme on screen locks
++ * dvb_stc like the hardware PCR of the built-in tuner does.
++ *
++ * Messages and the frontend proxy for SAT>IP clients follow the vtunerc
++ * API of Honza Petrous and the GTX Combo port (oe-alliance-kernels/
++ * gtx-vtuner), both GPL-2.0.
++ */
++#include <linux/fs.h>
++#include <linux/ktime.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/poll.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <media/dmxdev.h>
++#include <media/dvb_demux.h>
++#include <media/dvb_frontend.h>
++#include <media/dvb_stc.h>
++
++extern struct dvb_adapter *aml_get_dvb_adapter(void);
++
++#define MSG_SET_TONE		8
++#define MSG_SET_VOLTAGE		9
++#define MSG_SEND_DISEQC_MSG	11
++#define MSG_SEND_DISEQC_BURST	13
++#define MSG_PIDLIST		14
++#define MSG_SET_PROPERTY	16
++#define MSG_READ_STATUS		3
++#define MSG_GET_TUNE_SETTINGS	18	/* OE satipclient extension */
++
++#define SLOT_MAX	4
++#define ROUTE_MAX	3	/* demuxes of adapter 0 */
++#define PID_COUNT	30
++#define PID_ALL		0x2000
++#define WRITE_CHUNK	(188 * 128)
++#define TS_SIZE		188
++
++/* the control ioctls in the numbering of the OE-Alliance aarch64 boxes */
++enum {
++	GET_MSG = 11, SET_RESPONSE, SET_NAME, SET_TYPE, SET_OUTPUTS,
++	SET_INFO, SET_SYSTEMS, SET_USB_SYSTEMS = 32, SET_USB_ADAPTER
++};
++
++struct diseqc_master_cmd {
++	u8 msg[6];
++	u8 msg_len;
++};
++
++/* struct vtuner_message of vtunerc; only the members used here */
++struct vtuner_message {
++	s32 type;
++	union {
++		struct dtv_property prop;
++		u32 status;
++		u8 tone;
++		u8 voltage;
++		struct diseqc_master_cmd diseqc_master_cmd;
++		u8 burst;
++		u16 pidlist[PID_COUNT];
++		u8 pad[72];
++	} body;
++};
++
++/* what the classic Enigma2 USB pump reads: type and the PID list */
++struct pid_message {
++	s32 type;
++	u16 pids[PID_COUNT];
++};
++
++struct vt_slot;
++
++/* a demux of adapter 0 fed by a slot */
++struct vt_route {
++	struct vt_slot *slot;
++	struct dmxdev *dmxdev;
++	struct dvb_demux *demux;
++	struct dmx_frontend *prev_fe;
++	int (*start_feed)(struct dvb_demux_feed *feed);
++	int (*stop_feed)(struct dvb_demux_feed *feed);
++	/* PIDs its feeds filter; under slot->queue */
++	u16 pids[PID_COUNT + 2];
++	u16 users[PID_COUNT + 2];
++	bool overflow;
++	/* the primary PCR (decoding); under the mutex of the demux */
++	int pcr_pid;
++};
++
++struct vt_slot {
++	struct miscdevice control;
++	char node[16], name[128];
++	struct mutex setup, queue, exchange, writer, routes;
++	wait_queue_head_t wait;
++	struct dvb_frontend *fe;
++	bool owned, usb, pid_dirty, request_ready, awaiting, answered;
++	int frontend_id;
++	struct vtuner_message request, answer;
++	struct vt_route route[ROUTE_MAX];
++	u8 *buffer;
++	/* arrival rate for the PCR times, bytes per second */
++	u64 rate_bytes;
++	ktime_t rate_start;
++	u32 rate;
++};
++
++static struct vt_slot slots[SLOT_MAX];
++static unsigned int devices = 2;
++module_param(devices, uint, 0444);
++MODULE_PARM_DESC(devices, "Number of vtuner devices (1 to 4, default 2)");
++
++static struct dvb_adapter *vt_adapter;
++static DEFINE_MUTEX(vt_adapter_lock);
++
++static struct vt_route *vt_route_of(struct dvb_demux *demux)
++{
++	unsigned int i, j;
++
++	for (i = 0; i < devices; i++)
++		for (j = 0; j < ROUTE_MAX; j++)
++			if (READ_ONCE(slots[i].route[j].demux) == demux)
++				return &slots[i].route[j];
++	return NULL;
++}
++
++/* slot->queue held */
++static void vt_route_pid(struct vt_route *r, u16 pid, bool add)
++{
++	unsigned int i, free = ARRAY_SIZE(r->pids);
++
++	for (i = 0; i < ARRAY_SIZE(r->pids); i++) {
++		if (!r->users[i]) {
++			if (free == ARRAY_SIZE(r->pids))
++				free = i;
++		} else if (r->pids[i] == pid) {
++			if (add)
++				r->users[i]++;
++			else if (!--r->users[i])
++				r->slot->pid_dirty = true;
++			return;
++		}
++	}
++	if (!add)
++		return;
++	if (free == ARRAY_SIZE(r->pids)) {
++		r->overflow = true;
++	} else {
++		r->pids[free] = pid;
++		r->users[free] = 1;
++	}
++	r->slot->pid_dirty = true;
++}
++
++static bool vt_pcr_feed(const struct dvb_demux_feed *feed)
++{
++	return feed->type == DMX_TYPE_TS && feed->pes_type == DMX_PES_PCR0 &&
++	       (feed->ts_type & TS_DECODER);
++}
++
++/* feeds of a routed demux, called with the mutex of the demux held */
++static int vt_start_feed(struct dvb_demux_feed *feed)
++{
++	struct vt_route *r = vt_route_of(feed->demux);
++	int ret;
++
++	if (!r)
++		return -ENODEV;
++	ret = r->start_feed(feed);
++	if (ret)
++		return ret;
++	mutex_lock(&r->slot->queue);
++	vt_route_pid(r, feed->pid, true);
++	mutex_unlock(&r->slot->queue);
++	wake_up_interruptible(&r->slot->wait);
++	if (vt_pcr_feed(feed) && r->pcr_pid < 0) {
++		WRITE_ONCE(r->pcr_pid, feed->pid);
++		dvb_stc_pcr_start();
++	}
++	return 0;
++}
++
++static int vt_stop_feed(struct dvb_demux_feed *feed)
++{
++	struct vt_route *r = vt_route_of(feed->demux);
++
++	if (!r)
++		return -ENODEV;
++	if (vt_pcr_feed(feed) && r->pcr_pid == feed->pid) {
++		WRITE_ONCE(r->pcr_pid, -1);
++		dvb_stc_pcr_stop();
++	}
++	mutex_lock(&r->slot->queue);
++	vt_route_pid(r, feed->pid, false);
++	mutex_unlock(&r->slot->queue);
++	wake_up_interruptible(&r->slot->wait);
++	return r->stop_feed(feed);
++}
++
++/* the frontend of a slot's number, NULL if @source is none */
++static struct vt_slot *vt_slot_of_source(unsigned int source)
++{
++	unsigned int i;
++
++	for (i = 0; i < devices; i++)
++		if (READ_ONCE(slots[i].frontend_id) == (int)source)
++			return &slots[i];
++	return NULL;
++}
++
++static struct dmx_frontend *vt_memory_fe(struct dmx_demux *dmx)
++{
++	struct list_head *head = dmx->get_frontends(dmx);
++	struct dmx_frontend *fe;
++
++	list_for_each_entry(fe, head, connectivity_list)
++		if (fe->source == DMX_MEMORY_FE)
++			return fe;
++	return NULL;
++}
++
++/* DMX_SET_SOURCE to a virtual frontend; dmxdev->mutex held */
++static int vt_attach(struct dmxdev *dmxdev, unsigned int source)
++{
++	struct dvb_demux *demux = container_of(dmxdev->demux,
++					       struct dvb_demux, dmx);
++	struct dmx_demux *dmx = dmxdev->demux;
++	struct vt_slot *s = vt_slot_of_source(source);
++	struct dvb_demux_feed *feed;
++	struct dmx_frontend *mem;
++	struct vt_route *r = NULL;
++	unsigned int i;
++	int ret = 0;
++
++	if (!s)
++		return -ENOENT;
++	mem = vt_memory_fe(dmx);
++	if (!mem)
++		return -EOPNOTSUPP;
++
++	mutex_lock(&s->routes);
++	for (i = 0; i < ROUTE_MAX; i++)
++		if (!s->route[i].demux) {
++			r = &s->route[i];
++			break;
++		}
++	if (!r) {
++		ret = -EBUSY;
++		goto out;
++	}
++
++	mutex_lock(&demux->mutex);
++	r->slot = s;
++	r->dmxdev = dmxdev;
++	r->prev_fe = dmx->frontend;
++	r->pcr_pid = -1;
++	r->overflow = false;
++	memset(r->users, 0, sizeof(r->users));
++	r->start_feed = demux->start_feed;
++	r->stop_feed = demux->stop_feed;
++	mutex_unlock(&demux->mutex);
++
++	dmx->disconnect_frontend(dmx);
++	ret = dmx->connect_frontend(dmx, mem);
++	if (ret) {
++		if (r->prev_fe)
++			dmx->connect_frontend(dmx, r->prev_fe);
++		goto out;
++	}
++
++	mutex_lock(&demux->mutex);
++	WRITE_ONCE(r->demux, demux);
++	demux->start_feed = vt_start_feed;
++	demux->stop_feed = vt_stop_feed;
++	/* filters already running ask for their PIDs too */
++	mutex_lock(&s->queue);
++	list_for_each_entry(feed, &demux->feed_list, list_head)
++		vt_route_pid(r, feed->pid, true);
++	s->pid_dirty = true;
++	mutex_unlock(&s->queue);
++	mutex_unlock(&demux->mutex);
++	wake_up_interruptible(&s->wait);
++out:
++	mutex_unlock(&s->routes);
++	return ret;
++}
++
++/* routes->lock held */
++static void vt_route_release(struct vt_route *r)
++{
++	struct dvb_demux *demux = r->demux;
++	struct dmx_demux *dmx = &demux->dmx;
++	struct vt_slot *s = r->slot;
++
++	mutex_lock(&demux->mutex);
++	demux->start_feed = r->start_feed;
++	demux->stop_feed = r->stop_feed;
++	if (r->pcr_pid >= 0)
++		dvb_stc_pcr_stop();
++	WRITE_ONCE(r->demux, NULL);
++	mutex_unlock(&demux->mutex);
++
++	dmx->disconnect_frontend(dmx);
++	if (r->prev_fe)
++		dmx->connect_frontend(dmx, r->prev_fe);
++	r->dmxdev = NULL;
++
++	mutex_lock(&s->queue);
++	memset(r->users, 0, sizeof(r->users));
++	s->pid_dirty = true;
++	mutex_unlock(&s->queue);
++	wake_up_interruptible(&s->wait);
++}
++
++/* back to meson-demux; dmxdev->mutex held */
++static void vt_detach(struct dmxdev *dmxdev)
++{
++	unsigned int i, j;
++
++	for (i = 0; i < devices; i++) {
++		struct vt_slot *s = &slots[i];
++
++		mutex_lock(&s->routes);
++		for (j = 0; j < ROUTE_MAX; j++)
++			if (s->route[j].demux && s->route[j].dmxdev == dmxdev)
++				vt_route_release(&s->route[j]);
++		mutex_unlock(&s->routes);
++	}
++}
++
++static const struct dmxdev_vsource_ops vt_vsource_ops = {
++	.attach = vt_attach,
++	.detach = vt_detach,
++};
++
++/* the PIDs of all demuxes of a slot; slot->queue held */
++static void vt_pid_list(struct vt_slot *s, u16 *out)
++{
++	unsigned int i, j, k, n = 0;
++	bool all = false;
++
++	memset(out, 0xff, PID_COUNT * sizeof(*out));
++	for (i = 0; i < ROUTE_MAX && !all; i++) {
++		struct vt_route *r = &s->route[i];
++
++		if (!r->demux)
++			continue;
++		all |= r->overflow;
++		for (j = 0; j < ARRAY_SIZE(r->pids) && !all; j++) {
++			if (!r->users[j])
++				continue;
++			if (r->pids[j] == PID_ALL) {
++				all = true;
++				break;
++			}
++			for (k = 0; k < n; k++)
++				if (out[k] == r->pids[j])
++					break;
++			if (k < n)
++				continue;
++			if (n == PID_COUNT)
++				all = true;
++			else
++				out[n++] = r->pids[j];
++		}
++	}
++	if (all) {
++		/* more than the message holds: the whole transport stream */
++		memset(out, 0xff, PID_COUNT * sizeof(*out));
++		out[0] = PID_ALL;
++	}
++}
++
++/* One synchronous frontend command at a time (SAT>IP clients) */
++static int exchange(struct dvb_frontend *fe, struct vtuner_message *msg)
++{
++	struct vt_slot *s = fe->demodulator_priv;
++	long waited;
++	int ret;
++
++	if (mutex_lock_interruptible(&s->exchange))
++		return -ERESTARTSYS;
++	mutex_lock(&s->queue);
++	if (!s->owned || s->fe != fe || s->usb) {
++		ret = -ENODEV;
++		goto unlock;
++	}
++	if (s->awaiting) {
++		ret = -EAGAIN;
++		goto unlock;
++	}
++	s->request = *msg;
++	s->request_ready = true;
++	s->answered = false;
++	mutex_unlock(&s->queue);
++	wake_up_interruptible(&s->wait);
++	waited = wait_event_interruptible_timeout(s->wait,
++		READ_ONCE(s->answered) || READ_ONCE(s->fe) != fe, HZ);
++	mutex_lock(&s->queue);
++	if (s->fe != fe)
++		ret = -ENODEV;
++	else if (waited <= 0)
++		ret = waited ? waited : -ETIMEDOUT;
++	else {
++		*msg = s->answer;
++		ret = 0;
++	}
++	s->request_ready = false;
++unlock:
++	mutex_unlock(&s->queue);
++	mutex_unlock(&s->exchange);
++	return ret;
++}
++
++static int frontend_status(struct dvb_frontend *fe, enum fe_status *status)
++{
++	struct vtuner_message msg = { .type = MSG_READ_STATUS };
++	int ret = exchange(fe, &msg);
++
++	*status = ret ? 0 : msg.body.status;
++	return ret;
++}
++
++static int frontend_property(struct dvb_frontend *fe, u32 cmd, u32 value)
++{
++	struct vtuner_message msg = { .type = MSG_SET_PROPERTY };
++
++	msg.body.prop.cmd = cmd;
++	msg.body.prop.u.data = value;
++	return exchange(fe, &msg);
++}
++
++static int frontend_tune(struct dvb_frontend *fe)
++{
++	const struct dtv_frontend_properties *c = &fe->dtv_property_cache;
++	const u32 props[][2] = {
++		{ DTV_CLEAR, 0 }, { DTV_DELIVERY_SYSTEM, c->delivery_system },
++		{ DTV_FREQUENCY, c->frequency }, { DTV_MODULATION, c->modulation },
++		{ DTV_INVERSION, c->inversion }, { DTV_HIERARCHY, c->hierarchy },
++		{ DTV_SYMBOL_RATE, c->symbol_rate }, { DTV_INNER_FEC, c->fec_inner },
++		{ DTV_ROLLOFF, c->rolloff }, { DTV_PILOT, c->pilot },
++		{ DTV_BANDWIDTH_HZ, c->bandwidth_hz }, { DTV_STREAM_ID, c->stream_id },
++		{ DTV_CODE_RATE_HP, c->code_rate_HP },
++		{ DTV_CODE_RATE_LP, c->code_rate_LP },
++		{ DTV_GUARD_INTERVAL, c->guard_interval },
++		{ DTV_TRANSMISSION_MODE, c->transmission_mode },
++		{ DTV_SCRAMBLING_SEQUENCE_INDEX, c->scrambling_sequence_index },
++		{ DTV_TUNE, 0 }
++	};
++	struct vt_slot *s = fe->demodulator_priv;
++	struct vtuner_message settings = { .type = MSG_GET_TUNE_SETTINGS };
++	unsigned int i;
++	int ret;
++
++	ret = exchange(fe, &settings);
++	if (ret)
++		return ret;
++	for (i = 0; i < ARRAY_SIZE(props); i++) {
++		ret = frontend_property(fe, props[i][0], props[i][1]);
++		if (ret)
++			return ret;
++	}
++	/* DTV_CLEAR clears the filters of a network client: send them again */
++	mutex_lock(&s->queue);
++	s->pid_dirty = true;
++	mutex_unlock(&s->queue);
++	wake_up_interruptible(&s->wait);
++	return 0;
++}
++
++static enum dvbfe_algo proxy_algo(struct dvb_frontend *fe)
++{
++	return DVBFE_ALGO_HW;
++}
++
++static int proxy_tune(struct dvb_frontend *fe, bool retune, unsigned int flags,
++		      unsigned int *delay, enum fe_status *status)
++{
++	int ret = 0;
++
++	*delay = max_t(unsigned int, 1, HZ / 4);
++	*status = 0;
++	if (retune)
++		ret = frontend_tune(fe);
++	return ret ? ret : frontend_status(fe, status);
++}
++
++static int frontend_voltage(struct dvb_frontend *fe, enum fe_sec_voltage v)
++{
++	struct vtuner_message m = { .type = MSG_SET_VOLTAGE, .body.voltage = v };
++
++	return exchange(fe, &m);
++}
++
++static int frontend_tone(struct dvb_frontend *fe, enum fe_sec_tone_mode tone)
++{
++	struct vtuner_message m = { .type = MSG_SET_TONE, .body.tone = tone };
++
++	return exchange(fe, &m);
++}
++
++static int frontend_diseqc(struct dvb_frontend *fe,
++			   struct dvb_diseqc_master_cmd *cmd)
++{
++	struct vtuner_message m = { .type = MSG_SEND_DISEQC_MSG };
++
++	memcpy(&m.body.diseqc_master_cmd, cmd,
++	       min(sizeof(m.body.diseqc_master_cmd), sizeof(*cmd)));
++	return exchange(fe, &m);
++}
++
++static int frontend_burst(struct dvb_frontend *fe, enum fe_sec_mini_cmd burst)
++{
++	struct vtuner_message m = { .type = MSG_SEND_DISEQC_BURST,
++				    .body.burst = burst };
++
++	return exchange(fe, &m);
++}
++
++static void frontend_free(struct dvb_frontend *fe)
++{
++	kfree(fe);
++	/* with MEDIA_ATTACH the DVB core drops this reference after release */
++	if (!IS_ENABLED(CONFIG_MEDIA_ATTACH))
++		module_put(THIS_MODULE);
++}
++
++static const struct dvb_frontend_ops proxy_ops = {
++	.info = { .caps = FE_CAN_INVERSION_AUTO | FE_CAN_FEC_AUTO },
++	.get_frontend_algo = proxy_algo,
++	.tune = proxy_tune,
++	.read_status = frontend_status,
++	.set_voltage = frontend_voltage,
++	.set_tone = frontend_tone,
++	.diseqc_send_master_cmd = frontend_diseqc,
++	.diseqc_send_burst = frontend_burst,
++	.release = frontend_free,
++};
++
++static int prepare_frontend(struct vt_slot *s, const char __user *arg)
++{
++	struct dvb_frontend *fe;
++	char type[12];
++	long len = strncpy_from_user(type, arg, sizeof(type));
++	bool sat;
++
++	if (len < 0)
++		return len;
++	if (len == sizeof(type) || s->fe)
++		return -EINVAL;
++	fe = kzalloc(sizeof(*fe), GFP_KERNEL);
++	if (!fe)
++		return -ENOMEM;
++	fe->ops = proxy_ops;
++	fe->demodulator_priv = s;
++	strscpy(fe->ops.info.name, s->name[0] ? s->name : "vtuner",
++		sizeof(fe->ops.info.name));
++	sat = !strcmp(type, "DVB-S2") || !strcmp(type, "DVB-S");
++	if (sat) {
++		fe->ops.delsys[0] = SYS_DVBS;
++		if (!strcmp(type, "DVB-S2"))
++			fe->ops.delsys[1] = SYS_DVBS2;
++	} else if (!strcmp(type, "DVB-T") || !strcmp(type, "DVB-T2")) {
++		fe->ops.delsys[0] = SYS_DVBT;
++		if (!strcmp(type, "DVB-T2"))
++			fe->ops.delsys[1] = SYS_DVBT2;
++	} else if (!strcmp(type, "DVB-C")) {
++		fe->ops.delsys[0] = SYS_DVBC_ANNEX_A;
++	} else if (!strcmp(type, "ATSC")) {
++		fe->ops.delsys[0] = SYS_ATSC;
++	} else {
++		kfree(fe);
++		return -EINVAL;
++	}
++	fe->ops.info.frequency_min_hz = sat ? 925000000 : 42000000;
++	fe->ops.info.frequency_max_hz = sat ? 2175000000U : 1002000000;
++	fe->ops.info.symbol_rate_max = 45000000;
++	s->fe = fe;
++	return 0;
++}
++
++/*
++ * The number dvbdev gave the frontend device (frontendN). fe->id is only
++ * the index of a driver's frontends and stays as set. The adapter has no
++ * lock of its own here; devices only change when drivers load or unload.
++ */
++static int frontend_number(struct dvb_adapter *adapter, struct dvb_frontend *fe)
++{
++	struct dvb_device *dvbdev;
++
++	list_for_each_entry(dvbdev, &adapter->device_list, list_head)
++		if (dvbdev->type == DVB_DEVICE_FRONTEND && dvbdev->priv == fe)
++			return dvbdev->id;
++	return -1;
++}
++
++/* register the frontend in adapter 0; slot->setup held */
++static int publish_frontend(struct vt_slot *s)
++{
++	int ret, id;
++
++	if (!s->fe)
++		return -ENODEV;
++	if (s->frontend_id >= 0)
++		return 0;
++
++	mutex_lock(&vt_adapter_lock);
++	if (!vt_adapter)
++		vt_adapter = aml_get_dvb_adapter();
++	mutex_unlock(&vt_adapter_lock);
++	if (!vt_adapter)
++		return -ENODEV;
++
++	__module_get(THIS_MODULE);
++	ret = dvb_register_frontend(vt_adapter, s->fe);
++	if (ret) {
++		struct dvb_frontend *failed = s->fe;
++
++		s->fe = NULL;
++		dvb_frontend_detach(failed);
++		return ret;
++	}
++	id = frontend_number(vt_adapter, s->fe);
++	if (id < 0) {
++		dvb_unregister_frontend(s->fe);
++		dvb_frontend_detach(s->fe);
++		s->fe = NULL;
++		return -ENODEV;
++	}
++	/* for the thread name and the messages of dvb_frontend */
++	s->fe->id = id;
++	WRITE_ONCE(s->frontend_id, id);
++	pr_info("meson-vtuner: %s is frontend%d (%s)\n", s->node, id,
++		s->fe->ops.info.name);
++	return 0;
++}
++
++static int setup_ioctl(struct vt_slot *s, unsigned int cmd, void __user *arg)
++{
++	struct dvb_frontend *fe = s->fe;
++	struct dvb_frontend_info info;
++	u8 delsys[MAX_DELSYS];
++	unsigned int i;
++	long len;
++
++	switch (cmd) {
++	case SET_NAME:
++		if (fe)
++			return -EBUSY;
++		len = strncpy_from_user(s->name, arg, sizeof(s->name));
++		if (len < 0)
++			return len;
++		if (len >= sizeof(s->name))
++			return -ENAMETOOLONG;
++		return 0;
++	case SET_TYPE:
++		return prepare_frontend(s, arg);
++	case SET_INFO:
++		if (!fe || s->frontend_id >= 0)
++			return -EINVAL;
++		if (copy_from_user(&info, arg, sizeof(info)))
++			return -EFAULT;
++		fe->ops.info.caps = info.caps;
++		fe->ops.info.symbol_rate_min = info.symbol_rate_min;
++		fe->ops.info.symbol_rate_max = info.symbol_rate_max;
++		if (info.frequency_max && info.frequency_min <= info.frequency_max) {
++			u32 scale = info.type == FE_QPSK ? 1000 : 1;
++
++			if (info.frequency_max <= U32_MAX / scale) {
++				fe->ops.info.frequency_min_hz = info.frequency_min * scale;
++				fe->ops.info.frequency_max_hz = info.frequency_max * scale;
++			}
++		}
++		return 0;
++	case SET_SYSTEMS:
++	case SET_USB_SYSTEMS:
++		if (!fe || s->frontend_id >= 0)
++			return -EINVAL;
++		if (copy_from_user(delsys, arg, sizeof(delsys)))
++			return -EFAULT;
++		for (i = 0; i < ARRAY_SIZE(delsys) && delsys[i]; i++)
++			if (delsys[i] > SYS_DVBC_ANNEX_C)
++				return -EINVAL;
++		if (!i)
++			return -EINVAL;
++		memset(fe->ops.delsys, 0, sizeof(fe->ops.delsys));
++		memcpy(fe->ops.delsys, delsys, i);
++		return 0;
++	case SET_OUTPUTS:
++		return publish_frontend(s);
++	case SET_USB_ADAPTER:
++		/* Enigma2 tunes the USB tuner itself, the frontend only names it */
++		if (!fe)
++			return -ENODEV;
++		WRITE_ONCE(s->usb, true);
++		return 0;
++	default:
++		return -ENOTTY;
++	}
++}
++
++/*
++ * The classic Enigma2 numbering (1..8), the numbering of the aarch64 boxes
++ * (11..18) and the _IOW() encoded one of vtuner.h all end up as the latter.
++ */
++static unsigned int vt_cmd(unsigned int cmd)
++{
++	if (_IOC_TYPE(cmd) == 226)
++		cmd = _IOC_NR(cmd);
++	if (cmd >= 1 && cmd <= 8)
++		cmd += 10;
++	return cmd;
++}
++
++static long control_ioctl(struct file *file, unsigned int cmd,
++			  unsigned long value)
++{
++	struct vt_slot *s = file->private_data;
++	void __user *arg = (void __user *)value;
++	int ret = 0;
++
++	cmd = vt_cmd(cmd);
++	if (cmd != GET_MSG && cmd != SET_RESPONSE) {
++		mutex_lock(&s->setup);
++		ret = setup_ioctl(s, cmd, arg);
++		mutex_unlock(&s->setup);
++		return ret;
++	}
++	mutex_lock(&s->queue);
++	if (cmd == SET_RESPONSE) {
++		if (!s->awaiting)
++			ret = -EINVAL;
++		else if (copy_from_user(&s->answer, arg, sizeof(s->answer)))
++			ret = -EFAULT;
++		else {
++			s->awaiting = false;
++			s->answered = true;
++		}
++	} else if (s->request_ready) {
++		if (copy_to_user(arg, &s->request, sizeof(s->request)))
++			ret = -EFAULT;
++		else {
++			s->request_ready = false;
++			s->awaiting = true;
++		}
++	} else if (s->pid_dirty) {
++		struct pid_message msg = { .type = MSG_PIDLIST };
++
++		vt_pid_list(s, msg.pids);
++		/* SAT>IP keeps the PAT between tunes */
++		if (!s->usb && msg.pids[0] == 0xffff)
++			msg.pids[0] = 0;
++		if (copy_to_user(arg, &msg, sizeof(msg)))
++			ret = -EFAULT;
++		else
++			s->pid_dirty = false;
++	} else {
++		ret = -EAGAIN;
++	}
++	mutex_unlock(&s->queue);
++	wake_up_interruptible(&s->wait);
++	return ret;
++}
++
++static __poll_t control_poll(struct file *file, poll_table *wait)
++{
++	struct vt_slot *s = file->private_data;
++
++	poll_wait(file, &s->wait, wait);
++	return READ_ONCE(s->request_ready) || READ_ONCE(s->pid_dirty) ?
++	       EPOLLPRI : 0;
++}
++
++/*
++ * The PCR of the programme on screen for dvb_stc. The stream comes in
++ * bursts, so a packet gets the arrival time of the burst minus the bytes
++ * after it at the measured rate.
++ */
++static void vt_pcr_scan(struct vt_slot *s, const u8 *buf, size_t len,
++			size_t after, int pid, ktime_t now)
++{
++	size_t i;
++
++	for (i = 0; i + TS_SIZE <= len; i += TS_SIZE) {
++		const u8 *p = buf + i;
++		u64 pcr, back = 0;
++
++		if (p[0] != 0x47)
++			return;	/* not aligned, no time for this burst */
++		if ((((p[1] & 0x1f) << 8) | p[2]) != pid ||
++		    (p[1] & 0x80) || !(p[3] & 0x20) || p[4] < 7 ||
++		    !(p[5] & 0x10))
++			continue;
++		pcr = ((u64)p[6] << 25) | (p[7] << 17) | (p[8] << 9) |
++		      (p[9] << 1) | (p[10] >> 7);
++		if (s->rate)
++			back = div_u64((u64)(len - i - TS_SIZE + after) *
++				       NSEC_PER_SEC, s->rate);
++		back = min_t(u64, back, 500 * NSEC_PER_MSEC);
++		dvb_stc_pcr_update(pcr, ktime_sub_ns(now, back), p[5] & 0x80);
++	}
++}
++
++static void vt_rate(struct vt_slot *s, size_t count, ktime_t now)
++{
++	s64 ns;
++
++	if (!s->rate_start || ktime_ms_delta(now, s->rate_start) > 5000) {
++		/* first write or a pause: start again */
++		s->rate_start = now;
++		s->rate_bytes = 0;
++		return;
++	}
++	s->rate_bytes += count;
++	ns = ktime_to_ns(ktime_sub(now, s->rate_start));
++	if (ns < NSEC_PER_SEC)
++		return;
++	s->rate = div64_u64(s->rate_bytes * NSEC_PER_SEC, ns);
++	s->rate_start = now;
++	s->rate_bytes = 0;
++}
++
++static ssize_t control_write(struct file *file, const char __user *data,
++			     size_t count, loff_t *offset)
++{
++	struct vt_slot *s = file->private_data;
++	ktime_t now = ktime_get();
++	size_t done = 0, len;
++	unsigned int i;
++	int ret = 0;
++
++	if (READ_ONCE(s->frontend_id) < 0)
++		return -ENODEV;
++	if (mutex_lock_interruptible(&s->writer))
++		return -ERESTARTSYS;
++	vt_rate(s, count, now);
++	while (done < count) {
++		len = min_t(size_t, WRITE_CHUNK, count - done);
++		if (copy_from_user(s->buffer, data + done, len)) {
++			ret = -EFAULT;
++			break;
++		}
++		mutex_lock(&s->routes);
++		for (i = 0; i < ROUTE_MAX; i++) {
++			struct vt_route *r = &s->route[i];
++			int pcr;
++
++			if (!r->demux)
++				continue;
++			mutex_lock(&r->demux->mutex);
++			pcr = READ_ONCE(r->pcr_pid);
++			if (pcr >= 0)
++				vt_pcr_scan(s, s->buffer, len,
++					    count - done - len, pcr, now);
++			dvb_dmx_swfilter(r->demux, s->buffer, len);
++			mutex_unlock(&r->demux->mutex);
++		}
++		mutex_unlock(&s->routes);
++		done += len;
++		cond_resched();
++	}
++	mutex_unlock(&s->writer);
++	return done ? (ssize_t)done : ret;
++}
++
++static int control_open(struct inode *inode, struct file *file)
++{
++	struct vt_slot *s = container_of(file->private_data, struct vt_slot,
++					 control);
++	int ret = 0;
++
++	mutex_lock(&s->setup);
++	if (s->owned) {
++		ret = -EBUSY;
++	} else {
++		s->owned = true;
++		s->usb = false;
++		s->name[0] = '\0';
++		s->rate = 0;
++		s->rate_start = 0;
++		WRITE_ONCE(s->pid_dirty, true);
++		file->private_data = s;
++	}
++	mutex_unlock(&s->setup);
++	return ret;
++}
++
++static int control_close(struct inode *inode, struct file *file)
++{
++	struct vt_slot *s = file->private_data;
++	struct dvb_frontend *fe;
++	bool published;
++
++	mutex_lock(&s->setup);
++	mutex_lock(&s->queue);
++	fe = s->fe;
++	s->fe = NULL;
++	published = s->frontend_id >= 0;
++	s->frontend_id = -1;
++	s->request_ready = s->awaiting = s->answered = false;
++	s->pid_dirty = true;	/* a reconnect gets the PIDs again */
++	mutex_unlock(&s->queue);
++	wake_up_interruptible(&s->wait);
++	/* the demuxes stay routed until Enigma2 selects another source */
++	if (published) {
++		dvb_unregister_frontend(fe);
++		dvb_frontend_detach(fe);
++	} else {
++		kfree(fe);
++	}
++	s->owned = false;
++	mutex_unlock(&s->setup);
++	return 0;
++}
++
++static const struct file_operations control_ops = {
++	.owner = THIS_MODULE,
++	.open = control_open,
++	.release = control_close,
++	.poll = control_poll,
++	.write = control_write,
++	.unlocked_ioctl = control_ioctl,
++	.llseek = noop_llseek,
++};
++
++static void cleanup_slot(struct vt_slot *s)
++{
++	unsigned int j;
++
++	misc_deregister(&s->control);
++	for (j = 0; j < ROUTE_MAX; j++) {
++		struct dmxdev *dmxdev = s->route[j].dmxdev;
++
++		if (!s->route[j].demux)
++			continue;
++		mutex_lock(&dmxdev->mutex);
++		mutex_lock(&s->routes);
++		if (s->route[j].demux)
++			vt_route_release(&s->route[j]);
++		mutex_unlock(&s->routes);
++		dmxdev->vsource = 0;
++		mutex_unlock(&dmxdev->mutex);
++	}
++	kfree(s->buffer);
++}
++
++static int __init vt_init(void)
++{
++	unsigned int i, j;
++	int ret;
++
++	BUILD_BUG_ON(offsetof(struct vtuner_message, body.pidlist) != sizeof(s32));
++	if (!devices || devices > SLOT_MAX)
++		return -EINVAL;
++	for (i = 0; i < devices; i++) {
++		struct vt_slot *s = &slots[i];
++
++		mutex_init(&s->setup);
++		mutex_init(&s->queue);
++		mutex_init(&s->exchange);
++		mutex_init(&s->writer);
++		mutex_init(&s->routes);
++		init_waitqueue_head(&s->wait);
++		for (j = 0; j < ROUTE_MAX; j++)
++			s->route[j].pcr_pid = -1;
++		s->frontend_id = -1;
++		s->buffer = kmalloc(WRITE_CHUNK, GFP_KERNEL);
++		if (!s->buffer) {
++			ret = -ENOMEM;
++			goto unwind;
++		}
++		snprintf(s->node, sizeof(s->node), "vtuner%u", i);
++		s->control.minor = MISC_DYNAMIC_MINOR;
++		s->control.name = s->node;
++		s->control.fops = &control_ops;
++		ret = misc_register(&s->control);
++		if (ret) {
++			kfree(s->buffer);
++			goto unwind;
++		}
++	}
++	ret = dmxdev_vsource_register(&vt_vsource_ops);
++	if (ret)
++		goto unwind;
++	return 0;
++unwind:
++	while (i)
++		cleanup_slot(&slots[--i]);
++	return ret;
++}
++
++static void __exit vt_exit(void)
++{
++	unsigned int i = devices;
++
++	/* no new routes, then the open ones back to meson-demux */
++	dmxdev_vsource_unregister(&vt_vsource_ops);
++	while (i)
++		cleanup_slot(&slots[--i]);
++}
++
++module_init(vt_init);
++module_exit(vt_exit);
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("Virtual frontends (vtuner) for Enigma2 on meson-demux");
+diff --git a/include/media/dmxdev.h b/include/media/dmxdev.h
+index c7163de..b23c503 100644
+--- a/include/media/dmxdev.h
++++ b/include/media/dmxdev.h
+@@ -173,6 +173,8 @@ struct dmxdev_filter {
+  *			DMX_SET_SOURCE ioctl of Enigma2: 0..3 for frontend 0..3,
+  *			16..19 for dvr0..3. Set by the driver before
+  *			dvb_dmxdev_init(), called with @mutex held.
++ * @vsource:		the demux is fed by a virtual input, see
++ *			&struct dmxdev_vsource_ops.
+  * @filternum:		number of filters.
+  * @capabilities:	demux capabilities as defined by &enum dmx_demux_caps.
+  * @may_do_mmap:	flag used to indicate if the device may do mmap.
+@@ -196,6 +198,7 @@ struct dmxdev {
+ 
+ 	unsigned int may_do_mmap:1;
+ 	unsigned int exit:1;
++	unsigned int vsource:1;
+ #define DMXDEV_CAP_DUPLEX 1
+ 	struct dmx_frontend *dvr_orig_fe;
+ 
+@@ -224,4 +227,24 @@ int dvb_dmxdev_init(struct dmxdev *dmxdev, struct dvb_adapter *adap);
+  */
+ void dvb_dmxdev_release(struct dmxdev *dmxdev);
+ 
++/**
++ * struct dmxdev_vsource_ops - virtual demux inputs (vtuner)
++ *
++ * @attach: DMX_SET_SOURCE asked for frontend @source (0..). Return 0 if
++ *	    the source is a virtual frontend and the demux now takes its
++ *	    stream from memory, -ENOENT to leave the source to the demux
++ *	    driver, or another error.
++ * @detach: the demux goes back to its driver: an other source, or the
++ *	    demux device is released.
++ *
++ * Both are called with &dmxdev->mutex held.
++ */
++struct dmxdev_vsource_ops {
++	int (*attach)(struct dmxdev *dmxdev, unsigned int source);
++	void (*detach)(struct dmxdev *dmxdev);
++};
++
++int dmxdev_vsource_register(const struct dmxdev_vsource_ops *ops);
++void dmxdev_vsource_unregister(const struct dmxdev_vsource_ops *ops);
++
+ #endif /* _DMXDEV_H_ */
+-- 
+2.43.0
+

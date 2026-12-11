@@ -1,0 +1,40 @@
+From 63f7c0bd196fba7ac5bf0766007b56a484fea8c6 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 22:37:00 +0000
+Subject: [PATCH] media: meson: amvdec: decode H.264 up to 2160p on GXBB
+
+GXBB runs the same multi-instance H.264 firmware as GXL
+(gxl_h264_multi.bin), where the driver accepts 3840x2160 and level
+5.1. The GXBB entry kept 1920x1088 and level 4.2, so 4K H.264 files
+played without a picture. The S905 decodes H.264 4K at 30 fps; the
+vendor kernel has a 4K2K decoder for it.
+
+Take the GXL limits for GXBB. Tested on the WeTek Play2 with a
+3840x2160 24 fps High@5.1 stream of 30 Mbit/s: smooth playback.
+---
+ drivers/media/platform/amlogic/amvdec/amvdec_platform.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/amlogic/amvdec/amvdec_platform.c b/drivers/media/platform/amlogic/amvdec/amvdec_platform.c
+index f9560fb..ae7ca39 100644
+--- a/drivers/media/platform/amlogic/amvdec/amvdec_platform.c
++++ b/drivers/media/platform/amlogic/amvdec/amvdec_platform.c
+@@ -36,12 +36,12 @@ static const struct amvdec_format amvdec_formats_gxbb[] = {
+ 		.level_ctrl = V4L2_CID_MPEG_VIDEO_H264_LEVEL,
+ 		.default_level = V4L2_MPEG_VIDEO_H264_LEVEL_4_1,
+ 		.profiles = AMVDEC_H264_PROFILES,
+-		.max_level = V4L2_MPEG_VIDEO_H264_LEVEL_4_2,
++		.max_level = V4L2_MPEG_VIDEO_H264_LEVEL_5_1,
+ 		.max_bit_depth = 8,
+ 		.min_buffers = 16,
+ 		.max_buffers = 32,
+-		.max_width = 1920,
+-		.max_height = 1088,
++		.max_width = 3840,
++		.max_height = 2160,
+ 		.vdec_ops = &meson_amvdec_1_ops,
+ 		.codec_ops = &meson_amvdec_codec_h264_multi_ops,
+ 		.firmware_path = "meson/vdec/gxl_h264_multi.bin",
+-- 
+2.43.0
+

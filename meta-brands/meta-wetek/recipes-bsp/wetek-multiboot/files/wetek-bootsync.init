@@ -1,0 +1,20 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          wetek-bootsync
+# Required-Start:    $local_fs
+# Default-Start:     S
+# Short-Description: Copy the eMMC boot files into the raw eMMC boot area
+### END INIT INFO
+#
+# On an Enigma2 eMMC installation U-Boot reads boot.scr, bootmenu.bin and
+# splash.bmp from the raw boot area at 620 MiB (it cannot find p1). They
+# come with the image; this copies them from p1 at start after an update.
+# STARTUP and the other files Enigma2 changes are read from p1 by the boot
+# menu directly. Without an eMMC installation it does nothing.
+
+case "$1" in
+start|"")
+	/usr/sbin/wetek-bootsync --quiet 2>&1 | while read -r line; do echo "$line" > /dev/kmsg; done
+	;;
+esac
+exit 0

@@ -1,0 +1,327 @@
+From 5f89405d252b842c4ccc0113cadb9983999f1f87 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 09:44:01 +0000
+Subject: [PATCH] leds: trigger: add a trigger for the front panel patterns of
+ Enigma2
+
+Enigma2 drives a single front LED through /proc/stb/fp/led0_pattern and
+/proc/stb/fp/led_pattern_speed: on while running, blinking while it
+records, off in standby. The pattern is a 32-bit word shown one bit at a
+time from bit 31; the speed is the bit time in 10 ms units.
+
+Add a simple LED trigger that offers these two entries and drives the LEDs
+attached to it. The parameter blink=0 shows a blinking pattern as on, for
+users who do not want the LED to blink while recording.
+
+Also offer /proc/stb/power/powerled. Enigma2 then shows its "Turn on the
+power LED" option in the display settings; with "off" the LED stays dark
+while the box runs and only blinks while it records.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/leds/trigger/Kconfig         |  11 ++
+ drivers/leds/trigger/Makefile        |   1 +
+ drivers/leds/trigger/ledtrig-stbfp.c | 261 +++++++++++++++++++++++++++
+ 3 files changed, 273 insertions(+)
+ create mode 100644 drivers/leds/trigger/ledtrig-stbfp.c
+
+diff --git a/drivers/leds/trigger/Kconfig b/drivers/leds/trigger/Kconfig
+index c11282a..3c316d9 100644
+--- a/drivers/leds/trigger/Kconfig
++++ b/drivers/leds/trigger/Kconfig
+@@ -161,4 +161,15 @@ config LEDS_TRIGGER_INPUT_EVENTS
+ 
+ 	  When build as a module this driver will be called ledtrig-input-events.
+ 
++config LEDS_TRIGGER_STBFP
++	tristate "LED trigger for the front panel patterns of Enigma2"
++	depends on PROC_FS
++	help
++	  Drives a LED from /proc/stb/fp/led0_pattern and
++	  /proc/stb/fp/led_pattern_speed, the front panel LED interface of
++	  Enigma2 set-top boxes: on while running, blinking while recording,
++	  off in standby. /proc/stb has to exist when it loads.
++
++	  When build as a module this driver will be called ledtrig-stbfp.
++
+ endif # LEDS_TRIGGERS
+diff --git a/drivers/leds/trigger/Makefile b/drivers/leds/trigger/Makefile
+index 3b36288..830848b 100644
+--- a/drivers/leds/trigger/Makefile
++++ b/drivers/leds/trigger/Makefile
+@@ -16,3 +16,4 @@ obj-$(CONFIG_LEDS_TRIGGER_NETDEV)	+= ledtrig-netdev.o
+ obj-$(CONFIG_LEDS_TRIGGER_PATTERN)	+= ledtrig-pattern.o
+ obj-$(CONFIG_LEDS_TRIGGER_TTY)		+= ledtrig-tty.o
+ obj-$(CONFIG_LEDS_TRIGGER_INPUT_EVENTS)	+= ledtrig-input-events.o
++obj-$(CONFIG_LEDS_TRIGGER_STBFP)	+= ledtrig-stbfp.o
+diff --git a/drivers/leds/trigger/ledtrig-stbfp.c b/drivers/leds/trigger/ledtrig-stbfp.c
+new file mode 100644
+index 0000000..5c956e0
+--- /dev/null
++++ b/drivers/leds/trigger/ledtrig-stbfp.c
+@@ -0,0 +1,261 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * LED trigger for the front panel LED patterns of Enigma2
++ *
++ * Enigma2 drives a single front LED through /proc/stb/fp/led0_pattern and
++ * /proc/stb/fp/led_pattern_speed: on while running, blinking while it
++ * records, off in standby. The pattern is a 32-bit word shown one bit at a
++ * time from bit 31 and repeated, so 0xffffffff is on, 0 is off and
++ * 0x55555555 blinks. The speed is the time of one bit in 10 ms units
++ * (Enigma2 writes 20: 200 ms).
++ *
++ * With the parameter blink=0 a pattern that is neither on nor off shows
++ * as on, so the LED does not blink while recording.
++ *
++ * /proc/stb/power/powerled ("on"/"off") is the "Turn on the power LED"
++ * option of the Enigma2 display settings: with "off" the LED stays dark
++ * while the box runs and only blinks while it records.
++ */
++
++#include <linux/kernel.h>
++#include <linux/leds.h>
++#include <linux/module.h>
++#include <linux/proc_fs.h>
++#include <linux/spinlock.h>
++#include <linux/timer.h>
++#include <linux/uaccess.h>
++
++#define PATTERN_ON	0xffffffffU
++
++static struct led_trigger *stbfp_trigger;
++static struct proc_dir_entry *stbfp_dir;
++static struct proc_dir_entry *stbfp_power_dir;
++static struct timer_list stbfp_timer;
++static DEFINE_SPINLOCK(stbfp_lock);
++
++static u32 stbfp_pattern = PATTERN_ON;
++static unsigned int stbfp_speed = 20;
++static unsigned int stbfp_bit;
++static bool stbfp_blink = true;
++static bool stbfp_powerled = true;
++
++/* caller holds stbfp_lock */
++static u32 stbfp_shown(void)
++{
++	u32 pattern = stbfp_pattern;
++
++	if (pattern && !stbfp_blink)
++		pattern = PATTERN_ON;
++	if (pattern == PATTERN_ON && !stbfp_powerled)
++		pattern = 0;
++	return pattern;
++}
++
++static void stbfp_tick(struct timer_list *t)
++{
++	unsigned long flags;
++	unsigned int ms;
++	bool on, again;
++	u32 pattern;
++
++	spin_lock_irqsave(&stbfp_lock, flags);
++	pattern = stbfp_shown();
++	on = pattern & BIT(31 - stbfp_bit);
++	stbfp_bit = (stbfp_bit + 1) % 32;
++	ms = max(stbfp_speed, 1U) * 10;
++	again = pattern && pattern != PATTERN_ON;
++	spin_unlock_irqrestore(&stbfp_lock, flags);
++
++	led_trigger_event(stbfp_trigger, on ? LED_FULL : LED_OFF);
++	if (again)
++		mod_timer(&stbfp_timer, jiffies + msecs_to_jiffies(ms));
++}
++
++/* show the pattern from its first bit */
++static void stbfp_restart(void)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&stbfp_lock, flags);
++	stbfp_bit = 0;
++	spin_unlock_irqrestore(&stbfp_lock, flags);
++	mod_timer(&stbfp_timer, jiffies);
++}
++
++static int stbfp_set_blink(const char *val, const struct kernel_param *kp)
++{
++	int ret = param_set_bool(val, kp);
++
++	if (!ret && stbfp_trigger)
++		stbfp_restart();
++	return ret;
++}
++
++static const struct kernel_param_ops stbfp_blink_ops = {
++	.set = stbfp_set_blink,
++	.get = param_get_bool,
++};
++module_param_cb(blink, &stbfp_blink_ops, &stbfp_blink, 0644);
++MODULE_PARM_DESC(blink, "blink while Enigma2 records (default: 1)");
++
++static ssize_t stbfp_read(char __user *ubuf, size_t count, loff_t *ppos,
++			  const char *fmt, unsigned int value)
++{
++	char buf[16];
++	int len = scnprintf(buf, sizeof(buf), fmt, value);
++
++	return simple_read_from_buffer(ubuf, count, ppos, buf, len);
++}
++
++static int stbfp_parse(const char __user *ubuf, size_t count,
++		       unsigned int base, u32 *value)
++{
++	char buf[16];
++
++	if (!count || count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	return kstrtou32(strim(buf), base, value);
++}
++
++static ssize_t stbfp_pattern_read(struct file *file, char __user *ubuf,
++				  size_t count, loff_t *ppos)
++{
++	return stbfp_read(ubuf, count, ppos, "%08x\n", READ_ONCE(stbfp_pattern));
++}
++
++/* hex, with or without 0x */
++static ssize_t stbfp_pattern_write(struct file *file, const char __user *ubuf,
++				   size_t count, loff_t *ppos)
++{
++	unsigned long flags;
++	u32 value;
++	int ret;
++
++	ret = stbfp_parse(ubuf, count, 16, &value);
++	if (ret)
++		return ret;
++
++	spin_lock_irqsave(&stbfp_lock, flags);
++	stbfp_pattern = value;
++	spin_unlock_irqrestore(&stbfp_lock, flags);
++	stbfp_restart();
++	return count;
++}
++
++static const struct proc_ops stbfp_pattern_ops = {
++	.proc_read = stbfp_pattern_read,
++	.proc_write = stbfp_pattern_write,
++	.proc_lseek = default_llseek,
++};
++
++static ssize_t stbfp_speed_read(struct file *file, char __user *ubuf,
++				size_t count, loff_t *ppos)
++{
++	return stbfp_read(ubuf, count, ppos, "%u\n", READ_ONCE(stbfp_speed));
++}
++
++static ssize_t stbfp_speed_write(struct file *file, const char __user *ubuf,
++				 size_t count, loff_t *ppos)
++{
++	u32 value;
++	int ret;
++
++	ret = stbfp_parse(ubuf, count, 10, &value);
++	if (ret)
++		return ret;
++	if (!value)
++		return -EINVAL;
++
++	WRITE_ONCE(stbfp_speed, value);
++	return count;
++}
++
++static const struct proc_ops stbfp_speed_ops = {
++	.proc_read = stbfp_speed_read,
++	.proc_write = stbfp_speed_write,
++	.proc_lseek = default_llseek,
++};
++
++static ssize_t stbfp_powerled_read(struct file *file, char __user *ubuf,
++				   size_t count, loff_t *ppos)
++{
++	const char *val = READ_ONCE(stbfp_powerled) ? "on\n" : "off\n";
++
++	return simple_read_from_buffer(ubuf, count, ppos, val, strlen(val));
++}
++
++/* "on" or "off" as Enigma2 writes it, or a boolean */
++static ssize_t stbfp_powerled_write(struct file *file, const char __user *ubuf,
++				    size_t count, loff_t *ppos)
++{
++	unsigned long flags;
++	char buf[8];
++	bool value;
++
++	if (!count || count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	if (kstrtobool(strim(buf), &value))
++		return -EINVAL;
++
++	spin_lock_irqsave(&stbfp_lock, flags);
++	stbfp_powerled = value;
++	spin_unlock_irqrestore(&stbfp_lock, flags);
++	stbfp_restart();
++	return count;
++}
++
++static const struct proc_ops stbfp_powerled_ops = {
++	.proc_read = stbfp_powerled_read,
++	.proc_write = stbfp_powerled_write,
++	.proc_lseek = default_llseek,
++};
++
++static void stbfp_remove_proc(void)
++{
++	proc_remove(stbfp_power_dir);
++	proc_remove(stbfp_dir);
++}
++
++static int __init stbfp_init(void)
++{
++	/* /proc/stb comes from the Enigma2 OSD of meson-drm */
++	stbfp_dir = proc_mkdir("stb/fp", NULL);
++	stbfp_power_dir = proc_mkdir("stb/power", NULL);
++	if (!stbfp_dir || !stbfp_power_dir) {
++		stbfp_remove_proc();
++		return -ENOENT;
++	}
++	if (!proc_create("led0_pattern", 0644, stbfp_dir,
++			 &stbfp_pattern_ops) ||
++	    !proc_create("led_pattern_speed", 0644, stbfp_dir,
++			 &stbfp_speed_ops) ||
++	    !proc_create("powerled", 0644, stbfp_power_dir,
++			 &stbfp_powerled_ops)) {
++		stbfp_remove_proc();
++		return -ENOMEM;
++	}
++
++	timer_setup(&stbfp_timer, stbfp_tick, 0);
++	led_trigger_register_simple("stbfp", &stbfp_trigger);
++	stbfp_restart();
++	return 0;
++}
++module_init(stbfp_init);
++
++static void __exit stbfp_exit(void)
++{
++	stbfp_remove_proc();
++	led_trigger_unregister_simple(stbfp_trigger);
++	stbfp_trigger = NULL;
++	timer_delete_sync(&stbfp_timer);
++}
++module_exit(stbfp_exit);
++
++MODULE_DESCRIPTION("LED trigger for the front panel LED patterns of Enigma2");
++MODULE_LICENSE("GPL");
+-- 
+2.43.0
+

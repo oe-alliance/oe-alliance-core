@@ -1,0 +1,1153 @@
+From ab9ab8dfa814a941a242a74e6f4734f4c623eea5 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 06:20:02 +0000
+Subject: [PATCH 14/15] drm/meson: add an fbdev OSD and output control for
+ Enigma2
+
+Enigma2 draws its OSD into /dev/fb0 at the size of its skin, as a rule
+1280x720 or 1920x1080, flips between two pages with FBIOPAN_DISPLAY and
+sets the output mode by name through /proc/stb/video/videomode. Without
+videomode_choices it does not even start. The fbdev emulation of DRM
+ties the framebuffer to the mode the output had at boot, refuses a
+second page unless overallocated, cannot scale a smaller OSD to the
+screen and cannot switch modes.
+
+Add an in-kernel DRM client that takes its place behind
+CONFIG_DRM_MESON_E2OSD (meson_drm.e2osd=0 brings the generic emulation
+back):
+
+- /dev/fb0 is one ARGB8888 buffer of two 1920x1080 pages. Any OSD size
+  up to that is accepted; the primary plane shows the current page and
+  the OSD scaler fits it to the output mode. Commits only touch the
+  CRTC, the HDMI connector and the primary plane, so the video layer of
+  an in-kernel source (meson_ext_video) stays as it is.
+- /proc/stb/video/videomode sets the mode by its Enigma2 name (576i,
+  720p50, 1080i, 2160p50, ...). A mode the sink lists is taken as the
+  sink has it, any other from the CEA-861 table, the way the vendor
+  drivers force modes. videomode_choices lists the modes of the sink,
+  or the SD/HD ones while there is no sink to ask; videomode_edid and
+  videomode_preferred tell Enigma2 what the sink wants.
+- /proc/stb/info (model, boxtype, chipset) and the audio settings
+  Enigma2 writes for the audio service (ac3, ac3plus, dtshd,
+  aac_transcode, each with its _choices).
+- A userspace DRM master such as Kodi takes over the display as usual;
+  the OSD and mode return through the restore callback when it leaves.
+
+Let the primary plane scale down by up to 3x as well, for a 1080 line
+OSD on 720p or SD outputs. The vertical scaler already halves the OSD
+on every interlaced mode.
+---
+ drivers/gpu/drm/meson/Kconfig       |  15 +
+ drivers/gpu/drm/meson/Makefile      |   1 +
+ drivers/gpu/drm/meson/meson_drv.c   |   5 +-
+ drivers/gpu/drm/meson/meson_e2osd.c | 980 ++++++++++++++++++++++++++++
+ drivers/gpu/drm/meson/meson_e2osd.h |  30 +
+ drivers/gpu/drm/meson/meson_plane.c |   5 +-
+ 6 files changed, 1034 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/gpu/drm/meson/meson_e2osd.c
+ create mode 100644 drivers/gpu/drm/meson/meson_e2osd.h
+
+diff --git a/drivers/gpu/drm/meson/Kconfig b/drivers/gpu/drm/meson/Kconfig
+index 9301d74..083159b 100644
+--- a/drivers/gpu/drm/meson/Kconfig
++++ b/drivers/gpu/drm/meson/Kconfig
+@@ -30,6 +30,21 @@ config DRM_MESON_DW_MIPI_DSI
+ 	select DRM_DW_MIPI_DSI
+ 	select GENERIC_PHY_MIPI_DPHY
+ 
++config DRM_MESON_E2OSD
++	bool "Enigma2 OSD and output control"
++	depends on DRM_MESON && FB && PROC_FS
++	select FB_DMAMEM_HELPERS
++	help
++	  Replace the generic fbdev emulation of meson-drm with a framebuffer
++	  for the OSD of Enigma2: up to 1920x1080 in two pages, scaled to
++	  any output mode by the OSD scaler, with the output mode set by
++	  name through /proc/stb/video/videomode. It also creates /proc/stb
++	  with the box information and the audio settings, the entries
++	  Enigma2 needs to start. meson_drm.e2osd=0 brings back the
++	  generic fbdev emulation.
++
++	  Say Y only for Enigma2 set-top box images.
++
+ config DRM_MESON_DREAMVIDEO
+ 	tristate "DVB video decoder device for Enigma2 on the Meson video layer"
+ 	depends on DRM_MESON && DVB_CORE && DMA_SHARED_BUFFER
+diff --git a/drivers/gpu/drm/meson/Makefile b/drivers/gpu/drm/meson/Makefile
+index 2d21ac8..c46785a 100644
+--- a/drivers/gpu/drm/meson/Makefile
++++ b/drivers/gpu/drm/meson/Makefile
+@@ -3,6 +3,7 @@ meson-drm-y := meson_drv.o meson_plane.o meson_crtc.o meson_encoder_cvbs.o
+ meson-drm-y += meson_viu.o meson_vpp.o meson_venc.o meson_vclk.o meson_overlay.o
+ meson-drm-y += meson_rdma.o meson_osd_afbcd.o meson_ext_video.o
+ meson-drm-y += meson_encoder_hdmi.o meson_encoder_dsi.o
++meson-drm-$(CONFIG_DRM_MESON_E2OSD) += meson_e2osd.o
+ meson-dreamvideo-y := meson_dreamvideo.o
+ 
+ obj-$(CONFIG_DRM_MESON) += meson-drm.o
+diff --git a/drivers/gpu/drm/meson/meson_drv.c b/drivers/gpu/drm/meson/meson_drv.c
+index 2718d46..31dc389 100644
+--- a/drivers/gpu/drm/meson/meson_drv.c
++++ b/drivers/gpu/drm/meson/meson_drv.c
+@@ -29,6 +29,7 @@
+ #include <drm/drm_vblank.h>
+ 
+ #include "meson_crtc.h"
++#include "meson_e2osd.h"
+ #include "meson_ext_video.h"
+ #include "meson_drv.h"
+ #include "meson_overlay.h"
+@@ -463,7 +464,9 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
+ 	if (ret)
+ 		goto uninstall_irq;
+ 
+-	drm_client_setup(drm, NULL);
++	/* Enigma2 gets an OSD of its own, everyone else the fbdev emulation */
++	if (!meson_e2osd_enabled() || meson_e2osd_init(priv))
++		drm_client_setup(drm, NULL);
+ 
+ 	return 0;
+ 
+diff --git a/drivers/gpu/drm/meson/meson_e2osd.c b/drivers/gpu/drm/meson/meson_e2osd.c
+new file mode 100644
+index 0000000..db858b4
+--- /dev/null
++++ b/drivers/gpu/drm/meson/meson_e2osd.c
+@@ -0,0 +1,980 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Enigma2 OSD and output control for meson-drm
++ *
++ * Enigma2 draws its OSD into /dev/fb0 at a size of its own (that of the
++ * skin, as a rule 1280x720 or 1920x1080), flips between two pages with
++ * FBIOPAN_DISPLAY and sets the output mode by name through
++ * /proc/stb/video/videomode, the way the drivers of set-top boxes offer it.
++ * The fbdev emulation of DRM ties the framebuffer to the output mode and
++ * can neither scale nor switch modes. This in-kernel DRM client takes its
++ * place: one buffer holds two OSD pages of the largest OSD size, the
++ * primary plane shows the current page and the OSD scaler fits it to the
++ * mode the output runs, and procfs sets that mode. The video layer stays
++ * with meson_ext_video (dreamvideo); commits here leave it alone.
++ *
++ * It also creates /proc/stb with what belongs to the box and its outputs
++ * rather than to a decoder: info, video/videomode* and the audio settings
++ * the audio service reads. The decoder drivers add their entries to it.
++ */
++
++#include <linux/ctype.h>
++#include <linux/fb.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++
++#include <drm/drm_atomic.h>
++#include <drm/drm_atomic_uapi.h>
++#include <drm/drm_blend.h>
++#include <drm/drm_client.h>
++#include <drm/drm_connector.h>
++#include <drm/drm_crtc.h>
++#include <drm/drm_drv.h>
++#include <drm/drm_edid.h>
++#include <drm/drm_fourcc.h>
++#include <drm/drm_framebuffer.h>
++#include <drm/drm_gem.h>
++#include <drm/drm_gem_dma_helper.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_modeset_lock.h>
++#include <drm/drm_plane.h>
++#include <drm/drm_prime.h>
++#include <drm/drm_print.h>
++#include <drm/drm_vblank.h>
++
++#include "meson_drv.h"
++#include "meson_e2osd.h"
++
++/* exported by DRM, declared in drm_internal.h only */
++bool drm_master_internal_acquire(struct drm_device *dev);
++void drm_master_internal_release(struct drm_device *dev);
++
++static bool e2osd = true;
++module_param(e2osd, bool, 0444);
++MODULE_PARM_DESC(e2osd, "fbdev OSD and /proc/stb for Enigma2 instead of the generic fbdev emulation");
++
++#define OSD_MAX_W	1920
++#define OSD_MAX_H	1080
++#define OSD_PAGES	2
++#define MODE_NAME_LEN	16
++#define SETTING_LEN	24
++
++/* the output modes by their Enigma2 names, as CEA-861 video codes */
++static const struct {
++	const char *name;
++	u8 vic;
++	bool sd_hd;	/* offered without a sink to ask */
++} e2osd_modes[] = {
++	{ "480i", 6, true },
++	{ "576i", 21, true },
++	{ "480p", 2, true },
++	{ "576p", 17, true },
++	{ "720p24", 60 },
++	{ "720p25", 61 },
++	{ "720p30", 62 },
++	{ "720p50", 19, true },
++	{ "720p", 4, true },
++	{ "1080i50", 20, true },
++	{ "1080i", 5, true },
++	{ "1080p24", 32 },
++	{ "1080p25", 33 },
++	{ "1080p30", 34 },
++	{ "1080p50", 31, true },
++	{ "1080p", 16, true },
++	{ "2160p24", 93 },
++	{ "2160p25", 94 },
++	{ "2160p30", 95 },
++	{ "2160p50", 96 },
++	{ "2160p", 97 },
++	{ "smpte24", 98 },
++	{ "smpte25", 99 },
++	{ "smpte30", 100 },
++	{ "smpte50", 101 },
++	{ "smpte60", 102 },
++};
++
++/* written by Enigma2, read by the audio service */
++struct e2osd_setting {
++	const char *name;
++	const char *choices;
++	char value[SETTING_LEN];
++};
++
++static struct e2osd_setting e2osd_audio[] = {
++	{ "ac3", "downmix passthrough", "downmix" },
++	{ "ac3plus", "use_hdmi_caps force_ac3", "force_ac3" },
++	{ "dtshd", "downmix use_hdmi_caps hdmi_best", "downmix" },
++	{ "aac_transcode", "off force_ac3", "off" },
++};
++static DEFINE_MUTEX(e2osd_setting_lock);
++
++struct meson_e2osd {
++	struct drm_client_dev client;
++	struct meson_drm *priv;
++	/* all below; taken inside the lock of the fb_info */
++	struct mutex lock;
++	struct drm_client_buffer *buffer;
++	struct fb_info *info;
++	u32 pseudo_palette[16];
++	struct drm_connector *connector;
++	struct drm_display_mode mode;
++	bool mode_valid;
++	char mode_name[MODE_NAME_LEN];
++	/* the OSD page shown, as fbdev sets it */
++	unsigned int xres, yres, yoffset;
++	bool blank;
++	struct proc_dir_entry *stb;
++};
++
++bool meson_e2osd_enabled(void)
++{
++	return e2osd;
++}
++
++static bool e2osd_mode_like(const struct drm_display_mode *a,
++			    const struct drm_display_mode *b)
++{
++	return a->hdisplay == b->hdisplay && a->vdisplay == b->vdisplay &&
++	       (a->flags & DRM_MODE_FLAG_INTERLACE) ==
++	       (b->flags & DRM_MODE_FLAG_INTERLACE) &&
++	       drm_mode_vrefresh(a) == drm_mode_vrefresh(b);
++}
++
++/* caller holds mode_config.mutex: whether the sink listed any modes */
++static bool e2osd_sink_modes(struct meson_e2osd *osd)
++{
++	return osd->connector &&
++	       osd->connector->status == connector_status_connected &&
++	       !list_empty(&osd->connector->modes);
++}
++
++/* caller holds mode_config.mutex: the sink mode like @m, or NULL */
++static struct drm_display_mode *e2osd_sink_mode(struct meson_e2osd *osd,
++						const struct drm_display_mode *m)
++{
++	struct drm_display_mode *s;
++
++	if (!e2osd_sink_modes(osd))
++		return NULL;
++	list_for_each_entry(s, &osd->connector->modes, head)
++		if (e2osd_mode_like(s, m))
++			return s;
++	return NULL;
++}
++
++/* the Enigma2 name of a mode, else WxH with the rate */
++static void e2osd_mode_name(struct meson_e2osd *osd,
++			    const struct drm_display_mode *m, char *name)
++{
++	struct drm_device *dev = osd->priv->drm;
++	struct drm_display_mode *cea;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(e2osd_modes); i++) {
++		cea = drm_display_mode_from_cea_vic(dev, e2osd_modes[i].vic);
++		if (!cea)
++			continue;
++		if (e2osd_mode_like(m, cea)) {
++			drm_mode_destroy(dev, cea);
++			strscpy(name, e2osd_modes[i].name, MODE_NAME_LEN);
++			return;
++		}
++		drm_mode_destroy(dev, cea);
++	}
++	snprintf(name, MODE_NAME_LEN, "%dx%d%s%d", m->hdisplay, m->vdisplay,
++		 m->flags & DRM_MODE_FLAG_INTERLACE ? "i" : "p",
++		 drm_mode_vrefresh(m));
++}
++
++/* caller holds osd->lock: find the HDMI connector and ask the sink */
++static void e2osd_probe(struct meson_e2osd *osd)
++{
++	struct drm_device *dev = osd->priv->drm;
++	struct drm_connector_list_iter iter;
++	struct drm_connector *connector;
++
++	mutex_lock(&dev->mode_config.mutex);
++	if (!osd->connector) {
++		drm_connector_list_iter_begin(dev, &iter);
++		drm_for_each_connector_iter(connector, &iter) {
++			if (connector->connector_type ==
++			    DRM_MODE_CONNECTOR_HDMIA) {
++				drm_connector_get(connector);
++				osd->connector = connector;
++				break;
++			}
++		}
++		drm_connector_list_iter_end(&iter);
++	}
++	if (osd->connector)
++		osd->connector->funcs->fill_modes(osd->connector,
++						  dev->mode_config.max_width,
++						  dev->mode_config.max_height);
++	mutex_unlock(&dev->mode_config.mutex);
++}
++
++/* caller holds osd->lock: the mode for a name; one the sink does not list
++ * is set all the same, the way the vendor drivers do
++ */
++static int e2osd_find_mode(struct meson_e2osd *osd, const char *name,
++			   struct drm_display_mode *out)
++{
++	struct drm_device *dev = osd->priv->drm;
++	struct drm_display_mode *cea, *s;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(e2osd_modes); i++)
++		if (!strcmp(name, e2osd_modes[i].name))
++			break;
++	if (i == ARRAY_SIZE(e2osd_modes))
++		return -EINVAL;
++	cea = drm_display_mode_from_cea_vic(dev, e2osd_modes[i].vic);
++	if (!cea)
++		return -EINVAL;
++
++	mutex_lock(&dev->mode_config.mutex);
++	s = e2osd_sink_mode(osd, cea);
++	drm_mode_copy(out, s ? s : cea);
++	mutex_unlock(&dev->mode_config.mutex);
++	drm_mode_destroy(dev, cea);
++
++	return 0;
++}
++
++/* caller holds osd->lock: the mode to start with */
++static void e2osd_initial_mode(struct meson_e2osd *osd)
++{
++	struct drm_device *dev = osd->priv->drm;
++	struct drm_cmdline_mode *cmdline;
++	struct drm_display_mode *m, *found = NULL;
++
++	mutex_lock(&dev->mode_config.mutex);
++	if (e2osd_sink_modes(osd)) {
++		cmdline = &osd->connector->cmdline_mode;
++		list_for_each_entry(m, &osd->connector->modes, head) {
++			if (cmdline->specified) {
++				if (m->hdisplay == cmdline->xres &&
++				    m->vdisplay == cmdline->yres &&
++				    !!(m->flags & DRM_MODE_FLAG_INTERLACE) ==
++				    cmdline->interlace &&
++				    (!cmdline->refresh_specified ||
++				     drm_mode_vrefresh(m) == cmdline->refresh)) {
++					found = m;
++					break;
++				}
++			} else if (m->type & DRM_MODE_TYPE_PREFERRED) {
++				found = m;
++				break;
++			}
++		}
++		if (!found)
++			found = list_first_entry(&osd->connector->modes,
++						 struct drm_display_mode, head);
++		drm_mode_copy(&osd->mode, found);
++		osd->mode_valid = true;
++	}
++	mutex_unlock(&dev->mode_config.mutex);
++
++	if (!osd->mode_valid && !e2osd_find_mode(osd, "720p50", &osd->mode))
++		osd->mode_valid = true;
++	if (osd->mode_valid)
++		e2osd_mode_name(osd, &osd->mode, osd->mode_name);
++}
++
++/*
++ * Caller holds osd->lock: put the output mode and the OSD page on the
++ * screen. Fails with -EBUSY while a userspace DRM master owns the display.
++ */
++static int e2osd_commit(struct meson_e2osd *osd)
++{
++	struct meson_drm *priv = osd->priv;
++	struct drm_device *dev = priv->drm;
++	struct drm_crtc *crtc = priv->crtc;
++	struct drm_connector_list_iter iter;
++	struct drm_modeset_acquire_ctx ctx;
++	struct drm_connector_state *conn_state;
++	struct drm_plane_state *plane_state;
++	struct drm_crtc_state *crtc_state;
++	struct drm_atomic_commit *state;
++	struct drm_connector *connector;
++	int ret;
++
++	if (!osd->mode_valid || !osd->connector || !osd->buffer)
++		return 0;
++	if (!drm_master_internal_acquire(dev))
++		return -EBUSY;
++
++	drm_modeset_acquire_init(&ctx, 0);
++	state = drm_atomic_commit_alloc(dev);
++	if (!state) {
++		ret = -ENOMEM;
++		goto out_ctx;
++	}
++	state->acquire_ctx = &ctx;
++
++retry:
++	crtc_state = drm_atomic_get_crtc_state(state, crtc);
++	if (IS_ERR(crtc_state)) {
++		ret = PTR_ERR(crtc_state);
++		goto backoff;
++	}
++	ret = drm_atomic_set_mode_for_crtc(crtc_state, &osd->mode);
++	if (ret)
++		goto backoff;
++	crtc_state->active = true;
++
++	/* the HDMI output only; others leave the CRTC */
++	drm_connector_list_iter_begin(dev, &iter);
++	drm_for_each_connector_iter(connector, &iter) {
++		conn_state = drm_atomic_get_connector_state(state, connector);
++		if (IS_ERR(conn_state)) {
++			ret = PTR_ERR(conn_state);
++			break;
++		}
++		ret = drm_atomic_set_crtc_for_connector(conn_state,
++				connector == osd->connector ? crtc : NULL);
++		if (ret)
++			break;
++	}
++	drm_connector_list_iter_end(&iter);
++	if (ret)
++		goto backoff;
++
++	plane_state = drm_atomic_get_plane_state(state, priv->primary_plane);
++	if (IS_ERR(plane_state)) {
++		ret = PTR_ERR(plane_state);
++		goto backoff;
++	}
++	if (osd->blank) {
++		ret = drm_atomic_set_crtc_for_plane(plane_state, NULL);
++		if (ret)
++			goto backoff;
++		drm_atomic_set_fb_for_plane(plane_state, NULL);
++	} else {
++		ret = drm_atomic_set_crtc_for_plane(plane_state, crtc);
++		if (ret)
++			goto backoff;
++		drm_atomic_set_fb_for_plane(plane_state, osd->buffer->fb);
++		plane_state->src_x = 0;
++		plane_state->src_y = osd->yoffset << 16;
++		plane_state->src_w = osd->xres << 16;
++		plane_state->src_h = osd->yres << 16;
++		plane_state->crtc_x = 0;
++		plane_state->crtc_y = 0;
++		plane_state->crtc_w = osd->mode.hdisplay;
++		plane_state->crtc_h = osd->mode.vdisplay;
++		plane_state->rotation = DRM_MODE_ROTATE_0;
++		/* Enigma2 draws with straight alpha */
++		plane_state->pixel_blend_mode = DRM_MODE_BLEND_COVERAGE;
++	}
++
++	ret = drm_atomic_commit(state);
++
++backoff:
++	if (ret == -EDEADLK) {
++		drm_atomic_commit_clear(state);
++		drm_modeset_backoff(&ctx);
++		goto retry;
++	}
++	drm_atomic_commit_put(state);
++out_ctx:
++	drm_modeset_drop_locks(&ctx);
++	drm_modeset_acquire_fini(&ctx);
++	drm_master_internal_release(dev);
++
++	return ret;
++}
++
++/* fbdev */
++
++static void e2osd_fill_var(struct fb_var_screeninfo *var)
++{
++	var->xres_virtual = var->xres;
++	var->xoffset = 0;
++	var->bits_per_pixel = 32;
++	var->red = (struct fb_bitfield){ .offset = 16, .length = 8 };
++	var->green = (struct fb_bitfield){ .offset = 8, .length = 8 };
++	var->blue = (struct fb_bitfield){ .offset = 0, .length = 8 };
++	var->transp = (struct fb_bitfield){ .offset = 24, .length = 8 };
++	var->grayscale = 0;
++	var->nonstd = 0;
++	var->pixclock = 0;
++	var->height = -1;
++	var->width = -1;
++}
++
++static int e2osd_fb_check_var(struct fb_var_screeninfo *var,
++			      struct fb_info *info)
++{
++	if (var->bits_per_pixel != 32 || var->nonstd || var->grayscale)
++		return -EINVAL;
++	if (!var->xres || !var->yres ||
++	    var->xres > OSD_MAX_W || var->yres > OSD_MAX_H)
++		return -EINVAL;
++	if (var->yres_virtual < var->yres)
++		var->yres_virtual = var->yres;
++	/* the buffer has the pitch of the widest OSD */
++	if (var->yres_virtual > OSD_MAX_H * OSD_PAGES)
++		return -EINVAL;
++	if (var->yoffset > var->yres_virtual - var->yres)
++		return -EINVAL;
++	e2osd_fill_var(var);
++
++	return 0;
++}
++
++static int e2osd_fb_set_par(struct fb_info *info)
++{
++	struct meson_e2osd *osd = info->par;
++	int ret;
++
++	mutex_lock(&osd->lock);
++	osd->xres = info->var.xres;
++	osd->yres = info->var.yres;
++	osd->yoffset = info->var.yoffset;
++	ret = e2osd_commit(osd);
++	mutex_unlock(&osd->lock);
++
++	/* a DRM master has the display; the OSD comes back with the restore */
++	return ret == -EBUSY ? 0 : ret;
++}
++
++static int e2osd_fb_pan_display(struct fb_var_screeninfo *var,
++				struct fb_info *info)
++{
++	struct meson_e2osd *osd = info->par;
++	int ret;
++
++	mutex_lock(&osd->lock);
++	osd->yoffset = var->yoffset;
++	ret = e2osd_commit(osd);
++	mutex_unlock(&osd->lock);
++
++	return ret;
++}
++
++static int e2osd_fb_blank(int blank, struct fb_info *info)
++{
++	struct meson_e2osd *osd = info->par;
++	int ret;
++
++	mutex_lock(&osd->lock);
++	osd->blank = blank != FB_BLANK_UNBLANK;
++	ret = e2osd_commit(osd);
++	mutex_unlock(&osd->lock);
++
++	return ret;
++}
++
++static int e2osd_fb_setcolreg(unsigned int regno, unsigned int red,
++			      unsigned int green, unsigned int blue,
++			      unsigned int transp, struct fb_info *info)
++{
++	u32 *palette = info->pseudo_palette;
++
++	/* for the console, the OSD itself is true colour */
++	if (regno >= 16)
++		return -EINVAL;
++	palette[regno] = 0xff000000 | (red >> 8) << 16 | (green >> 8) << 8 |
++			 blue >> 8;
++	return 0;
++}
++
++static int e2osd_fb_ioctl(struct fb_info *info, unsigned int cmd,
++			  unsigned long arg)
++{
++	struct meson_e2osd *osd = info->par;
++
++	switch (cmd) {
++	case FBIO_WAITFORVSYNC:
++		return drm_crtc_wait_one_vblank(osd->priv->crtc);
++	default:
++		return -ENOTTY;
++	}
++}
++
++static int e2osd_fb_mmap(struct fb_info *info, struct vm_area_struct *vma)
++{
++	struct meson_e2osd *osd = info->par;
++
++	return drm_gem_prime_mmap(osd->buffer->fb->obj[0], vma);
++}
++
++static void e2osd_fb_destroy(struct fb_info *info)
++{
++	framebuffer_release(info);
++}
++
++static const struct fb_ops e2osd_fb_ops = {
++	.owner = THIS_MODULE,
++	__FB_DEFAULT_DMAMEM_OPS_RDWR,
++	__FB_DEFAULT_DMAMEM_OPS_DRAW,
++	.fb_check_var = e2osd_fb_check_var,
++	.fb_set_par = e2osd_fb_set_par,
++	.fb_pan_display = e2osd_fb_pan_display,
++	.fb_blank = e2osd_fb_blank,
++	.fb_setcolreg = e2osd_fb_setcolreg,
++	.fb_ioctl = e2osd_fb_ioctl,
++	.fb_mmap = e2osd_fb_mmap,
++	.fb_destroy = e2osd_fb_destroy,
++};
++
++static int e2osd_fb_create(struct meson_e2osd *osd)
++{
++	struct drm_device *dev = osd->priv->drm;
++	struct drm_gem_dma_object *dma_obj;
++	struct drm_client_buffer *buffer;
++	struct iosys_map map;
++	struct fb_info *info;
++	u32 pitch;
++	int ret;
++
++	buffer = drm_client_buffer_create_dumb(&osd->client, OSD_MAX_W,
++					       OSD_MAX_H * OSD_PAGES,
++					       DRM_FORMAT_ARGB8888);
++	if (IS_ERR(buffer))
++		return PTR_ERR(buffer);
++	ret = drm_client_buffer_vmap(buffer, &map);
++	if (ret)
++		goto err_delete;
++	if (map.is_iomem) {
++		ret = -ENODEV;
++		goto err_vunmap;
++	}
++	pitch = buffer->fb->pitches[0];
++	dma_obj = to_drm_gem_dma_obj(buffer->fb->obj[0]);
++	/* transparent */
++	memset(map.vaddr, 0, (size_t)pitch * OSD_MAX_H * OSD_PAGES);
++
++	info = framebuffer_alloc(0, dev->dev);
++	if (!info) {
++		ret = -ENOMEM;
++		goto err_vunmap;
++	}
++	info->par = osd;
++	info->fbops = &e2osd_fb_ops;
++	info->flags = FBINFO_VIRTFB;
++	info->pseudo_palette = osd->pseudo_palette;
++	info->screen_buffer = map.vaddr;
++	info->screen_size = (size_t)pitch * OSD_MAX_H * OSD_PAGES;
++
++	strscpy(info->fix.id, "meson-e2osd", sizeof(info->fix.id));
++	info->fix.type = FB_TYPE_PACKED_PIXELS;
++	info->fix.visual = FB_VISUAL_TRUECOLOR;
++	info->fix.ypanstep = 1;
++	info->fix.line_length = pitch;
++	info->fix.smem_start = dma_obj->dma_addr;
++	info->fix.smem_len = info->screen_size;
++	info->fix.accel = FB_ACCEL_NONE;
++
++	info->var.xres = OSD_MAX_W;
++	info->var.yres = OSD_MAX_H;
++	info->var.yres_virtual = OSD_MAX_H * OSD_PAGES;
++	info->var.activate = FB_ACTIVATE_NOW;
++	e2osd_fill_var(&info->var);
++
++	osd->buffer = buffer;
++	osd->info = info;
++	osd->xres = info->var.xres;
++	osd->yres = info->var.yres;
++	osd->yoffset = 0;
++
++	ret = register_framebuffer(info);
++	if (ret) {
++		osd->info = NULL;
++		osd->buffer = NULL;
++		framebuffer_release(info);
++		goto err_vunmap;
++	}
++	drm_info(dev, "fb%d: Enigma2 OSD, up to %dx%d, %d pages\n",
++		 info->node, OSD_MAX_W, OSD_MAX_H, OSD_PAGES);
++
++	return 0;
++
++err_vunmap:
++	drm_client_buffer_vunmap(buffer);
++err_delete:
++	drm_client_buffer_delete(buffer);
++	return ret;
++}
++
++/* /proc/stb */
++
++static int e2osd_show_str(struct seq_file *m, void *v)
++{
++	seq_printf(m, "%s\n", (const char *)m->private);
++	return 0;
++}
++
++/* caller holds osd->lock: the mode names, those of the sink or all */
++static void e2osd_show_modes(struct seq_file *m, struct meson_e2osd *osd,
++			     bool sink_only)
++{
++	struct drm_device *dev = osd->priv->drm;
++	struct drm_display_mode *cea;
++	bool sink, first = true;
++	int i;
++
++	mutex_lock(&dev->mode_config.mutex);
++	sink = e2osd_sink_modes(osd);
++	for (i = 0; i < ARRAY_SIZE(e2osd_modes); i++) {
++		bool show;
++
++		cea = drm_display_mode_from_cea_vic(dev, e2osd_modes[i].vic);
++		if (!cea)
++			continue;
++		if (sink)
++			show = e2osd_sink_mode(osd, cea);
++		else
++			show = !sink_only && e2osd_modes[i].sd_hd;
++		drm_mode_destroy(dev, cea);
++		if (!show)
++			continue;
++		seq_printf(m, "%s%s", first ? "" : " ", e2osd_modes[i].name);
++		first = false;
++	}
++	mutex_unlock(&dev->mode_config.mutex);
++	seq_putc(m, '\n');
++}
++
++static int e2osd_videomode_show(struct seq_file *m, void *v)
++{
++	struct meson_e2osd *osd = m->private;
++
++	mutex_lock(&osd->lock);
++	seq_printf(m, "%s\n", osd->mode_valid ? osd->mode_name : "");
++	mutex_unlock(&osd->lock);
++	return 0;
++}
++
++static int e2osd_choices_show(struct seq_file *m, void *v)
++{
++	struct meson_e2osd *osd = m->private;
++
++	mutex_lock(&osd->lock);
++	e2osd_show_modes(m, osd, false);
++	mutex_unlock(&osd->lock);
++	return 0;
++}
++
++static int e2osd_edid_show(struct seq_file *m, void *v)
++{
++	struct meson_e2osd *osd = m->private;
++
++	mutex_lock(&osd->lock);
++	e2osd_show_modes(m, osd, true);
++	mutex_unlock(&osd->lock);
++	return 0;
++}
++
++static int e2osd_preferred_show(struct seq_file *m, void *v)
++{
++	struct meson_e2osd *osd = m->private;
++	struct drm_device *dev = osd->priv->drm;
++	struct drm_display_mode *s, pref;
++	char name[MODE_NAME_LEN] = "";
++	bool found = false;
++
++	mutex_lock(&osd->lock);
++	mutex_lock(&dev->mode_config.mutex);
++	if (e2osd_sink_modes(osd)) {
++		list_for_each_entry(s, &osd->connector->modes, head) {
++			if (s->type & DRM_MODE_TYPE_PREFERRED) {
++				drm_mode_copy(&pref, s);
++				found = true;
++				break;
++			}
++		}
++	}
++	mutex_unlock(&dev->mode_config.mutex);
++	if (found)
++		e2osd_mode_name(osd, &pref, name);
++	mutex_unlock(&osd->lock);
++	seq_printf(m, "%s\n", name);
++	return 0;
++}
++
++static int e2osd_videomode_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, e2osd_videomode_show, pde_data(inode));
++}
++
++static ssize_t e2osd_videomode_write(struct file *file, const char __user *ubuf,
++				     size_t len, loff_t *ppos)
++{
++	struct meson_e2osd *osd = pde_data(file_inode(file));
++	char name[MODE_NAME_LEN];
++	struct drm_display_mode old;
++	bool old_valid;
++	int ret;
++
++	if (!len || len >= sizeof(name))
++		return -EINVAL;
++	if (copy_from_user(name, ubuf, len))
++		return -EFAULT;
++	name[len] = '\0';
++	strim(name);
++
++	mutex_lock(&osd->lock);
++	old = osd->mode;
++	old_valid = osd->mode_valid;
++	ret = e2osd_find_mode(osd, strim(name), &osd->mode);
++	if (!ret) {
++		osd->mode_valid = true;
++		ret = e2osd_commit(osd);
++		if (ret == -EBUSY) {
++			/* set when the DRM master lets go */
++			ret = 0;
++		} else if (ret) {
++			osd->mode = old;
++			osd->mode_valid = old_valid;
++		}
++		if (!ret)
++			strscpy(osd->mode_name, strim(name), MODE_NAME_LEN);
++	}
++	mutex_unlock(&osd->lock);
++
++	return ret ? ret : len;
++}
++
++static const struct proc_ops e2osd_videomode_ops = {
++	.proc_open = e2osd_videomode_open,
++	.proc_read = seq_read,
++	.proc_write = e2osd_videomode_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static int e2osd_setting_show(struct seq_file *m, void *v)
++{
++	struct e2osd_setting *s = m->private;
++
++	mutex_lock(&e2osd_setting_lock);
++	seq_printf(m, "%s\n", s->value);
++	mutex_unlock(&e2osd_setting_lock);
++	return 0;
++}
++
++static int e2osd_setting_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, e2osd_setting_show, pde_data(inode));
++}
++
++static ssize_t e2osd_setting_write(struct file *file, const char __user *ubuf,
++				   size_t len, loff_t *ppos)
++{
++	struct e2osd_setting *s = pde_data(file_inode(file));
++	char value[SETTING_LEN];
++	char *v;
++	int i;
++
++	if (!len || len >= sizeof(value))
++		return -EINVAL;
++	if (copy_from_user(value, ubuf, len))
++		return -EFAULT;
++	value[len] = '\0';
++	v = strim(value);
++	/* Enigma2 has choice lists of its own per box: any word */
++	for (i = 0; v[i]; i++)
++		if (!isalnum(v[i]) && v[i] != '_')
++			return -EINVAL;
++	if (!i)
++		return -EINVAL;
++
++	mutex_lock(&e2osd_setting_lock);
++	strscpy(s->value, v, sizeof(s->value));
++	mutex_unlock(&e2osd_setting_lock);
++
++	return len;
++}
++
++static const struct proc_ops e2osd_setting_ops = {
++	.proc_open = e2osd_setting_open,
++	.proc_read = seq_read,
++	.proc_write = e2osd_setting_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static const char *e2osd_model(void)
++{
++	static const struct {
++		const char *compatible;
++		const char *model;
++	} models[] = {
++		{ "wetek,play2", "wetekplay2" },
++		{ "wetek,hub", "wetekhub" },
++	};
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(models); i++)
++		if (of_machine_is_compatible(models[i].compatible))
++			return models[i].model;
++	return "meson";
++}
++
++static const char *e2osd_chipset(struct meson_drm *priv)
++{
++	switch (priv->compat) {
++	case VPU_COMPATIBLE_GXBB:
++		return "S905";
++	case VPU_COMPATIBLE_GXL:
++		return "S905X";
++	case VPU_COMPATIBLE_GXM:
++		return "S912";
++	case VPU_COMPATIBLE_G12A:
++		return "G12A";
++	case VPU_COMPATIBLE_S4:
++		return "S4";
++	}
++	return "meson";
++}
++
++static int e2osd_proc_create(struct meson_e2osd *osd)
++{
++	struct proc_dir_entry *info, *video, *audio;
++	char name[32];
++	int i;
++
++	osd->stb = proc_mkdir("stb", NULL);
++	if (!osd->stb)
++		return -EEXIST;
++	info = proc_mkdir("info", osd->stb);
++	video = proc_mkdir("video", osd->stb);
++	audio = proc_mkdir("audio", osd->stb);
++	if (!info || !video || !audio)
++		goto err;
++
++	if (!proc_create_single_data("model", 0444, info, e2osd_show_str,
++				     (void *)e2osd_model()) ||
++	    !proc_create_single_data("boxtype", 0444, info, e2osd_show_str,
++				     (void *)e2osd_model()) ||
++	    !proc_create_single_data("chipset", 0444, info, e2osd_show_str,
++				     (void *)e2osd_chipset(osd->priv)))
++		goto err;
++
++	if (!proc_create_data("videomode", 0644, video, &e2osd_videomode_ops,
++			      osd) ||
++	    !proc_create_single_data("videomode_choices", 0444, video,
++				     e2osd_choices_show, osd) ||
++	    !proc_create_single_data("videomode_edid", 0444, video,
++				     e2osd_edid_show, osd) ||
++	    !proc_create_single_data("videomode_preferred", 0444, video,
++				     e2osd_preferred_show, osd))
++		goto err;
++
++	for (i = 0; i < ARRAY_SIZE(e2osd_audio); i++) {
++		snprintf(name, sizeof(name), "%s_choices", e2osd_audio[i].name);
++		if (!proc_create_data(e2osd_audio[i].name, 0644, audio,
++				      &e2osd_setting_ops, &e2osd_audio[i]) ||
++		    !proc_create_single_data(name, 0444, audio, e2osd_show_str,
++					     (void *)e2osd_audio[i].choices))
++			goto err;
++	}
++
++	return 0;
++
++err:
++	proc_remove(osd->stb);
++	osd->stb = NULL;
++	return -ENOMEM;
++}
++
++/* DRM client */
++
++static void e2osd_client_unregister(struct drm_client_dev *client)
++{
++	struct meson_e2osd *osd = container_of(client, struct meson_e2osd,
++					       client);
++
++	proc_remove(osd->stb);
++	if (osd->info)
++		unregister_framebuffer(osd->info);
++	if (osd->buffer) {
++		drm_client_buffer_vunmap(osd->buffer);
++		drm_client_buffer_delete(osd->buffer);
++	}
++	if (osd->connector)
++		drm_connector_put(osd->connector);
++	drm_client_release(client);
++	kfree(osd);
++}
++
++static int e2osd_client_restore(struct drm_client_dev *client, bool force)
++{
++	struct meson_e2osd *osd = container_of(client, struct meson_e2osd,
++					       client);
++	int ret;
++
++	mutex_lock(&osd->lock);
++	ret = e2osd_commit(osd);
++	mutex_unlock(&osd->lock);
++
++	return ret;
++}
++
++static int e2osd_client_hotplug(struct drm_client_dev *client)
++{
++	struct meson_e2osd *osd = container_of(client, struct meson_e2osd,
++					       client);
++	int ret;
++
++	mutex_lock(&osd->lock);
++	e2osd_probe(osd);
++	if (!osd->mode_valid)
++		e2osd_initial_mode(osd);
++	ret = e2osd_commit(osd);
++	mutex_unlock(&osd->lock);
++
++	return ret == -EBUSY ? 0 : ret;
++}
++
++static const struct drm_client_funcs e2osd_client_funcs = {
++	.owner = THIS_MODULE,
++	.unregister = e2osd_client_unregister,
++	.restore = e2osd_client_restore,
++	.hotplug = e2osd_client_hotplug,
++};
++
++int meson_e2osd_init(struct meson_drm *priv)
++{
++	struct drm_device *dev = priv->drm;
++	struct meson_e2osd *osd;
++	int ret;
++
++	osd = kzalloc(sizeof(*osd), GFP_KERNEL);
++	if (!osd)
++		return -ENOMEM;
++	osd->priv = priv;
++	mutex_init(&osd->lock);
++
++	ret = drm_client_init(dev, &osd->client, "meson-e2osd",
++			      &e2osd_client_funcs);
++	if (ret)
++		goto err_free;
++
++	ret = e2osd_fb_create(osd);
++	if (ret)
++		goto err_release;
++
++	ret = e2osd_proc_create(osd);
++	if (ret)
++		drm_warn(dev, "no /proc/stb for Enigma2: %d\n", ret);
++
++	/* sets the first mode through the hotplug callback */
++	drm_client_register(&osd->client);
++
++	return 0;
++
++err_release:
++	drm_client_release(&osd->client);
++err_free:
++	kfree(osd);
++	return ret;
++}
+diff --git a/drivers/gpu/drm/meson/meson_e2osd.h b/drivers/gpu/drm/meson/meson_e2osd.h
+new file mode 100644
+index 0000000..1e02d49
+--- /dev/null
++++ b/drivers/gpu/drm/meson/meson_e2osd.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Enigma2 OSD and output control for meson-drm
++ */
++
++#ifndef __MESON_E2OSD_H
++#define __MESON_E2OSD_H
++
++#include <linux/errno.h>
++#include <linux/types.h>
++
++struct meson_drm;
++
++#if IS_ENABLED(CONFIG_DRM_MESON_E2OSD)
++bool meson_e2osd_enabled(void);
++/* after drm_dev_register(), in place of drm_client_setup() */
++int meson_e2osd_init(struct meson_drm *priv);
++#else
++static inline bool meson_e2osd_enabled(void)
++{
++	return false;
++}
++
++static inline int meson_e2osd_init(struct meson_drm *priv)
++{
++	return -ENODEV;
++}
++#endif
++
++#endif /* __MESON_E2OSD_H */
+diff --git a/drivers/gpu/drm/meson/meson_plane.c b/drivers/gpu/drm/meson/meson_plane.c
+index efff041..422017a 100644
+--- a/drivers/gpu/drm/meson/meson_plane.c
++++ b/drivers/gpu/drm/meson/meson_plane.c
+@@ -90,12 +90,15 @@ static int meson_plane_atomic_check(struct drm_plane *plane,
+ 	/*
+ 	 * Only allow :
+ 	 * - Upscaling up to 5x, vertical and horizontal
++	 * - Downscaling up to 3x, for an OSD larger than the mode (a 1080
++	 *   line OSD on 720p or SD); the vertical scaler already halves
++	 *   every interlaced output
+ 	 * - Final coordinates must match crtc size
+ 	 */
+ 	return drm_atomic_helper_check_plane_state(new_plane_state,
+ 						   crtc_state,
+ 						   FRAC_16_16(1, 5),
+-						   DRM_PLANE_NO_SCALING,
++						   FRAC_16_16(3, 1),
+ 						   false, true);
+ }
+ 
