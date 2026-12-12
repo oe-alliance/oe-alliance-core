@@ -1,0 +1,722 @@
+From 15769c8fb4d15aa823adb273a88b2a27c5a4ae2c Mon Sep 17 00:00:00 2001
+From: Tillmann Severin <tillmann.severin@mailbox.org>
+Date: Sat, 5 Dec 2026 19:57:00 +0100
+Subject: [PATCH 54/59] ALSA: arm: add an HDMI output driver for the HiSTB
+ audio interface
+
+The Hi3798MV200's audio interface (AIAO) plays ring buffers out of I2S
+and S/PDIF transmitters.  Its I2S transmitter 2 feeds the I2S input of
+the HDMI transmitter.
+
+Add a playback driver for that path.  It brings the block out of reset,
+runs transmitter 2 as I2S master at 64 fs from the audio PLL, and
+configures the HDMI transmitter's audio side: I2S input, IEC 60958
+channel status, the N value for clock regeneration (CTS is measured in
+hardware) and the audio InfoFrame.  The HDMI transmitter has no other
+driver, so the audio registers are described as a second register range
+of the audio interface.
+
+The transmitter plays from its read pointer up to its write pointer and
+interrupts after each period.  The driver keeps the write pointer just
+behind the read pointer, so the whole ring plays continuously.  It reports
+the read pointer as the position.
+
+16-bit stereo at 32 to 192 kHz is supported.  Describe the block in the
+SoC device tree and enable it on the SF8008.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+---
+ .../hisilicon/hi3798mv200-octagon-sf8008.dts  |   4 +
+ arch/arm/boot/dts/hisilicon/hi3798mv200.dtsi  |  18 +
+ sound/arm/Kconfig                             |  12 +
+ sound/arm/Makefile                            |   3 +
+ sound/arm/histb-aiao.c                        | 603 ++++++++++++++++++
+ 5 files changed, 640 insertions(+)
+ create mode 100644 sound/arm/histb-aiao.c
+
+diff --git a/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts b/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
+index 9bc51c6c2007..193e1d8dd563 100644
+--- a/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
++++ b/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
+@@ -341,3 +341,7 @@ &vdec {
+ 	memory-region = <&vdec_pool>;
+ 	status = "okay";
+ };
++
++&aiao {
++	status = "okay";
++};
+diff --git a/arch/arm/boot/dts/hisilicon/hi3798mv200.dtsi b/arch/arm/boot/dts/hisilicon/hi3798mv200.dtsi
+index b5409384bff6..0b39cfff31f1 100644
+--- a/arch/arm/boot/dts/hisilicon/hi3798mv200.dtsi
++++ b/arch/arm/boot/dts/hisilicon/hi3798mv200.dtsi
+@@ -554,5 +554,23 @@ vdec: video-codec@8c30000 {
+ 			reset-names = "vdh", "scd", "mfd", "bpd", "mmu";
+ 			status = "disabled";
+ 		};
++
++		/*
++		 * The audio interface's second register range is the audio
++		 * part of the HDMI transmitter: its I2S input, channel status,
++		 * clock regeneration and audio InfoFrame.  Nothing else on
++		 * this SoC drives HDMI audio.
++		 */
++		aiao: audio-controller@8cd0000 {
++			compatible = "hisilicon,hi3798mv200-aiao";
++			reg = <0x8cd0000 0x10000>,
++			      <0x8ce1000 0x1000>;
++			reg-names = "aiao", "hdmi";
++			interrupts = <GIC_SPI 84 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&crg HISTB_AIAO_CLK>;
++			resets = <&crg 0x118 4>;
++			hisilicon,crg = <&crg>;
++			status = "disabled";
++		};
+ 	};
+ };
+diff --git a/sound/arm/Kconfig b/sound/arm/Kconfig
+index dea2c661b353..ce8391c3b21b 100644
+--- a/sound/arm/Kconfig
++++ b/sound/arm/Kconfig
+@@ -28,6 +28,18 @@ config SND_PXA2XX_AC97
+ 	  Say Y or M if you want to support any AC97 codec attached to
+ 	  the PXA2xx AC97 interface.
+ 
++config SND_HISTB_AIAO
++	tristate "HiSilicon STB audio interface HDMI output"
++	depends on ARCH_HISI || COMPILE_TEST
++	depends on OF && HAS_IOMEM
++	select HDMI
++	select MFD_SYSCON
++	select SND_PCM
++	help
++	  Say Y or M to play sound over HDMI on HiSilicon Hi3798MV200
++	  set-top box chips, through the HDMI transmitter's I2S input
++	  of the chip's audio interface.
++
+ endif	# SND_ARM
+ 
+ config SND_PXA2XX_LIB
+diff --git a/sound/arm/Makefile b/sound/arm/Makefile
+index 899edb4bb278..5292fe9e2f32 100644
+--- a/sound/arm/Makefile
++++ b/sound/arm/Makefile
+@@ -12,3 +12,6 @@ snd-pxa2xx-lib-$(CONFIG_SND_PXA2XX_LIB_AC97)	+= pxa2xx-ac97-lib.o
+ 
+ obj-$(CONFIG_SND_PXA2XX_AC97)	+= snd-pxa2xx-ac97.o
+ snd-pxa2xx-ac97-y		:= pxa2xx-ac97.o
++
++obj-$(CONFIG_SND_HISTB_AIAO)	+= snd-histb-aiao.o
++snd-histb-aiao-y		:= histb-aiao.o
+diff --git a/sound/arm/histb-aiao.c b/sound/arm/histb-aiao.c
+new file mode 100644
+index 000000000000..e96086a1f5f5
+--- /dev/null
++++ b/sound/arm/histb-aiao.c
+@@ -0,0 +1,603 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * HDMI audio output of the HiSilicon Hi3798MV200 audio interface (AIAO)
++ *
++ * The audio interface plays ring buffers in memory out of I2S and S/PDIF
++ * transmitters.  The second of its I2S transmitters is wired to the HDMI
++ * transmitter's I2S input, which this driver configures as well: the HDMI
++ * transmitter has no other driver that could take on the audio side.
++ *
++ * Each transmitter reads its ring buffer from the read pointer up to the
++ * write pointer, both counted in bytes, and raises an interrupt each time it
++ * has consumed a period.  The driver keeps the write pointer just behind the
++ * read pointer, so the hardware plays the ring continuously the way ALSA
++ * expects, and reports the read pointer as the playback position.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/hdmi.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/reset.h>
++#include <sound/core.h>
++#include <sound/initval.h>
++#include <sound/pcm.h>
++#include <sound/pcm_params.h>
++
++/* Clock control of the whole block, in the clock and reset generator */
++#define CRG_AIAO			0x118
++#define  CRG_AIAO_SKIPCFG		GENMASK(16, 12)
++#define  CRG_AIAO_LOADEN		BIT(17)
++#define  CRG_AIAO_MCLK_SEL		GENMASK(21, 20)
++#define  CRG_AIAO_CLK_SEL		BIT(22)
++
++/* Common registers */
++#define AIAO_INT_ENA			0x00
++#define AIAO_INT_STATUS			0x04
++#define  AIAO_INT_TX(n)			BIT(16 + (n))
++#define AIAO_HW_CAPABILITY		0x0c
++#define AIAO_HW_VERSION			0x24
++#define AIAO_STATUS			0x30
++#define  AIAO_STATUS_SRST_RDY		BIT(0)
++#define AIAO_OUTSTANDING		0x34
++
++/* Clock generator of I2S transmitter n */
++#define AIAO_TX_CRG_CFG0(n)		(0x140 + 8 * (n))
++#define  TX_CRG_MCLK_DIV		GENMASK(26, 0)
++#define AIAO_TX_CRG_CFG1(n)		(0x144 + 8 * (n))
++#define  TX_CRG_BCLK_DIV		GENMASK(3, 0)
++#define  TX_CRG_BCLK_DIV_4		3
++#define  TX_CRG_FSCLK_DIV		GENMASK(6, 4)
++#define  TX_CRG_FSCLK_DIV_64		3
++#define  TX_CRG_CKEN			BIT(8)
++#define  TX_CRG_SRST			BIT(9)
++
++/* I2S transmitter n */
++#define AIAO_TX(n)			(0x2000 + 0x100 * (n))
++#define TX_IF_ATTRI			0x00
++#define  TX_IF_PRECISION		GENMASK(3, 2)
++#define  TX_IF_PRECISION_16		1
++#define  TX_IF_CH_NUM			GENMASK(5, 4)
++#define  TX_IF_CH_NUM_2			1
++#define  TX_IF_SPD_I2S_SEL		BIT(19)
++#define  TX_IF_SOURCE_SEL		GENMASK(23, 20)
++#define  TX_IF_SD_SEL			GENMASK(31, 24)
++#define  TX_IF_SD_SEL_STRAIGHT		0xe4
++#define TX_DSP_CTRL			0x04
++#define  TX_DSP_VOLUME			GENMASK(14, 8)
++#define  TX_DSP_VOLUME_0DB		0x79
++#define  TX_DSP_ENABLE			BIT(28)
++#define  TX_DSP_DISABLE_DONE		BIT(29)
++#define TX_BUFF_SADDR			0x80
++#define TX_BUFF_SIZE			0x84
++#define TX_BUFF_WPTR			0x88
++#define TX_BUFF_RPTR			0x8c
++#define TX_BUFF_ALEMPTY_TH		0x90
++#define TX_TRANS_SIZE			0x94
++#define TX_INT_ENA			0xa0
++#define TX_INT_STATUS			0xa8
++#define TX_INT_CLR			0xac
++#define  TX_INT_TRANS			BIT(0)
++
++/* The transmitter that feeds the HDMI transmitter */
++#define AIAO_HDMI_TX			2
++
++/* Audio registers of the HDMI transmitter */
++#define HDMI_TX_AUDIO_CTRL		0x000
++#define  HDMI_AUD_IN_EN			BIT(0)
++#define  HDMI_AUD_MUTE			BIT(1)
++#define  HDMI_AUD_I2S_EN		GENMASK(7, 4)
++#define  HDMI_AUD_FIFO_MAP		GENMASK(19, 12)
++#define  HDMI_AUD_FIFO_MAP_STRAIGHT	0xe4
++#define HDMI_AUD_I2S_CTRL		0x004
++#define  HDMI_I2S_LENGTH		GENMASK(11, 8)
++#define HDMI_AUD_CHST_CFG0		0x00c
++#define  HDMI_CHST_FS			GENMASK(27, 24)
++#define HDMI_AUD_CHST_CFG1		0x010
++#define  HDMI_CHST_LENGTH		GENMASK(3, 0)
++#define  HDMI_CHST_ORG_FS		GENMASK(7, 4)
++#define HDMI_AUD_FIFO_CTRL		0x018
++#define  HDMI_FIFO_HBR_MASK		GENMASK(11, 8)
++#define HDMI_AUD_ACR_CTRL		0x040
++#define  HDMI_ACR_CTS_REQ_EN		BIT(0)
++#define  HDMI_ACR_CTS_GEN_SEL		BIT(2)
++#define HDMI_ACR_N_VAL_SW		0x048
++#define HDMI_AIF_PKT_HEADER		0x83c
++#define HDMI_AIF_SUB_PKT(n)		(0x840 + 4 * (n))
++#define HDMI_CEA_AUD_CFG		0x9ac
++#define  HDMI_CEA_AUD_EN		BIT(0)
++#define  HDMI_CEA_AUD_RPT_EN		BIT(1)
++
++/* IEC 60958 word length code for 16-bit samples out of at most 20 */
++#define IEC958_LENGTH_16		0x2
++
++/* Ring buffer addresses and sizes are counted in units of 128 bytes */
++#define AIAO_BUF_ALIGN			128
++
++#define AIAO_BUFFER_BYTES_MAX		(128 * 1024)
++
++struct histb_aiao_rate {
++	unsigned int rate;
++	u32 mclk_div;		/* 256 fs out of the audio PLL */
++	u8 iec958_fs;		/* channel status sampling frequency */
++	u8 iec958_org_fs;	/* channel status original frequency */
++	u32 hdmi_n;		/* audio clock regeneration N */
++};
++
++static const struct histb_aiao_rate histb_aiao_rates[] = {
++	{  32000, 0x001661ec, 0x3, 0xc,  4096 },
++	{  44100, 0x001ed88d, 0x0, 0xf,  6272 },
++	{  48000, 0x002192e2, 0x2, 0xd,  6144 },
++	{  88200, 0x003db11a, 0x8, 0x7, 12544 },
++	{  96000, 0x004325c5, 0xa, 0x5, 12288 },
++	{ 176400, 0x007b6234, 0xc, 0x3, 25088 },
++	{ 192000, 0x00864b8a, 0xe, 0x1, 24576 },
++};
++
++struct histb_aiao {
++	struct device *dev;
++	void __iomem *base;
++	void __iomem *hdmi;
++	struct regmap *crg;
++	struct clk *clk;
++	struct reset_control *rst;
++
++	/* protects substream and the write pointer */
++	spinlock_t lock;
++	struct snd_pcm_substream *substream;
++	unsigned int buffer_bytes;
++};
++
++static void __iomem *histb_aiao_tx(struct histb_aiao *aiao)
++{
++	return aiao->base + AIAO_TX(AIAO_HDMI_TX);
++}
++
++static const struct histb_aiao_rate *histb_aiao_find_rate(unsigned int rate)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(histb_aiao_rates); i++)
++		if (histb_aiao_rates[i].rate == rate)
++			return &histb_aiao_rates[i];
++
++	return NULL;
++}
++
++static int histb_aiao_power_on(struct histb_aiao *aiao)
++{
++	u32 val;
++	int ret;
++
++	ret = reset_control_assert(aiao->rst);
++	if (ret)
++		return ret;
++
++	/* the 750 MHz audio PLL, which the divider table is made for */
++	regmap_update_bits(aiao->crg, CRG_AIAO, CRG_AIAO_MCLK_SEL, 0);
++
++	ret = clk_prepare_enable(aiao->clk);
++	if (ret)
++		return ret;
++	udelay(1);
++
++	ret = reset_control_deassert(aiao->rst);
++	if (ret)
++		goto err_clk;
++
++	ret = readl_poll_timeout(aiao->base + AIAO_STATUS, val,
++				 val & AIAO_STATUS_SRST_RDY, 10, 1000);
++	if (ret) {
++		dev_err(aiao->dev, "the block did not come out of reset\n");
++		goto err_reset;
++	}
++
++	/* run the bus side at 50 MHz, loaded from the skip configuration */
++	regmap_update_bits(aiao->crg, CRG_AIAO, CRG_AIAO_CLK_SEL,
++			   CRG_AIAO_CLK_SEL);
++	regmap_update_bits(aiao->crg, CRG_AIAO, CRG_AIAO_LOADEN, 0);
++	regmap_update_bits(aiao->crg, CRG_AIAO, CRG_AIAO_SKIPCFG, 0);
++	regmap_update_bits(aiao->crg, CRG_AIAO, CRG_AIAO_LOADEN,
++			   CRG_AIAO_LOADEN);
++
++	if (!readl(aiao->base + AIAO_HW_CAPABILITY)) {
++		dev_err(aiao->dev, "the block reports no capabilities\n");
++		ret = -ENODEV;
++		goto err_reset;
++	}
++
++	writel(2, aiao->base + AIAO_OUTSTANDING);
++	writel(AIAO_INT_TX(AIAO_HDMI_TX), aiao->base + AIAO_INT_ENA);
++
++	return 0;
++
++err_reset:
++	reset_control_assert(aiao->rst);
++err_clk:
++	clk_disable_unprepare(aiao->clk);
++	return ret;
++}
++
++static void histb_aiao_power_off(void *data)
++{
++	struct histb_aiao *aiao = data;
++
++	writel(0, aiao->base + AIAO_INT_ENA);
++	reset_control_assert(aiao->rst);
++	clk_disable_unprepare(aiao->clk);
++}
++
++static int histb_aiao_tx_stop(struct histb_aiao *aiao)
++{
++	void __iomem *tx = histb_aiao_tx(aiao);
++	u32 val;
++
++	val = readl(tx + TX_DSP_CTRL);
++	if (!(val & TX_DSP_ENABLE))
++		return 0;
++
++	writel(val & ~TX_DSP_ENABLE, tx + TX_DSP_CTRL);
++
++	return readl_poll_timeout_atomic(tx + TX_DSP_CTRL, val,
++					 val & TX_DSP_DISABLE_DONE, 10, 1000);
++}
++
++static void histb_aiao_hdmi_setup(struct histb_aiao *aiao,
++				  const struct histb_aiao_rate *rate)
++{
++	struct hdmi_audio_infoframe frame;
++	u8 buf[HDMI_INFOFRAME_SIZE(AUDIO)] = { };
++	unsigned int i;
++	u32 word;
++
++	writel(FIELD_PREP(HDMI_I2S_LENGTH, IEC958_LENGTH_16),
++	       aiao->hdmi + HDMI_AUD_I2S_CTRL);
++	writel(FIELD_PREP(HDMI_CHST_FS, rate->iec958_fs),
++	       aiao->hdmi + HDMI_AUD_CHST_CFG0);
++	writel(FIELD_PREP(HDMI_CHST_LENGTH, IEC958_LENGTH_16) |
++	       FIELD_PREP(HDMI_CHST_ORG_FS, rate->iec958_org_fs),
++	       aiao->hdmi + HDMI_AUD_CHST_CFG1);
++	writel(FIELD_PREP(HDMI_FIFO_HBR_MASK, 0xf),
++	       aiao->hdmi + HDMI_AUD_FIFO_CTRL);
++
++	/* N from software, CTS measured by the transmitter */
++	writel(rate->hdmi_n, aiao->hdmi + HDMI_ACR_N_VAL_SW);
++	writel(HDMI_ACR_CTS_REQ_EN | HDMI_ACR_CTS_GEN_SEL,
++	       aiao->hdmi + HDMI_AUD_ACR_CTRL);
++
++	writel(0, aiao->hdmi + HDMI_CEA_AUD_CFG);
++	hdmi_audio_infoframe_init(&frame);
++	frame.channels = 2;
++	if (hdmi_audio_infoframe_pack(&frame, buf, sizeof(buf)) > 0) {
++		writel(buf[0] | buf[1] << 8 | buf[2] << 16,
++		       aiao->hdmi + HDMI_AIF_PKT_HEADER);
++		/* each subpacket holds seven bytes in a low and a high word */
++		for (i = 0; i < 8; i++) {
++			unsigned int pos = 3 + (i / 2) * 7 + (i % 2) * 4;
++			unsigned int len = i % 2 ? 3 : 4;
++			unsigned int j;
++
++			word = 0;
++			for (j = 0; j < len; j++)
++				if (pos + j < sizeof(buf))
++					word |= buf[pos + j] << (8 * j);
++			writel(word, aiao->hdmi + HDMI_AIF_SUB_PKT(i));
++		}
++		writel(HDMI_CEA_AUD_EN | HDMI_CEA_AUD_RPT_EN,
++		       aiao->hdmi + HDMI_CEA_AUD_CFG);
++	}
++
++	writel(HDMI_AUD_IN_EN | FIELD_PREP(HDMI_AUD_I2S_EN, 0xf) |
++	       FIELD_PREP(HDMI_AUD_FIFO_MAP, HDMI_AUD_FIFO_MAP_STRAIGHT),
++	       aiao->hdmi + HDMI_TX_AUDIO_CTRL);
++}
++
++static void histb_aiao_set_wptr(struct histb_aiao *aiao)
++{
++	void __iomem *tx = histb_aiao_tx(aiao);
++	u32 rptr = readl(tx + TX_BUFF_RPTR);
++
++	/* everything but the 128 bytes just behind the read pointer */
++	rptr = round_down(rptr, AIAO_BUF_ALIGN);
++	writel((rptr + aiao->buffer_bytes - AIAO_BUF_ALIGN) % aiao->buffer_bytes,
++	       tx + TX_BUFF_WPTR);
++}
++
++static irqreturn_t histb_aiao_irq(int irq, void *data)
++{
++	struct histb_aiao *aiao = data;
++	void __iomem *tx = histb_aiao_tx(aiao);
++	struct snd_pcm_substream *substream = NULL;
++	u32 status;
++
++	if (!(readl(aiao->base + AIAO_INT_STATUS) & AIAO_INT_TX(AIAO_HDMI_TX)))
++		return IRQ_NONE;
++
++	status = readl(tx + TX_INT_STATUS);
++	writel(status, tx + TX_INT_CLR);
++
++	if (status & TX_INT_TRANS) {
++		spin_lock(&aiao->lock);
++		if (aiao->substream && aiao->buffer_bytes) {
++			histb_aiao_set_wptr(aiao);
++			substream = aiao->substream;
++		}
++		spin_unlock(&aiao->lock);
++	}
++
++	if (substream)
++		snd_pcm_period_elapsed(substream);
++
++	return IRQ_HANDLED;
++}
++
++static const struct snd_pcm_hardware histb_aiao_pcm_hw = {
++	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |
++		SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER,
++	.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	.rates = SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_44100 |
++		 SNDRV_PCM_RATE_48000 | SNDRV_PCM_RATE_88200 |
++		 SNDRV_PCM_RATE_96000 | SNDRV_PCM_RATE_176400 |
++		 SNDRV_PCM_RATE_192000,
++	.rate_min = 32000,
++	.rate_max = 192000,
++	.channels_min = 2,
++	.channels_max = 2,
++	.buffer_bytes_max = AIAO_BUFFER_BYTES_MAX,
++	.period_bytes_min = 2 * AIAO_BUF_ALIGN,
++	.period_bytes_max = AIAO_BUFFER_BYTES_MAX / 2,
++	.periods_min = 2,
++	.periods_max = 1024,
++};
++
++static int histb_aiao_pcm_open(struct snd_pcm_substream *substream)
++{
++	struct histb_aiao *aiao = snd_pcm_substream_chip(substream);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	int ret;
++
++	runtime->hw = histb_aiao_pcm_hw;
++
++	ret = snd_pcm_hw_constraint_step(runtime, 0,
++					 SNDRV_PCM_HW_PARAM_PERIOD_BYTES,
++					 AIAO_BUF_ALIGN);
++	if (ret)
++		return ret;
++
++	ret = snd_pcm_hw_constraint_integer(runtime,
++					    SNDRV_PCM_HW_PARAM_PERIODS);
++	if (ret < 0)
++		return ret;
++
++	spin_lock_irq(&aiao->lock);
++	aiao->substream = substream;
++	aiao->buffer_bytes = 0;
++	spin_unlock_irq(&aiao->lock);
++
++	return 0;
++}
++
++static int histb_aiao_pcm_close(struct snd_pcm_substream *substream)
++{
++	struct histb_aiao *aiao = snd_pcm_substream_chip(substream);
++
++	spin_lock_irq(&aiao->lock);
++	aiao->substream = NULL;
++	spin_unlock_irq(&aiao->lock);
++
++	return 0;
++}
++
++static int histb_aiao_pcm_prepare(struct snd_pcm_substream *substream)
++{
++	struct histb_aiao *aiao = snd_pcm_substream_chip(substream);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	void __iomem *tx = histb_aiao_tx(aiao);
++	const struct histb_aiao_rate *rate;
++	unsigned int buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
++	unsigned int period_bytes = snd_pcm_lib_period_bytes(substream);
++	int ret;
++
++	rate = histb_aiao_find_rate(runtime->rate);
++	if (!rate)
++		return -EINVAL;
++
++	spin_lock_irq(&aiao->lock);
++	ret = histb_aiao_tx_stop(aiao);
++	aiao->buffer_bytes = 0;
++	spin_unlock_irq(&aiao->lock);
++	if (ret)
++		dev_warn(aiao->dev, "transmitter did not stop\n");
++
++	writel(0, tx + TX_INT_ENA);
++
++	/* master clocks: BCLK = MCLK / 4 = 64 fs, frame clock = BCLK / 64 */
++	writel(TX_CRG_SRST, aiao->base + AIAO_TX_CRG_CFG1(AIAO_HDMI_TX));
++	writel(FIELD_PREP(TX_CRG_MCLK_DIV, rate->mclk_div),
++	       aiao->base + AIAO_TX_CRG_CFG0(AIAO_HDMI_TX));
++	writel(FIELD_PREP(TX_CRG_BCLK_DIV, TX_CRG_BCLK_DIV_4) |
++	       FIELD_PREP(TX_CRG_FSCLK_DIV, TX_CRG_FSCLK_DIV_64) |
++	       TX_CRG_CKEN | TX_CRG_SRST,
++	       aiao->base + AIAO_TX_CRG_CFG1(AIAO_HDMI_TX));
++	writel(FIELD_PREP(TX_CRG_BCLK_DIV, TX_CRG_BCLK_DIV_4) |
++	       FIELD_PREP(TX_CRG_FSCLK_DIV, TX_CRG_FSCLK_DIV_64) |
++	       TX_CRG_CKEN,
++	       aiao->base + AIAO_TX_CRG_CFG1(AIAO_HDMI_TX));
++
++	writel(FIELD_PREP(TX_IF_PRECISION, TX_IF_PRECISION_16) |
++	       FIELD_PREP(TX_IF_CH_NUM, TX_IF_CH_NUM_2) |
++	       TX_IF_SPD_I2S_SEL |
++	       FIELD_PREP(TX_IF_SOURCE_SEL, AIAO_HDMI_TX) |
++	       FIELD_PREP(TX_IF_SD_SEL, TX_IF_SD_SEL_STRAIGHT),
++	       tx + TX_IF_ATTRI);
++	writel(FIELD_PREP(TX_DSP_VOLUME, TX_DSP_VOLUME_0DB), tx + TX_DSP_CTRL);
++
++	writel(runtime->dma_addr, tx + TX_BUFF_SADDR);
++	writel(buffer_bytes, tx + TX_BUFF_SIZE);
++	writel(0, tx + TX_BUFF_WPTR);
++	writel(0, tx + TX_BUFF_RPTR);
++	writel(period_bytes, tx + TX_TRANS_SIZE);
++	writel(period_bytes, tx + TX_BUFF_ALEMPTY_TH);
++
++	histb_aiao_hdmi_setup(aiao, rate);
++
++	spin_lock_irq(&aiao->lock);
++	aiao->buffer_bytes = buffer_bytes;
++	histb_aiao_set_wptr(aiao);
++	spin_unlock_irq(&aiao->lock);
++
++	writel(~0, tx + TX_INT_CLR);
++	writel(TX_INT_TRANS, tx + TX_INT_ENA);
++
++	return 0;
++}
++
++static int histb_aiao_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
++{
++	struct histb_aiao *aiao = snd_pcm_substream_chip(substream);
++	void __iomem *tx = histb_aiao_tx(aiao);
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++		writel(readl(tx + TX_DSP_CTRL) | TX_DSP_ENABLE,
++		       tx + TX_DSP_CTRL);
++		return 0;
++	case SNDRV_PCM_TRIGGER_STOP:
++		if (histb_aiao_tx_stop(aiao))
++			dev_warn(aiao->dev, "transmitter did not stop\n");
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static snd_pcm_uframes_t histb_aiao_pcm_pointer(struct snd_pcm_substream *substream)
++{
++	struct histb_aiao *aiao = snd_pcm_substream_chip(substream);
++	u32 rptr = readl(histb_aiao_tx(aiao) + TX_BUFF_RPTR);
++
++	return bytes_to_frames(substream->runtime, rptr);
++}
++
++static const struct snd_pcm_ops histb_aiao_pcm_ops = {
++	.open = histb_aiao_pcm_open,
++	.close = histb_aiao_pcm_close,
++	.prepare = histb_aiao_pcm_prepare,
++	.trigger = histb_aiao_pcm_trigger,
++	.pointer = histb_aiao_pcm_pointer,
++};
++
++static int histb_aiao_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct histb_aiao *aiao;
++	struct snd_card *card;
++	struct snd_pcm *pcm;
++	int irq, ret;
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	ret = snd_devm_card_new(dev, SNDRV_DEFAULT_IDX1, SNDRV_DEFAULT_STR1,
++				THIS_MODULE, sizeof(*aiao), &card);
++	if (ret)
++		return ret;
++
++	aiao = card->private_data;
++	aiao->dev = dev;
++	spin_lock_init(&aiao->lock);
++
++	aiao->base = devm_platform_ioremap_resource_byname(pdev, "aiao");
++	if (IS_ERR(aiao->base))
++		return PTR_ERR(aiao->base);
++
++	aiao->hdmi = devm_platform_ioremap_resource_byname(pdev, "hdmi");
++	if (IS_ERR(aiao->hdmi))
++		return PTR_ERR(aiao->hdmi);
++
++	aiao->crg = syscon_regmap_lookup_by_phandle(dev->of_node,
++						    "hisilicon,crg");
++	if (IS_ERR(aiao->crg))
++		return dev_err_probe(dev, PTR_ERR(aiao->crg),
++				     "no clock and reset generator\n");
++
++	aiao->clk = devm_clk_get(dev, NULL);
++	if (IS_ERR(aiao->clk))
++		return dev_err_probe(dev, PTR_ERR(aiao->clk), "no clock\n");
++
++	aiao->rst = devm_reset_control_get_exclusive(dev, NULL);
++	if (IS_ERR(aiao->rst))
++		return dev_err_probe(dev, PTR_ERR(aiao->rst), "no reset\n");
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	ret = histb_aiao_power_on(aiao);
++	if (ret)
++		return ret;
++
++	ret = devm_add_action_or_reset(dev, histb_aiao_power_off, aiao);
++	if (ret)
++		return ret;
++
++	ret = devm_request_irq(dev, irq, histb_aiao_irq, 0, dev_name(dev),
++			       aiao);
++	if (ret)
++		return ret;
++
++	strscpy(card->driver, "HiSTB-AIAO");
++	strscpy(card->shortname, "HiSTB HDMI");
++	snprintf(card->longname, sizeof(card->longname),
++		 "HiSTB audio interface at %pa, HDMI output, irq %d",
++		 &platform_get_resource(pdev, IORESOURCE_MEM, 0)->start, irq);
++
++	ret = snd_pcm_new(card, "HDMI", 0, 1, 0, &pcm);
++	if (ret)
++		return ret;
++
++	pcm->private_data = aiao;
++	strscpy(pcm->name, "HDMI");
++	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK, &histb_aiao_pcm_ops);
++	snd_pcm_set_managed_buffer_all(pcm, SNDRV_DMA_TYPE_DEV, dev,
++				       AIAO_BUFFER_BYTES_MAX,
++				       AIAO_BUFFER_BYTES_MAX);
++
++	ret = snd_card_register(card);
++	if (ret)
++		return ret;
++
++	dev_info(dev, "audio interface version %08x, capabilities %08x\n",
++		 readl(aiao->base + AIAO_HW_VERSION),
++		 readl(aiao->base + AIAO_HW_CAPABILITY));
++
++	return 0;
++}
++
++static const struct of_device_id histb_aiao_of_match[] = {
++	{ .compatible = "hisilicon,hi3798mv200-aiao" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, histb_aiao_of_match);
++
++static struct platform_driver histb_aiao_driver = {
++	.probe = histb_aiao_probe,
++	.driver = {
++		.name = "histb-aiao",
++		.of_match_table = histb_aiao_of_match,
++	},
++};
++module_platform_driver(histb_aiao_driver);
++
++MODULE_DESCRIPTION("HiSilicon STB audio interface HDMI output");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+

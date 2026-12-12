@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+#
+# avcompatd - decode what set-top-box userspace sends to the DVB
+# decoder devices that the dvb-av-compat kernel driver presents.
+#
+# The driver passes on the transport stream packets the demux routes
+# to the decoder, and the ioctls userspace issues.  The packets are
+# wrapped back into a transport stream, with a made-up PAT and PMT
+# describing them, and handed to a GStreamer pipeline, which takes care
+# of the clock, the timestamps and the decoding.  What the pipeline
+# learns about the picture is reported back to the driver, which turns
+# it into the events the old API delivers.
+
+import os
+import signal
+import struct
+import sys
+import syslog
+import time
+
+import gi
+gi.require_version('Gst', '1.0')
+from gi.repository import GLib, Gst  # noqa: E402
+
+# GLib moved its Unix helpers to GLibUnix; older versions only have
+# the deprecated names in GLib.
+try:
+    gi.require_version('GLibUnix', '2.0')
+    from gi.repository import GLibUnix  # noqa: E402
+    fd_add_full = GLibUnix.fd_add_full
+    signal_add = GLibUnix.signal_add
+except (ImportError, ValueError):
+    fd_add_full = GLib.unix_fd_add_full
+    signal_add = GLib.unix_signal_add
+
+DEVICE = '/dev/dvb-av-compat'
+
+REC = struct.Struct('<HBBIIi')
+REP = struct.Struct('<HBBIIIQ')
+
+REC_TS, REC_CMD, REC_DATA = 1, 2, 3
+VIDEO, AUDIO, PCR = 0, 1, 2
+REP_SIZE, REP_FRAME_RATE, REP_PROGRESSIVE = 1, 2, 3
+
+# Old DVB API ioctl numbers, without the size and direction bits.
+VIDEO_STOP, VIDEO_PLAY, VIDEO_FREEZE, VIDEO_CONTINUE = 21, 22, 23, 24
+VIDEO_SELECT_SOURCE, VIDEO_SET_STREAMTYPE = 25, 36
+AUDIO_STOP, AUDIO_PLAY, AUDIO_PAUSE, AUDIO_CONTINUE = 1, 2, 3, 4
+AUDIO_SELECT_SOURCE, AUDIO_SET_BYPASS_MODE = 5, 8
+
+# Enigma2's video stream types, as MPEG-TS stream_type.
+VIDEO_TYPES = {0: 0x02, 1: 0x1b, 4: 0x10, 6: 0x01, 7: 0x24}
+
+# Enigma2's audio bypass modes, as stream_type and DVB descriptor.
+AUDIO_TYPES = {
+    1: (0x03, b''),                 # MPEG audio
+    0: (0x06, b'\x6a\x01\x00'),     # AC-3
+    0x22: (0x06, b'\x7a\x01\x00'),  # E-AC-3
+    2: (0x06, b'\x7b\x00'),         # DTS
+    8: (0x0f, b''),                 # AAC, ADTS
+    9: (0x11, b''),                 # HE-AAC, LATM
+}
+
+PMT_PID = 0x1ffe
+PSI_INTERVAL = 0.2
+PUSH_PACKETS = 64
+REBUILD_DELAY_MS = 150
+PID_WAIT = 1.0
+
+VIDEO_BRANCH = ('queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! '
+                'h264parse ! v4l2slh264dec ! '
+                'kmssink driver-name=histb-vdp can-scale=true name=vsink sync=%s async=%s')
+AUDIO_BRANCH = ('queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! '
+                '%s ! audioconvert name=aconv ! audioresample ! '
+                'alsasink name=asink device=%s sync=%s async=%s')
+AUDIO_DECODERS = {
+    'audio/x-ac3': 'ac3parse name=aparse ! avdec_ac3 name=adec',
+    'audio/x-eac3': 'ac3parse name=aparse ! avdec_eac3 name=adec',
+    'audio/mpeg': 'decodebin name=adec',
+}
+SYNC = os.environ.get('AVC_SYNC', 'true')
+LATENCY_MS = int(os.environ.get('AVC_LATENCY_MS', '0'))
+ASYNC = os.environ.get('AVC_ASYNC', 'false')
+ALSA_DEVICE = os.environ.get('AVC_ALSA', 'default')
+DEBUG = os.environ.get('AVC_DEBUG', '') not in ('', '0')
+
+# On a terminal everything goes there, otherwise to syslog.
+TTY = sys.stderr.isatty()
+if not TTY:
+    syslog.openlog('avcompatd', 0, syslog.LOG_DAEMON)
+
+
+def log(*args):
+    msg = ' '.join(str(a) for a in args)
+    if TTY:
+        print('avcompatd:', msg, file=sys.stderr, flush=True)
+    else:
+        syslog.syslog(syslog.LOG_INFO, msg)
+
+
+def debug(*args):
+    if DEBUG:
+        log(*args)
+
+
+def _crc_table():
+    table = []
+    for i in range(256):
+        c = i << 24
+        for _ in range(8):
+            c = ((c << 1) ^ 0x04c11db7) if c & 0x80000000 else (c << 1)
+        table.append(c & 0xffffffff)
+    return table
+
+
+CRC_TABLE = _crc_table()
+
+
+def crc32_mpeg(data):
+    crc = 0xffffffff
+    for b in data:
+        crc = ((crc << 8) & 0xffffffff) ^ CRC_TABLE[(crc >> 24) ^ b]
+    return crc
+
+
+def section(table_id, ext, version, body):
+    length = 5 + len(body) + 4
+    s = bytes([table_id, 0xb0 | (length >> 8), length & 0xff,
+               ext >> 8, ext & 0xff, 0xc1 | ((version & 31) << 1), 0, 0]) + body
+    return s + struct.pack('>I', crc32_mpeg(s))
+
+
+def psi_packet(pid, cc, sec):
+    hdr = bytes([0x47, 0x40 | (pid >> 8), pid & 0xff, 0x10 | (cc & 15)])
+    return (hdr + b'\x00' + sec).ljust(188, b'\xff')
+
+
+class Daemon:
+    def __init__(self):
+        self.fd = os.open(DEVICE, os.O_RDWR | os.O_NONBLOCK)
+        self.buf = b''
+        self.video = {'play': False, 'source': 0, 'type': -1, 'pid': None}
+        self.audio = {'play': False, 'source': 0, 'bypass': -1, 'pid': None}
+        self.pcr_pid = None
+        self.pipeline = None
+        self.src = None
+        self.out = bytearray()
+        self.out_packets = 0
+        self.psi_cc = 0
+        self.psi_version = 0
+        self.psi_time = 0
+        self.rebuild_id = 0
+        self.waiting_since = None
+        self.reported_caps = None
+        self.counts = {}
+        fd_add_full(GLib.PRIORITY_DEFAULT, self.fd, GLib.IOCondition.IN,
+                    self.on_readable)
+        GLib.timeout_add(20, self.on_tick)
+        if DEBUG:
+            GLib.timeout_add(2000, self.on_status)
+
+    # -- input from the driver -------------------------------------------
+
+    def on_readable(self, fd, cond):
+        try:
+            data = os.read(self.fd, 1 << 20)
+        except BlockingIOError:
+            return True
+        buf = self.buf + data
+        pos, end = 0, len(buf)
+        while end - pos >= REC.size:
+            typ, dec, stream, ln, cmd, arg = REC.unpack_from(buf, pos)
+            if end - pos < REC.size + ln:
+                break
+            start = pos + REC.size
+            pos = start + ln
+            if typ == REC_TS:
+                self.on_packet(stream, buf[start:pos])
+            elif typ == REC_CMD:
+                self.on_command(stream, cmd & 0xff, arg)
+        self.buf = buf[pos:]
+        return True
+
+    def want(self, stream):
+        s = self.video if stream == VIDEO else self.audio
+        return s['play'] and s['source'] == 0
+
+    def on_packet(self, stream, pkt):
+        pid = ((pkt[1] & 0x1f) << 8) | pkt[2]
+        if stream == PCR:
+            if pid != self.pcr_pid:
+                self.pcr_pid = pid
+                self.changed('pcr pid %d' % pid)
+            # Usually a copy of a packet that arrives on its own stream too.
+            if pid in (self.video['pid'], self.audio['pid']):
+                return
+        else:
+            s = self.video if stream == VIDEO else self.audio
+            if pid != s['pid']:
+                s['pid'] = pid
+                self.changed('%s pid %d' % ('video' if stream == VIDEO else 'audio', pid))
+        if self.src is not None:
+            self.out += pkt
+            self.out_packets += 1
+            if self.out_packets >= PUSH_PACKETS:
+                self.flush()
+
+    def on_command(self, stream, cmd, arg):
+        if stream == VIDEO:
+            v = self.video
+            if cmd == VIDEO_PLAY:
+                v['play'] = True
+            elif cmd == VIDEO_STOP:
+                v['play'] = False
+            elif cmd == VIDEO_SELECT_SOURCE:
+                v['source'] = arg
+            elif cmd == VIDEO_SET_STREAMTYPE:
+                v['type'] = arg
+            else:
+                return
+            self.changed('video cmd %d arg %d' % (cmd, arg))
+        elif stream == AUDIO:
+            a = self.audio
+            if cmd == AUDIO_PLAY:
+                a['play'] = True
+            elif cmd == AUDIO_STOP:
+                a['play'] = False
+            elif cmd == AUDIO_SELECT_SOURCE:
+                a['source'] = arg
+            elif cmd == AUDIO_SET_BYPASS_MODE:
+                a['bypass'] = arg
+            else:
+                return
+            self.changed('audio cmd %d arg %d' % (cmd, arg))
+
+    # -- the pipeline ----------------------------------------------------
+
+    def changed(self, why):
+        debug(why)
+        if self.rebuild_id:
+            GLib.source_remove(self.rebuild_id)
+        self.rebuild_id = GLib.timeout_add(REBUILD_DELAY_MS, self.rebuild)
+
+    def teardown(self):
+        if self.pipeline is None:
+            return
+        self.pipeline.set_state(Gst.State.NULL)
+        self.pipeline.get_bus().remove_signal_watch()
+        self.pipeline = None
+        self.src = None
+        self.out = bytearray()
+        self.out_packets = 0
+        self.reported_caps = None
+        self.counts = {}
+
+    def streams(self):
+        es = []
+        v, a = self.video, self.audio
+        if self.want(VIDEO) and v['pid'] is not None and v['type'] in VIDEO_TYPES:
+            es.append((VIDEO_TYPES[v['type']], v['pid'], b''))
+        if self.want(AUDIO) and a['pid'] is not None and a['bypass'] in AUDIO_TYPES:
+            st, desc = AUDIO_TYPES[a['bypass']]
+            es.append((st, a['pid'], desc))
+        return es
+
+    def rebuild(self):
+        self.rebuild_id = 0
+        self.teardown()
+
+        if not (self.want(VIDEO) or self.want(AUDIO)):
+            self.waiting_since = None
+            return False
+
+        # Wait a little for packets on every stream that should play.
+        missing = [n for n, s in (('video', self.video), ('audio', self.audio))
+                   if self.want(VIDEO if n == 'video' else AUDIO) and s['pid'] is None]
+        now = time.monotonic()
+        if missing:
+            if self.waiting_since is None:
+                self.waiting_since = now
+            if now - self.waiting_since < PID_WAIT:
+                self.rebuild_id = GLib.timeout_add(100, self.rebuild)
+                return False
+            log('no packets for', ', '.join(missing))
+        self.waiting_since = None
+
+        es = self.streams()
+        if not es:
+            log('nothing that can be played')
+            return False
+
+        self.psi_version = (self.psi_version + 1) & 31
+        self.build(es)
+        return False
+
+    def build(self, es):
+        pcr = self.pcr_pid if self.pcr_pid is not None else es[0][1]
+        body = struct.pack('>HH', 0xe000 | pcr, 0xf000)
+        for st, pid, desc in es:
+            body += struct.pack('>BHH', st, 0xe000 | pid, 0xf000 | len(desc)) + desc
+        self.pmt = section(0x02, 1, self.psi_version, body)
+        self.pat = section(0x00, 1, self.psi_version, struct.pack('>HH', 1, 0xe000 | PMT_PID))
+
+        p = Gst.Pipeline.new('avcompat')
+        src = Gst.ElementFactory.make('appsrc', 'src')
+        src.set_property('caps', Gst.Caps.from_string(
+            'video/mpegts,systemstream=(boolean)true,packetsize=(int)188'))
+        src.set_property('is-live', True)
+        src.set_property('do-timestamp', True)
+        src.set_property('format', Gst.Format.TIME)
+        src.set_property('max-bytes', 4 << 20)
+        demux = Gst.ElementFactory.make('tsdemux', 'demux')
+        p.add(src)
+        p.add(demux)
+        src.link(demux)
+        demux.connect('pad-added', self.on_pad_added)
+
+        bus = p.get_bus()
+        bus.add_signal_watch()
+        bus.connect('message', self.on_message)
+
+        self.pipeline = p
+        self.src = src
+        self.psi_time = 0
+        if LATENCY_MS:
+            p.set_latency(LATENCY_MS * Gst.MSECOND)
+        log('playing', ', '.join('pid %d type 0x%02x' % (pid, st) for st, pid, _ in es),
+            'pcr %d' % pcr)
+        p.set_state(Gst.State.PLAYING)
+
+    def on_pad_added(self, demux, pad):
+        caps = pad.get_current_caps() or pad.query_caps(None)
+        name = caps.get_structure(0).get_name()
+        if name == 'video/x-h264':
+            desc = VIDEO_BRANCH % (SYNC, ASYNC)
+        elif name.startswith('audio/'):
+            desc = AUDIO_BRANCH % (AUDIO_DECODERS.get(name, 'decodebin name=adec'),
+                                  ALSA_DEVICE, SYNC, ASYNC)
+        else:
+            log('no decoder for', name)
+            return
+        debug('decoding', name, 'on', pad.get_name())
+        self.count(pad, 'demux:' + pad.get_name())
+        b = Gst.parse_bin_from_description(desc, True)
+        self.pipeline.add(b)
+        b.sync_state_with_parent()
+        sink = b.get_static_pad('sink')
+        r = pad.link(sink)
+        if r != Gst.PadLinkReturn.OK:
+            log('link failed:', r.value_nick, 'caps', caps.to_string(),
+                'accepts', sink.query_caps(None).to_string())
+        else:
+            debug('linked', pad.get_name(), 'caps', caps.to_string())
+        for sname in ('vsink', 'asink', 'aparse', 'adec', 'aconv'):
+            e = b.get_by_name(sname)
+            if e:
+                self.count(e.get_static_pad('sink'), sname)
+        vsink = b.get_by_name('vsink')
+        if vsink:
+            vsink.get_static_pad('sink').connect('notify::caps', self.on_video_caps)
+
+    def on_message(self, bus, msg):
+        if msg.type == Gst.MessageType.ERROR:
+            err, dbg = msg.parse_error()
+            log('error from', msg.src.get_name(), err.message, dbg or '')
+            self.changed('restart after error')
+        elif msg.type == Gst.MessageType.LATENCY:
+            if self.pipeline is not None:
+                self.pipeline.recalculate_latency()
+        elif msg.type == Gst.MessageType.STATE_CHANGED and msg.src == self.pipeline:
+            old, new, _ = msg.parse_state_changed()
+            debug('pipeline', old.value_nick, '->', new.value_nick)
+        elif msg.type == Gst.MessageType.WARNING:
+            err, dbg = msg.parse_warning()
+            log('warning from', msg.src.get_name(), err.message)
+
+    def flush(self):
+        if self.src is None or not self.out:
+            return
+        now = time.monotonic()
+        data = bytes(self.out)
+        if now - self.psi_time >= PSI_INTERVAL:
+            self.psi_time = now
+            data = (psi_packet(0, self.psi_cc, self.pat) +
+                    psi_packet(PMT_PID, self.psi_cc, self.pmt) + data)
+            self.psi_cc = (self.psi_cc + 1) & 15
+        self.out = bytearray()
+        self.out_packets = 0
+        self.src.emit('push-buffer', Gst.Buffer.new_wrapped(data))
+
+    def count(self, pad, key):
+        if not DEBUG:
+            return
+        self.counts[key] = [0, -1]
+
+        def probe(_pad, info):
+            c = self.counts.get(key)
+            if c is not None:
+                c[0] += 1
+                b = info.get_buffer()
+                if b is not None and b.pts != Gst.CLOCK_TIME_NONE:
+                    c[1] = b.pts
+            return Gst.PadProbeReturn.OK
+        pad.add_probe(Gst.PadProbeType.BUFFER, probe)
+
+    def on_status(self):
+        p = self.pipeline
+        if p is None:
+            return True
+        parts = ['state', p.get_state(0)[1].value_nick]
+        for name in ('vsink', 'asink'):
+            e = p.get_by_name(name)
+            if e is None:
+                continue
+            st = e.get_property('stats')
+            ok, pos = e.query_position(Gst.Format.TIME)
+            parts.append('%s rendered %d dropped %d pos %.2f' % (
+                name, st.get_uint64('rendered')[1], st.get_uint64('dropped')[1],
+                pos / Gst.SECOND if ok else -1))
+        it = p.iterate_recurse()
+        while True:
+            r, e = it.next()
+            if r != Gst.IteratorResult.OK:
+                break
+            f = e.get_factory()
+            if f and f.get_name() == 'queue':
+                parts.append('%s %dms' % (e.get_name(),
+                             e.get_property('current-level-time') // Gst.MSECOND))
+        for k, (n, pts) in sorted(self.counts.items()):
+            parts.append('%s %d@%.2f' % (k, n, pts / Gst.SECOND if pts >= 0 else -1))
+        if self.pipeline is not None:
+            clk = self.pipeline.get_clock()
+            if clk is not None:
+                parts.append('rt %.2f' % ((clk.get_time() - self.pipeline.get_base_time()) / Gst.SECOND))
+        log(*parts)
+        return True
+
+    def on_tick(self):
+        self.flush()
+        return True
+
+    # -- reports to the driver -------------------------------------------
+
+    def report(self, typ, a=0, b=0, c=0, pts=0):
+        try:
+            os.write(self.fd, REP.pack(typ, 0, 0, a, b, c, pts))
+        except OSError as e:
+            log('report failed:', e)
+
+    def on_video_caps(self, pad, _pspec):
+        caps = pad.get_current_caps()
+        if caps is None:
+            return
+        s = caps.get_structure(0)
+        w, h = s.get_int('width')[1], s.get_int('height')[1]
+        ok, fn, fd = s.get_fraction('framerate')
+        ok2, pn, pd = s.get_fraction('pixel-aspect-ratio')
+        if not ok2 or not pd:
+            pn, pd = 1, 1
+        mode = s.get_string('interlace-mode') or 'progressive'
+        key = (w, h, fn, fd, pn, pd, mode)
+        if key == self.reported_caps:
+            return
+        self.reported_caps = key
+        aspect = 1 if h and w * pn / (h * pd) > 1.55 else 0
+        log('picture %dx%d par %d/%d %s/%s %s' % (w, h, pn, pd, fn, fd, mode))
+        GLib.idle_add(self.send_caps, w, h, aspect,
+                      fn * 1000 // fd if ok and fd else 0,
+                      1 if mode == 'progressive' else 0)
+
+    def send_caps(self, w, h, aspect, rate, progressive):
+        self.report(REP_SIZE, w, h, aspect)
+        if rate:
+            self.report(REP_FRAME_RATE, rate)
+        self.report(REP_PROGRESSIVE, progressive)
+        return False
+
+
+def main():
+    Gst.init(None)
+    try:
+        daemon = Daemon()
+    except OSError as e:
+        log('cannot open %s: %s' % (DEVICE, e.strerror))
+        return 1
+
+    loop = GLib.MainLoop()
+
+    def quit():
+        loop.quit()
+        return GLib.SOURCE_REMOVE
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal_add(GLib.PRIORITY_HIGH, sig, quit)
+
+    log('running')
+    loop.run()
+    # Hand the video plane and the sound card back.
+    daemon.teardown()
+    log('stopped')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

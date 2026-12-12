@@ -1,0 +1,391 @@
+From a50ba87ec3c1c088b81b515b83615b60b239adc8 Mon Sep 17 00:00:00 2001
+From: Tillmann Severin <tillmann.severin@mailbox.org>
+Date: Sat, 5 Dec 2026 13:50:32 +0100
+Subject: [PATCH 51/59] media: histb-vdec: claim the video decoder
+
+The Hi3798MV200 video decoder is four blocks in one register window:
+the macroblock decoder, the start code detector, the bit plane decoder
+and the address translator they fetch through.  Each has an interrupt.
+
+Add a driver that starts their clocks, takes them out of reset in the
+order the vendor uses, reads a few registers back to show that they
+answer, and claims their interrupts.  Nothing is configured and the
+interrupt masks are left at their reset values, which appear to mask.
+How the interrupts are acknowledged is not known yet, so one that
+arrives with its block reporting a cause is switched off instead.
+
+Describe the decoder in the SoC device tree and enable it on the SF8008.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+---
+ .../hisilicon/hi3798mv200-octagon-sf8008.dts  |   4 +
+ arch/arm/boot/dts/hisilicon/hi3798mv200.dtsi  |  35 +++
+ drivers/media/platform/hisilicon/Kconfig      |  12 +
+ drivers/media/platform/hisilicon/Makefile     |   1 +
+ drivers/media/platform/hisilicon/histb-vdec.c | 264 ++++++++++++++++++
+ 5 files changed, 316 insertions(+)
+ create mode 100644 drivers/media/platform/hisilicon/histb-vdec.c
+
+diff --git a/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts b/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
+index a4113a691772..34bed11f05ba 100644
+--- a/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
++++ b/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
+@@ -323,3 +323,7 @@ &demux {
+ 	hisilicon,input-port = <1>;
+ 	dvb-frontends = <&demod_c>;
+ };
++
++&vdec {
++	status = "okay";
++};
+diff --git a/arch/arm/boot/dts/hisilicon/hi3798mv200.dtsi b/arch/arm/boot/dts/hisilicon/hi3798mv200.dtsi
+index 94419734cf78..b5409384bff6 100644
+--- a/arch/arm/boot/dts/hisilicon/hi3798mv200.dtsi
++++ b/arch/arm/boot/dts/hisilicon/hi3798mv200.dtsi
+@@ -519,5 +519,40 @@ demux: demux@9c00000 {
+ 			hisilicon,crg = <&crg>;
+ 			status = "disabled";
+ 		};
++
++		/*
++		 * The video decoder: the macroblock decoder (VDM) with its
++		 * start code detector (SCD), bit plane decoder (BPD) and
++		 * address translator (MMU) in one 64 KiB window.  All of them
++		 * run from the decoder clock except the bit plane decoder and
++		 * the translator, which have gates of their own.  The second
++		 * set of decoder interrupts (SPI 105, 106 and 148) belongs to
++		 * the secure world.
++		 */
++		vdec: video-codec@8c30000 {
++			compatible = "hisilicon,hi3798mv200-vdec";
++			reg = <0x8c30000 0xc000>,
++			      <0x8c3c000 0x1000>,
++			      <0x8c3d000 0x1000>,
++			      <0x8c3f000 0x1000>;
++			reg-names = "vdm", "scd", "bpd", "mmu";
++			interrupts = <GIC_SPI 95 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 104 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 99 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 149 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "vdm", "scd", "bpd", "mmu";
++			clocks = <&crg HISTB_VDH_CLK>,
++				 <&crg HISTB_VDH_DSP_CLK>,
++				 <&crg HISTB_BPD_CLK>,
++				 <&crg HISTB_VDH_SMMU_CLK>;
++			clock-names = "vdh", "dsp", "bpd", "mmu";
++			resets = <&crg 0x78 4>,
++				 <&crg 0x78 5>,
++				 <&crg 0x78 6>,
++				 <&crg 0x88 4>,
++				 <&crg 0x33c 4>;
++			reset-names = "vdh", "scd", "mfd", "bpd", "mmu";
++			status = "disabled";
++		};
+ 	};
+ };
+diff --git a/drivers/media/platform/hisilicon/Kconfig b/drivers/media/platform/hisilicon/Kconfig
+index 31c9caadb3e2..e5f28f708631 100644
+--- a/drivers/media/platform/hisilicon/Kconfig
++++ b/drivers/media/platform/hisilicon/Kconfig
+@@ -17,6 +17,18 @@ config VIDEO_HISTB_DEMUX
+ 	  To compile this driver as a module, choose M here: the module will
+ 	  be called histb-demux.
+ 
++config VIDEO_HISTB_VDEC
++	tristate "HiSilicon set-top box video decoder"
++	depends on ARCH_HISI || COMPILE_TEST
++	depends on OF
++	help
++	  Support for the video decoder found on HiSilicon set-top box SoCs
++	  such as the Hi3798MV200.  For now this only brings the decoder
++	  blocks up and claims their interrupts; it does not decode.
++
++	  To compile this driver as a module, choose M here: the module will
++	  be called histb-vdec.
++
+ config DVB_NIM_SOCKETS
+ 	tristate "Tuner sockets described to set-top box userspace"
+ 	depends on OF && I2C && PROC_FS
+diff --git a/drivers/media/platform/hisilicon/Makefile b/drivers/media/platform/hisilicon/Makefile
+index fea5c64ebc34..7e5542878237 100644
+--- a/drivers/media/platform/hisilicon/Makefile
++++ b/drivers/media/platform/hisilicon/Makefile
+@@ -1,4 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ 
+ obj-$(CONFIG_VIDEO_HISTB_DEMUX) += histb-demux.o
++obj-$(CONFIG_VIDEO_HISTB_VDEC) += histb-vdec.o
+ obj-$(CONFIG_DVB_NIM_SOCKETS) += nim-sockets.o
+diff --git a/drivers/media/platform/hisilicon/histb-vdec.c b/drivers/media/platform/hisilicon/histb-vdec.c
+new file mode 100644
+index 000000000000..742921bbbe0b
+--- /dev/null
++++ b/drivers/media/platform/hisilicon/histb-vdec.c
+@@ -0,0 +1,264 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Video decoder found on HiSilicon set-top box SoCs.
++ *
++ * The decoder is four blocks sharing one register window: the macroblock
++ * decoder (VDM) that reconstructs pictures, the start code detector (SCD)
++ * that splits an elementary stream into the units the VDM is fed, a bit
++ * plane decoder (BPD) for VC-1, and the address translator (MMU) all of
++ * them fetch through.
++ *
++ * So far this only brings the blocks up: their clocks are started, they
++ * are taken out of reset, a few registers are read back to show that they
++ * answer, and their interrupts are claimed.  Nothing is configured, and
++ * the interrupt masks are left alone.  Their reset values suggest that a
++ * set bit masks, so no block should interrupt, but how an interrupt is
++ * acknowledged is not known yet.  One that arrives with its block
++ * reporting a cause is therefore switched off rather than acknowledged,
++ * so that it cannot storm.
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/reset.h>
++
++/* Macroblock decoder */
++#define VDM_STATE		0x01c
++#define VDM_INT_STATE		0x020
++#define VDM_INT_MASK		0x024
++#define VDM_EMAR_ID		0x030
++
++/* Start code detector */
++#define SCD_EMAR_ID		0x004
++#define SCD_INT_MASK		0x81c
++#define SCD_OVER		0x840
++
++/* Bit plane decoder */
++#define BPD_INT_MASK		0x034
++#define BPD_STATE		0x040
++#define BPD_INT_STATE		0x044
++
++/* Address translator, non-secure side */
++#define MMU_SCR			0x000
++#define MMU_INTMASK_NS		0x020
++#define MMU_INTSTAT_NS		0x028
++
++enum histb_vdec_block {
++	HISTB_VDEC_VDM,
++	HISTB_VDEC_SCD,
++	HISTB_VDEC_BPD,
++	HISTB_VDEC_MMU,
++	HISTB_VDEC_NUM_BLOCKS,
++};
++
++static const char *const histb_vdec_block_names[HISTB_VDEC_NUM_BLOCKS] = {
++	"vdm", "scd", "bpd", "mmu",
++};
++
++/*
++ * Where each block reports why it raised its interrupt.  The start code
++ * detector has no such register that is known: SCD_OVER reads 2 straight
++ * out of reset, so it is a state rather than a cause.
++ */
++#define HISTB_VDEC_NO_STATUS	(~0U)
++
++static const unsigned int histb_vdec_int_status[HISTB_VDEC_NUM_BLOCKS] = {
++	VDM_INT_STATE, HISTB_VDEC_NO_STATUS, BPD_INT_STATE, MMU_INTSTAT_NS,
++};
++
++static const char *const histb_vdec_reset_names[] = {
++	"vdh", "scd", "mfd", "bpd", "mmu",
++};
++
++#define HISTB_VDEC_NUM_RESETS	ARRAY_SIZE(histb_vdec_reset_names)
++
++struct histb_vdec;
++
++struct histb_vdec_block_info {
++	struct histb_vdec *vdec;
++	const char *name;
++	void __iomem *base;
++	unsigned int int_status;
++	int irq;
++};
++
++struct histb_vdec {
++	struct device *dev;
++	struct histb_vdec_block_info blocks[HISTB_VDEC_NUM_BLOCKS];
++	struct clk_bulk_data *clks;
++	int num_clks;
++	struct reset_control_bulk_data resets[HISTB_VDEC_NUM_RESETS];
++};
++
++static irqreturn_t histb_vdec_irq(int irq, void *data)
++{
++	struct histb_vdec_block_info *blk = data;
++	u32 status;
++
++	/*
++	 * Without a cause register the interrupt cannot be told apart from
++	 * a spurious one; if it storms, the core's spurious interrupt
++	 * detection switches it off.
++	 */
++	if (blk->int_status == HISTB_VDEC_NO_STATUS)
++		return IRQ_NONE;
++
++	status = readl(blk->base + blk->int_status);
++	if (!status)
++		return IRQ_NONE;
++
++	dev_warn(blk->vdec->dev,
++		 "%s interrupt with status %08x, switching it off\n",
++		 blk->name, status);
++	disable_irq_nosync(irq);
++	return IRQ_HANDLED;
++}
++
++static void histb_vdec_power_off(void *data)
++{
++	struct histb_vdec *vdec = data;
++
++	reset_control_bulk_assert(HISTB_VDEC_NUM_RESETS, vdec->resets);
++	clk_bulk_disable_unprepare(vdec->num_clks, vdec->clks);
++}
++
++static int histb_vdec_power_on(struct histb_vdec *vdec)
++{
++	int ret;
++
++	ret = reset_control_bulk_assert(HISTB_VDEC_NUM_RESETS, vdec->resets);
++	if (ret)
++		return ret;
++
++	ret = clk_bulk_prepare_enable(vdec->num_clks, vdec->clks);
++	if (ret)
++		return ret;
++
++	/* Let the clocks reach the blocks before they leave reset. */
++	usleep_range(30, 60);
++
++	ret = reset_control_bulk_deassert(HISTB_VDEC_NUM_RESETS, vdec->resets);
++	if (ret) {
++		clk_bulk_disable_unprepare(vdec->num_clks, vdec->clks);
++		return ret;
++	}
++
++	usleep_range(30, 60);
++	return 0;
++}
++
++static void histb_vdec_report(struct histb_vdec *vdec)
++{
++	void __iomem *vdm = vdec->blocks[HISTB_VDEC_VDM].base;
++	void __iomem *scd = vdec->blocks[HISTB_VDEC_SCD].base;
++	void __iomem *bpd = vdec->blocks[HISTB_VDEC_BPD].base;
++	void __iomem *mmu = vdec->blocks[HISTB_VDEC_MMU].base;
++
++	dev_info(vdec->dev,
++		 "vdm: emar %08x state %08x int %08x mask %08x\n",
++		 readl(vdm + VDM_EMAR_ID), readl(vdm + VDM_STATE),
++		 readl(vdm + VDM_INT_STATE), readl(vdm + VDM_INT_MASK));
++	dev_info(vdec->dev, "scd: emar %08x over %08x mask %08x\n",
++		 readl(scd + SCD_EMAR_ID), readl(scd + SCD_OVER),
++		 readl(scd + SCD_INT_MASK));
++	dev_info(vdec->dev, "bpd: state %08x int %08x mask %08x\n",
++		 readl(bpd + BPD_STATE), readl(bpd + BPD_INT_STATE),
++		 readl(bpd + BPD_INT_MASK));
++	dev_info(vdec->dev, "mmu: scr %08x int %08x mask %08x\n",
++		 readl(mmu + MMU_SCR), readl(mmu + MMU_INTSTAT_NS),
++		 readl(mmu + MMU_INTMASK_NS));
++}
++
++static int histb_vdec_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct histb_vdec *vdec;
++	unsigned int i;
++	int ret;
++
++	vdec = devm_kzalloc(dev, sizeof(*vdec), GFP_KERNEL);
++	if (!vdec)
++		return -ENOMEM;
++	vdec->dev = dev;
++
++	for (i = 0; i < HISTB_VDEC_NUM_BLOCKS; i++) {
++		struct histb_vdec_block_info *blk = &vdec->blocks[i];
++
++		blk->vdec = vdec;
++		blk->name = histb_vdec_block_names[i];
++		blk->int_status = histb_vdec_int_status[i];
++		blk->base = devm_platform_ioremap_resource_byname(pdev,
++								  blk->name);
++		if (IS_ERR(blk->base))
++			return PTR_ERR(blk->base);
++
++		blk->irq = platform_get_irq_byname(pdev, blk->name);
++		if (blk->irq < 0)
++			return blk->irq;
++	}
++
++	vdec->num_clks = devm_clk_bulk_get_all(dev, &vdec->clks);
++	if (vdec->num_clks < 0)
++		return dev_err_probe(dev, vdec->num_clks, "no clocks\n");
++
++	for (i = 0; i < HISTB_VDEC_NUM_RESETS; i++)
++		vdec->resets[i].id = histb_vdec_reset_names[i];
++	ret = devm_reset_control_bulk_get_exclusive(dev, HISTB_VDEC_NUM_RESETS,
++						    vdec->resets);
++	if (ret)
++		return dev_err_probe(dev, ret, "no resets\n");
++
++	ret = histb_vdec_power_on(vdec);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot power up\n");
++
++	ret = devm_add_action_or_reset(dev, histb_vdec_power_off, vdec);
++	if (ret)
++		return ret;
++
++	histb_vdec_report(vdec);
++
++	/*
++	 * Requested only now that the blocks are clocked, so that the
++	 * handler can read their status, and released before they are
++	 * stopped again.
++	 */
++	for (i = 0; i < HISTB_VDEC_NUM_BLOCKS; i++) {
++		struct histb_vdec_block_info *blk = &vdec->blocks[i];
++
++		ret = devm_request_irq(dev, blk->irq, histb_vdec_irq, 0,
++				       devm_kasprintf(dev, GFP_KERNEL,
++						      "vdec-%s", blk->name),
++				       blk);
++		if (ret)
++			return dev_err_probe(dev, ret,
++					     "cannot claim %s interrupt\n",
++					     blk->name);
++	}
++
++	platform_set_drvdata(pdev, vdec);
++	return 0;
++}
++
++static const struct of_device_id histb_vdec_of_match[] = {
++	{ .compatible = "hisilicon,hi3798mv200-vdec" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, histb_vdec_of_match);
++
++static struct platform_driver histb_vdec_driver = {
++	.probe = histb_vdec_probe,
++	.driver = {
++		.name = "histb-vdec",
++		.of_match_table = histb_vdec_of_match,
++	},
++};
++module_platform_driver(histb_vdec_driver);
++
++MODULE_DESCRIPTION("HiSilicon set-top box video decoder");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+
