@@ -1,3 +1,4 @@
+PKGR:packagegroup-machine-base = "${PR}.1${EXTENDPRAUTO}"
 
 PACKAGES += " \
             ${@bb.utils.contains("DISTRO_FEATURES", "smbfs", "packagegroup-base-smbfs-client", "", d)} \

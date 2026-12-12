@@ -270,12 +270,13 @@ EXTRA_IMAGEDEPENDS += "\
     enigma2-plugin-systemplugins-vfdcontrol \
     "
 
-MACHINE_EXTRA_RDEPENDS += "\
+MACHINE_EXTRA_RDEPENDS += "${@bb.utils.contains('MACHINEBUILD', 'gb800solo', 'mtd-utils-jffs2', '', d)}"
+
+MACHINE_EXTRA_RRECOMMENDS += "\
     enigma2-plugin-systemplugins-vfdcontrol \
     ${@bb.utils.contains('MACHINE', 'gb7252', 'enigma2-plugin-systemplugins-remotecontrolcode' , '', d)} \
     ${@bb.utils.contains('MACHINE', 'gb72604', 'enigma2-plugin-systemplugins-remotecontrolcode' , '', d)} \
     ${@bb.utils.contains('MACHINE', 'gbmv200', 'enigma2-plugin-systemplugins-remotecontrolcode' , '', d)} \
-    ${@bb.utils.contains('MACHINEBUILD', 'gb800solo', 'mtd-utils-jffs2' , '', d)} \
     ${@bb.utils.contains('MACHINEBUILD', 'gbipbox', 'enigma2-plugin-extensions-gbipboxclient' , '', d)} \
     ${@bb.utils.contains('MACHINEBUILD', 'gbip4k', 'enigma2-plugin-extensions-gbipboxclient' , '', d)} \
 "

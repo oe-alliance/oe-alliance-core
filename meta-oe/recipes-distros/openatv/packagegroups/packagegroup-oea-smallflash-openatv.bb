@@ -9,6 +9,7 @@ inherit packagegroup
 ALLOW_EMPTY:${PN} = "1"
 
 PV = "${IMAGE_VERSION}"
+PR = "r1"
 
 # Backward compatibility: StartWizard installs by old name
 RPROVIDES:${PN} = "packagegroup-openatv-small"
@@ -26,11 +27,14 @@ RDEPENDS:${PN} = " \
     packagegroup-openatv-smallbox-iptv \
     busybox-telnetd \
     vsftpd \
-    ${@bb.utils.contains('MACHINE_FEATURES', 'dvbc-only', '', 'enigma2-plugin-settings-defaultsat', d)} \
     tar \
     ofgwrite \
-    enigma2-plugin-systemplugins-hotplug \
-    enigma2-plugin-extensions-mediascanner \
     ${@bb.utils.contains('MACHINE_FEATURES', 'dreamboxv1', 'mtd-utils-jffs2', '', d)} \
     ${@bb.utils.contains('MACHINE_FEATURES', 'dreamboxv2', 'e2fsprogs-badblocks', '', d)} \
+"
+
+RRECOMMENDS:${PN} = "\
+    ${@bb.utils.contains('MACHINE_FEATURES', 'dvbc-only', '', 'enigma2-plugin-settings-defaultsat', d)} \
+    enigma2-plugin-systemplugins-hotplug \
+    enigma2-plugin-extensions-mediascanner \
 "

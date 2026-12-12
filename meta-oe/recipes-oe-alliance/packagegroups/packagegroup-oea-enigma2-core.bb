@@ -4,6 +4,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda
                     file://${COREBASE}/meta/COPYING.MIT;md5=3da9cfbcb788c80a0384361b4de20420"
 
 PACKAGE_ARCH = "${MACHINE_ARCH}"
+PR:openatv = "r1"
 
 inherit packagegroup
 
@@ -26,27 +27,35 @@ RDEPENDS:${PN} = "\
     bzip2 \
     pbzip2 \
     rsync \
-    enigma2-plugin-systemplugins-hotplug \
+    ${@bb.utils.contains("DISTRO_NAME", "openatv", "", "${ENIGMA2_CORE_PLUGINS}", d)} \
     ${@bb.utils.contains("MACHINE_FEATURES", "smallflash", "", "${ENIGMA2_CORE_EXTENDED_RDEPENDS}", d)} \
     "
 
 ENIGMA2_CORE_EXTENDED_RDEPENDS = "\
     aio-grab \
     ${@bb.utils.contains_any("TARGET_ARCH", "arm aarch64", "edid-decode", "", d)} \
-    enigma2-plugin-extensions-pictureplayer \
-    enigma2-plugin-systemplugins-satfinder \
-    enigma2-plugin-extensions-openwebif \
-    enigma2-plugin-extensions-mediascanner \
-    enigma2-plugin-systemplugins-networkbrowser \
     autofs \
     enigma2-locale-meta \
     packagegroup-oea-wifi \
     wireless-tools \
     nmap \
     network-usb-drivers-meta \
-    ${@get_transcoding_plugin_package(d)} \
     ${@bb.utils.contains("MACHINEBUILD", "gbquad", "enigma2-plugin-drivers-network-usb-smsc75xx", "", d)} \
     ${@bb.utils.contains("MACHINEBUILD", "gbquadplus", "enigma2-plugin-drivers-network-usb-smsc75xx", "", d)} \
+    "
+
+ENIGMA2_CORE_PLUGINS = "\
+    enigma2-plugin-systemplugins-hotplug \
+    ${@bb.utils.contains("MACHINE_FEATURES", "smallflash", "", "${ENIGMA2_CORE_EXTENDED_PLUGINS}", d)} \
+    "
+
+ENIGMA2_CORE_EXTENDED_PLUGINS = "\
+    enigma2-plugin-extensions-pictureplayer \
+    enigma2-plugin-systemplugins-satfinder \
+    enigma2-plugin-extensions-openwebif \
+    enigma2-plugin-extensions-mediascanner \
+    enigma2-plugin-systemplugins-networkbrowser \
+    ${@get_transcoding_plugin_package(d)} \
     ${@bb.utils.contains("DISTRO_FEATURES", "no-autobouquetsmaker", "", "enigma2-plugin-systemplugins-autobouquetsmaker", d)} \
     ${@bb.utils.contains("MACHINE_FEATURES", "dvbc-only", "", "enigma2-plugin-systemplugins-positionersetup", d)} \
     ${@bb.utils.contains("MACHINE_FEATURES", "blindscan-dvbs", "enigma2-plugin-systemplugins-blindscan", "", d)} \
@@ -61,6 +70,7 @@ ENIGMA2_CORE_EXTENDED_RDEPENDS = "\
     "
 
 RRECOMMENDS:${PN} = "\
+    ${@bb.utils.contains("DISTRO_NAME", "openatv", "${ENIGMA2_CORE_PLUGINS}", "", d)} \
     ${@bb.utils.contains("DISTRO_NAME", "openvix", "" , "enigma2-locale-de", d)} \ 
     enigma2-locale-en \
     ${@bb.utils.contains("DISTRO_NAME", "openvix", "" , "enigma2-locale-fr", d)} \
