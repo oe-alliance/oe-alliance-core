@@ -1,0 +1,61 @@
+Subject: [PATCH] JediEPGXtream: restore the EPG data directory on startup
+
+The settings directory can be missing even when the plugin is installed.
+Create the source directory and its parents before the screen creates
+epg.json. Restore the packaged EPG list only when no user list exists.
+
+Upstream-Status: Pending
+
+diff --git a/usr/lib/enigma2/python/Plugins/Extensions/JediEPGXtream/plugin.py b/usr/lib/enigma2/python/Plugins/Extensions/JediEPGXtream/plugin.py
+index 471ff78..21eef11 100644
+--- a/usr/lib/enigma2/python/Plugins/Extensions/JediEPGXtream/plugin.py
++++ b/usr/lib/enigma2/python/Plugins/Extensions/JediEPGXtream/plugin.py
+@@ -1,16 +1,19 @@
+ #!/usr/bin/python
+ # -*- coding: utf-8 -*-
+ 
+-# for localized messages
+-from . import _
+-
+-# from Components.config import *
+-from Plugins.Plugin import PluginDescriptor
+-from enigma import getDesktop, addFont
+-from Components.config import config
+-
+ import os
++from os import makedirs
++from os.path import exists, join
+ import shutil
++from shutil import copyfileobj
++
++from enigma import addFont, getDesktop
++
++from Components.config import config
++from Plugins.Plugin import PluginDescriptor
++from Screens.MessageBox import MessageBox
++
++from . import _
+ 
+ screenwidth = getDesktop(0).size()
+ 
+@@ -55,9 +58,17 @@ else:
+ 
+ 
+ def main(session, **kwargs):
+-    from . import main
+-    session.open(main.JediEPGXtream_Main)
+-    return
++	from .main import JediEPGXtream_Main  # The screen imports its settings from this module.
++
++	try:
++		makedirs(sourcelist, exist_ok=True)
++		if not exists(epg_file):
++			with open(join(dir_plugins, "epglist.txt"), "rb") as source, open(epg_file, "xb") as target:
++				copyfileobj(source, target)
++	except OSError as err:
++		session.open(MessageBox, _("Unable to prepare the JediEPGXtream configuration.\n%s") % err, type=MessageBox.TYPE_ERROR)
++		return
++	session.open(JediEPGXtream_Main)
+ 
+ 
+ def Plugins(**kwargs):
