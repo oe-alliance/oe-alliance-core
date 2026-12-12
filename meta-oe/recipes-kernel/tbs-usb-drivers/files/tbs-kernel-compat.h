@@ -53,4 +53,13 @@
 #define IS_REACHABLE(option) (option)
 #endif
 
+/* The class argument was removed from the mux-core API. */
+#ifdef TBS_I2C_MUX_NO_CLASS
+#define tbs_i2c_mux_add_adapter(muxc, force_nr, chan_id) \
+	i2c_mux_add_adapter(muxc, force_nr, chan_id)
+#else
+#define tbs_i2c_mux_add_adapter(muxc, force_nr, chan_id) \
+	i2c_mux_add_adapter(muxc, force_nr, chan_id, 0)
+#endif
+
 #endif /* TBS_KERNEL_COMPAT_H */

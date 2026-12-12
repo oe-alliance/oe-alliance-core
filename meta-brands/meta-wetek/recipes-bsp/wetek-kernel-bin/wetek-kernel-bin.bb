@@ -28,7 +28,10 @@ do_compile() {
         -d Image.gz:${DEPLOY_DIR_IMAGE}/wetek-slot-initramfs-${MACHINE}.cpio.gz:${DEPLOY_DIR_IMAGE}/${WETEK_KERNEL_DTB} \
         kernel.bin
     size=$(stat -c %s kernel.bin)
-    [ "$size" -le $(expr ${WETEK_KERNEL_PART_MIB} \* 1048576) ] || bbfatal "kernel.bin ($size bytes) does not fit the kernel partition"
+    partitionSize=$(expr ${WETEK_KERNEL_PART_MIB} \* 1048576)
+    [ "$size" -le "$partitionSize" ] || bbfatal "kernel.bin ($size bytes) does not fit the kernel partition"
+    # ofgwrite requires a full partition image for the kernel shared by all slots.
+    truncate -s "$partitionSize" kernel.bin
 }
 
 do_deploy() {

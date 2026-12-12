@@ -37,6 +37,10 @@ do_install:append() {
 PROVIDES:remove = "${@'virtual/libgles1 virtual/libgles2 virtual/egl virtual/libgbm' if d.getVar('MESA_SOC_GL') == '1' else ''}"
 PROVIDES += "virtual/egl-native virtual/nativesdk-egl"
 
+# Match the runtime aliases used by libretro only when Mesa supplies the libraries.
+RPROVIDES:libegl-mesa:append:class-target = "${@' virtual-egl' if d.getVar('MESA_SOC_GL') == '0' else ''}"
+RPROVIDES:libgles2-mesa:append:class-target = "${@' virtual-libgles2' if d.getVar('MESA_SOC_GL') == '0' else ''}"
+
 REQUIRED_DISTRO_FEATURES = ""
 ANY_OF_DISTRO_FEATURES:class-target = ""
 
