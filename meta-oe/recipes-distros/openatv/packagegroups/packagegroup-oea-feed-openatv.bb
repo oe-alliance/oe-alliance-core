@@ -7,7 +7,7 @@ ALLOW_EMPTY:${PN} = "1"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 PV = "${IMAGE_VERSION}"
-PR = "r2"
+PR = "r3"
 
 inherit packagegroup
 
@@ -33,6 +33,7 @@ RRECOMMENDS:${PN} = "\
     ${@bb.utils.contains_any('TARGET_ARCH', 'arm aarch64', 'sysbench', '', d)} \
     ${@bb.utils.contains_any('DEFAULTTUNE', 'cortexa15hf-neon-vfpv4 aarch64', 'enigma2-plugin-extensions-telerising', '', d)} \
     enigma2-plugin-extensions-enhancedmoviecenter \
+    enigma2-plugin-extensions-piconbrowser \
     enigma2-plugin-extensions-bmediacenter \
     enigma2-plugin-settings-defaultsat \
     enigma2-plugin-extensions-dvbimanager \

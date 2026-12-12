@@ -14,14 +14,16 @@ MTD_KERNEL = "mmcblk0p4"
 MTD_ROOTFS = "mmcblk0p13"
 MULTIBOOT_STARTUP_DEFAULT ?= "STARTUP_1"
 
+PR:append:pn-packagegroup-core-boot = ".1"
+
 MACHINE_ESSENTIAL_EXTRA_RDEPENDS += " \
     vuplus-platform-util-${MACHINE} \
-    enigma2-plugin-systemplugins-remotecontrolcode \
     "
 
 DVBPROVIDER = "kernel"
 
 MACHINE_ESSENTIAL_EXTRA_RRECOMMENDS += " \
+    enigma2-plugin-systemplugins-remotecontrolcode \
     kernel-module-cdfs \
     kernel-module-zram \
     kernel-module-ext2 \

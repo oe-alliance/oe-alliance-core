@@ -4,7 +4,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda
                     file://${COREBASE}/meta/COPYING.MIT;md5=3da9cfbcb788c80a0384361b4de20420"
 
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r3"
+PR = "r4"
 
 inherit packagegroup
 
@@ -18,12 +18,10 @@ OPENATV_COMMON = "\
     enigma2-skindefault \
     socketdaemon \
     e2-route-metric \
-    enigma2-plugin-systemplugins-hotplug \
     "
 
 OPENATV_SMALLBOX = "\
     enigma2-plugin-skins-umbra \
-    ${@bb.utils.contains('MACHINE_FEATURES', 'dvd', 'enigma2-plugin-extensions-dvdplayer', '', d)} \
     "
 
 OPENATV_STANDARD = "\
@@ -34,8 +32,6 @@ OPENATV_STANDARD = "\
     hdparm \
     smartmontools \
     coreutils-stdbuf \
-    enigma2-plugin-extensions-piconbrowser \
-    enigma2-plugin-extensions-crashreporter \
     recoverymanager \
     ${OPENATV_EXTENDED} \
     "
@@ -56,19 +52,32 @@ OPENATV_EXTENDED = "\
     rtmpdump \
     zip \
     ofgwrite \
+    ${@bb.utils.contains("MACHINE_FEATURES", "dreamboxv1", "mtd-utils-jffs2", "", d)} \
+    ${@bb.utils.contains("MACHINE_FEATURES", "dreamboxv2", "e2fsprogs-badblocks", "", d)} \
+    "
+
+USBBOOT = "\
+    ${@bb.utils.contains_any("MACHINE", "dm800se dm500hd", "", "enigma2-plugin-extensions-dflash", d)} \
+    "
+
+# Preinstall plugins without making the distro package depend on them.
+OPENATV_SMALLBOX_PLUGINS = "${@bb.utils.contains('MACHINE_FEATURES', 'dvd', 'enigma2-plugin-extensions-dvdplayer', '', d)}"
+
+OPENATV_STANDARD_PLUGINS = "\
+    enigma2-plugin-extensions-crashreporter \
     enigma2-plugin-extensions-cutlisteditor \
     enigma2-plugin-extensions-dvdplayer \
     enigma2-plugin-extensions-filecommander \
     enigma2-plugin-extensions-atilehd \
     enigma2-plugin-extensions-enhancedmoviecenter \
-    ${@bb.utils.contains("MACHINE_FEATURES", "dreamboxv1", "${USBBOOT} mtd-utils-jffs2", "", d)} \
-    ${@bb.utils.contains("MACHINE_FEATURES", "dreamboxv2", "e2fsprogs-badblocks", "", d)} \
+    ${@bb.utils.contains("MACHINE_FEATURES", "dreamboxv1", "${USBBOOT}", "", d)} \
     ${@bb.utils.contains("MACHINE_FEATURES", "grautec", "enigma2-plugin-extensions-grautec", "", d)} \
     ${@bb.utils.contains("MACHINE_FEATURES", "dvbc-only", "", "enigma2-plugin-extensions-programmlistenupdater", d)} \
     "
 
-USBBOOT = "\
-    ${@bb.utils.contains_any("MACHINE", "dm800se dm500hd", "", "enigma2-plugin-extensions-dflash", d)} \
+RRECOMMENDS:${PN} = "\
+    enigma2-plugin-systemplugins-hotplug \
+    ${@d.getVar('OPENATV_SMALLBOX_PLUGINS') if bb.utils.contains('MACHINE_FEATURES', 'smallflash', True, False, d) else d.getVar('OPENATV_STANDARD_PLUGINS')} \
     "
 
 RRECOMMENDS:${PN}:append:bre2zet2c = " enigma2-plugin-systemplugins-satipclient"
