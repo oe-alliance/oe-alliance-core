@@ -22,27 +22,6 @@ do_install() {
     chmod -R a+rX ${D}/usr/share/enigma2/
 }
 
-pkg_postinst:${PN} () {
-#!/bin/sh
-if [ -f /tmp/GlamourAuraFHD-ATV/skin.xml ]; then
-    rm -rf /usr/share/enigma2/GlamourAuraFHD-ATV/
-    mv /tmp/GlamourAuraFHD-ATV /usr/share/enigma2/
-fi
-echo "                                                                        "
-echo "Glamour Aura FHD ATV skin is now successfully installed on your receiver"
-echo "                       Enjoy!!!                                         "
-}
-
-pkg_postrm:${PN} () {
-#!/bin/sh
-rm -rf /usr/share/enigma2/GlamourAuraFHD-ATV
-rm -rf /usr/lib/enigma2/python/Components/Converter/Glam*
-rm -rf /usr/lib/enigma2/python/Components/Renderer/Glam*
-echo "                                                                      "
-echo "Glamour Aura FHD ATV skin was successfully removed from your receiver."
-echo "                                                                      "
-}
-
 pkg_preinst:${PN} () {
 #!/bin/sh
 echo "                        *******                             "
@@ -60,20 +39,49 @@ echo "                                             "
 echo "                                             "
 echo "                                             "
 echo "                                             "
+# Nothing to keep when the image is built (offline root file system).
+[ -n "$D" ] && exit 0
 echo "Checking if a previous version of Glamour Aura FHD ATV skin is installed..."
-if [ -f /usr/share/enigma2/GlamourAuraFHD-ATV/skin.xml ]; then
-    cp -R /usr/share/enigma2/GlamourAuraFHD-ATV/ /tmp
-    rm -rf /usr/share/enigma2/GlamourAuraFHD-ATV
-    rm -rf /usr/lib/enigma2/python/Components/Converter/Glam*
-    rm -rf /usr/lib/enigma2/python/Components/Renderer/Glam*
-    echo "                                               "
-    echo "Previous Glamour Aura FHD ATV skin installation"
-    echo "    was found and removed successfully!        "
-    echo "                                               "
-fi
+# An upgrade keeps only the user's choices of the skin: the screens chosen in the skin's setup
+# (mySkin, mySkin_off) and the skin_user_*.xml parts. All other files come from the new version.
+for SKIN in GlamourAuraFHD-ATV GlamourAuraWQHD-ATV; do
+    DIR=/usr/share/enigma2/$SKIN
+    KEEP=/tmp/$SKIN.user
+    rm -rf $KEEP
+    if [ -d $DIR ]; then
+        mkdir -p $KEEP
+        for ITEM in mySkin mySkin_off skin_user_*.xml; do
+            if [ -e "$DIR/$ITEM" ] || [ -L "$DIR/$ITEM" ]; then
+                cp -a "$DIR/$ITEM" $KEEP/
+            fi
+        done
+    fi
+done
 echo "                                                   "
 echo "Glamour Aura FHD ATV skin is now being installed..."
 echo "                                                   "
+}
+
+pkg_postinst:${PN} () {
+#!/bin/sh
+[ -n "$D" ] && exit 0
+for SKIN in GlamourAuraFHD-ATV GlamourAuraWQHD-ATV; do
+    DIR=/usr/share/enigma2/$SKIN
+    KEEP=/tmp/$SKIN.user
+    if [ -d $KEEP ] && [ -d $DIR ]; then
+        cp -a $KEEP/. $DIR/
+        # A chosen screen that the new version no longer has: its link is dropped.
+        for LINK in $DIR/mySkin_off/* $DIR/skin_user_*.xml; do
+            if [ -L "$LINK" ] && [ ! -e "$LINK" ]; then
+                rm -f "$LINK"
+            fi
+        done
+    fi
+    rm -rf $KEEP
+done
+echo "                                                                        "
+echo "Glamour Aura FHD ATV skin is now successfully installed on your receiver"
+echo "                       Enjoy!!!                                         "
 }
 
 pkg_prerm:${PN} () {
@@ -81,6 +89,23 @@ pkg_prerm:${PN} () {
 echo "                                                                  "
 echo "Glamour Aura FHD ATV skin is now being removed from your receiver."
 echo "                                                                  "
+}
+
+pkg_postrm:${PN} () {
+#!/bin/sh
+[ -n "$D" ] && exit 0
+# Only when the skin is removed, never on an upgrade (opkg runs this with "upgrade" then).
+case "$1" in
+    remove|purge)
+        rm -rf /usr/share/enigma2/GlamourAuraFHD-ATV /usr/share/enigma2/GlamourAuraWQHD-ATV /usr/share/enigma2/GACommonWQHD
+        rm -f /usr/lib/enigma2/python/Components/Converter/Glam*
+        rm -f /usr/lib/enigma2/python/Components/Renderer/Glam*
+        echo "                                                                      "
+        echo "Glamour Aura FHD ATV skin was successfully removed from your receiver."
+        echo "Please, restart Enigma2."
+        echo "                                                                      "
+        ;;
+esac
 }
 
 do_package_qa[noexec] = "1"
