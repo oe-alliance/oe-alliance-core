@@ -89,6 +89,7 @@ RDEPENDS:${PN} = "\
     enigma2-plugin-systemplugins-channelsimporter \
     enigma2-plugin-systemplugins-hrtunerproxy \
     enigma2-plugin-systemplugins-misplslcnscan \
+    enigma2-plugin-systemplugins-newvirtualkeyboard \
     enigma2-plugin-systemplugins-radiotimesemulator \
     enigma2-plugin-systemplugins-satipclient \
     enigma2-plugin-systemplugins-satscanlcn \
