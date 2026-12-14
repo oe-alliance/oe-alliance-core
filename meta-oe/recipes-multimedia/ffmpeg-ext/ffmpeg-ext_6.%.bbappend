@@ -1,9 +1,8 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 
-PR = "r4"
+PR = "r5"
 
 EXCLUDE_FROM_WORLD = "1"
-EXCLUDE_FROM_WORLD:openbh = ""
 EXCLUDE_FROM_WORLD:openvix = ""
 
 # Keep only downstream changes not supplied by release/6.1-patched.
