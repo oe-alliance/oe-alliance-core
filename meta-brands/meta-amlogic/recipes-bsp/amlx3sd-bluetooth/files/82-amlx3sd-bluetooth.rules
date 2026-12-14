@@ -1,0 +1,4 @@
+# The WLAN/Bluetooth module on SDIO stays off until it is powered up. Power it
+# up when its platform device appears: the SDIO card then shows up and the
+# MediaTek MT7668 of the Mecool KM1 gets btmtksdio for its Bluetooth function.
+ACTION=="add", SUBSYSTEM=="platform", KERNEL=="aml_wifi", RUN+="/bin/sh -c 'echo 1 > /sys/class/aml_wifi/power'"

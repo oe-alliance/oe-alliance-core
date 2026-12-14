@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Sun, 13 Dec 2026 11:00:00 +0000
+Subject: [PATCH] media: video_sink: stop the keeper free recursion
+
+try_free_keep_vdx() disables the layers that still show a kept frame.
+_video_set_disable() and _videopip_set_disable() then free the keeper
+again and call back into it, with the keeper id of the layer as flags.
+Bit 0 of the flags means "free the scatter keeper", so with an odd id
+and the PiP layer still mapped, the two disabled VD2 over and over:
+
+  VID: VD2 off
+  VID: VD1 off with async true
+  disabled pip0 on vd2 for next before free keep buffer!
+  (130 times within 3 ms)
+
+until the kernel stack overflowed and the box hung without a message
+until the watchdog reset it. Enigma2 hit it when it closed PiP on the
+generic S905X3 SD image (amlx3sd, Mecool KM1), not every time: the id
+decides.
+
+Let a nested call from the task that is disabling the layers return:
+the outer call notifies the keeper and frees the buffer after that.
+
+---
+ common_drivers/drivers/media/video_sink/video_keeper.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/common_drivers/drivers/media/video_sink/video_keeper.c b/common_drivers/drivers/media/video_sink/video_keeper.c
+--- a/common_drivers/drivers/media/video_sink/video_keeper.c
++++ b/common_drivers/drivers/media/video_sink/video_keeper.c
+@@ -56,6 +56,8 @@
+ 
+ static unsigned long keep_y_addr, keep_u_addr, keep_v_addr;
+ static int keep_video_on[MAX_VD_LAYER];
++/* the task that disables the layers in try_free_keep_vdx() */
++static struct task_struct *keep_free_task;
+ static int keep_id[MAX_VD_LAYER];
+ static int keep_head_id[MAX_VD_LAYER];
+ static int keep_dw_id[MAX_VD_LAYER];
+@@ -794,6 +796,15 @@
+ 
+ 	if (layer_id >= MAX_VD_LAYER)
+ 		return;
++	/*
++	 * Disabling a layer below frees the keeper again:
++	 * _video_set_disable() and _videopip_set_disable() call back into
++	 * here with the keeper id as flags. With an odd id (bit 0, free the
++	 * scatter keeper) the PiP layer was disabled again and again until
++	 * the kernel stack overflowed. The outer call finishes the job.
++	 */
++	if (keep_free_task == current)
++		return;
+ 	if (vd_layer[0].dispbuf_mapping
+ 		== &cur_dispbuf[1])
+ 		layer1_used = true;
+@@ -805,8 +816,11 @@
+ 		layer3_used = true;
+ 
+ 	if (keep_video_on[layer_id] || free_scatter_keeper) {
++		struct task_struct *outer = keep_free_task;
++
+ 		/*pr_info("disabled keep video before free keep buffer.\n");*/
+ 		keep_video_on[layer_id] = 0;
++		keep_free_task = current;
+ 		if (layer1_used) {
+ 			if (!get_video_enabled(0)) {
+ 				pr_info("disabled pip%d on vd1 for next before free keep buffer!\n",
+@@ -840,6 +854,7 @@
+ 				safe_switch_videolayer(2, false, false);
+ 			}
+ 		}
++		keep_free_task = outer;
+ 	}
+ 	mutex_lock(&video_keeper_mutex);
+ 	video_keeper_new_frame_notify(layer_id);
+-- 
+2.43.0

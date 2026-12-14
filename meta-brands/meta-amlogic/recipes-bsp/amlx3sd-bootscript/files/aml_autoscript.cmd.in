@@ -1,0 +1,45 @@
+# amlx3sd: generic S905X3 SD image. The vendor U-Boot runs this script in update
+# mode (adb reboot update, reset button at power-on, or "reboot update" from Linux).
+# It only reads the SD card: no saveenv, no writes to the internal eMMC.
+# Kernel and initramfs (boot menu, slots, recovery) are an Android v0 boot image
+# in the raw partition 2; dtb.img on the FAT partition selects the board.
+# Some vendor U-Boots (Octagon Spirit) load cfgload, a copy of this script, from SD
+# and USB at every start. A plain reboot (reboot_mode "normal": Android's own, or
+# "Android" in the boot menu) then stays in Android.
+if test "${reboot_mode}" = "normal"; then
+    echo "AMLX3SD: normal reboot, starting Android"
+else
+    if test -z "${dtb_mem_addr}"; then setenv dtb_mem_addr 0x01000000; fi
+    setenv amlx3_args "console=ttyS0,115200n8 fbcon=map:9 vout=1080p60hz,dis rdinit=/init"
+    if test -n "${ethaddr}"; then setenv amlx3_args "${amlx3_args} mac=${ethaddr}"; fi
+    setenv amlx3_saved "${bootargs}"
+    for amlx3_if in mmc usb; do
+        if test "${amlx3_if}" = usb; then usb start; setenv amlx3_devs "0 1 2 3"; else setenv amlx3_devs "0"; fi
+        for amlx3_dev in ${amlx3_devs}; do
+            if fatsize ${amlx3_if} ${amlx3_dev}:1 amlx3sd/amlx3sd-boot; then
+                if fatload ${amlx3_if} ${amlx3_dev}:1 ${dtb_mem_addr} dtb.img; then
+                    setenv bootargs "${amlx3_args}"
+                    if test "${amlx3_if}" = mmc; then
+                        mmc dev ${amlx3_dev}
+                        mmc read 0x06000000 @KERNEL_START@ @KERNEL_COUNT@
+                    else
+                        usb dev ${amlx3_dev}
+                        usb read 0x06000000 @KERNEL_START@ @KERNEL_COUNT@
+                    fi
+                    echo "AMLX3SD: booting ${amlx3_if} ${amlx3_dev}"
+                    bootm 0x06000000
+                    # Rescue copy of the first kernel on the FAT partition.
+                    if fatload ${amlx3_if} ${amlx3_dev}:1 0x06000000 amlx3sd/kernel.img; then
+                        fatload ${amlx3_if} ${amlx3_dev}:1 ${dtb_mem_addr} dtb.img
+                        bootm 0x06000000
+                    fi
+                else
+                    echo "AMLX3SD: ${amlx3_if} ${amlx3_dev} has no dtb.img: copy the file for this box from device_trees/ to dtb.img"
+                fi
+            fi
+        done
+    done
+    setenv bootargs "${amlx3_saved}"
+    setenv amlx3_saved
+    echo "AMLX3SD: no bootable amlx3sd card found"
+fi

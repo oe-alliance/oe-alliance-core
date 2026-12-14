@@ -29,6 +29,10 @@
 
 #include "linux/fb.h"
 #include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <spawn.h>
+#include <cerrno>
+#include <fstream>
 #include <amcodec/codec.h>
 
 // Keep the legacy Amlogic call sites readable while using the backend-local
@@ -665,6 +669,45 @@ bool aml_probe_resolutions(std::vector<RESOLUTION_INFO> &resolutions)
   return resolutions.size() > 0;
 }
 
+extern char **environ;
+
+/* The 5.15 DRM kernel ignores writes to display/mode. Switch the HDMI mode
+ * with the DRM helper Enigma2 uses and keep Enigma2's colour settings. */
+static std::string aml_enigma2_setting(const std::string &key)
+{
+  std::ifstream settings("/etc/enigma2/settings");
+  const std::string prefix = key + "=";
+  std::string line;
+  std::string value = "auto";
+  while (std::getline(settings, line))
+  {
+    if (line.compare(0, prefix.size(), prefix) == 0)
+      value = line.substr(prefix.size());
+  }
+  return value;
+}
+
+static bool aml_set_drm_display_mode(const std::string &mode, bool fractional)
+{
+  const std::string space = aml_enigma2_setting("config.av.hdmicolorspace");
+  const std::string depth = aml_enigma2_setting("config.av.hdmicolordepth");
+  char *const args[] = {const_cast<char *>("/usr/sbin/gtx-hdmimode"),
+                        const_cast<char *>(mode.c_str()),
+                        const_cast<char *>(space.c_str()),
+                        const_cast<char *>(depth.c_str()),
+                        const_cast<char *>(fractional ? "1" : "0"), nullptr};
+  pid_t child;
+  int status = 0;
+  if (posix_spawn(&child, args[0], nullptr, nullptr, args, environ))
+    return false;
+  while (waitpid(child, &status, 0) < 0)
+  {
+    if (errno != EINTR)
+      return false;
+  }
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 bool aml_set_display_resolution(const RESOLUTION_INFO &res, std::string framebuffer_name,
   bool force_mode_switch)
 {
@@ -701,6 +744,22 @@ bool aml_set_display_resolution(const RESOLUTION_INFO &res, std::string framebuf
   if (custom_mode == mode)
   {
     mode = "custombuilt";
+  }
+
+  if (access("/usr/sbin/gtx-hdmimode", X_OK) == 0)
+  {
+    const bool fractional = res.fRefreshRate != floor(res.fRefreshRate);
+    int cur_fractional = 0;
+    CSysfsPath frac_rate_policy{"/sys/class/amhdmitx/amhdmitx0/frac_rate_policy"};
+    if (frac_rate_policy.Exists())
+      cur_fractional = frac_rate_policy.Get<int>().value_or(0);
+    if (cur_mode != mode || cur_fractional != static_cast<int>(fractional) || force_mode_switch)
+    {
+      if (!aml_set_drm_display_mode(mode, fractional))
+        CLog::Log(LOGERROR, "{}: gtx-hdmimode {} failed", __FUNCTION__, mode);
+    }
+    aml_set_framebuffer_resolution(res, framebuffer_name);
+    return true;
   }
 
   if (aml_has_frac_rate_policy())

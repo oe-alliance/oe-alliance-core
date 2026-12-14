@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Sat, 12 Dec 2026 23:04:58 +0000
+Subject: [PATCH] media: dvbsky: give the bulk stream more room
+
+The DVBSky USB boxes deliver the whole transport stream: a DVB-S2
+transponder with 42 Mbit/s fills the 8 URBs of 4 KiB in about 6 ms.
+When the completion of the URBs waits longer, for example while
+softirqs are off on the CPU of the USB interrupt, the device drops
+packets. On the generic S905X3 SD image (amlx3sd) this showed as packet
+loss on all PIDs at once and as picture and sound stalls.
+
+Use the maximum of 10 URBs with 32 KiB each, about 60 ms at that rate.
+---
+ drivers/media/usb/dvb-usb-v2/dvbsky.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/usb/dvb-usb-v2/dvbsky.c b/drivers/media/usb/dvb-usb-v2/dvbsky.c
+index 1221c92..132bd12 100644
+--- a/drivers/media/usb/dvb-usb-v2/dvbsky.c
++++ b/drivers/media/usb/dvb-usb-v2/dvbsky.c
+@@ -644,7 +644,7 @@ static struct dvb_usb_device_properties dvbsky_s960_props = {
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, 10, 32768),
+ 		}
+ 	}
+ };
+@@ -671,7 +671,7 @@ static struct dvb_usb_device_properties dvbsky_s960c_props = {
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, 10, 32768),
+ 		}
+ 	}
+ };
+@@ -698,7 +698,7 @@ static struct dvb_usb_device_properties dvbsky_t680c_props = {
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, 10, 32768),
+ 		}
+ 	}
+ };
+@@ -725,7 +725,7 @@ static struct dvb_usb_device_properties dvbsky_t330_props = {
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, 10, 32768),
+ 		}
+ 	}
+ };
+@@ -751,7 +751,7 @@ static struct dvb_usb_device_properties mygica_t230c_props = {
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, 10, 32768),
+ 		}
+ 	}
+ };
+-- 
+2.43.0
+

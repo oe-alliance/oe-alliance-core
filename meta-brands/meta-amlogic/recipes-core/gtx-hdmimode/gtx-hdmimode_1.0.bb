@@ -6,7 +6,9 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 SRC_URI = "file://gtx-hdmimode.c"
 S = "${UNPACKDIR}"
 DEPENDS = "libdrm"
-CPPFLAGS:append:gtcombo = " -DGT_COMBO_C20"
+# SD boot (GT Combo C20, amlx3sd): U-Boot starts the video layer at 1080p.
+CPPFLAGS:append:gtcombo = " -DSDBOOT_VIDEO_1080P"
+CPPFLAGS:append:amlx3sd = " -DSDBOOT_VIDEO_1080P"
 PR:gtcombo = "r1"
 inherit pkgconfig
 

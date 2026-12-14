@@ -1,0 +1,3 @@
+# Load the tuner drivers only when the box device tree enables dvb-extern
+# (the platform device exists only for status = "okay").
+ACTION=="add", SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="amlogic, dvb-extern", RUN+="/sbin/modprobe -b dvb_meson"

@@ -262,6 +262,8 @@ RDEPENDS:${PN} = "\
 WIREGUARD_MODULE = "${@bb.utils.contains_any("MACHINE", "gtcombo gtxcombo osmini4k osmio4k osmio4kplus u5pvr", "", "wireguard-module", d)}"
 # WeTek GXBB already provides WireGuard through its mainline kernel.
 WIREGUARD_MODULE:wetek-gxbb = ""
+# Amlogic SM1 driver stack (linux-gtx): WireGuard is built into the kernel tree.
+WIREGUARD_MODULE:amlogic-sm1 = ""
 
 # Normal feed packages, independent of STATIC_FEED; OpenATV rollout is gated above.
 RETROGAMING_FEED_PACKAGES = "\

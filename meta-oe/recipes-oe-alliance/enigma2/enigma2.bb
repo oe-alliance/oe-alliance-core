@@ -321,7 +321,9 @@ EXTRA_OECONF:append:gtmedia-combo = " --with-amlogic --with-alsa"
 
 CPPFLAGS += "-Wno-error=format-security"
 CPPFLAGS:append:gtmedia-combo = " -DGTX_DVB_AV -idirafter ${STAGING_KERNEL_DIR}/common_drivers/include/uapi/amlogic"
-do_compile[depends] += "${@bb.utils.contains_any('MACHINE', 'gtcombo gtxcombo', 'virtual/kernel:do_shared_workdir', '', d)}"
+ENIGMA2_KERNEL_HEADERS = ""
+ENIGMA2_KERNEL_HEADERS:gtmedia-combo = "virtual/kernel:do_shared_workdir"
+do_compile[depends] += "${ENIGMA2_KERNEL_HEADERS}"
 LDFLAGS:prepend = "${@bb.utils.contains('GST_VERSION', '1.0', ' -lxml2 ', '', d)}"
 # Swig generated 200k enigma.py file has no purpose for end users
 FILES:${PN}-dbg += "\

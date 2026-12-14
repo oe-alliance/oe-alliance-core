@@ -1,7 +1,10 @@
 SUMMARY = "UniSoc SDIO WLAN and Bluetooth transport for the GTX Combo"
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://BSP/platform/wcn_boot.c;beginline=1;endline=12;md5=e5e65bcab12f13ef102dfefc3e65f081"
-COMPATIBLE_MACHINE = "^gtmedia-combo$"
+COMPATIBLE_MACHINE = "^(gtmedia-combo|amlx3sd)$"
+# amlx3sd: generic image, the start script loads the drivers only when the box has a
+# UWE5621 (Octagon Spirit).
+PACKAGE_ARCH:amlx3sd = "${MACHINE_ARCH}"
 
 UNISOC_REV = "08165b5d56f46b569ee6461d7082ff795efafb2e"
 SRC_URI = "${AMLOGIC_SOURCE_MIRROR}/uwe5631-aml-${UNISOC_REV}.tar.gz"
@@ -12,6 +15,8 @@ PR = "r1"
 
 inherit module update-rc.d
 INITSCRIPT_NAME = "gtx-wireless"
+INITSCRIPT_NAME:amlx3sd = "amlx3sd-unisoc"
+SRC_URI:append:amlx3sd = " file://amlx3sd-unisoc"
 INITSCRIPT_PARAMS = "start 18 2 3 4 5 . stop 82 0 1 6 ."
 
 EXTRA_OEMAKE += "-C ${STAGING_KERNEL_DIR} KERNEL_SRC=${STAGING_KERNEL_DIR} CFG_AML_WIFI_DEVICE_UWE5621=y \
@@ -36,6 +41,12 @@ do_install() {
     install -m0644 ${S}/BT/libbt/conf/sprd/runtime/bt_configure_*.ini ${D}${nonarch_base_libdir}/firmware/unisoc/
 }
 
+do_install:append:amlx3sd() {
+    rm ${D}${sysconfdir}/init.d/gtx-wireless
+    install -Dm0755 ${UNPACKDIR}/amlx3sd-unisoc ${D}${sysconfdir}/init.d/amlx3sd-unisoc
+}
+
 FILES:${PN} += "${nonarch_base_libdir}/firmware/unisoc ${sysconfdir}/init.d/gtx-wireless"
+FILES:${PN}:append:amlx3sd = " ${sysconfdir}/init.d/amlx3sd-unisoc"
 RDEPENDS:${PN} += "firmware-uwe5621 kernel-module-uwe5621-bsp-sdio kernel-module-sprdwl-ng kernel-module-sprdbt-tty"
 RDEPENDS:${PN} += "bluez5 kernel-module-hci-uart"

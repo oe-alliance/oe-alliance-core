@@ -195,7 +195,7 @@ static int set_mode(int fd, drmModeResPtr res, drmModeConnectorPtr conn, const c
 	ret = drmModeAtomicCommit(fd, req, DRM_MODE_ATOMIC_ALLOW_MODESET, NULL);
 	if (ret)
 		perror("GTX HDMI modeset");
-#ifdef GT_COMBO_C20
+#ifdef SDBOOT_VIDEO_1080P
 	/* sdboot starts the video layer at 1080p before DRM owns the output.
 	 * The first atomic commit has no previous CRTC mode to resize from. */
 	else if (!crtc->mode_valid)

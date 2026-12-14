@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Publish the amlx3sd SD card to Enigma2 MultiBoot and ofgwrite.
+[ "${1:-}" = start ] || exit 0
+boot=
+for dev in /dev/mmcblk*p1 /dev/sd?1; do
+    [ -b "$dev" ] || continue
+    if blkid "$dev" 2>/dev/null | grep -q 'LABEL="AMLX3BOOT"'; then boot=$dev; break; fi
+done
+[ -n "$boot" ] || exit 0
+case "$boot" in
+    *mmcblk*) kernel=${boot%p1}p2 ;;
+    *) kernel=${boot%1}2 ;;
+esac
+mkdir -p /dev/block/by-name
+ln -sfn "$boot" /dev/block/by-name/bootoptions
+ln -sfn "$kernel" /dev/block/by-name/linuxkernel
+
+# Android model of the box (written by the boot menu, read only from the eMMC):
+# shown in Enigma2's receiver information (/run/enigma2/android.txt), for support.
+dir=$(mktemp -d)
+if mount -t vfat -o ro "$boot" "$dir" 2>/dev/null; then
+    if [ -f "$dir/amlx3sd/android.txt" ]; then
+        mkdir -p /run/enigma2
+        cp "$dir/amlx3sd/android.txt" /run/enigma2/android.txt
+    fi
+    umount "$dir"
+fi
+rmdir "$dir"
+exit 0
