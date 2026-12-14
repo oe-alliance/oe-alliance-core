@@ -10,7 +10,7 @@ inherit gitpkgv autotools pkgconfig upx-compress
 # versioned dependencies for the libraries actually linked into the player.
 DEPENDS = "ffmpeg"
 SRC_URI = "git://github.com/oe-alliance/exteplayer3.git;branch=master;protocol=https"
-SRC_URI:openbh = "git://github.com/BlackHole/exteplayer3.git;branch=master;protocol=https
+SRC_URI:openbh = "git://github.com/BlackHole/exteplayer3.git;branch=master;protocol=https"
 SRCREV = "${AUTOREV}"
 PV = "188+git"
 PV:openbh = "190+git"
