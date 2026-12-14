@@ -41,6 +41,10 @@ do_install:append() {
 KERNEL_MODULES_META_PACKAGE = "${PN}"
 FILES:${PN} = "${sysconfdir}/init.d/dmxcsa"
 
+# the monitor plugin from the same repository comes along; dmxcsa installs
+# without it too
+RRECOMMENDS:${PN} += "enigma2-plugin-extensions-dmxcsamonitor"
+
 # takes over from the installer package of the release
 RREPLACES:kernel-module-dmxcsa-${KERNEL_VERSION} = "kernel-module-dmxcsa"
 RCONFLICTS:kernel-module-dmxcsa-${KERNEL_VERSION} = "kernel-module-dmxcsa"
