@@ -9,7 +9,7 @@ NO_GENERIC_LICENSE[LicenseRef-Proprietary] = "LICENSE"
 
 require conf/python/python3-compileall.inc
 
-inherit gittag
+inherit gittag allarch
 
 # the plugin lives in the repository of the module, in plugin/
 SRC_URI = "git://github.com/oe-alliance-kernels/dmxcsa-modules;protocol=https;branch=master"
