@@ -8,7 +8,7 @@ LIC_FILES_CHKSUM = "file://COPYING;md5=211626514f1461d76feb728b8caf0a9c"
 # Pin the diagnostic decoder so results remain comparable across image builds.
 SRCREV = "512558d1f8ac4c524d3c63e97510ea36c1bd7a70"
 PV = "2.7+git"
-PR = "r11"
+PR = "r12"
 
 SRC_URI = "git://github.com/AlbrechtL/welle.io.git;protocol=https;branch=master \
            file://0001-mpg123-use-openembedded-largefile-api.patch \
@@ -25,6 +25,7 @@ SRC_URI = "git://github.com/AlbrechtL/welle.io.git;protocol=https;branch=master 
            file://0012-publish-source-audio-format.patch \
            file://0013-publish-subchannel-capacity-units.patch \
            file://0014-use-decoded-faad2-channel-count.patch \
+           file://0015-calibrate-rtlsdr-frequency.patch \
 "
 
 DEPENDS = "alsa-lib faad2 fftw lame libusb1 mpg123 rtl-sdr xxd-native"
