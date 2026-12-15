@@ -15,6 +15,7 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 SRCREV = "6a68bd988096b6fc801cda9a2fed1e86164d0c1c"
 # The linux-firmware release of openembedded-core, unpacked here only in part.
 LINUX_FIRMWARE_PV = "20261019"
+PR = "r1"
 SRC_URI = "git://github.com/edision-open/LINUX_BT_DRIVER_RTL8723D.git;branch=master;protocol=https;destsuffix=git \
            ${KERNELORG_MIRROR}/linux/kernel/firmware/linux-firmware-${LINUX_FIRMWARE_PV}.tar.xz;unpack=0;name=firmware \
            file://amlx4sd-rtl8822cs-bt"

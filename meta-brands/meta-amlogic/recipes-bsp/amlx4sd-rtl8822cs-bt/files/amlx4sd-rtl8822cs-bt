@@ -1,7 +1,7 @@
 #!/bin/sh
-# Bluetooth of the Realtek RTL8822CS (Octagon Spirit Pro Max). WLAN is the SDIO card
-# 024C:C822 (88x2cs); Bluetooth is on the UART with RTS/CTS at fe080000. Boxes without
-# that SDIO card are left alone.
+# Bluetooth of the Realtek RTL8822CS (Octagon Spirit Pro Max, Spirit White). WLAN is the
+# SDIO card 024C:C822 (88x2cs); Bluetooth is on the UART with RTS/CTS: fe080000 on the
+# S905X4 (SC2), fe078000 on the S905Y4 (S4). Boxes without that SDIO card are left alone.
 
 pidfile=/run/amlx4sd-rtk-hciattach.pid
 attach=/usr/bin/rtk_hciattach
@@ -11,9 +11,14 @@ rtl8822cs_present() {
 }
 
 bt_uart() {
+	if tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | grep -qx 'amlogic, *s4'; then
+		address=fe078000
+	else
+		address=fe080000
+	fi
 	for tty in /sys/class/tty/ttyS*; do
 		case "$(readlink "$tty/device")" in
-		*/fe080000.serial) echo "/dev/${tty##*/}"; return 0 ;;
+		*/$address.serial) echo "/dev/${tty##*/}"; return 0 ;;
 		esac
 	done
 	return 1
