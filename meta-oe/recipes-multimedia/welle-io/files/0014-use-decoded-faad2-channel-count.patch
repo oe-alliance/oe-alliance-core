@@ -1,0 +1,46 @@
+Subject: [PATCH] DAB+ PCM: follow FAAD2 output changes for parametric stereo
+
+FAAD2 can initialise HE-AAC v2 as mono and subsequently return interleaved
+stereo samples. DecoderAdapter would then upmix each stereo sample again,
+doubling the PCM duration and eventually overflowing the playback queue.
+
+Use the format of each decoded frame before handing its samples to the
+adapter. Keep the existing mono upmix for actual mono output.
+
+Upstream-Status: Pending
+
+--- a/src/backend/dabplus_decoder.h
++++ b/src/backend/dabplus_decoder.h
+@@ -106,6 +106,8 @@
+ 	bool float32;
+ 	NeAACDecHandle handle;
+ 	NeAACDecFrameInfo dec_frameinfo;
++	unsigned long output_sr;
++	unsigned char output_ch;
+ public:
+ 	AACDecoderFAAD2(SubchannelSinkObserver* observer, SuperframeFormat sf_format, bool float32);
+ 	~AACDecoderFAAD2();
+--- a/src/backend/dabplus_decoder.cpp
++++ b/src/backend/dabplus_decoder.cpp
+@@ -436,6 +436,4 @@
+ 
+ 	// init decoder
+-	unsigned long output_sr;
+-	unsigned char output_ch;
+ 	long int init_result = NeAACDecInit2(handle, asc, asc_len, &output_sr, &output_ch);
+ 	if(init_result != 0)
+@@ -461,4 +459,14 @@
+ 		throw std::runtime_error("AACDecoderFAAD2: NeAACDecDecode did not consume all bytes");
+ 
++	if(!output_frame || !dec_frameinfo.samples || !dec_frameinfo.samplerate ||
++			(dec_frameinfo.channels != 1 && dec_frameinfo.channels != 2))
++		return;
++
++	// Implicit parametric stereo may only be detected after initialisation.
++	if(output_ch != dec_frameinfo.channels || output_sr != dec_frameinfo.samplerate) {
++		output_ch = dec_frameinfo.channels;
++		output_sr = dec_frameinfo.samplerate;
++		observer->StartAudio(output_sr, output_ch, float32);
++	}
+ 	observer->PutAudio(output_frame, dec_frameinfo.samples * (float32 ? 4 : 2));
+ }
