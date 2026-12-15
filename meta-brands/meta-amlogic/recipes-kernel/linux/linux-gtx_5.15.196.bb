@@ -27,7 +27,10 @@ SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
     file://0008-amlx4sd-boards.patch \
     file://0009-amlx4sd-octagon-spirit-pro-max-board.patch \
     file://0010-media-dvbdev-keep-adapter-0-for-the-sc2-demux.patch \
-    file://0011-media-tsync-take-the-stream-input-pcr-on-sc2.patch"
+    file://0011-media-tsync-take-the-stream-input-pcr-on-sc2.patch \
+    file://0012-amlx4sd-s905y4-boards.patch \
+    file://0013-amlx4sd-dreambox-play-ultrahd-board.patch \
+    file://0014-amlx4sd-octagon-spirit-white-board.patch"
 
 DEPENDS += "flex-native openssl-native"
 

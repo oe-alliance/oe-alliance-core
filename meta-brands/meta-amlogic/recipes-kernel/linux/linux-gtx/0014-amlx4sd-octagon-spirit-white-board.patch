@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Tue, 15 Dec 2026 20:30:00 +0000
+Subject: [PATCH] arm64: dts: amlx4sd: add the Octagon Spirit White
+
+S905Y4 box on the Amlogic ap222 reference board, 2 GB, internal 100M PHY.
+No front display; a two-colour power LED on GPIOD_4, the Ethernet LED on
+GPIOH_10 and the remote control LED on GPIOD_9.
+---
+diff -Nur a/arch/arm64/boot/dts/amlogic/Makefile b/arch/arm64/boot/dts/amlogic/Makefile
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -80,3 +80,4 @@
+ dtb-y += s4_s905y4_2g_amlx4sd.dtb
+ dtb-y += s4_s905y4_4g_amlx4sd.dtb
+ dtb-y += s4_s905y4_dreambox_play_ultrahd_amlx4sd.dtb
++dtb-y += s4_s905y4_octagon_spirit_white_amlx4sd.dtb
+diff -Nur a/arch/arm64/boot/dts/amlogic/s4_s905y4_octagon_spirit_white_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/s4_s905y4_octagon_spirit_white_amlx4sd.dts
+--- a/arch/arm64/boot/dts/amlogic/s4_s905y4_octagon_spirit_white_amlx4sd.dts
++++ b/arch/arm64/boot/dts/amlogic/s4_s905y4_octagon_spirit_white_amlx4sd.dts
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* Octagon Spirit White: Android board s4_s905y4_ap222, 2 GB, internal 100M PHY. */
++#include "s4_s905y4_2g_amlx4sd.dts"
++
++/ {
++	model = "Octagon Spirit White";
++	compatible = "octagon,spirit-white", "oe-alliance,amlx4sd", "amlogic, s4";
++	coreelec-dt-id = "s4_s905y4_octagon_spirit_white";
++
++	/*
++	 * Front, from the Android device tree (keyled): no display, though Android drives
++	 * an FD650 on GPIOD_10/GPIOD_11 for the whole Spirit family. A two-colour power
++	 * LED on GPIOD_4 (blue in operation, as on the Spirit Pro Max), the Ethernet LED
++	 * on GPIOH_10 and the remote control LED on GPIOD_9.
++	 */
++	frontled {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		/* One two-colour LED: GPIOD_4 high blue, low red (no off). */
++		blue-gpios = <&gpio GPIOD_4 GPIO_ACTIVE_HIGH>;
++		off-color = <0xff0000>;
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++
++	/* The reference board's sys_led on GPIOD_11 is not fitted here. */
++	gpioleds {
++		status = "disabled";
++	};
++
++	spirit_white_leds {
++		compatible = "gpio-leds";
++
++		/* lit while the box runs, as in Android (no netdev trigger in this kernel) */
++		eth {
++			label = "spirit:blue:eth";
++			gpios = <&gpio GPIOH_10 GPIO_ACTIVE_HIGH>;
++			default-state = "on";
++		};
++
++		/* flashes on each remote control key */
++		remote {
++			label = "spirit:blue:remote";
++			gpios = <&gpio GPIOD_9 GPIO_ACTIVE_HIGH>;
++			default-state = "off";
++			linux,default-trigger = "rc-feedback";
++		};
++	};
++};
+-- 
+2.43.0

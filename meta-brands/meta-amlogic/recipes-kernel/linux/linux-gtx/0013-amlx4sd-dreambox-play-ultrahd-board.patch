@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Tue, 15 Dec 2026 18:30:00 +0000
+Subject: [PATCH] arm64: dts: amlx4sd: add the Dreambox Play UltraHD
+
+S905Y4 box on the Amlogic ap222 reference board, 2 GB. Its front LED
+(GPIOD_11 in the Android device tree) adds blue to an always lit red.
+---
+diff -Nur a/arch/arm64/boot/dts/amlogic/Makefile b/arch/arm64/boot/dts/amlogic/Makefile
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -79,3 +79,4 @@
+ dtb-y += sc2_s905x4_octagon_spirit_pro_max_amlx4sd.dtb
+ dtb-y += s4_s905y4_2g_amlx4sd.dtb
+ dtb-y += s4_s905y4_4g_amlx4sd.dtb
++dtb-y += s4_s905y4_dreambox_play_ultrahd_amlx4sd.dtb
+diff -Nur a/arch/arm64/boot/dts/amlogic/s4_s905y4_dreambox_play_ultrahd_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/s4_s905y4_dreambox_play_ultrahd_amlx4sd.dts
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/s4_s905y4_dreambox_play_ultrahd_amlx4sd.dts
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* Dreambox Play UltraHD: Android board s4_ap222 (ap222-g10-2g), 2 GB, internal 100M PHY. */
++#include "s4_s905y4_2g_amlx4sd.dts"
++
++/ {
++	model = "Dreambox Play UltraHD";
++	compatible = "dreambox,play-ultrahd", "oe-alliance,amlx4sd", "amlogic, s4";
++	coreelec-dt-id = "s4_s905y4_dreambox_play_ultrahd";
++
++	/*
++	 * Front LED, from the Android device tree (gpioleds sys_led on GPIOD_11). Its red
++	 * part is lit whenever the box has power; GPIOD_11 adds blue, which shows violet.
++	 * Standby and deep standby (GPIO low or the SoC off): red.
++	 */
++	frontled {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		blue-gpios = <&gpio GPIOD_11 GPIO_ACTIVE_HIGH>;
++		off-color = <0xff0000>;
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++
++	/* The reference sys_led has no GPIO here: the front LED driver owns GPIOD_11. */
++	gpioleds {
++		status = "disabled";
++	};
++};
+-- 
+2.43.0

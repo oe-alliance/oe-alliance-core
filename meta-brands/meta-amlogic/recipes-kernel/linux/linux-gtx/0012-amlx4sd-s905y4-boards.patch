@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Tue, 15 Dec 2026 13:30:00 +0000
+Subject: [PATCH] arm64: dts: amlogic: add the S905Y4 boards to amlx4sd
+
+The S905Y4 (S4) runs the same driver stack as the S905X4 (SC2): the same
+demux driver, video decoders, Mali G31 and virtual RTC. Add the CoreELEC
+generic S905Y4 2 GB and 4 GB board files with the oe-alliance,amlx4sd
+compatible, so the amlx4sd image starts on S905Y4 boxes too. Add the
+demux node again, which the CoreELEC S4 files leave deleted.
+---
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -77,3 +77,5 @@
+ dtb-y += sc2_s905x4_4g_amlx4sd.dtb
+ dtb-y += sc2_s905x4_4g_1gbit_amlx4sd.dtb
+ dtb-y += sc2_s905x4_octagon_spirit_pro_max_amlx4sd.dtb
++dtb-y += s4_s905y4_2g_amlx4sd.dtb
++dtb-y += s4_s905y4_4g_amlx4sd.dtb
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/s4_s905y4_2g_amlx4sd.dts
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* S905Y4 (S4) in the amlx4sd image: the same driver stack as the S905X4 (SC2). */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/s4_s905y4_2g.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Amlogic S905Y4 2GB";
++	compatible = "amlogic,s4-s905y4-2g", "oe-alliance,amlx4sd", "amlogic, s4";
++	coreelec-dt-id = "s4_s905y4_2g";
++
++	/*
++	 * coreelec_common.dtsi deletes the demux; coreelec_sc2_common.dtsi adds
++	 * it again, coreelec_s4_common.dtsi does not. The S4 uses the SC2 driver.
++	 */
++	dvb-demux {
++		compatible = "amlogic sc2, dvb-demux";
++		dev_name = "dvb-demux";
++		reg = <0x0 0xfe000000 0x0 0x480000>;
++		tsn_from = "demod";
++	};
++};
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/s4_s905y4_4g_amlx4sd.dts
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* S905Y4 (S4) in the amlx4sd image: the same driver stack as the S905X4 (SC2). */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/s4_s905y4_4g.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Amlogic S905Y4 4GB";
++	compatible = "amlogic,s4-s905y4-4g", "oe-alliance,amlx4sd", "amlogic, s4";
++	coreelec-dt-id = "s4_s905y4_4g";
++
++	/*
++	 * coreelec_common.dtsi deletes the demux; coreelec_sc2_common.dtsi adds
++	 * it again, coreelec_s4_common.dtsi does not. The S4 uses the SC2 driver.
++	 */
++	dvb-demux {
++		compatible = "amlogic sc2, dvb-demux";
++		dev_name = "dvb-demux";
++		reg = <0x0 0xfe000000 0x0 0x480000>;
++		tsn_from = "demod";
++	};
++};

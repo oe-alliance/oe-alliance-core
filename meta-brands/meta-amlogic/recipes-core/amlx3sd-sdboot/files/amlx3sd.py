@@ -1203,9 +1203,12 @@ def exportVideoTee(bootRoot):
 
 ANDROID_INFO = "android.txt"
 ANDROID_KEYS = ("manufacturer", "brand", "model", "device")
-# A word of the Android model or device name -> the device tree of that box.
-# First match wins: "spiritpromax" (Android device of the Spirit Pro Max) before "spirit".
+# Words of the Android manufacturer, brand, model or device name (all of them must be
+# there) -> the device tree of that box. First match wins: "spiritpromax" and
+# "spiritwhite" (Android devices of the Spirit Pro Max and Spirit White) before "spirit".
 KNOWN_BOXES = (("spiritpromax", "sc2_s905x4_octagon_spirit_pro_max"),
+               ("spiritwhite", "s4_s905y4_octagon_spirit_white"),
+               ("dreambox ultrahd", "s4_s905y4_dreambox_play_ultrahd"),
                ("spirit", "sm1_s905x3_octagon_spirit"), ("km1", "sm1_s905x3_mecool_km1"))
 
 
@@ -1256,6 +1259,9 @@ def androidModel(bootRoot):
 def androidName(info):
 	model = info.get("model", "")
 	brand = info.get("brand") or info.get("manufacturer") or ""
+	# Some vendors keep Amlogic's reference brand and name themselves only as manufacturer.
+	if brand.lower() == "amlogic" and info.get("manufacturer"):
+		brand = info["manufacturer"]
 	name = model if not brand or model.lower().startswith(brand.lower()) else f"{brand} {model}"
 	if info.get("device") and info["device"].lower() not in name.lower():
 		name += f" ({info['device']})"
@@ -1269,9 +1275,9 @@ def deviceTree():
 
 def matchingDeviceTree(info, bootRoot):
 	"""File in device_trees/ for the box Android names, when dtb.img is another one."""
-	words = set(re.split(r"[^a-z0-9]+", f"{info.get('model', '')} {info.get('device', '')}".lower()))
-	for word, name in KNOWN_BOXES:
-		if word in words:
+	words = set(re.split(r"[^a-z0-9]+", " ".join(info.get(key, "") for key in ANDROID_KEYS).lower()))
+	for needed, name in KNOWN_BOXES:
+		if set(needed.split()) <= words:
 			if deviceTree()[1] == name or not isfile(join(bootRoot, "device_trees", name + ".dtb")):
 				return None
 			return name + ".dtb"
