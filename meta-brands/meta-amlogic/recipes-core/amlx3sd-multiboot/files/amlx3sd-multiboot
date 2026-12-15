@@ -16,15 +16,42 @@ mkdir -p /dev/block/by-name
 ln -sfn "$boot" /dev/block/by-name/bootoptions
 ln -sfn "$kernel" /dev/block/by-name/linuxkernel
 
-# Android model of the box (written by the boot menu, read only from the eMMC):
-# shown in Enigma2's receiver information (/run/enigma2/android.txt), for support.
+# Android model of the box, written by the boot menu (read only from the eMMC).
+android=/run/amlx3sd-android.txt
+rm -f "$android"
 dir=$(mktemp -d)
 if mount -t vfat -o ro "$boot" "$dir" 2>/dev/null; then
-    if [ -f "$dir/amlx3sd/android.txt" ]; then
-        mkdir -p /run/enigma2
-        cp "$dir/amlx3sd/android.txt" /run/enigma2/android.txt
-    fi
+    [ -f "$dir/amlx3sd/android.txt" ] && cp "$dir/amlx3sd/android.txt" "$android"
     umount "$dir"
 fi
 rmdir "$dir"
+
+# Brand and model in Enigma2's information screens: those of the box's Android, as
+# Octagon's oem-info does for its box variants (enigma.info with a new checksum).
+# Only when android.txt belongs to this box's eMMC; otherwise the image's own values.
+# The display type of the image only where the device tree has the front display
+# (FD650 of the Octagon Spirit boards); other boxes have none Enigma2 can drive.
+info=/usr/lib/enigma.info
+brand="@DISPLAYBRAND@"
+model="@DISPLAYMODEL@"
+display="@DISPLAYTYPE@"
+[ -d /proc/device-tree/frontdisplay ] || display=
+cid=
+for card in /sys/block/mmcblk*/device; do
+    [ "$(cat "$card/type" 2>/dev/null)" = MMC ] && cid=$(tr 'A-F' 'a-f' < "$card/cid") && break
+done
+value() { sed -n "s/^$1=//p" "$android" | head -n 1 | tr -cd "A-Za-z0-9 ._+()-"; }
+if [ -f "$android" ] && [ -n "$cid" ] && [ "$(value cid)" = "$cid" ]; then
+    oemBrand=$(value brand)
+    case "$oemBrand" in ""|[Aa]mlogic) oemBrand=$(value manufacturer) ;; esac
+    oemModel=$(value model)
+    if [ -n "$oemBrand" ] && [ -n "$oemModel" ]; then
+        brand=$oemBrand
+        model=$oemModel
+    fi
+fi
+if [ -f "$info" ] && { ! grep -qx "displaybrand='$brand'" "$info" || ! grep -qx "displaymodel='$model'" "$info" || ! grep -qx "displaytype='$display'" "$info"; }; then
+    sed -i -e "s/^displaybrand=.*/displaybrand='$brand'/" -e "s/^displaymodel=.*/displaymodel='$model'/" -e "s/^displaytype=.*/displaytype='$display'/" -e '/^checksum=/d' "$info"
+    printf "checksum=%s\n" "$(md5sum "$info" | cut -d ' ' -f 1)" >> "$info"
+fi
 exit 0
