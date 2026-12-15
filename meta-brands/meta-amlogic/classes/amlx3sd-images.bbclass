@@ -3,11 +3,12 @@
 # recovery, plus the ofgwrite/OE-Alliance multiboot ZIP.
 #
 # SD layout (MBR, 512-byte sectors):
-#   p1  FAT32 AMLX3BOOT   1 MiB .. 257 MiB  aml_autoscript, device_trees/, STARTUP* (dtb.img: the user
+#   p1  FAT32 AMLXnBOOT   1 MiB .. 257 MiB  aml_autoscript, device_trees/, STARTUP* (dtb.img: the user
 #                                              copies the file for the box, as with CoreELEC)
 #   p2  raw (0xda)      257 MiB .. 321 MiB  shared kernel: Android v0 boot image + initramfs
-#   p3  ext4 AMLX3DATA  321 MiB ..          linuxrootfs1..4, grown to 8 GiB at first start
-#   p4  (created by the recovery on demand) FAT32 AMLX3BACK backup space
+#   p3  ext4 AMLXnDATA  321 MiB ..          linuxrootfs1..4, grown to 8 GiB at first start
+#   p4  (created by the recovery on demand) FAT32 AMLXnBACK backup space
+#   AMLXn is AMLSD_LABEL of the machine (AMLX3, AMLX4).
 inherit python3native
 IMAGE_FSTYPES += "tar.bz2"
 OPENATV_IMAGE_INFO_EXCLUDE:remove:openatv = "${IMAGE_NAME}_multiboot.zip"
@@ -93,7 +94,7 @@ fakeroot do_amlx3sd_image() {
     used=$(du -sm --apparent-size slots | cut -f1)
     dataMiB=$(expr \( "$used" \* 12 / 10 + 256 + 63 \) / 64 \* 64)
     truncate -s "${dataMiB}M" data.ext4
-    mkfs.ext4 -q -b 4096 -m 0 -L AMLX3DATA -O ^orphan_file -d slots data.ext4
+    mkfs.ext4 -q -b 4096 -m 0 -L ${AMLSD_LABEL}DATA -O ^orphan_file -d slots data.ext4
     e2fsck -fn data.ext4
     uuid=$(blkid -p -s UUID -o value data.ext4)
     test -n "$uuid"
@@ -118,7 +119,7 @@ fakeroot do_amlx3sd_image() {
     cp "$files/README.txt" boot/README.txt
     printf '%s\n' "${IMAGE_VER_STRING}" > boot/amlx3sd/imageversion
     truncate -s ${AMLX3SD_BOOT_MIB}M boot.fat
-    mkfs.vfat -F 32 -n AMLX3BOOT boot.fat
+    mkfs.vfat -F 32 -n ${AMLSD_LABEL}BOOT boot.fat
     mcopy -spi boot.fat boot/* ::/
     fsck.fat -n boot.fat
 

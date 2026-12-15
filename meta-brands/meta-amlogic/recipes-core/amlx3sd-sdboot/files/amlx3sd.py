@@ -3,10 +3,11 @@
 """Boot menu and recovery of the generic Amlogic S905X3 SD image (amlx3sd).
 
 Runs from the initramfs of the SD kernel. The SD card holds:
-  p1  FAT32  AMLX3BOOT  U-Boot script, DTBs, STARTUP records, boot menu settings
+  p1  FAT32  AMLXnBOOT  U-Boot script, DTBs, STARTUP records, boot menu settings
   p2  raw               shared kernel (Android boot image with this initramfs)
-  p3  ext4   AMLX3DATA  linuxrootfs1..4 (Enigma2 slots)
-  p4  FAT32  AMLX3BACK  optional backup space, created from the recovery
+  p3  ext4   AMLXnDATA  linuxrootfs1..4 (Enigma2 slots)
+  p4  FAT32  AMLXnBACK  optional backup space, created from the recovery
+(AMLXn: AMLX3 on amlx3sd, AMLX4 on amlx4sd)
 
 The internal eMMC (Android) is never written: every eMMC block device is set
 read-only before anything else happens.
@@ -38,9 +39,13 @@ from urllib.request import urlopen
 from zipfile import BadZipFile, ZipFile
 from zlib import compressobj, crc32, decompressobj, Z_DEFAULT_STRATEGY, DEFLATED
 
-BOOT_LABEL = "AMLX3BOOT"
-DATA_LABEL = "AMLX3DATA"
-BACKUP_LABEL = "AMLX3BACK"
+# Partition labels: AMLSD_LABEL of the machine (AMLX3, AMLX4); amlx3sd-initramfs fills it
+# in. New partitions get these labels. Existing ones are recognised by any AMLX<digit>
+# label, so cards written before the labels became per machine keep working.
+LABEL = "@LABEL@"
+BOOT_LABEL = f"{LABEL}BOOT"
+DATA_LABEL = f"{LABEL}DATA"
+BACKUP_LABEL = f"{LABEL}BACK"
 # Folder of the boot menu on the SD boot partition: the card format, the same for every
 # SD machine. MACHINE (amlx3sd, amlx4sd) names the flash ZIPs and the image list;
 # amlx3sd-initramfs fills it in.
@@ -139,6 +144,10 @@ def writeText(path, content):
 	rename(temp, path)
 
 
+def isLabel(label, kind):
+	return re.fullmatch(f"AMLX[0-9]{kind}", label or "") is not None
+
+
 def blkid(device, tag):
 	result = run(["blkid", "-p", "-s", tag, "-o", "value", device], capture_output=True, text=True)
 	return result.stdout.strip() if result.returncode == 0 else ""
@@ -205,7 +214,7 @@ class Layout:
 				disk = basename(dirname(realpath(path)))
 				if disk == emmcDisk():
 					continue
-				if blkid(join("/dev", name), "LABEL") == BOOT_LABEL and blkid(join("/dev", name), "TYPE") == "vfat":
+				if isLabel(blkid(join("/dev", name), "LABEL"), "BOOT") and blkid(join("/dev", name), "TYPE") == "vfat":
 					self.disk, self.boot = disk, name
 					self.kernel = partitionOf(disk, 2)
 					self.data = partitionOf(disk, 3)
@@ -214,14 +223,14 @@ class Layout:
 				break
 			sleep(1)
 		if not self.boot:
-			raise OSError(f"SD card with partition label {BOOT_LABEL} not found")
+			raise OSError("SD card with partition label AMLXnBOOT not found")
 
 	def dev(self, name):
 		return join("/dev", name) if name else None
 
 	def backupPart(self):
 		name = partitionOf(self.disk, 4)
-		return name if name and blkid(join("/dev", name), "LABEL") == BACKUP_LABEL else None
+		return name if name and isLabel(blkid(join("/dev", name), "LABEL"), "BACK") else None
 
 
 def mount(device, path, kind=None, writable=False, extra=""):

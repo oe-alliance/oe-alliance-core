@@ -72,7 +72,7 @@ rm -f "$taught"
 boot=
 for dev in /dev/mmcblk*p1 /dev/sd?1; do
 	[ -b "$dev" ] || continue
-	if blkid "$dev" 2>/dev/null | grep -q 'LABEL="AMLX3BOOT"'; then boot=$dev; break; fi
+	if blkid "$dev" 2>/dev/null | grep -q 'LABEL="AMLX[0-9]BOOT"'; then boot=$dev; break; fi
 done
 if [ -n "$boot" ]; then
 	mounted=

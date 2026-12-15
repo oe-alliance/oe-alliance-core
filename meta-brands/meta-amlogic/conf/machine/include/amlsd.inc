@@ -30,6 +30,9 @@ GTMEDIA_IMAGE_CLASS = "amlx3sd-images"
 # The boot script reads the boot image (kernel + initramfs) to this address. It must be
 # free RAM in the vendor U-Boot: on SM1 the secure monitor holds 0x05000000-0x053fffff.
 AMLSD_BOOT_LOADADDR ?= "0x06000000"
+# Volume label prefix of the SD partitions: <prefix>BOOT, <prefix>DATA, <prefix>BACK.
+# The boot partition is found by any AMLX<digit>BOOT label, so older cards still work.
+AMLSD_LABEL ?= "AMLX3"
 
 # GT Combo features without DVB-C/S2 tuners, CI and internal eMMC. 7segment: four digit
 # displays (Octagon Spirit, /dev/dbox/lcd0, amlx3sd-fp-led); Enigma2 shows no display

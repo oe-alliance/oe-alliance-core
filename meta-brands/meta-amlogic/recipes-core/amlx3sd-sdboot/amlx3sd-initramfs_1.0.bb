@@ -16,6 +16,8 @@ do_install() {
     grep -qx 'MACHINE = "${MACHINE}"' ${D}${libdir}/amlx3sd/amlx3sd.py
     sed -i 's/^RECEIVER = "@RECEIVER@"$/RECEIVER = "${AMLSD_RECEIVER_NAME}"/' ${D}${libdir}/amlx3sd/amlx3sd.py
     grep -qx 'RECEIVER = "${AMLSD_RECEIVER_NAME}"' ${D}${libdir}/amlx3sd/amlx3sd.py
+    sed -i 's/^LABEL = "@LABEL@"$/LABEL = "${AMLSD_LABEL}"/' ${D}${libdir}/amlx3sd/amlx3sd.py
+    grep -qx 'LABEL = "${AMLSD_LABEL}"' ${D}${libdir}/amlx3sd/amlx3sd.py
     install -Dm0755 ${S}/amlx3sd-bootlog.py ${D}${libdir}/amlx3sd/amlx3sd-bootlog.py
     install -Dm0755 ${S}/amlx3sd-network.sh ${D}${base_sbindir}/amlx3sd-network
 }
