@@ -1012,16 +1012,21 @@ LOOP_CTL_GET_FREE, LOOP_SET_FD, LOOP_CLR_FD, LOOP_SET_STATUS64 = 0x4C82, 0x4C00,
 LO_FLAGS_READ_ONLY = 1
 
 
-def superPartition(path, names):
-	"""Byte offset and size of a logical partition inside Android's super (liblp metadata)."""
+def superExtents(path, names, slot):
+	"""(name, [(byte offset, size)]) of the first of names inside Android's super, or None.
+
+	liblp metadata: slot is the metadata slot, 0 for Android slot _a, 1 for _b. After an
+	A/B update a logical partition is often split into several extents; each must be a
+	linear piece of super itself.
+	"""
 	with open(path, "rb") as source:
 		source.seek(4096)
 		geometry = source.read(4096)
 		magic, = unpack("<I", geometry[:4])
 		if magic != LP_GEOMETRY_MAGIC:
 			return None
-		metadataMax, = unpack("<I", geometry[40:44])
-		source.seek(4096 + 4096 * 2)  # primary metadata, slot 0
+		metadataMax, slots = unpack("<II", geometry[40:48])
+		source.seek(4096 + 4096 * 2 + metadataMax * min(slot, max(slots - 1, 0)))
 		header = source.read(metadataMax)
 	magic, _, _, headerSize = unpack("<IHHI", header[:12])
 	if magic != LP_HEADER_MAGIC:
@@ -1029,7 +1034,9 @@ def superPartition(path, names):
 	tables = [unpack("<III", header[80 + 12 * i:92 + 12 * i]) for i in range(2)]
 	body = header[headerSize:]
 	(pOffset, pCount, pSize), (eOffset, eCount, eSize) = tables
+	# (sectors, target type, target data, target source): type 0 is linear, source 0 is super
 	extents = [unpack("<QIQI", body[eOffset + i * eSize:eOffset + i * eSize + 24]) for i in range(eCount)]
+	found = {}
 	for i in range(pCount):
 		entry = body[pOffset + i * pSize:pOffset + (i + 1) * pSize]
 		name = entry[:36].split(b"\0")[0].decode(errors="replace")
@@ -1037,21 +1044,59 @@ def superPartition(path, names):
 			continue
 		_, first, count, _ = unpack("<IIII", entry[36:52])
 		own = extents[first:first + count]
-		# one linear extent on super itself: a loop device can show it
-		if len(own) == 1 and own[0][1] == 0 and own[0][3] == 0:
-			return own[0][2] * 512, own[0][0] * 512
-		log(f"super: {name} has {len(own)} extents, not supported")
+		if own and all(kind == 0 and index == 0 for _, kind, _, index in own):
+			found[name] = [(data * 512, size * 512) for size, _, data, _ in own]
+		else:
+			log(f"super: {name} has {len(own)} extents, not supported")
+	for name in names:
+		if name in found:
+			return name, found[name]
 	return None
 
 
-class ReadOnlyLoop:
-	"""A read-only loop device over part of a (read-only) block device."""
+def memAvailable():
+	for line in textFile("/proc/meminfo").splitlines():
+		if line.startswith("MemAvailable:"):
+			return int(line.split()[1]) * 1024
+	return 0
 
-	def __init__(self, path, offset, size):
-		self.path, self.offset, self.size = path, offset, size
-		self.node = self.loop = self.source = None
+
+class ReadOnlyLoop:
+	"""A read-only loop device over pieces [(offset, size)] of a (read-only) block device.
+
+	One piece: the loop device shows it in place. Several (a logical partition that an
+	A/B update split): they are joined in a file in RAM first; the eMMC is only read.
+	"""
+
+	def __init__(self, path, extents):
+		self.path, self.extents = path, extents
+		self.offset, self.size = extents[0]
+		self.node = self.loop = self.source = self.copy = None
+
+	def joinPieces(self):
+		total = sum(size for _, size in self.extents)
+		if total > memAvailable() // 2:
+			raise OSError(f"{len(self.extents)} pieces of {total >> 20} MiB do not fit in RAM")
+		self.copy = join(RUN, "pieces.img")
+		makedirs(RUN, exist_ok=True)
+		with open(self.path, "rb") as reader, open(self.copy, "wb") as writer:
+			for offset, size in self.extents:
+				reader.seek(offset)
+				while size:
+					chunk = reader.read(min(size, 1 << 20))
+					if not chunk:
+						raise OSError(f"{self.path}: short read")
+					writer.write(chunk)
+					size -= len(chunk)
+		self.path, self.offset, self.size = self.copy, 0, total
 
 	def __enter__(self):
+		if len(self.extents) > 1:
+			try:
+				self.joinPieces()
+			except OSError:
+				self.removeCopy()
+				raise
 		control = osOpen("/dev/loop-control", O_RDONLY)
 		try:
 			number = ioctl(control, LOOP_CTL_GET_FREE)
@@ -1078,18 +1123,36 @@ class ReadOnlyLoop:
 			close(self.loop)
 		if self.source is not None:
 			close(self.source)
+		self.removeCopy()
+
+	def removeCopy(self):
+		if self.copy and exists(self.copy):
+			remove(self.copy)
+
+
+def activeSlot():
+	"""Android's active A/B slot ("_a", "_b") from the vendor U-Boot environment, or ""."""
+	try:
+		_, _, pairs = readEnv(device(envPartition()))
+	except (OSError, ValueError):
+		return ""
+	slot = dict(pairs).get("active_slot", "")
+	return slot if slot in ("_a", "_b") else ""
 
 
 def vendorSource():
-	"""Where Android's vendor file system is: (device, offset, size) or None."""
-	for name in ("vendor", "vendor_a"):
+	"""Where Android's vendor file system is: (device, [(offset, size)]) or None."""
+	slot = activeSlot()
+	names = ["vendor"] + [f"vendor{s}" for s in dict.fromkeys((slot, "_a", "_b")) if s]
+	for name in names:
 		if exists(device(name)):
-			return device(name), 0, sectors(name) * 512
-	for name in ("super",):
-		if exists(device(name)):
-			found = superPartition(device(name), ("vendor", "vendor_a"))
-			if found:
-				return (device(name),) + found
+			return device(name), [(0, sectors(name) * 512)]
+	if exists(device("super")):
+		found = superExtents(device("super"), names, 1 if slot == "_b" else 0)
+		if found:
+			name, extents = found
+			log(f"super: {name} in {len(extents)} pieces")
+			return device("super"), extents
 	return None
 
 
