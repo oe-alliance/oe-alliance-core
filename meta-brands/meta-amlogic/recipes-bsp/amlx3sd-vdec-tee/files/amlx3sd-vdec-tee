@@ -12,9 +12,11 @@
 # builds (Octagon Spirit, TA v0.2) take this image's firmware package (v0.4) only with
 # a warning and then fail on every HEVC picture. The shipped one is tried first, the
 # box's own one is the fallback when its BL32 refuses the shipped one.
-# SC2 (S905X4): the trusted application has another interface (amlx3sd-vdec-fw finds
-# it) and only the box's own firmware package is known to decode there, so it comes
-# first; the shipped trusted application is signed for SM1 and is refused there.
+# SC2 (S905X4) and S4 (S905Y4): the trusted application has another interface
+# (amlx3sd-vdec-fw finds it); the shipped trusted application is signed for SM1 and is
+# refused there. On SC2 only the box's own firmware package is known to decode, so it
+# comes first. On S4 (Dreambox Play UltraHD, TA v0.2) the box's package (v0.3) decodes
+# H.264 only, this image's (v0.4) also HEVC, VP9 and AV1: it comes first there.
 # Its BL32 loads trusted applications from Linux only after the kernel has reported
 # the boot as complete (tee_info/sys_boot_complete, an SMC to BL32; it reads back 0).
 case "${1:-}" in
@@ -67,8 +69,11 @@ pidof tee-supplicant >/dev/null || /usr/sbin/tee-supplicant -d -l "$files" || { 
 [ -e "$param" ] || /sbin/modprobe amvdec_mmpeg12 2>/dev/null
 firmwares="/lib/firmware/video/video_ucode.bin $files/video_ucode.bin"
 tas="shipped box"
-if tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | grep -qx 'amlogic, *sc2'; then
+compatible=$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null)
+if echo "$compatible" | grep -qx 'amlogic, *sc2'; then
 	firmwares="$files/video_ucode.bin /lib/firmware/video/video_ucode.bin"
+	tas="box"
+elif echo "$compatible" | grep -qx 'amlogic, *s4'; then
 	tas="box"
 fi
 for firmware in $firmwares; do
