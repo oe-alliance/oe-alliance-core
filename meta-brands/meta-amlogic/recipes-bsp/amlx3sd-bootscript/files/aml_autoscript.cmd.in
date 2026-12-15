@@ -21,17 +21,17 @@ else
                     setenv bootargs "${amlx3_args}"
                     if test "${amlx3_if}" = mmc; then
                         mmc dev ${amlx3_dev}
-                        mmc read 0x06000000 @KERNEL_START@ @KERNEL_COUNT@
+                        mmc read @LOADADDR@ @KERNEL_START@ @KERNEL_COUNT@
                     else
                         usb dev ${amlx3_dev}
-                        usb read 0x06000000 @KERNEL_START@ @KERNEL_COUNT@
+                        usb read @LOADADDR@ @KERNEL_START@ @KERNEL_COUNT@
                     fi
                     echo "AMLX3SD: booting ${amlx3_if} ${amlx3_dev}"
-                    bootm 0x06000000
+                    bootm @LOADADDR@
                     # Rescue copy of the first kernel on the FAT partition.
-                    if fatload ${amlx3_if} ${amlx3_dev}:1 0x06000000 amlx3sd/kernel.img; then
+                    if fatload ${amlx3_if} ${amlx3_dev}:1 @LOADADDR@ amlx3sd/kernel.img; then
                         fatload ${amlx3_if} ${amlx3_dev}:1 ${dtb_mem_addr} dtb.img
-                        bootm 0x06000000
+                        bootm @LOADADDR@
                     fi
                 else
                     echo "AMLX3SD: ${amlx3_if} ${amlx3_dev} has no dtb.img: copy the file for this box from device_trees/ to dtb.img"

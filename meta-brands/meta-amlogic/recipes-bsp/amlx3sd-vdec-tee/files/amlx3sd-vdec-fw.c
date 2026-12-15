@@ -3,17 +3,67 @@
  * Hand the signed video decoder firmware package to the Amlogic secure OS,
  * as the vendor tee_preload_fw does: the trusted application checks it and
  * keeps it, the kernel then loads each decoder firmware through the TEE.
+ *
+ * Two trusted application interfaces exist:
+ * - SM1 (S905X3): the session opens without parameters, one command takes
+ *   the package body and its 256-byte header.
+ * - SC2 (S905X4): the session opens with the package size and the header
+ *   size, then the package follows in 128 KiB pieces (as libtee_load_video_fw
+ *   of the box's Android does). The SM1 open is refused there with
+ *   TEEC_ERROR_BAD_PARAMETERS from the trusted application.
+ *
+ * Exit status: 0 loaded, 1 refused, 2 the secure OS is not ready yet (retry).
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <tee_client_api.h>
 
 #define FW_HEAD 256
+#define SC2_CHUNK 0x20000
 
 static const TEEC_UUID video_fw_ta = {
 	0x526fc4fc, 0x7ee6, 0x4a12,
 	{ 0x96, 0xe3, 0x83, 0xda, 0x95, 0x65, 0xbc, 0xe8 }
 };
+
+static TEEC_Result load_sm1(TEEC_Session *sess, unsigned char *buf, long size,
+			    uint32_t *origin)
+{
+	TEEC_Operation op = { 0 };
+
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_MEMREF_TEMP_INPUT,
+					 TEEC_MEMREF_TEMP_INPUT,
+					 TEEC_VALUE_INPUT, TEEC_NONE);
+	op.params[0].tmpref.buffer = buf + FW_HEAD;
+	op.params[0].tmpref.size = size - FW_HEAD;
+	op.params[1].tmpref.buffer = buf;
+	op.params[1].tmpref.size = FW_HEAD;
+	op.params[2].value.a = 0;
+	return TEEC_InvokeCommand(sess, 0, &op, origin);
+}
+
+static TEEC_Result load_sc2(TEEC_Session *sess, unsigned char *buf, long size,
+			    uint32_t *origin)
+{
+	TEEC_Result res = TEEC_SUCCESS;
+	long done = 0;
+
+	while (done < size) {
+		TEEC_Operation op = { 0 };
+		long n = size - done < SC2_CHUNK ? size - done : SC2_CHUNK;
+
+		op.paramTypes = TEEC_PARAM_TYPES(TEEC_MEMREF_TEMP_INPUT, TEEC_NONE,
+						 TEEC_NONE, TEEC_NONE);
+		op.params[0].tmpref.buffer = buf + done;
+		op.params[0].tmpref.size = n;
+		res = TEEC_InvokeCommand(sess, 0, &op, origin);
+		/* TEEC_ERROR_BUSY: piece taken, the trusted application wants more */
+		if (res != TEEC_SUCCESS && res != TEEC_ERROR_BUSY)
+			return res;
+		done += op.params[0].tmpref.size ? (long)op.params[0].tmpref.size : n;
+	}
+	return res;
+}
 
 int main(int argc, char **argv)
 {
@@ -24,6 +74,7 @@ int main(int argc, char **argv)
 	TEEC_Result res;
 	uint32_t origin = 0;
 	unsigned char *buf;
+	const char *iface = "SM1";
 	long size;
 	FILE *f;
 
@@ -49,33 +100,39 @@ int main(int argc, char **argv)
 	res = TEEC_InitializeContext(NULL, &ctx);
 	if (res != TEEC_SUCCESS) {
 		fprintf(stderr, "TEEC_InitializeContext: 0x%x\n", res);
-		return 1;
+		return 2;
 	}
 	res = TEEC_OpenSession(&ctx, &sess, &video_fw_ta, TEEC_LOGIN_PUBLIC,
 			       NULL, NULL, &origin);
+	if (res == TEEC_ERROR_BAD_PARAMETERS && origin == TEEC_ORIGIN_TRUSTED_APP) {
+		iface = "SC2";
+		op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT, TEEC_VALUE_INPUT,
+						 TEEC_NONE, TEEC_NONE);
+		op.params[0].value.a = size;
+		op.params[1].value.a = FW_HEAD;
+		res = TEEC_OpenSession(&ctx, &sess, &video_fw_ta, TEEC_LOGIN_PUBLIC,
+				       NULL, &op, &origin);
+	}
 	if (res != TEEC_SUCCESS) {
-		fprintf(stderr, "TEEC_OpenSession: 0x%x origin 0x%x\n", res, origin);
+		fprintf(stderr, "TEEC_OpenSession (%s): 0x%x origin 0x%x\n", iface, res, origin);
 		TEEC_FinalizeContext(&ctx);
-		return 1;
+		free(buf);
+		/* the secure OS cannot load trusted applications yet */
+		return res == TEEC_ERROR_BAD_STATE ? 2 : 1;
 	}
 
-	op.paramTypes = TEEC_PARAM_TYPES(TEEC_MEMREF_TEMP_INPUT,
-					 TEEC_MEMREF_TEMP_INPUT,
-					 TEEC_VALUE_INPUT, TEEC_NONE);
-	op.params[0].tmpref.buffer = buf + FW_HEAD;
-	op.params[0].tmpref.size = size - FW_HEAD;
-	op.params[1].tmpref.buffer = buf;
-	op.params[1].tmpref.size = FW_HEAD;
-	op.params[2].value.a = 0;
-	res = TEEC_InvokeCommand(&sess, 0, &op, &origin);
+	if (iface[1] == 'C')
+		res = load_sc2(&sess, buf, size, &origin);
+	else
+		res = load_sm1(&sess, buf, size, &origin);
 
 	TEEC_CloseSession(&sess);
 	TEEC_FinalizeContext(&ctx);
 	free(buf);
 	if (res != TEEC_SUCCESS) {
-		fprintf(stderr, "load video firmware: 0x%x origin 0x%x\n", res, origin);
+		fprintf(stderr, "load video firmware (%s): 0x%x origin 0x%x\n", iface, res, origin);
 		return 1;
 	}
-	printf("video firmware loaded into the TEE\n");
+	printf("video firmware loaded into the TEE (%s interface)\n", iface);
 	return 0;
 }

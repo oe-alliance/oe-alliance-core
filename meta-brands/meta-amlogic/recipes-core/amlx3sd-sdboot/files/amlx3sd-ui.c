@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Boot menu and recovery screens of the generic S905X3 SD image (amlx3sd).
+/* Boot menu and recovery screens of the generic Amlogic SD images (amlx3sd, amlx4sd).
  * Thin ctypes interface on top of OpenRecoveryManager's LVGL UI, modelled on
  * gtx-recovery's orm-ui.c. Python (amlx3sd.py) drives it. */
 #include "ui.h"
 #include "process.h"
 
 #define API __attribute__((visibility("default")))
-#define RECEIVER_NAME "Amlogic S905X3 SD"
+/* Set per machine by the recipe (AMLSD_RECEIVER_NAME). */
+#define RECEIVER_NAME "@RECEIVER@"
 
 static struct ui_context display;
 static const char *const sections[] = {

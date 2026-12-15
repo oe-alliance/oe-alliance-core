@@ -1,6 +1,6 @@
 SUMMARY = "Initramfs of the generic S905X3 SD kernel: boot menu, slot start and recovery"
 LICENSE = "MIT"
-COMPATIBLE_MACHINE = "^amlx3sd$"
+COMPATIBLE_MACHINE = "^amlsd$"
 inherit image
 
 # Runs next to the Enigma2 image of the same machine: keep its own rootfs directory.
@@ -16,7 +16,7 @@ PACKAGE_INSTALL = "base-files base-passwd busybox busybox-udhcpc amlx3sd-initram
     kernel-module-meson-ir kernel-module-ir-nec-decoder kernel-module-ir-rc5-decoder \
     kernel-module-ir-rc6-decoder kernel-module-ir-sony-decoder kernel-module-ir-jvc-decoder \
     kernel-module-ir-sanyo-decoder kernel-module-ir-sharp-decoder kernel-module-ir-rcmm-decoder \
-    kernel-module-ir-xmp-decoder amlx3sd-ir-wakeup"
+    kernel-module-ir-xmp-decoder amlx3sd-ir-wakeup amlx3sd-fp-led"
 IMAGE_ROOTFS_EXTRA_SPACE = "0"
 
 ROOTFS_POSTPROCESS_COMMAND += "amlx3sd_initramfs_trim"

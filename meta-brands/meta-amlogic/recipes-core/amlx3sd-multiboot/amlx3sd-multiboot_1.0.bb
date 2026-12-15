@@ -1,7 +1,7 @@
 SUMMARY = "Enigma2 MultiBoot and reboot policy of the generic S905X3 SD card"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
-COMPATIBLE_MACHINE = "^amlx3sd$"
+COMPATIBLE_MACHINE = "^amlsd$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 PR = "r2"
 SRC_URI = "file://amlx3sd-multiboot file://amlx3sd-reboot"

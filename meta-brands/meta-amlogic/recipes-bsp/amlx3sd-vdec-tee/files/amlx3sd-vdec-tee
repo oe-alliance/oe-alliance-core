@@ -12,13 +12,22 @@
 # builds (Octagon Spirit, TA v0.2) take this image's firmware package (v0.4) only with
 # a warning and then fail on every HEVC picture. The shipped one is tried first, the
 # box's own one is the fallback when its BL32 refuses the shipped one.
+# SC2 (S905X4): the trusted application has another interface (amlx3sd-vdec-fw finds
+# it) and only the box's own firmware package is known to decode there, so it comes
+# first; the shipped trusted application is signed for SM1 and is refused there.
+# Its BL32 loads trusted applications from Linux only after the kernel has reported
+# the boot as complete (tee_info/sys_boot_complete, an SMC to BL32; it reads back 0).
 case "${1:-}" in
 start) ;;
 *) exit 0 ;;
 esac
 
-log() { echo "amlx3sd-vdec-tee: $*"; }
+log() {
+	echo "amlx3sd-vdec-tee: $*"
+	echo "amlx3sd-vdec-tee: $*" > /dev/kmsg 2>/dev/null
+}
 param=/sys/module/firmware/parameters/dos_tee_enabled
+boot_complete=/sys/class/tee_info/sys_boot_complete
 files=/run/amlx3sd-tee
 shipped=/usr/share/amlx3sd-tee
 uuid=526fc4fc-7ee6-4a12-96e3-83da9565bce8
@@ -56,15 +65,36 @@ fi
 
 pidof tee-supplicant >/dev/null || /usr/sbin/tee-supplicant -d -l "$files" || { log "tee-supplicant failed"; exit 0; }
 [ -e "$param" ] || /sbin/modprobe amvdec_mmpeg12 2>/dev/null
-for firmware in /lib/firmware/video/video_ucode.bin "$files/video_ucode.bin"; do
+firmwares="/lib/firmware/video/video_ucode.bin $files/video_ucode.bin"
+tas="shipped box"
+if tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | grep -qx 'amlogic, *sc2'; then
+	firmwares="$files/video_ucode.bin /lib/firmware/video/video_ucode.bin"
+	tas="box"
+fi
+for firmware in $firmwares; do
 	[ -s "$firmware" ] || continue
-	for ta in shipped box; do
+	for ta in $tas; do
 		case $ta in
 		shipped) source=$shipped/$uuid.ta ;;
 		box) source=$files/box-$uuid ;;
 		esac
 		[ -s "$source" ] && cp "$source" "$files/$uuid.ta" || continue
-		if /usr/bin/amlx3sd-vdec-fw "$firmware"; then
+		# exit status 2: the secure OS cannot load trusted applications yet
+		tries=4
+		while :; do
+			out=$(/usr/bin/amlx3sd-vdec-fw "$firmware" 2>&1)
+			rc=$?
+			log "$ta trusted application, $firmware: $out"
+			[ $rc -eq 2 ] && [ $tries -gt 0 ] || break
+			tries=$((tries - 1))
+			if [ -w "$boot_complete" ] && [ -z "$reported" ]; then
+				echo 1 > "$boot_complete" && log "boot reported as complete to the TEE"
+				reported=1
+			else
+				sleep 0.5
+			fi
+		done
+		if [ $rc -eq 0 ]; then
 			echo Y > "$param" && log "decoder firmware $firmware through the TEE ($ta trusted application)"
 			exit 0
 		fi

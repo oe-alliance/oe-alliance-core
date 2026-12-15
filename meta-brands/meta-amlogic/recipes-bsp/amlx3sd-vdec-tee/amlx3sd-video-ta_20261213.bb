@@ -1,7 +1,7 @@
 SUMMARY = "amlx3sd: newer trusted application for the video decoder firmware"
 DESCRIPTION = "Amlogic signed trusted application (526fc4fc-7ee6-4a12-96e3-83da9565bce8) that loads the signed video decoder firmware package into the secure OS, taken from the Android of a Mecool KM1. Older BL32 builds (Octagon Spirit, TA v0.2) take this image's firmware package (v0.4) only with a warning and then fail on every HEVC picture. amlx3sd-vdec-tee tries this one first and falls back to the box's own one."
 require conf/license/license-close.inc
-COMPATIBLE_MACHINE = "^amlx3sd$"
+COMPATIBLE_MACHINE = "^amlsd$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 SRC_URI = "${AMLOGIC_SOURCE_MIRROR}/amlx3sd-video-ta-${PV}.tar.gz"

@@ -14,15 +14,20 @@ PR = "r1"
 PR:gtcombo = "r2"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
-# Generic S905X3 SD image: KM1 and CoreELEC SM1 board files plus board detection.
+# Generic SD images (amlx3sd S905X3, amlx4sd S905X4): board files of the boxes and of
+# CoreELEC (SM1, SC2) plus board detection.
 FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
-SRC_URI:append:amlx3sd = " file://0001-amlx3sd-boards.patch \
+SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
     file://0002-media-dvbsky-give-the-bulk-stream-more-room.patch \
     file://0003-media-meson-ir-take-the-interval-from-the-decoder.patch \
     file://0004-media-video_sink-stop-the-keeper-free-recursion.patch \
     file://0005-bluetooth-btmtksdio-bring-up-the-mt7668.patch \
     file://0006-tee-optee-disable-the-logger-only-when-it-was-enabled.patch \
-    file://0007-amlx3sd-octagon-spirit-board.patch"
+    file://0007-amlx3sd-octagon-spirit-board.patch \
+    file://0008-amlx4sd-boards.patch \
+    file://0009-amlx4sd-octagon-spirit-pro-max-board.patch \
+    file://0010-media-dvbdev-keep-adapter-0-for-the-sc2-demux.patch \
+    file://0011-media-tsync-take-the-stream-input-pcr-on-sc2.patch"
 
 DEPENDS += "flex-native openssl-native"
 
@@ -36,7 +41,7 @@ do_configure:prepend() {
 }
 
 # amlx3sd: Bluetooth of the MediaTek MT7668 on SDIO (Mecool KM1), see amlx3sd-bluetooth.
-do_configure:append:amlx3sd() {
+do_configure:append:amlsd() {
     ${S}/scripts/config --file ${B}/.config --module BT_MTKSDIO
     ${KERNEL_CONFIG_COMMAND}
 }

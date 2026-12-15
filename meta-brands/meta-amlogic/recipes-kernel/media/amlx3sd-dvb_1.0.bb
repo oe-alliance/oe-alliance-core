@@ -5,7 +5,7 @@ built-in aml_dvb_extern driver and is loaded only on boxes whose device tree \
 enables dvb-extern. Boxes without a tuner (e.g. Mecool KM1) never load it."
 LICENSE = "GPL-2.0-or-later"
 LIC_FILES_CHKSUM = "file://aml_dvb_extern_wrappers.c;beginline=1;endline=18;md5=b2e4d2e73c369838850f2319bfccb22f"
-COMPATIBLE_MACHINE = "^amlx3sd$"
+COMPATIBLE_MACHINE = "^amlsd$"
 
 SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH} \
     file://Kbuild.amlx3sd \

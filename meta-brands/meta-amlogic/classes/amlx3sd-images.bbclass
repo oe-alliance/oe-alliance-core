@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Generic S905X3 SD card (amlx3sd): SD image with boot menu, four slots and
+# Generic SD card (amlx3sd S905X3, amlx4sd S905X4): SD image with boot menu, four slots and
 # recovery, plus the ofgwrite/OE-Alliance multiboot ZIP.
 #
 # SD layout (MBR, 512-byte sectors):
@@ -103,12 +103,13 @@ fakeroot do_amlx3sd_image() {
     kernelStart=$(expr \( 1 + ${AMLX3SD_BOOT_MIB} \) \* 2048)
     kernelCount=$(expr ${AMLX3SD_KERNEL_MIB} \* 2048)
     sed -e "s/@KERNEL_START@/$(printf '%x' $kernelStart)/g" -e "s/@KERNEL_COUNT@/$(printf '%x' $kernelCount)/g" \
+        -e "s/@LOADADDR@/${AMLSD_BOOT_LOADADDR}/g" \
         "$files/aml_autoscript.cmd.in" > aml_autoscript.cmd
     mkimage -A arm64 -O linux -T script -C none -n "amlx3sd SD boot" -d aml_autoscript.cmd boot/aml_autoscript
     cp boot/aml_autoscript boot/cfgload
     for dtb in ${KERNEL_DEVICETREE}; do
         base=$(basename "$dtb")
-        cp "${DEPLOY_DIR_IMAGE}/$base" "boot/device_trees/$(echo "$base" | sed 's/_amlx3sd\.dtb$/.dtb/')"
+        cp "${DEPLOY_DIR_IMAGE}/$base" "boot/device_trees/$(echo "$base" | sed 's/_${MACHINE}\.dtb$/.dtb/')"
     done
     amlx3sd_startup_files boot "$uuid"
     echo 'amlx3sd SD boot v1' > boot/amlx3sd/amlx3sd-boot

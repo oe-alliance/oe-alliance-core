@@ -1,7 +1,7 @@
 SUMMARY = "amlx3sd remote control: loads the keymap taught on the box in every slot"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
-COMPATIBLE_MACHINE = "^amlx3sd$"
+COMPATIBLE_MACHINE = "^amlsd$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 SRC_URI = "file://amlx3sd-ir-keymap file://81-amlx3sd-remote.rules"

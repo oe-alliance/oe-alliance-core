@@ -6,7 +6,7 @@ Bluetooth function of the module stays with btmtksdio (amlx3sd-bluetooth), which
 also powers the module up. The firmware comes with the driver."
 LICENSE = "BSD-3-Clause OR GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://drv_wlan/MT6632/wlan/os/linux/gl_init.c;beginline=1;endline=51;md5=29ea75a7d96400f9acdbae2b6d7effd0"
-COMPATIBLE_MACHINE = "^amlx3sd$"
+COMPATIBLE_MACHINE = "^amlsd$"
 
 # The commit CoreELEC builds (coreelec-22, projects/Amlogic-ce/packages/linux-drivers/amlogic/mt7668-wifi-bt).
 SRC_URI = "git://github.com/CoreELEC/MT7668.git;protocol=https;branch=master \

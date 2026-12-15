@@ -1,0 +1,54 @@
+#!/bin/sh
+# Bluetooth of the Realtek RTL8822CS (Octagon Spirit Pro Max). WLAN is the SDIO card
+# 024C:C822 (88x2cs); Bluetooth is on the UART with RTS/CTS at fe080000. Boxes without
+# that SDIO card are left alone.
+
+pidfile=/run/amlx4sd-rtk-hciattach.pid
+attach=/usr/bin/rtk_hciattach
+
+rtl8822cs_present() {
+	grep -qs '^SDIO_ID=024C:C822$' /sys/bus/sdio/devices/*/uevent
+}
+
+bt_uart() {
+	for tty in /sys/class/tty/ttyS*; do
+		case "$(readlink "$tty/device")" in
+		*/fe080000.serial) echo "/dev/${tty##*/}"; return 0 ;;
+		esac
+	done
+	return 1
+}
+
+bt_power() {
+	for rfkill in /sys/class/rfkill/rfkill*; do
+		[ "$(cat "$rfkill/name" 2>/dev/null)" = bt-dev ] || continue
+		echo "$1" > "$rfkill/state"
+	done
+}
+
+case "$1" in
+start)
+	for n in 1 2 3 4 5; do
+		rtl8822cs_present && break
+		sleep 1
+	done
+	rtl8822cs_present || exit 0
+	uart=$(bt_uart) || exit 0
+	modprobe hci_uart || exit 1
+	[ -d /sys/class/bluetooth/hci0 ] && exit 0
+	# Out of reset the controller answers the H5 sync but not the config step until
+	# BT_EN has been cycled once.
+	bt_power 0
+	sleep 1
+	bt_power 1
+	sleep 1
+	start-stop-daemon -S -b -m -p "$pidfile" -x "$attach" -- -n -s 115200 "$uart" rtk_h5
+	;;
+stop)
+	if [ -f "$pidfile" ]; then
+		start-stop-daemon -K -p "$pidfile" -x "$attach"
+		rm -f "$pidfile"
+	fi
+	;;
+*) exit 2 ;;
+esac

@@ -15,7 +15,9 @@
  *
  *   /proc/stb/fp/led_colors      the colours the LED can show, hex, read only
  *
- * so that Enigma2 offers only these (amlx3sd enigma2.bbappend).
+ * so that Enigma2 offers only these (amlx3sd enigma2.bbappend). A two-colour LED
+ * on one pin (Octagon Spirit Pro Max: GPIOD_4 high blue, low red) names the
+ * colour it shows with all its GPIOs off in "off-color"; it is listed too.
  */
 #include <linux/bits.h>
 #include <linux/gpio/consumer.h>
@@ -58,6 +60,8 @@ struct fp_led {
 	unsigned int repeats;		/* periods left, 0xff: until changed */
 	bool proc_dir;
 	bool proc_colors;
+	bool has_off_color;
+	u32 off_color;			/* shown with all GPIOs off (two-colour LED) */
 };
 
 static struct fp_led *the_led;
@@ -214,6 +218,10 @@ static int colors_show(struct seq_file *m, void *v)
 	unsigned int mask, ch;
 	const char *sep = "";
 
+	if (led->has_off_color) {
+		seq_printf(m, "%06X", led->off_color);
+		sep = " ";
+	}
 	for (mask = 1; mask < BIT(CHANNELS); mask++) {
 		u32 color = 0;
 
@@ -305,6 +313,8 @@ static int fp_led_probe(struct platform_device *pdev)
 		}
 		if (!any)
 			return dev_err_probe(&pdev->dev, -ENODEV, "neither PWMs nor GPIOs\n");
+		led->has_off_color = !of_property_read_u32(pdev->dev.of_node, "off-color",
+							   &led->off_color);
 	}
 	for (ch = 0; ch < CHANNELS && !led->gpio[0] && !led->gpio[1] && !led->gpio[2]; ch++) {
 		struct pwm_state state;

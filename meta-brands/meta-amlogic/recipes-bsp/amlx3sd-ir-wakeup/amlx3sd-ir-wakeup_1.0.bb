@@ -6,7 +6,7 @@ to the device tree node coreelec,bl30_manager and offers \
 /sys/devices/platform/bl30_manager/ir_power_key. Nothing is written to the eMMC."
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://amlx3sd_ir_wakeup.c;beginline=1;endline=1;md5=fcab174c20ea2e2bc0be64b493708266"
-COMPATIBLE_MACHINE = "^amlx3sd$"
+COMPATIBLE_MACHINE = "^amlsd$"
 
 SRC_URI = "file://amlx3sd_ir_wakeup.c file://Makefile"
 S = "${UNPACKDIR}"

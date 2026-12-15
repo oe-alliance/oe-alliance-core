@@ -8,7 +8,7 @@ S = "${UNPACKDIR}"
 DEPENDS = "libdrm"
 # SD boot (GT Combo C20, amlx3sd): U-Boot starts the video layer at 1080p.
 CPPFLAGS:append:gtcombo = " -DSDBOOT_VIDEO_1080P"
-CPPFLAGS:append:amlx3sd = " -DSDBOOT_VIDEO_1080P"
+CPPFLAGS:append:amlsd = " -DSDBOOT_VIDEO_1080P"
 PR:gtcombo = "r1"
 inherit pkgconfig
 

@@ -41,7 +41,13 @@ from zlib import compressobj, crc32, decompressobj, Z_DEFAULT_STRATEGY, DEFLATED
 BOOT_LABEL = "AMLX3BOOT"
 DATA_LABEL = "AMLX3DATA"
 BACKUP_LABEL = "AMLX3BACK"
-MACHINE = "amlx3sd"
+# Folder of the boot menu on the SD boot partition: the card format, the same for every
+# SD machine. MACHINE (amlx3sd, amlx4sd) names the flash ZIPs and the image list;
+# amlx3sd-initramfs fills it in.
+CARD = "amlx3sd"
+MACHINE = "@MACHINE@"
+# Shown in the menu and the system information, for support: which image runs here.
+RECEIVER = "@RECEIVER@"
 SLOTS = (1, 2, 3, 4)
 RUN = "/run/amlx3sd"
 BLOCK = "/sys/class/block"
@@ -635,7 +641,7 @@ def writeBackup(progress, medium, full):
 	with open(join(partial, "backup.json"), "w") as target:
 		dump(meta, target, indent=1)
 	with open(join(partial, "RESTORE.txt"), "w") as target:
-		target.write("Amlogic X3 SD backup of the internal eMMC (read-only copy).\n"
+		target.write(f"{RECEIVER} backup of the internal eMMC (read-only copy).\n"
 		             "Each *.img.gz.NNN set is one gzip stream: cat key.img.gz.* | gunzip > key.img\n"
 		             "emmc-system: eMMC user area from byte 0 up to Android's data partition.\n"
 		             "emmc: the complete eMMC user area. boot0/boot1: the hardware boot areas.\n"
@@ -739,7 +745,7 @@ def createBackupPartition(progress, layout):
 
 
 def growDataPartition(layout, bootRoot):
-	marker = join(bootRoot, MACHINE, "grow-data")
+	marker = join(bootRoot, CARD, "grow-data")
 	if not isfile(marker) or partitionOf(layout.disk, 4):
 		return
 	try:
@@ -777,7 +783,7 @@ def installSlot(progress, layout, zipPath, slot):
 		kernelName, rootName = zipMembers(archive)
 		kernel = archive.read(kernelName)
 		if kernel[:8] != b"ANDROID!" or len(kernel) > KERNEL_PART_BYTES:
-			raise ValueError("kernel.bin is not an amlx3sd kernel image.")
+			raise ValueError(f"kernel.bin is not an {MACHINE} kernel image.")
 		with Mounted(device(layout.data), join(RUN, "install"), "ext4", writable=True) as data:
 			target = join(data, f"linuxrootfs{slot}")
 			stage = join(data, f".linuxrootfs{slot}.new")
@@ -851,7 +857,7 @@ def parseImageList(text):
 
 
 def imageList(progress, bootRoot):
-	local = join(bootRoot, MACHINE, IMAGE_LIST)
+	local = join(bootRoot, CARD, IMAGE_LIST)
 	if isfile(local):
 		return parseImageList(textFile(local))
 	progress("Reading the image list")
@@ -945,7 +951,7 @@ def downloadAndInstall(progress, layout, url, slot):
 		try:
 			archive = ZipFile(path)
 		except BadZipFile as error:
-			raise ValueError("The download is not a ZIP file. Does the image server offer an amlx3sd image?") from error
+			raise ValueError(f"The download is not a ZIP file. Does the image server offer an {MACHINE} image?") from error
 		with archive:
 			zipMembers(archive)
 			damaged = archive.testzip()
@@ -957,7 +963,7 @@ def downloadAndInstall(progress, layout, url, slot):
 # ---------------------------------------------------------------- Android device tree export (read only)
 
 def exportAndroidDtb(progress, bootRoot):
-	folder = join(bootRoot, MACHINE, "export")
+	folder = join(bootRoot, CARD, "export")
 	makedirs(folder, exist_ok=True)
 	saved = []
 	if exists("/dev/dtb"):
@@ -975,7 +981,7 @@ def exportAndroidDtb(progress, bootRoot):
 			target.write(data)
 		saved.append("android-reserved-dtb-area.bin")
 	with open(join(folder, "system.txt"), "w") as target:
-		target.write(systemInfo(readProps(join(bootRoot, MACHINE, ANDROID_INFO))) + "\n\n")
+		target.write(systemInfo(readProps(join(bootRoot, CARD, ANDROID_INFO))) + "\n\n")
 		target.write(textFile("/proc/partitions") + "\n\n" + textFile("/proc/cmdline") + "\n")
 	saved.append("system.txt")
 	sync()
@@ -1079,7 +1085,7 @@ def vendorSource():
 
 
 def exportVideoTee(bootRoot):
-	folder = join(bootRoot, MACHINE, TEE_FOLDER)
+	folder = join(bootRoot, CARD, TEE_FOLDER)
 	try:
 		_, cid, _, _, _ = emmcDetails()
 	except ValueError as error:
@@ -1126,7 +1132,9 @@ def exportVideoTee(bootRoot):
 ANDROID_INFO = "android.txt"
 ANDROID_KEYS = ("manufacturer", "brand", "model", "device")
 # A word of the Android model or device name -> the device tree of that box.
-KNOWN_BOXES = (("spirit", "sm1_s905x3_octagon_spirit"), ("km1", "sm1_s905x3_mecool_km1"))
+# First match wins: "spiritpromax" (Android device of the Spirit Pro Max) before "spirit".
+KNOWN_BOXES = (("spiritpromax", "sc2_s905x4_octagon_spirit_pro_max"),
+               ("spirit", "sm1_s905x3_octagon_spirit"), ("km1", "sm1_s905x3_mecool_km1"))
 
 
 def readProps(path):
@@ -1140,7 +1148,7 @@ def readProps(path):
 
 def androidModel(bootRoot):
 	"""Brand, model and device of the box's Android: {key: value}, {} when unknown."""
-	path = join(bootRoot, MACHINE, ANDROID_INFO)
+	path = join(bootRoot, CARD, ANDROID_INFO)
 	_, cid, _, _, _ = emmcDetails()
 	saved = readProps(path)
 	if saved.get("cid") == cid:
@@ -1220,6 +1228,7 @@ def systemInfo(android=None):
 	lines[0] = f"Device tree: {model}" + (f" ({treeId})" if treeId else "")
 	if android:
 		lines.insert(0, f"Android: {androidName(android) or 'unknown'}")
+	lines.insert(0, f"Image: {RECEIVER} ({MACHINE})")
 	memory = next((x for x in textFile("/proc/meminfo").splitlines() if x.startswith("MemTotal:")), "")
 	if memory:
 		lines.append(f"RAM: {int(memory.split()[1]) // 1024} MiB")
@@ -1252,32 +1261,64 @@ def netStatus(name):
 
 ENV_SIZES = (0x10000, 0x8000, 0x20000, 0x4000, 0x40000, 0x2000)
 SDBOOT_VAR, SDBOOT_SAVED = "amlx3sd_sdboot", "amlx3sd_bootcmd"
-SDBOOT_LOAD = ("if mmcinfo; then if fatload mmc 0 ${loadaddr} amlx3sd/amlx3sd-boot; then "
-               "if fatload mmc 0 ${loadaddr} aml_autoscript; then autoscr ${loadaddr}; fi; fi; fi")
+# @ADDR@: the address the vendor recovery itself loads aml_autoscript to (vendorAutoscript).
+SDBOOT_LOAD = ("if mmcinfo; then if fatload mmc 0 @ADDR@ amlx3sd/amlx3sd-boot; then "
+               "if fatload mmc 0 @ADDR@ aml_autoscript; then autoscr @ADDR@; fi; fi; fi")
 # Then USB: the first partition of USB devices 0-3 (aml_autoscript also starts from USB).
 # Every step that fails falls through to the next and finally to the vendor bootcmd.
 # The vendor env of some boxes names cfgload scripts too (Octagon Spirit), but its U-Boot
 # has no "source" command: they never run. Only autoscr, as in the update mode, is used.
 USBBOOT_LOAD = ("if @USBSTART@; then for amlx3_d in 0 1 2 3; do "
-                "if fatload usb ${amlx3_d}:1 ${loadaddr} amlx3sd/amlx3sd-boot; then "
-                "if fatload usb ${amlx3_d}:1 ${loadaddr} aml_autoscript; then autoscr ${loadaddr}; fi; fi; done; fi")
+                "if fatload usb ${amlx3_d}:1 @ADDR@ amlx3sd/amlx3sd-boot; then "
+                "if fatload usb ${amlx3_d}:1 @ADDR@ aml_autoscript; then autoscr @ADDR@; fi; fi; done; fi")
 # A plain reboot (Android's own, or "Android" in the boot menu) is reboot_mode
 # "normal" and stays in Android. Power on, wake-up and "reboot update" use the SD/USB.
 SDBOOT_SCRIPT = 'if test "${reboot_mode}" != "normal"; then ' + SDBOOT_LOAD + "; fi"
 SDUSBBOOT_SCRIPT = 'if test "${reboot_mode}" != "normal"; then ' + SDBOOT_LOAD + "; " + USBBOOT_LOAD + "; fi"
+# X3 (SM1, U-Boot 2015): fatload mmc 0 ${loadaddr} aml_autoscript.
+# X4 (SC2, U-Boot 2019): recovery_from_sdcard/udisk set fatload_dev to mmc/usb and run
+# recovery_from_fat_dev: setenv loadaddr ${loadaddr_kernel}; fatload ${fatload_dev} 0 ${loadaddr} aml_autoscript.
+AUTOSCRIPT_LOAD = re.compile(r"fatload (mmc|usb|\$\{fatload_dev\}) 0 \$\{(\w+)\} aml_autoscript")
 
 
-def sdUsbBootScript(pairs):
-	"""SDUSBBOOT_SCRIPT with "usb start" spelled as the vendor environment spells it."""
+def vendorAutoscript(pairs):
+	"""(address, SD, USB): where and from which media the vendor recovery loads aml_autoscript.
+
+	The address is the variable the vendor uses at that point, following a "setenv loadaddr ${...}"
+	before it in the same variable; None if the environment shows no aml_autoscript load."""
+	values = dict(pairs)
+	address, media = None, set()
+	for value in values.values():
+		for match in AUTOSCRIPT_LOAD.finditer(value):
+			medium, name = match.groups()
+			moved = re.findall(r"setenv " + name + r" \$\{(\w+)\}", value[:match.start()])
+			name = moved[-1] if moved else name
+			if not values.get(name):
+				continue
+			address = address or "${" + name + "}"
+			if medium == "${fatload_dev}":
+				media.update(m for m in ("mmc", "usb") if any(f"setenv fatload_dev {m}" in v for v in values.values()))
+			else:
+				media.add(medium)
+	return address, "mmc" in media, "usb" in media
+
+
+def bootScript(pairs, usb):
+	"""SDBOOT_SCRIPT or SDUSBBOOT_SCRIPT with the vendor's address and its spelling of "usb start"."""
+	address = vendorAutoscript(pairs)[0] or "${loadaddr}"
 	usbStart = "usb start 0" if any("usb start 0" in value for _, value in pairs) else "usb start"
-	return SDUSBBOOT_SCRIPT.replace("@USBSTART@", usbStart)
+	script = SDUSBBOOT_SCRIPT if usb else SDBOOT_SCRIPT
+	return script.replace("@USBSTART@", usbStart).replace("@ADDR@", address)
 
 
 def usbBootCheck(pairs):
 	"""What USBBOOT_LOAD needs beyond SDBOOT_LOAD; [] if the vendor environment shows it."""
 	values = dict(pairs)
 	used = lambda word: any(word in value for value in values.values())
-	return [word for word in ("usb start", "fatload usb") if not used(word)]
+	missing = [] if used("usb start") else ["usb start"]
+	if not vendorAutoscript(pairs)[2]:
+		missing.append("fatload usb ... aml_autoscript")
+	return missing
 
 
 def envPartition():
@@ -1329,17 +1370,16 @@ def sdBootCheck(pairs):
 		missing.append("bootcmd")
 	if not used("get_rebootmode"):
 		missing.append("get_rebootmode (sets reboot_mode before bootcmd)")
-	if not values.get("loadaddr"):
-		missing.append("loadaddr")
 	for command in ("mmcinfo", "autoscr"):
 		if not used(command):
 			missing.append(command)
-	if not used("fatload mmc 0 ${loadaddr} aml_autoscript"):
-		missing.append("fatload mmc 0 ... aml_autoscript (SD card = mmc 0)")
+	address, sd, _ = vendorAutoscript(pairs)
+	if not address or not sd:
+		missing.append("fatload mmc 0 (or fatload_dev mmc) ... aml_autoscript with a set load address (SD card = mmc 0)")
 	return missing
 
 
-def sdBootPairs(pairs, enable, script=SDBOOT_SCRIPT):
+def sdBootPairs(pairs, enable, script):
 	values = dict(pairs)
 	if enable:
 		if SDBOOT_VAR in values:
@@ -1354,6 +1394,23 @@ def sdBootPairs(pairs, enable, script=SDBOOT_SCRIPT):
 	if not original:
 		raise ValueError(f"{SDBOOT_SAVED} is missing: restore the saved environment copy instead.")
 	return [(k, original if k == "bootcmd" else v) for k, v in pairs if k not in (SDBOOT_VAR, SDBOOT_SAVED)]
+
+
+def exportEnv(folder, raw, pairs, note=""):
+	"""Copy of the vendor environment (bin + txt) on the SD boot partition, for support of new box models."""
+	makedirs(folder, exist_ok=True)
+	stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+	for name in (f"uboot-env-{stamp}.bin", "uboot-env-original.bin"):
+		if name.endswith("original.bin") and isfile(join(folder, name)):
+			continue
+		with open(join(folder, name), "wb") as target:
+			target.write(raw)
+	text = "".join(f"{k}={v}\n" for k, v in pairs)
+	if note:
+		text = "".join(f"# {line}\n" for line in note.splitlines()) + text
+	writeText(join(folder, f"uboot-env-{stamp}.txt"), text)
+	sync()
+	return f"uboot-env-{stamp}.txt"
 
 
 def setReadOnly(names, readOnly):
@@ -1493,7 +1550,7 @@ def keymapText(learned):
 		groups.setdefault(RC_PROTOCOLS.get(proto, ("nec", None)), []).append((scan, key))
 	lines = ["# Taught on the box: Recovery > Teach the remote control.", ""]
 	for (protocol, variant), keys in sorted(groups.items(), key=lambda x: (x[0][0], x[0][1] or "")):
-		lines += ["[[protocols]]", f'name = "{MACHINE}-user"', f'protocol = "{protocol}"']
+		lines += ["[[protocols]]", f'name = "{CARD}-user"', f'protocol = "{protocol}"']
 		if variant:
 			lines.append(f'variant = "{variant}"')
 		lines += ["", "[protocols.scancodes]"]
@@ -1595,9 +1652,17 @@ def writeDiagnostics(path, bootLog=None):
 	if bootLog and isfile(bootLog):
 		parts.append(("last slot start", textFile(bootLog)[-300000:]))
 	rc = []
-	for device in sorted(glob("/sys/class/rc/rc*")):
-		rc.append(f"{basename(device)} {realpath(join(device, 'device'))} protocols: {textFile(join(device, 'protocols'))}")
+	for rcPath in sorted(glob("/sys/class/rc/rc*")):
+		rc.append(f"{basename(rcPath)} {realpath(join(rcPath, 'device'))} protocols: {textFile(join(rcPath, 'protocols'))}")
 	parts.append(("rc", "\n".join(rc)))
+	# Vendor U-Boot environment (read only), for permanent SD boot on new box models.
+	try:
+		_, _, pairs = readEnv(device(envPartition()))
+		missing = sdBootCheck(pairs)
+		parts.append(("u-boot env", f"permanent SD boot check: {', '.join(missing) or 'ok'}; "
+		              f"USB: {', '.join(usbBootCheck(pairs)) or 'ok'}\n" + "".join(f"{k}={v}\n" for k, v in pairs)))
+	except (OSError, ValueError) as error:
+		parts.append(("u-boot env", f"not readable: {error}"))
 	makedirs(dirname(path), exist_ok=True)
 	with open(path, "w", encoding="utf-8", errors="replace") as target:
 		for title, text in parts:
@@ -1612,7 +1677,7 @@ class App:
 		"Copy the internal eMMC to the SD backup partition or a USB drive. The eMMC is only read.",
 		"Check a backup against its checksums.",
 		"Choose the default slot and the boot menu timeout. Start from the SD card permanently.",
-		"Download the current image or install an amlx3sd flash ZIP into slot 1 to 4 of this SD card.",
+		f"Download the current image or install an {MACHINE} flash ZIP into slot 1 to 4 of this SD card.",
 		"Create a FAT32 backup partition in the free space of this SD card.",
 		"Teach the remote control. Board, kernel, eMMC and network. Export the Android device tree.",
 		"Restart from SD, start Android or power off.",
@@ -1667,7 +1732,7 @@ class App:
 		return result
 
 	def keymapPath(self):
-		return join(self.bootRoot, MACHINE, KEYMAP)
+		return join(self.bootRoot, CARD, KEYMAP)
 
 	def localClock(self):
 		"""Time zone and (if the clock is behind) the saved time of an Enigma2 slot."""
@@ -1719,7 +1784,7 @@ class App:
 			return default
 		self.openScreen()
 		try:
-			writeDiagnostics(join(self.bootRoot, MACHINE, "diag-initramfs.txt"), join(self.dataRoot, BOOT_LOG))
+			writeDiagnostics(join(self.bootRoot, CARD, "diag-initramfs.txt"), join(self.dataRoot, BOOT_LOG))
 		except OSError as error:
 			log(f"diagnostics: {error}")
 		index = codes.index(default)
@@ -1871,7 +1936,7 @@ class App:
 			for name in removableTargets(self.layout):
 				sources.append((targetLabel(self.layout, name), name))
 			index = screen.menu("Image location", [x[0] for x in sources],
-			                    "Download from the internet (network cable), or place the amlx3sd *_multiboot.zip in the top folder.")
+			                    f"Download from the internet (network cable), or place the {MACHINE} *_multiboot.zip in the top folder.")
 			if index is None:
 				return None
 			if sources[index][1] is None:
@@ -1918,7 +1983,7 @@ class App:
 			return None
 		if section == 6:
 			try:
-				writeDiagnostics(join(self.bootRoot, MACHINE, "diag-recovery.txt"), join(self.dataRoot, BOOT_LOG))
+				writeDiagnostics(join(self.bootRoot, CARD, "diag-recovery.txt"), join(self.dataRoot, BOOT_LOG))
 			except OSError as error:
 				log(f"diagnostics: {error}")
 			matching = matchingDeviceTree(self.androidInfo(), self.bootRoot)
@@ -1936,7 +2001,7 @@ class App:
 					screen.useKeymap(False)
 			elif action == 3:
 				result = screen.task(exportAndroidDtb, self.bootRoot)
-				screen.message("Exported", f"{MACHINE}/export on the SD boot partition: {result}")
+				screen.message("Exported", f"{CARD}/export on the SD boot partition: {result}")
 			elif action == 4 and matching:
 				if screen.confirm(f"Use {matching}?", f"dtb.img becomes device_trees/{matching} (the old one stays as dtb.img.old). It takes effect at the next start.", "Use"):
 					useDeviceTree(self.bootRoot, matching)
@@ -1979,10 +2044,22 @@ class App:
 	def permanentSdBoot(self):
 		screen = self.screen
 		part = envPartition()
-		size, raw, pairs = readEnv(device(part))
+		folder = join(self.bootRoot, CARD, "export")
+		try:
+			size, raw, pairs = readEnv(device(part))
+		except ValueError:
+			# Unknown format: keep the raw partition start for support, then stop.
+			with open(device(part), "rb") as source:
+				raw = source.read(max(ENV_SIZES))
+			makedirs(folder, exist_ok=True)
+			with open(join(folder, "uboot-env-unknown.bin"), "wb") as target:
+				target.write(raw)
+			sync()
+			raise
 		values = dict(pairs)
 		enabled = SDBOOT_VAR in values
-		script = sdUsbBootScript(pairs)
+		script = bootScript(pairs, True)
+		usbBoot = True
 		if enabled:
 			if not screen.confirm("Permanent SD card boot is on", "Switch it off? The box then starts Android again unless the reset button or 'reboot update' is used.\n"
 			                      f"bootcmd returns to: {values.get(SDBOOT_SAVED, '?')[:160]}", "Switch off"):
@@ -1990,11 +2067,13 @@ class App:
 		else:
 			missing = sdBootCheck(pairs)
 			if missing:
+				saved = exportEnv(folder, raw, pairs, f"{board()}\npermanent SD boot not possible, missing: " + ", ".join(missing))
 				raise ValueError("The U-Boot of this box does not show what permanent SD boot needs: "
-				                 + ", ".join(missing) + ". Nothing was written; use the reset button to start from SD.")
+				                 + ", ".join(missing) + f". Nothing was written to the eMMC; its environment is saved for support in "
+				                 f"{CARD}/export/{saved} on the SD boot partition. Use the reset button to start from SD.")
 			usbMissing = usbBootCheck(pairs)
 			if usbMissing:
-				script = SDBOOT_SCRIPT
+				script, usbBoot = bootScript(pairs, False), False
 				log("permanent boot: SD card only, the vendor U-Boot does not show " + ", ".join(usbMissing))
 			_, cid, _, _, _ = emmcDetails()
 			backup = findEmmcBackup(self.layout, cid)
@@ -2006,28 +2085,19 @@ class App:
 				                      "('Back up eMMC', 'Verify backup'). At your own risk.", "I have a verified backup"):
 					return
 				backup = "confirmed by the user, not on this SD card or USB"
-			media = "SD card or USB stick" if script != SDBOOT_SCRIPT else "SD card (this U-Boot shows no USB load)"
+			media = "SD card or USB stick" if usbBoot else "SD card (this U-Boot shows no USB load)"
 			if not screen.confirm("Start from SD card / USB permanently?",
 			                      f"Writes the U-Boot environment in the eMMC (only the env partition). With an amlx3sd {media} inserted "
 			                      "the box starts from it after power on (SD card first); a normal reboot and a box without it start "
 			                      "Android: if nothing is found, the unchanged vendor bootcmd runs.\n"
 			                      f"eMMC backup: {backup}\nbootcmd now: {values.get('bootcmd', '')[:160]}", "Write"):
 				return
-		folder = join(self.bootRoot, MACHINE, "export")
-		makedirs(folder, exist_ok=True)
-		stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-		for name in (f"uboot-env-{stamp}.bin", "uboot-env-original.bin"):
-			if name.endswith("original.bin") and isfile(join(folder, name)):
-				continue
-			with open(join(folder, name), "wb") as target:
-				target.write(raw)
-		writeText(join(folder, f"uboot-env-{stamp}.txt"), "".join(f"{k}={v}\n" for k, v in pairs))
-		sync()
+		exportEnv(folder, raw, pairs)
 		writeEnv(part, envBlob(size, sdBootPairs(pairs, not enabled, script)))
 		if enabled:
 			screen.message("Permanent SD boot off", "The box starts Android after power on.")
 		else:
-			screen.message("Permanent SD boot on", f"The box starts from an amlx3sd SD card{' or USB stick' if script != SDBOOT_SCRIPT else ''} after power on. Copy of the old environment: {MACHINE}/export on the SD boot partition.")
+			screen.message("Permanent SD boot on", f"The box starts from an amlx3sd SD card{' or USB stick' if usbBoot else ''} after power on. Copy of the old environment: {CARD}/export on the SD boot partition.")
 
 	def setTimeout(self, seconds):
 		path = join(self.bootRoot, "bootconfig.txt")
@@ -2117,11 +2187,11 @@ class App:
 			events = reader.events
 			start = events[0][0] if events else 0
 			try:
-				makedirs(join(self.bootRoot, MACHINE), exist_ok=True)
-				writeText(join(self.bootRoot, MACHINE, "rcu-teach.log"),
+				makedirs(join(self.bootRoot, CARD), exist_ok=True)
+				writeText(join(self.bootRoot, CARD, "rcu-teach.log"),
 				          "\n".join(journal) + "\n\n# decoded events: seconds scancode protocol flags(1 toggle, 2 repeat)\n"
 				          + "".join(f"{t - start:8.3f} 0x{scan:x} {protocolName(proto)} {flags}\n" for t, scan, proto, flags in events))
-				writeDiagnostics(join(self.bootRoot, MACHINE, "diag-initramfs.txt"), join(self.dataRoot, BOOT_LOG))
+				writeDiagnostics(join(self.bootRoot, CARD, "diag-initramfs.txt"), join(self.dataRoot, BOOT_LOG))
 				sync()
 			except OSError as error:
 				log(f"rcu-teach.log: {error}")

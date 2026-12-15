@@ -1,5 +1,7 @@
-# Drivers and userspace shared by the GT Combo (C20) and GTX Combo (C21).
-require conf/machine/include/gtmedia-sm1.inc
+# Drivers and userspace shared by the GT Combo (C20) and GTX Combo (C21), also used by
+# the generic SD images (amlsd.inc). GTMEDIA_SOC_INCLUDE: SoC family include.
+GTMEDIA_SOC_INCLUDE ?= "gtmedia-sm1.inc"
+require conf/machine/include/${GTMEDIA_SOC_INCLUDE}
 MACHINEOVERRIDES =. "gtmedia-combo:"
 
 PREFERRED_PROVIDER_virtual/kernel = "linux-gtx"

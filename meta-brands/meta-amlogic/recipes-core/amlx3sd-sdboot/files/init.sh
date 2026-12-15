@@ -72,6 +72,9 @@ ir_low_latency() {
         sleep .1
     done
 ) >/run/amlx3sd/ir.log 2>&1 &
+# Front display (FD650, e.g. Octagon Spirit / Spirit Pro Max): binds only where the device
+# tree has it. Its shutdown blanks the panel, also on "Power off" in the boot menu.
+modprobe amlx3sd_fd650 2>/dev/null
 modprobe usb-storage 2>/dev/null
 modprobe sd_mod 2>/dev/null
 

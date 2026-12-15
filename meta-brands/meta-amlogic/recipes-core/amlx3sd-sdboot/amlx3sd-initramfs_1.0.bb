@@ -1,9 +1,9 @@
-SUMMARY = "Boot menu, slot start and recovery of the generic S905X3 SD image"
+SUMMARY = "Boot menu, slot start and recovery of the generic SD images (amlx3sd, amlx4sd)"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
-COMPATIBLE_MACHINE = "^amlx3sd$"
+COMPATIBLE_MACHINE = "^amlsd$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r10"
+PR = "r12"
 
 SRC_URI = "file://init.sh file://amlx3sd.py file://amlx3sd-bootlog.py file://amlx3sd-network.sh"
 S = "${UNPACKDIR}"
@@ -11,6 +11,11 @@ S = "${UNPACKDIR}"
 do_install() {
     install -Dm0755 ${S}/init.sh ${D}/init
     install -Dm0755 ${S}/amlx3sd.py ${D}${libdir}/amlx3sd/amlx3sd.py
+    # The flash ZIPs and the image list are per machine.
+    sed -i 's/^MACHINE = "@MACHINE@"$/MACHINE = "${MACHINE}"/' ${D}${libdir}/amlx3sd/amlx3sd.py
+    grep -qx 'MACHINE = "${MACHINE}"' ${D}${libdir}/amlx3sd/amlx3sd.py
+    sed -i 's/^RECEIVER = "@RECEIVER@"$/RECEIVER = "${AMLSD_RECEIVER_NAME}"/' ${D}${libdir}/amlx3sd/amlx3sd.py
+    grep -qx 'RECEIVER = "${AMLSD_RECEIVER_NAME}"' ${D}${libdir}/amlx3sd/amlx3sd.py
     install -Dm0755 ${S}/amlx3sd-bootlog.py ${D}${libdir}/amlx3sd/amlx3sd-bootlog.py
     install -Dm0755 ${S}/amlx3sd-network.sh ${D}${base_sbindir}/amlx3sd-network
 }
