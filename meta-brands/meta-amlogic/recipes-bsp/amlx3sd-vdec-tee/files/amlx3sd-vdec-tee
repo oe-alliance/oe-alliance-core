@@ -17,7 +17,9 @@
 # refused there. On SC2 only the box's own firmware package is known to decode, so it
 # comes first. On S4 (Dreambox Play UltraHD, TA v0.2) the box's package (v0.3) decodes
 # H.264 only, this image's (v0.4) also HEVC, VP9 and AV1: it comes first there.
-# Its BL32 loads trusted applications from Linux only after the kernel has reported
+# S7 (S905Y5): own interface again; the BL32 refuses this image's package, only the
+# box's own one loads. Once loaded, it stays until the next start.
+# The S4 BL32 loads trusted applications from Linux only after the kernel has reported
 # the boot as complete (tee_info/sys_boot_complete, an SMC to BL32; it reads back 0).
 case "${1:-}" in
 start) ;;
@@ -74,6 +76,9 @@ if echo "$compatible" | grep -qx 'amlogic, *sc2'; then
 	firmwares="$files/video_ucode.bin /lib/firmware/video/video_ucode.bin"
 	tas="box"
 elif echo "$compatible" | grep -qx 'amlogic, *s4'; then
+	tas="box"
+elif echo "$compatible" | grep -qx 'amlogic, *s7'; then
+	firmwares="$files/video_ucode.bin"
 	tas="box"
 fi
 for firmware in $firmwares; do

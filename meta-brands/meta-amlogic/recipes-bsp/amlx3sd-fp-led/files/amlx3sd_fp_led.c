@@ -23,6 +23,10 @@
  * off-color and on-color are listed, and any colour with the channel set lights
  * the pin.
  *
+ * A LED that is dark with its GPIOs off and has one colour (HS86 Pro 16: GPIOD_10
+ * low red) says so with "off-is-dark": "off-color" is then only the name Enigma2 gets
+ * for the dark LED, and blinking in that colour flashes the channels present.
+ *
  * In PWM mode "color-gain" (<red green blue>, 0..255 each, default 255) scales
  * the channels against each other, for a LED whose white is off-white with all
  * three at full (Mecool KM9 Pro: green and blue at 0xa0 for white).
@@ -70,6 +74,7 @@ struct fp_led {
 	bool proc_colors;
 	bool has_off_color;
 	u32 off_color;			/* shown with all GPIOs off (two-colour LED) */
+	bool off_is_dark;		/* off_color is only a name */
 	bool has_on_color;
 	u32 on_color;			/* shown with the GPIO on (one-pin LED), if named */
 	u32 gain[CHANNELS];		/* PWM mode: full scale of each channel, 0..255 */
@@ -103,6 +108,8 @@ static unsigned int on_level(struct fp_led *led, int ch)
 {
 	unsigned int colour = (led->value[ATTR_COLOR] >> (8 * (2 - ch))) & 0xff;
 
+	if (led->off_is_dark && led->value[ATTR_COLOR] == led->off_color)
+		return led->blinking && led->gpio[ch] ? 255 * 255 : 0;
 	return colour * led->value[ATTR_BRIGHTNESS];	/* 0..255*255 */
 }
 
@@ -116,7 +123,9 @@ static bool blink_on(struct fp_led *led)
 /* One animation step; true while something is still moving. */
 static bool step(struct fp_led *led)
 {
-	unsigned int fade_ms = led->value[ATTR_FADE] * FADE_UNIT_MS;
+	/* a GPIO is on at any level: fading out would only lengthen the on time */
+	unsigned int fade_ms = led->pwm[RED] || led->pwm[GREEN] || led->pwm[BLUE] ?
+			       led->value[ATTR_FADE] * FADE_UNIT_MS : 0;
 	unsigned int delta = fade_ms ? DIV_ROUND_UP(LEVEL_MAX * TICK_MS, fade_ms) : LEVEL_MAX;
 	bool on = !led->blinking || blink_on(led);
 	bool moving = led->blinking;
@@ -330,6 +339,8 @@ static int fp_led_probe(struct platform_device *pdev)
 			return dev_err_probe(&pdev->dev, -ENODEV, "neither PWMs nor GPIOs\n");
 		led->has_off_color = !of_property_read_u32(pdev->dev.of_node, "off-color",
 							   &led->off_color);
+		led->off_is_dark = led->has_off_color &&
+				   of_property_read_bool(pdev->dev.of_node, "off-is-dark");
 		led->has_on_color = !of_property_read_u32(pdev->dev.of_node, "on-color",
 							  &led->on_color);
 	}
@@ -399,6 +410,7 @@ static void fp_led_shutdown(struct platform_device *pdev)
 
 	cancel_delayed_work_sync(&led->work);
 	mutex_lock(&led->lock);
+	led->blinking = false;
 	for (ch = 0; ch < CHANNELS; ch++)
 		apply(led, ch, on_level(led, ch));
 	mutex_unlock(&led->lock);

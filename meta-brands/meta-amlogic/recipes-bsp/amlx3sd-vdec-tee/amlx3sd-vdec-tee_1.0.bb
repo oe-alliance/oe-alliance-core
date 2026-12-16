@@ -5,7 +5,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-only;md5=801f80980d171d
                     file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
 COMPATIBLE_MACHINE = "^amlsd$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r6"
+PR = "r7"
 
 SRC_URI = "file://amlx3sd-vdec-fw.c file://amlx3sd-vdec-tee"
 S = "${UNPACKDIR}"

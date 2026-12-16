@@ -9,38 +9,87 @@
  * SCPI_CL_REMOTE ("pwr_key=" on its console). The frame is the 32-bit word of the
  * IR decoder, for NEC: ~command << 24 | command << 16 | ~address << 8 | address.
  *
+ * The standby firmware of the S905Y5 (S7) has no built-in keys and takes no user
+ * key: it wakes with the list of the "set IR state" command, which Android sends
+ * from the device tree node ir_wakeup_key. There the power keys of that node (the
+ * original remote) and the user key go out together; each list replaces the last.
+ *
  * /sys/devices/platform/bl30_manager/ir_power_key: read the last key sent, write
  * a key (hex) to send it. The module parameter power_key is sent at probe.
  */
 
 #include <linux/device.h>
+#include <linux/input.h>
 #include <linux/kernel.h>
 #include <linux/mailbox_client.h>
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/amlogic/aml_mbox.h>
 #include <linux/amlogic/aml_mbox_cmd.h>
 
 #define SCPI_CL_REMOTE	5
 
+#define IR_SET_WAKEUP_LIST	0
+#define IR_WAKEUP_KEYS		16
+
 struct ir_wakeup {
 	struct mbox_chan *chan;
 	struct mutex lock;	/* one message at a time */
 	u32 key;
+	bool list;		/* the firmware takes a list of keys */
+	u32 board_key[IR_WAKEUP_KEYS - 1];
+	int board_keys;
 };
 
 static uint power_key;
 module_param(power_key, uint, 0444);
 MODULE_PARM_DESC(power_key, "IR frame sent to BL30 at probe (0 = none)");
 
+/* ir_wakeup_key: frame, wakeup reason (0 = normal), reported key */
+static void read_board_keys(struct device *dev, struct ir_wakeup *wake)
+{
+	struct device_node *np = of_find_node_by_path("/ir_wakeup_key");
+	u32 entry[3];
+	int i, j;
+
+	for (i = 0; np && wake->board_keys < ARRAY_SIZE(wake->board_key); i++) {
+		for (j = 0; j < 3; j++)
+			if (of_property_read_u32_index(np, "wakeup_key", i * 3 + j, &entry[j]))
+				goto out;
+		if (entry[0] && !entry[1] && entry[2] == KEY_POWER)
+			wake->board_key[wake->board_keys++] = entry[0];
+	}
+out:
+	of_node_put(np);
+	dev_info(dev, "%d IR power keys from the device tree\n", wake->board_keys);
+}
+
+static int send_list(struct ir_wakeup *wake, u32 key)
+{
+	/* command, number of keys, wakeup reasons (one bit a key), keys */
+	u32 data[IR_WAKEUP_KEYS + 3] = { IR_SET_WAKEUP_LIST };
+	int n = 0;
+
+	if (key && key != 0xffffffff)
+		data[3 + n++] = key;
+	memcpy(&data[3 + n], wake->board_key, wake->board_keys * sizeof(u32));
+	data[1] = n + wake->board_keys;
+	return aml_mbox_transfer_data(wake->chan, MBOX_CMD_SET_IR_STATE, data, sizeof(data),
+				      data, sizeof(data), MBOX_SYNC);
+}
+
 static int send_key(struct device *dev, struct ir_wakeup *wake, u32 key)
 {
 	int ret;
 
 	mutex_lock(&wake->lock);
-	ret = aml_mbox_transfer_data_old(wake->chan, CMD_SET_USR_DATA, SCPI_CL_REMOTE,
-					 &key, sizeof(key), NULL, 0, MBOX_SYNC);
+	if (wake->list)
+		ret = send_list(wake, key);
+	else
+		ret = aml_mbox_transfer_data_old(wake->chan, CMD_SET_USR_DATA, SCPI_CL_REMOTE,
+						 &key, sizeof(key), NULL, 0, MBOX_SYNC);
 	if (ret >= 0)
 		wake->key = key;
 	mutex_unlock(&wake->lock);
@@ -93,7 +142,11 @@ static int ir_wakeup_probe(struct platform_device *pdev)
 		mbox_free_channel(wake->chan);
 		return ret;
 	}
-	if (power_key)
+	wake->list = of_machine_is_compatible("amlogic, s7");
+	if (wake->list)
+		read_board_keys(dev, wake);
+	/* the original remote wakes the box without a user key, too */
+	if (power_key || wake->list)
 		send_key(dev, wake, power_key);
 	return 0;
 }
