@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Tue, 15 Dec 2026 23:00:00 +0000
+Subject: [PATCH] arm64: dts: amlx3sd: add the S905X2 boards, the DreamTV Mini
+ UltraHD and the Mecool KM9 Pro
+
+The S905X2 (G12A) runs the SM1 driver stack of amlx3sd. Add the CoreELEC
+generic S905X2 board files with the oe-alliance,amlx3sd compatible, the
+DreamTV Mini UltraHD and the Mecool KM9 Pro (both Amlogic u212 reference
+board, 2 GB, internal 100M PHY, BCM43455). The DreamTV front LED shows
+white with GPIOAO_11 high and green with it low; GPIOAO_10 low turns white
+into yellow (remote LED). The KM9 Pro has the RGB LED of the Mecool KM1 on
+three PWMs, with green and blue scaled down for white. The 2 GB files keep
+the logo where the u212 U-Boot draws it.
+---
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/g12a_s905x2_2g_1gbit_amlx3sd.dts
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* S905X2 (G12A) in the amlx3sd image: the same driver stack as the S905X3 (SM1). */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/g12a_s905x2_2g_1gbit.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Amlogic S905X2 2GB Gigabit";
++	compatible = "amlogic,g12a-s905x2-2g-1gbit", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "g12a_s905x2_2g_1gbit";
++};
++
++/*
++ * The G12A mailbox to the BL30 has a single channel; mbox_devfs (/dev/ree2aocpu)
++ * took it, so amlx3sd-ir-wakeup could not hand over the power key of a learned
++ * remote. CoreELEC disables mbox_devfs for SM1, not for G12A.
++ */
++&{/mbox_devfs} {
++	status = "disabled";
++};
++
++/*
++ * U-Boot of the u212 reference board draws its logo at 0x7f800000, where the Android
++ * device tree reserves it (DreamTV Mini UltraHD, Mecool KM9 Pro); CoreELEC moves it
++ * to 0x3d800000 for 2 GB, which showed random memory as snow until the first frame.
++ * The 4 GB files keep 0x7f800000 already.
++ */
++&logo_reserved {
++	reg = <0x0 0x7f800000 0x0 0x800000>;
++};
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/g12a_s905x2_2g_amlx3sd.dts
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* S905X2 (G12A) in the amlx3sd image: the same driver stack as the S905X3 (SM1). */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/g12a_s905x2_2g.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Amlogic S905X2 2GB";
++	compatible = "amlogic,g12a-s905x2-2g", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "g12a_s905x2_2g";
++};
++
++/*
++ * The G12A mailbox to the BL30 has a single channel; mbox_devfs (/dev/ree2aocpu)
++ * took it, so amlx3sd-ir-wakeup could not hand over the power key of a learned
++ * remote. CoreELEC disables mbox_devfs for SM1, not for G12A.
++ */
++&{/mbox_devfs} {
++	status = "disabled";
++};
++
++/*
++ * U-Boot of the u212 reference board draws its logo at 0x7f800000, where the Android
++ * device tree reserves it (DreamTV Mini UltraHD, Mecool KM9 Pro); CoreELEC moves it
++ * to 0x3d800000 for 2 GB, which showed random memory as snow until the first frame.
++ * The 4 GB files keep 0x7f800000 already.
++ */
++&logo_reserved {
++	reg = <0x0 0x7f800000 0x0 0x800000>;
++};
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/g12a_s905x2_4g_1gbit_amlx3sd.dts
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* S905X2 (G12A) in the amlx3sd image: the same driver stack as the S905X3 (SM1). */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/g12a_s905x2_4g_1gbit.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Amlogic S905X2 4GB Gigabit";
++	compatible = "amlogic,g12a-s905x2-4g-1gbit", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "g12a_s905x2_4g_1gbit";
++};
++
++/*
++ * The G12A mailbox to the BL30 has a single channel; mbox_devfs (/dev/ree2aocpu)
++ * took it, so amlx3sd-ir-wakeup could not hand over the power key of a learned
++ * remote. CoreELEC disables mbox_devfs for SM1, not for G12A.
++ */
++&{/mbox_devfs} {
++	status = "disabled";
++};
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/g12a_s905x2_4g_amlx3sd.dts
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* S905X2 (G12A) in the amlx3sd image: the same driver stack as the S905X3 (SM1). */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/g12a_s905x2_4g.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Amlogic S905X2 4GB";
++	compatible = "amlogic,g12a-s905x2-4g", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "g12a_s905x2_4g";
++};
++
++/*
++ * The G12A mailbox to the BL30 has a single channel; mbox_devfs (/dev/ree2aocpu)
++ * took it, so amlx3sd-ir-wakeup could not hand over the power key of a learned
++ * remote. CoreELEC disables mbox_devfs for SM1, not for G12A.
++ */
++&{/mbox_devfs} {
++	status = "disabled";
++};
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/g12a_s905x2_dreamtv_mini_ultrahd_amlx3sd.dts
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* DreamTV Mini UltraHD: Android board g12a_u212_v1, 2 GB, internal 100M PHY. */
++#include "g12a_s905x2_2g_amlx3sd.dts"
++
++/ {
++	model = "DreamTV Mini UltraHD";
++	compatible = "dreamtv,mini-ultrahd", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "g12a_s905x2_dreamtv_mini_ultrahd";
++
++	/*
++	 * Front LED, from the Android device tree (gpioleds sys_led GPIOAO_11, remote_led
++	 * GPIOAO_10) and tried on the box: GPIOAO_11 high white, low green. No display.
++	 */
++	frontled {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		red-gpios = <&gpio_ao GPIOAO_11 GPIO_ACTIVE_HIGH>;
++		on-color = <0xffffff>;
++		off-color = <0x00ff00>;
++		/* until Enigma2 sets its own */
++		default-color = <0xffffff>;
++	};
++
++	/* The front LED driver owns GPIOAO_11, the generic sys_led. */
++	gpioleds {
++		status = "disabled";
++	};
++
++	dreamtv_leds {
++		compatible = "gpio-leds";
++
++		/* low turns white into yellow: a short flash on each remote control key */
++		remote {
++			label = "dreamtv:yellow:remote";
++			gpios = <&gpio_ao GPIOAO_10 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++			linux,default-trigger = "rc-feedback";
++		};
++	};
++};
++
++/*
++ * The BCM43455 (AP6255) shares this controller with the SD card. Its in-band SDIO
++ * interrupt floods the controller (soft lockup in brcmfmac within a minute), and
++ * polling the card for interrupts instead (~60 requests a second) made the IR
++ * receiver lose edges: every second NEC frame broke. Use the out-of-band
++ * WL_HOST_WAKE line on GPIOX_7 (gpio-intc 84, active low) as Android does.
++ */
++&sd_emmc_b2 {
++	/delete-property/ cap-sdio-irq;
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	brcmf: wifi@1 {
++		reg = <1>;
++		compatible = "brcm,bcm4329-fmac";
++		interrupt-parent = <&gpio_intc>;
++		interrupts = <84 IRQ_TYPE_LEVEL_LOW>;
++		interrupt-names = "host-wake";
++	};
++};
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/g12a_s905x2_mecool_km9pro_amlx3sd.dts
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/*
++ * Mecool KM9 Pro: Android board g12a_u212 (2 GB), internal 100M PHY, BCM43455 (WLAN on
++ * SDIO, Bluetooth on uart_A) wired as on the DreamTV Mini UltraHD.
++ */
++#include "g12a_s905x2_2g_amlx3sd.dts"
++
++/ {
++	model = "Mecool KM9 Pro";
++	compatible = "mecool,km9pro", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "g12a_s905x2_mecool_km9pro";
++
++	/*
++	 * Front LED: one RGB LED on three PWM outputs as on the Mecool KM1 (Android
++	 * pwmleds: red pwm_AO_ab 0 on GPIOAO_11, green pwm_AO_cd 0 on GPIOAO_4, blue
++	 * pwm_ef 1 on GPIOH_5). The generic sys_led is GPIOAO_11, the red PWM pin.
++	 * amlx3sd_fp_led drives it for Enigma2 (/proc/stb/fp/led_*).
++	 */
++	/delete-node/ gpioleds;
++
++	frontled {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		pinctrl-names = "default";
++		pinctrl-0 = <&pwm_ao_a_pins &pwm_ao_c_pins1 &pwm_f_pins2>;
++		pwms = <&pwm_AO_ab 0 50000 0>, <&pwm_AO_cd 0 50000 0>, <&pwm_ef 1 50000 0>;
++		pwm-names = "red", "green", "blue";
++		/* green and blue outshine red: white at green and blue 0xa0 (on the box) */
++		color-gain = <0xff 0xa0 0xa0>;
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++};
++
++&pwm_AO_ab {
++	status = "okay";
++};
++
++/*
++ * The BCM43455 shares this controller with the SD card: use the out-of-band
++ * WL_HOST_WAKE line on GPIOX_7 (gpio-intc 84, active low) as on the DreamTV.
++ */
++&sd_emmc_b2 {
++	/delete-property/ cap-sdio-irq;
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	brcmf: wifi@1 {
++		reg = <1>;
++		compatible = "brcm,bcm4329-fmac";
++		interrupt-parent = <&gpio_intc>;
++		interrupts = <84 IRQ_TYPE_LEVEL_LOW>;
++		interrupt-names = "host-wake";
++	};
++};
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -81,3 +81,9 @@
+ dtb-y += s4_s905y4_4g_amlx4sd.dtb
+ dtb-y += s4_s905y4_dreambox_play_ultrahd_amlx4sd.dtb
+ dtb-y += s4_s905y4_octagon_spirit_white_amlx4sd.dtb
++dtb-y += g12a_s905x2_2g_amlx3sd.dtb
++dtb-y += g12a_s905x2_2g_1gbit_amlx3sd.dtb
++dtb-y += g12a_s905x2_4g_amlx3sd.dtb
++dtb-y += g12a_s905x2_4g_1gbit_amlx3sd.dtb
++dtb-y += g12a_s905x2_dreamtv_mini_ultrahd_amlx3sd.dtb
++dtb-y += g12a_s905x2_mecool_km9pro_amlx3sd.dtb
+-- 
+2.43.0

@@ -25,6 +25,16 @@ ir_low_latency() {
 		[ -r "$state/latency" ] || continue
 		[ "$(cat "$state/latency")" -gt 100 ] && echo 1 > "$state/disable"
 	done
+	# S905X2 (G12A): schedutil changed the clock of all four cores about 80 times a
+	# second, and with it every second NEC frame lost edges (Mecool KM9 Pro: 18 of 18
+	# frames whole at a fixed clock, 5 of 19 with schedutil). Keep the top clock there.
+	case "$(tr -d '\0' < /proc/device-tree/coreelec-dt-id 2>/dev/null)" in
+	g12a_*)
+		for policy in /sys/devices/system/cpu/cpufreq/policy*; do
+			[ -w "$policy/scaling_governor" ] && echo performance > "$policy/scaling_governor"
+		done
+		;;
+	esac
 	echo "IR interrupt ${irq:-?} ($name) on CPU $cpu"
 }
 

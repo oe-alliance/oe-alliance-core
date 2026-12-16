@@ -28,8 +28,10 @@ MTD_BLACK = "mmcblk"
 IMAGE_FSTYPES = "tar.bz2"
 GTMEDIA_IMAGE_CLASS = "amlx3sd-images"
 # The boot script reads the boot image (kernel + initramfs) to this address. It must be
-# free RAM in the vendor U-Boot: on SM1 the secure monitor holds 0x05000000-0x053fffff.
-AMLSD_BOOT_LOADADDR ?= "0x06000000"
+# free RAM in the vendor U-Boot: on SM1 the secure monitor holds 0x05000000-0x053fffff,
+# on G12A (S905X2) 0x05000000-0x073fffff, ramoops follows up to 0x074fffff. The G12A
+# U-Boot also refuses the image at 0x10000000 ("Sig Check 665"), 0x08000000 starts.
+AMLSD_BOOT_LOADADDR ?= "0x08000000"
 # Volume label prefix of the SD partitions: <prefix>BOOT, <prefix>DATA, <prefix>BACK.
 # The boot partition is found by any AMLX<digit>BOOT label, so older cards still work.
 AMLSD_LABEL ?= "AMLX3"

@@ -31,6 +31,7 @@ SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
     file://0012-amlx4sd-s905y4-boards.patch \
     file://0013-amlx4sd-dreambox-play-ultrahd-board.patch \
     file://0014-amlx4sd-octagon-spirit-white-board.patch \
+    file://0015-amlx3sd-s905x2-boards-dreamtv-mini-ultrahd.patch \
     file://0016-mmc-meson-g12a-acknowledge-an-interrupt-without-request.patch \
     file://0017-mmc-meson-g12a-keep-the-tuned-delays-across-time-sharing.patch \
     file://0018-mmc-meson-g12a-use-the-bounce-buffer-for-sdio-data.patch"
@@ -47,7 +48,11 @@ do_configure:prepend() {
 }
 
 # amlx3sd: Bluetooth of the MediaTek MT7668 on SDIO (Mecool KM1), see amlx3sd-bluetooth.
+# Broadcom SDIO WLAN (BCM43455 of the DreamTV Mini UltraHD, S905X2).
 do_configure:append:amlsd() {
     ${S}/scripts/config --file ${B}/.config --module BT_MTKSDIO
+    ${S}/scripts/config --file ${B}/.config --module BRCMFMAC --enable BRCMFMAC_SDIO
+    # Enigma2 starts wpa_supplicant with -D wext: the cfg80211 compatibility layer.
+    ${S}/scripts/config --file ${B}/.config --enable CFG80211_WEXT
     ${KERNEL_CONFIG_COMMAND}
 }

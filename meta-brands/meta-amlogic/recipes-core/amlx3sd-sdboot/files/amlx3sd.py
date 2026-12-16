@@ -1209,7 +1209,9 @@ ANDROID_KEYS = ("manufacturer", "brand", "model", "device")
 KNOWN_BOXES = (("spiritpromax", "sc2_s905x4_octagon_spirit_pro_max"),
                ("spiritwhite", "s4_s905y4_octagon_spirit_white"),
                ("dreambox ultrahd", "s4_s905y4_dreambox_play_ultrahd"),
-               ("spirit", "sm1_s905x3_octagon_spirit"), ("km1", "sm1_s905x3_mecool_km1"))
+               ("spirit", "sm1_s905x3_octagon_spirit"), ("km1", "sm1_s905x3_mecool_km1"),
+               ("dreamtv", "g12a_s905x2_dreamtv_mini_ultrahd"),
+               ("km9pro", "g12a_s905x2_mecool_km9pro"))
 
 
 def readProps(path):
