@@ -1,5 +1,5 @@
-SUMMARY = "Bluetooth of the Realtek RTL8822CS in amlx4sd boxes"
-DESCRIPTION = "The Octagon Spirit Pro Max carries a Realtek RTL8822CS: WLAN on SDIO \
+SUMMARY = "Bluetooth of the Realtek RTL8822CS in amlx4sd and amlx3sd boxes"
+DESCRIPTION = "The Octagon Spirit Pro Max and the Nokia 8000 carry a Realtek RTL8822CS: WLAN on SDIO \
 (kernel-module-88x2cs), Bluetooth on a UART with RTS/CTS. Realtek's rtk_hciattach \
 loads the patch firmware over H5 and attaches hci0. The firmware and its UART \
 config come from linux-firmware (rtl_bt/rtl8822cs_*.bin)."
@@ -8,14 +8,14 @@ LICENSE = "GPL-2.0-only AND LicenseRef-Firmware-rtlwifi-firmware"
 LIC_FILES_CHKSUM = "file://git/Makefile;md5=0720b2634084c3a0d91fade1c57b31df \
                     file://LICENSES/LICENCE.rtlwifi_firmware.txt;md5=00d06cfd3eddd5a2698948ead2ad54a5"
 NO_GENERIC_LICENSE[Firmware-rtlwifi-firmware] = "LICENSES/LICENCE.rtlwifi_firmware.txt"
-COMPATIBLE_MACHINE = "^amlx4sd$"
+COMPATIBLE_MACHINE = "^(amlx3sd|amlx4sd)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 # rtk_hciattach as in meta-edision (rtk-hciattach_20200602); it knows the RTL8822CS.
 SRCREV = "6a68bd988096b6fc801cda9a2fed1e86164d0c1c"
 # The linux-firmware release of openembedded-core, unpacked here only in part.
 LINUX_FIRMWARE_PV = "20261019"
-PR = "r1"
+PR = "r2"
 SRC_URI = "git://github.com/edision-open/LINUX_BT_DRIVER_RTL8723D.git;branch=master;protocol=https;destsuffix=git \
            ${KERNELORG_MIRROR}/linux/kernel/firmware/linux-firmware-${LINUX_FIRMWARE_PV}.tar.xz;unpack=0;name=firmware \
            file://amlx4sd-rtl8822cs-bt"
