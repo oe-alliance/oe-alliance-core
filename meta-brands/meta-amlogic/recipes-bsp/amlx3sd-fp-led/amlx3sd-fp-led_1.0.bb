@@ -8,7 +8,7 @@ oe-alliance,amlx3sd-fd650, so boards without them never load them."
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://amlx3sd_fp_led.c;beginline=1;endline=1;md5=50d2ba0afecd20f74c12a4bdbcfcfe61"
 COMPATIBLE_MACHINE = "^amlsd$"
-PR = "r4"
+PR = "r6"
 
 SRC_URI = "file://amlx3sd_fp_led.c file://amlx3sd_fd650.c file://Makefile"
 S = "${UNPACKDIR}"

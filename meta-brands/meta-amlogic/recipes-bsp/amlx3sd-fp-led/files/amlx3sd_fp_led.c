@@ -17,7 +17,15 @@
  *
  * so that Enigma2 offers only these (amlx3sd enigma2.bbappend). A two-colour LED
  * on one pin (Octagon Spirit Pro Max: GPIOD_4 high blue, low red) names the
- * colour it shows with all its GPIOs off in "off-color"; it is listed too.
+ * colour it shows with all its GPIOs off in "off-color"; it is listed too. When
+ * the colour with the pin on is no mix of the channels either (DreamTV Mini
+ * UltraHD: GPIOAO_11 high white, low green), "on-color" names it: then only
+ * off-color and on-color are listed, and any colour with the channel set lights
+ * the pin.
+ *
+ * In PWM mode "color-gain" (<red green blue>, 0..255 each, default 255) scales
+ * the channels against each other, for a LED whose white is off-white with all
+ * three at full (Mecool KM9 Pro: green and blue at 0xa0 for white).
  */
 #include <linux/bits.h>
 #include <linux/gpio/consumer.h>
@@ -62,6 +70,9 @@ struct fp_led {
 	bool proc_colors;
 	bool has_off_color;
 	u32 off_color;			/* shown with all GPIOs off (two-colour LED) */
+	bool has_on_color;
+	u32 on_color;			/* shown with the GPIO on (one-pin LED), if named */
+	u32 gain[CHANNELS];		/* PWM mode: full scale of each channel, 0..255 */
 };
 
 static struct fp_led *the_led;
@@ -81,7 +92,7 @@ static void apply(struct fp_led *led, int ch, unsigned int level)
 	}
 	pwm_get_state(led->pwm[ch], &state);
 	/* the LED is lit while the pin is high */
-	state.duty_cycle = div_u64((u64)state.period * value, 255);
+	state.duty_cycle = div_u64((u64)state.period * value * led->gain[ch], 255 * 255);
 	state.enabled = true;
 	if (!pwm_apply_state(led->pwm[ch], &state))
 		led->written[ch] = value;
@@ -222,6 +233,10 @@ static int colors_show(struct seq_file *m, void *v)
 		seq_printf(m, "%06X", led->off_color);
 		sep = " ";
 	}
+	if (led->has_on_color) {
+		seq_printf(m, "%s%06X\n", sep, led->on_color);
+		return 0;
+	}
 	for (mask = 1; mask < BIT(CHANNELS); mask++) {
 		u32 color = 0;
 
@@ -315,7 +330,14 @@ static int fp_led_probe(struct platform_device *pdev)
 			return dev_err_probe(&pdev->dev, -ENODEV, "neither PWMs nor GPIOs\n");
 		led->has_off_color = !of_property_read_u32(pdev->dev.of_node, "off-color",
 							   &led->off_color);
+		led->has_on_color = !of_property_read_u32(pdev->dev.of_node, "on-color",
+							  &led->on_color);
 	}
+	for (ch = 0; ch < CHANNELS; ch++)
+		led->gain[ch] = 255;
+	if (!of_property_read_u32_array(pdev->dev.of_node, "color-gain", led->gain, CHANNELS))
+		for (ch = 0; ch < CHANNELS; ch++)
+			led->gain[ch] = min_t(u32, led->gain[ch], 255);
 	for (ch = 0; ch < CHANNELS && !led->gpio[0] && !led->gpio[1] && !led->gpio[2]; ch++) {
 		struct pwm_state state;
 
