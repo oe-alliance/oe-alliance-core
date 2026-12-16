@@ -30,7 +30,10 @@ SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
     file://0011-media-tsync-take-the-stream-input-pcr-on-sc2.patch \
     file://0012-amlx4sd-s905y4-boards.patch \
     file://0013-amlx4sd-dreambox-play-ultrahd-board.patch \
-    file://0014-amlx4sd-octagon-spirit-white-board.patch"
+    file://0014-amlx4sd-octagon-spirit-white-board.patch \
+    file://0016-mmc-meson-g12a-acknowledge-an-interrupt-without-request.patch \
+    file://0017-mmc-meson-g12a-keep-the-tuned-delays-across-time-sharing.patch \
+    file://0018-mmc-meson-g12a-use-the-bounce-buffer-for-sdio-data.patch"
 
 DEPENDS += "flex-native openssl-native"
 
