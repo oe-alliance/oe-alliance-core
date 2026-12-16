@@ -14,7 +14,7 @@ PROVIDES += "virtual/filestreamproxy"
 RPROVIDES_${PN} += "virtual/filestreamproxy"
 RDEPENDS_${PN} = "busybox-inetd"
 
-SRC_URI = "git://code.vuplus.com/git/filestreamproxy.git;protocol=http;branch=master"
+SRC_URI = "git://github.com/oe-mirrors/filestreamproxy.git;protocol=https;branch=master"
 
 S = "${WORKDIR}/git"
 
