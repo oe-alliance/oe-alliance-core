@@ -13,6 +13,7 @@ else
     setenv amlx3_args "console=ttyS0,115200n8 fbcon=map:9 vout=1080p60hz,dis rdinit=/init"
     if test -n "${ethaddr}"; then setenv amlx3_args "${amlx3_args} mac=${ethaddr}"; fi
     setenv amlx3_saved "${bootargs}"
+    setenv amlx3_nodtb
     for amlx3_if in mmc usb; do
         if test "${amlx3_if}" = usb; then usb start; setenv amlx3_devs "0 1 2 3"; else setenv amlx3_devs "0"; fi
         for amlx3_dev in ${amlx3_devs}; do
@@ -35,6 +36,7 @@ else
                     fi
                 else
                     echo "AMLX3SD: ${amlx3_if} ${amlx3_dev} has no dtb.img: copy the file for this box from device_trees/ to dtb.img"
+                    setenv amlx3_nodtb 1
                 fi
             fi
         done
@@ -42,4 +44,9 @@ else
     setenv bootargs "${amlx3_saved}"
     setenv amlx3_saved
     echo "AMLX3SD: no bootable amlx3sd card found"
+    # The vendor U-Boot would go on with recovery.img, with the device tree of Android.
+    if test "${amlx3_nodtb}" = 1; then
+        setenv amlx3_nodtb
+        run storeboot
+    fi
 fi

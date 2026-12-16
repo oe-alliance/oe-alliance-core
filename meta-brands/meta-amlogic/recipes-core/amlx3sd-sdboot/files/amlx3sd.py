@@ -16,7 +16,7 @@ from ctypes import CDLL, POINTER, c_char_p, c_int, c_long, c_ulong, get_errno
 from datetime import datetime, timezone
 from fcntl import ioctl
 from glob import glob
-from hashlib import sha256
+from hashlib import sha1, sha256
 from csv import reader as csvReader
 from json import dump, load, loads
 from os import O_NONBLOCK, O_RDONLY, close, environ, fsync, listdir, makedirs, open as osOpen, read, readlink, remove, rename, scandir, sync, uname
@@ -65,6 +65,8 @@ BLKFLSBUF = 0x1261
 BOOT_LOG = "amlx3sd-bootlog.txt"  # kernel log of the last slot start, on the data partition (init.sh)
 BLKGETSIZE64 = 0x80081272
 KERNEL_PART_BYTES = 64 * 1024 ** 2
+RECOVERY_IMAGE = "recovery.img"  # for a U-Boot that does not run aml_autoscript
+BOOT_PAGE = 2048
 EVENT = Struct("@llHHi")
 KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT = 103, 108, 105, 106
 KEYS_OK = (28, 96, 352, 353)
@@ -523,10 +525,63 @@ class Screen:
 			self.progress(value)
 
 
+# ---------------------------------------------------------------- recovery.img
+
+def bootImageId(header):
+	"""Sizes and checksum in the header of an Android v0 boot image of this card, else None."""
+	if len(header) < BOOT_PAGE or header[:8] != b"ANDROID!" or b"amlx3sd.sd=1" not in header[64:576]:
+		return None
+	return bytes(header[8:12] + header[16:20] + header[576:596])
+
+
+def refreshRecoveryImage(kernelDevice, bootRoot):
+	"""Keep recovery.img in step with the kernel partition. True: rewritten and running, restart.
+
+	A vendor U-Boot that does not run aml_autoscript starts recovery.img. It holds the same kernel and boot menu as partition 2, with other load
+	addresses. Flashing slot 1 (here or in Enigma2) renews partition 2 only: the old kernel
+	would then start with the modules of the new image."""
+	path = join(bootRoot, RECOVERY_IMAGE)
+	if not isfile(path):
+		return False
+	with open(path, "rb") as source:
+		old = source.read(BOOT_PAGE)
+	current = bootImageId(old)
+	if not current:
+		return False  # a foreign recovery.img stays as it is
+	with open(kernelDevice, "rb") as source:
+		header = bytearray(source.read(BOOT_PAGE))
+		wanted = bootImageId(header)
+		if wanted == current:
+			return False
+		kernelSize, ramdiskSize, page = (unpack("<I", header[x:x + 4])[0] for x in (8, 16, 36))
+		if not wanted or page != BOOT_PAGE or kernelSize + ramdiskSize > KERNEL_PART_BYTES:
+			raise ValueError("no kernel image on partition 2")
+		padded = [-(-size // page) * page for size in (kernelSize, ramdiskSize)]
+		parts = [source.read(size) for size in padded]
+	digest = sha1()
+	for data, size in zip([*parts, b""], (kernelSize, ramdiskSize, 0)):
+		digest.update(memoryview(data)[:size])
+		digest.update(pack("<I", size))
+	if digest.digest() != header[576:596]:
+		raise ValueError("the kernel image on partition 2 is damaged")
+	header[12:16], header[20:24] = old[12:16], old[20:24]  # load addresses of recovery.img
+	temp = path + ".tmp"
+	with open(temp, "wb") as target:
+		for data in (header, *parts):
+			target.write(data)
+		target.flush()
+		fsync(target.fileno())
+	rename(temp, path)
+	sync()
+	log(f"{RECOVERY_IMAGE}: renewed from partition 2")
+	# Only aml_autoscript passes rdinit: with it the kernel of partition 2 is running already.
+	return "rdinit=/init" not in textFile("/proc/cmdline").split()
+
+
 # ---------------------------------------------------------------- reboot
 
 def rebootTo(target):
-	"""target: 'sd' (vendor U-Boot update mode runs aml_autoscript again), 'android' or 'off'."""
+	"""target: 'sd' (vendor U-Boot update mode starts the card again), 'android' or 'off'."""
 	sync()
 	if target == "off":
 		run(["poweroff", "-f"])
@@ -1352,14 +1407,18 @@ ENV_SIZES = (0x10000, 0x8000, 0x20000, 0x4000, 0x40000, 0x2000)
 SDBOOT_VAR, SDBOOT_SAVED = "amlx3sd_sdboot", "amlx3sd_bootcmd"
 # @ADDR@: the address the vendor recovery itself loads aml_autoscript to (vendorAutoscript).
 SDBOOT_LOAD = ("if mmcinfo; then if fatload mmc 0 @ADDR@ amlx3sd/amlx3sd-boot; then "
-               "if fatload mmc 0 @ADDR@ aml_autoscript; then autoscr @ADDR@; fi; fi; fi")
+               "if fatload mmc 0 @ADDR@ aml_autoscript; then autoscr @ADDR@; fi;@SDRECOVERY@ fi; fi")
 # Then USB: the first partition of USB devices 0-3 (aml_autoscript also starts from USB).
 # Every step that fails falls through to the next and finally to the vendor bootcmd.
 # The vendor env of some boxes names cfgload scripts too (Octagon Spirit), but its U-Boot
 # has no "source" command: they never run. Only autoscr, as in the update mode, is used.
 USBBOOT_LOAD = ("if @USBSTART@; then for amlx3_d in 0 1 2 3; do "
                 "if fatload usb ${amlx3_d}:1 @ADDR@ amlx3sd/amlx3sd-boot; then "
-                "if fatload usb ${amlx3_d}:1 @ADDR@ aml_autoscript; then autoscr @ADDR@; fi; fi; done; fi")
+                "if fatload usb ${amlx3_d}:1 @ADDR@ aml_autoscript; then autoscr @ADDR@; fi;@USBRECOVERY@ fi; done; fi")
+# Some U-Boots load aml_autoscript but do not run it (S905Y5, U-Boot 2023); they start recovery.img
+# instead. autoscr does not return where it works, so after it the vendor's own
+# variable is run: it loads recovery.img and dtb.img exactly as "reboot update" does.
+RECOVERY_VARS = (("@SDRECOVERY@", "recovery_from_sdcard", "mmc"), ("@USBRECOVERY@", "recovery_from_udisk", "usb"))
 # A plain reboot (Android's own, or "Android" in the boot menu) is reboot_mode
 # "normal" and stays in Android. Power on, wake-up and "reboot update" use the SD/USB.
 SDBOOT_SCRIPT = 'if test "${reboot_mode}" != "normal"; then ' + SDBOOT_LOAD + "; fi"
@@ -1392,11 +1451,22 @@ def vendorAutoscript(pairs):
 	return address, "mmc" in media, "usb" in media
 
 
+def vendorRecovery(pairs, name, medium):
+	"""True if the vendor variable starts recovery.img from this medium, itself or through recovery_from_fat_dev."""
+	values = dict(pairs)
+	value = values.get(name, "")
+	if f"setenv fatload_dev {medium}" in value and "run recovery_from_fat_dev" in value:
+		value = values.get("recovery_from_fat_dev", "").replace("${fatload_dev}", medium)
+	return f"fatload {medium} 0 " in value and " recovery.img" in value and "bootm " in value
+
+
 def bootScript(pairs, usb):
 	"""SDBOOT_SCRIPT or SDUSBBOOT_SCRIPT with the vendor's address and its spelling of "usb start"."""
 	address = vendorAutoscript(pairs)[0] or "${loadaddr}"
 	usbStart = "usb start 0" if any("usb start 0" in value for _, value in pairs) else "usb start"
 	script = SDUSBBOOT_SCRIPT if usb else SDBOOT_SCRIPT
+	for mark, name, medium in RECOVERY_VARS:
+		script = script.replace(mark, f" run {name};" if vendorRecovery(pairs, name, medium) else "")
 	return script.replace("@USBSTART@", usbStart).replace("@ADDR@", address)
 
 
@@ -1785,6 +1855,7 @@ class App:
 		self.screen = None
 		self.android = None
 		self.problems = []
+		self.restart = False  # recovery.img was renewed: start again with the new kernel
 
 	def androidInfo(self):
 		if self.android is None:
@@ -1826,7 +1897,14 @@ class App:
 			run(["e2fsck", "-fy", device(self.layout.data)], check=False)
 			mount(device(self.layout.data), self.dataRoot, "ext4")
 
+	def refreshKernel(self):
+		self.restart = refreshRecoveryImage(device(self.layout.kernel), self.bootRoot)
+
 	def prepare(self):
+		if self.layout.kernel:
+			self.attempt(f"Renewing {RECOVERY_IMAGE}", self.refreshKernel)
+			if self.restart:
+				return False
 		self.attempt("Growing the slot partition", growDataPartition, self.layout, self.bootRoot)
 		if self.layout.kernel:
 			self.attempt("Start records", self.startup.fixKernelDevice, device(self.layout.kernel), self.uuid)
@@ -2355,6 +2433,9 @@ def main():
 		choice = "recovery"
 	else:
 		ready = app.prepare()
+		if app.restart:
+			umount(app.bootRoot)
+			rebootTo("sd")
 		app.showProblems()
 		choice = app.bootMenu() if ready else "recovery"
 	while True:

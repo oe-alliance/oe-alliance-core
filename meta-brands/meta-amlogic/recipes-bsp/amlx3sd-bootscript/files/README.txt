@@ -1,12 +1,14 @@
-Amlogic S905X3 SD image (amlx3sd) - Enigma2 from SD card or USB stick, Android stays in the eMMC
-=================================================================================================
+Amlogic SD image - Enigma2 from SD card or USB stick, Android stays in the eMMC
+===============================================================================
+amlx3sd: S905X3 and S905X2. amlx4sd: S905X4 and S905Y4.
 
 Start
 -----
 1. Write the *-sdcard.img to an SD card or a USB stick (balenaEtcher, Rufus, dd).
 2. Choose the device tree of your box (see below): copy it from device_trees/ to the
-   top folder of this partition and rename it to dtb.img. Without dtb.img the box
-   starts Android.
+   top folder of this partition and rename it to dtb.img. Do not start without
+   dtb.img: the box then starts Android or stops with a black screen. In that case
+   unplug the power and remove the card or stick, the box starts Android again.
 3. Insert the card or stick, then start the box in update mode:
    - Android: adb reboot update   (or any "reboot to update/recovery" tool)
    - or hold the reset button (often inside the AV jack) while plugging in power.
@@ -15,9 +17,25 @@ Start
    After power off the box starts Android again, unless the recovery switched on
    "Multiboot > SD card / USB boot: permanent on".
 
+The box starts Android's recovery instead of the boot menu
+----------------------------------------------------------
+1. Check step 2 above first: dtb.img must be in the top folder of this partition.
+2. recovery.img and aml_autoscript must be there too, do not rename or delete them.
+   Most boxes run aml_autoscript. Some do not (e.g. HS86 Pro 16, S905Y5) and start
+   recovery.img instead; the box chooses on its own.
+3. Start the box in update mode again (step 3 above).
+If Android's recovery hangs or ignores the remote control, unplug the power: the next
+start is Android again. The internal eMMC is not changed by this.
+After an update of slot 1 the boot menu renews recovery.img; a box that starts with it
+restarts once.
+Boxes that only accept signed files (e.g. Nokia Streaming Box 8000) cannot start the card.
+
 Device trees
 ------------
-dtb.img is the active device tree. device_trees/ holds all supported boards:
+dtb.img is the active device tree. device_trees/ holds all supported boards
+of your image. Files with _1gbit: Gigabit Ethernet, the others of that kind 100 Mbit.
+
+amlx3sd, S905X3:
   sm1_s905x3_mecool_km1.dtb             Mecool KM1 (tested)
   sm1_s905x3_octagon_spirit.dtb         Octagon Spirit (tested)
   sm1_s905x3_2g.dtb                     generic S905X3, 2 GB RAM, 100 Mbit Ethernet
@@ -27,6 +45,19 @@ dtb.img is the active device tree. device_trees/ holds all supported boards:
   sm1_s905x3_mecool_k5.dtb              Mecool K5
   sm1_s905x3_ugoos_x3_pro_4g_1gbit.dtb  Ugoos X3 Pro
   sm1_s905x3_beelink_gt1mini2_4g.dtb    Beelink GT1 mini 2
+amlx3sd, S905X2:
+  g12a_s905x2_dreamtv_mini_ultrahd.dtb  DreamTV Mini UltraHD (tested)
+  g12a_s905x2_mecool_km9pro.dtb         Mecool KM9 Pro (tested)
+  g12a_s905x2_2g.dtb, _2g_1gbit.dtb     generic S905X2, 2 GB RAM
+  g12a_s905x2_4g.dtb, _4g_1gbit.dtb     generic S905X2, 4 GB RAM
+amlx4sd, S905X4:
+  sc2_s905x4_octagon_spirit_pro_max.dtb Octagon Spirit Pro Max (tested)
+  sc2_s905x4_2g.dtb, _2g_1gbit.dtb      generic S905X4, 2 GB RAM
+  sc2_s905x4_4g.dtb, _4g_1gbit.dtb      generic S905X4, 4 GB RAM
+amlx4sd, S905Y4:
+  s4_s905y4_dreambox_play_ultrahd.dtb   Dreambox Play UltraHD (tested)
+  s4_s905y4_octagon_spirit_white.dtb    Octagon Spirit White (tested)
+  s4_s905y4_2g.dtb, s4_s905y4_4g.dtb    generic S905Y4, 2 or 4 GB RAM
 The recovery (System information) shows the model of the box's Android and the
 running device tree. For a known box with another dtb.img it offers the matching one.
 
@@ -35,6 +66,8 @@ Files on this partition
 STARTUP, STARTUP_1..4      OE-Alliance multiboot records (Enigma2 MultiBoot)
 STARTUP_ANDROID            "Android" entry for Enigma2's MultiBoot
 STARTUP_RECOVERY           "Recovery" entry
+aml_autoscript             start script for the box's bootloader
+recovery.img               kernel and boot menu for boxes that do not run aml_autoscript
 bootconfig.txt             timeout=<seconds> of the boot menu (0 = no menu)
 amlx3sd/grow-data          first start: grow the slot partition to N MiB (0 = whole card)
 amlx3sd/rc_keymap.toml     remote control keys taught in the boot menu or the recovery

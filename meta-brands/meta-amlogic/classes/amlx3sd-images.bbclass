@@ -4,7 +4,9 @@
 #
 # SD layout (MBR, 512-byte sectors):
 #   p1  FAT32 AMLXnBOOT   1 MiB .. 257 MiB  aml_autoscript, device_trees/, STARTUP* (dtb.img: the user
-#                                              copies the file for the box, as with CoreELEC)
+#                                              copies the file for the box, as with CoreELEC),
+#                                              recovery.img: for a U-Boot that does not run
+#                                              aml_autoscript, ignored where it does
 #   p2  raw (0xda)      257 MiB .. 321 MiB  shared kernel: Android v0 boot image + initramfs
 #   p3  ext4 AMLXnDATA  321 MiB ..          linuxrootfs1..4, grown to 8 GiB at first start
 #   p4  (created by the recovery on demand) FAT32 AMLXnBACK backup space
@@ -29,13 +31,15 @@ do_amlx3sd_image[dirs] = "${WORKDIR}/amlx3sd-image"
 
 amlx3sd_boot_image() {
     # Android v0 boot image as the vendor BL33 expects it (layout of gtx-recovery's bootimage.py).
-    ${PYTHON} - "$1" "$2" "$3" <<'PY'
+    # $4, $5: load addresses of the kernel and the ramdisk.
+    ${PYTHON} - "$1" "$2" "$3" "$4" "$5" <<'PY'
 from gzip import compress
 from hashlib import sha1
 from struct import pack, pack_into
 from sys import argv
 PAGE = 2048
-image, ramdisk, output = argv[1:]
+image, ramdisk, output = argv[1:4]
+kernelAddr, ramAddr = (int(x, 16) for x in argv[4:])
 kernel = open(image, "rb").read()
 if kernel[56:60] != b"ARM\x64":
     raise SystemExit("Expected an uncompressed arm64 Image")
@@ -45,7 +49,7 @@ cmdline = b"fbcon=map:9 amlx3sd.sd=1"
 header = bytearray(PAGE)
 header[:8] = b"ANDROID!"
 header[64:64 + len(cmdline)] = cmdline
-pack_into("<10I", header, 8, len(kernel), 0x02000000, len(ram), 0x01000000, 0, 0x00F00000, 0x10000, PAGE, 0, 0)
+pack_into("<10I", header, 8, len(kernel), kernelAddr, len(ram), ramAddr, 0, 0x00F00000, 0x10000, PAGE, 0, 0)
 digest = sha1()
 for data in (kernel, ram, b""):
     digest.update(data)
@@ -78,7 +82,11 @@ fakeroot do_amlx3sd_image() {
     ramdisk="${DEPLOY_DIR_IMAGE}/amlx3sd-initramfs-${MACHINE}.cpio.gz"
 
     # Shared kernel with the boot menu initramfs.
-    amlx3sd_boot_image "${DEPLOY_DIR_IMAGE}/${KERNEL_IMAGETYPE}" "$ramdisk" kernel.bin
+    amlx3sd_boot_image "${DEPLOY_DIR_IMAGE}/${KERNEL_IMAGETYPE}" "$ramdisk" kernel.bin 0x02000000 0x01000000
+    # recovery.img: some U-Boots (S905Y5, HS86 Pro 16) do not run aml_autoscript, but start a
+    # recovery.img with dtb.img from the card. They load it to their own address (0x03000000
+    # there, 0x01080000 elsewhere), so the unpacked kernel must go to other free RAM.
+    amlx3sd_boot_image "${DEPLOY_DIR_IMAGE}/${KERNEL_IMAGETYPE}" "$ramdisk" recovery.img ${AMLSD_BOOT_LOADADDR} 0x18000000
     mkdir -p release/${IMAGEDIR}
     ln kernel.bin release/${IMAGEDIR}/kernel.bin
     cp --reflink=auto "$rootTar" release/${IMAGEDIR}/rootfs.tar.bz2
@@ -116,6 +124,7 @@ fakeroot do_amlx3sd_image() {
     echo 'amlx3sd SD boot v1' > boot/amlx3sd/amlx3sd-boot
     echo '${AMLX3SD_GROW_MIB}' > boot/amlx3sd/grow-data
     cp kernel.bin boot/amlx3sd/kernel.img
+    mv recovery.img boot/recovery.img
     cp "$files/README.txt" boot/README.txt
     printf '%s\n' "${IMAGE_VER_STRING}" > boot/amlx3sd/imageversion
     truncate -s ${AMLX3SD_BOOT_MIB}M boot.fat
