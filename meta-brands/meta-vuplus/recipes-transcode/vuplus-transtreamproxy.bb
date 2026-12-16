@@ -17,9 +17,7 @@ RPROVIDES_${PN} += "virtual/transtreamproxy"
 DEPENDS = "boost virtual/inetd"
 RDEPENDS_${PN} += "virtual/inetd"
 
-SRC_URI = "git://code.vuplus.com/git/filestreamproxy.git;protocol=http;branch=transtreamproxy \
-    file://gcc6.patch \
-    "
+SRC_URI = "git://github.com/oe-mirrors/filestreamproxy.git;protocol=https;branch=transtreamproxy"
 
 inherit autotools
 
