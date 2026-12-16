@@ -3,7 +3,7 @@ LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
 COMPATIBLE_MACHINE = "^amlsd$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r16"
+PR = "r17"
 
 SRC_URI = "file://init.sh file://amlx3sd.py file://amlx3sd-bootlog.py file://amlx3sd-network.sh"
 S = "${UNPACKDIR}"

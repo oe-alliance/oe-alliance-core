@@ -33,6 +33,7 @@ from tarfile import open as openTar
 from threading import Thread
 from queue import Empty, SimpleQueue
 from time import monotonic, sleep, time, tzset
+from traceback import format_exc
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
@@ -224,6 +225,14 @@ class Layout:
 			sleep(1)
 		if not self.boot:
 			raise OSError("SD card with partition label AMLXnBOOT not found")
+		# The kernel adds the partitions one after the other: on a USB stick partition 1 can
+		# be there before 2 and 3.
+		for attempt in range(50):
+			if self.kernel and self.data:
+				break
+			sleep(0.1)
+			self.kernel = partitionOf(self.disk, 2)
+			self.data = partitionOf(self.disk, 3)
 
 	def dev(self, name):
 		return join("/dev", name) if name else None
@@ -1711,7 +1720,9 @@ def writeDiagnostics(path, bootLog=None):
 	"""Kernel log, interrupts, CPU idle states and IR devices, for remote control and boot problems.
 	bootLog: kernel log of the last slot start (init.sh), if the data partition is mounted."""
 	parts = [("cmdline", textFile("/proc/cmdline")), ("kernel", uname().release), ("board", board()),
-	         ("device tree", " ".join(deviceTree())), ("android", textFile(join(dirname(path), ANDROID_INFO)))]
+	         ("device tree", " ".join(deviceTree())), ("android", textFile(join(dirname(path), ANDROID_INFO))),
+	         ("menu.log", textFile(join(RUN, "menu.log"))[-200000:]), ("partitions", textFile("/proc/partitions")),
+	         ("mounts", textFile("/proc/mounts"))]
 	for title, command in (("dmesg", ["dmesg"]), ("lsmod", ["cat", "/proc/modules"]), ("interrupts", ["cat", "/proc/interrupts"])):
 		result = run(command, capture_output=True, text=True, errors="replace")
 		parts.append((title, result.stdout[-200000:]))
@@ -1770,9 +1781,10 @@ class App:
 		self.dataRoot = join(RUN, "data")
 		mount(device(self.layout.boot), self.bootRoot, "vfat", writable=True, extra="noexec,umask=022")
 		self.startup = Startup(self.bootRoot)
-		self.uuid = blkid(device(self.layout.data), "UUID")
+		self.uuid = blkid(device(self.layout.data), "UUID") if self.layout.data else ""
 		self.screen = None
 		self.android = None
+		self.problems = []
 
 	def androidInfo(self):
 		if self.android is None:
@@ -1793,12 +1805,48 @@ class App:
 
 	# -- boot menu
 
+	def attempt(self, what, operation, *args):
+		"""Run one step of prepare(). If it fails, keep the reason and go on."""
+		try:
+			operation(*args)
+			return True
+		except (OSError, ValueError, TypeError, CalledProcessError) as error:
+			log(f"{what}: {error}\n{format_exc()}")
+			self.problems.append(f"{what}: {error}")
+			return False
+
+	def mountData(self):
+		if not self.layout.data:
+			raise OSError("partition 3 (slots) not found")
+		try:
+			mount(device(self.layout.data), self.dataRoot, "ext4")
+		except CalledProcessError as error:
+			# E.g. after a power cut while Android had the stick mounted: repair once.
+			log(f"slot partition: {error}, checking it")
+			run(["e2fsck", "-fy", device(self.layout.data)], check=False)
+			mount(device(self.layout.data), self.dataRoot, "ext4")
+
 	def prepare(self):
-		growDataPartition(self.layout, self.bootRoot)
+		self.attempt("Growing the slot partition", growDataPartition, self.layout, self.bootRoot)
 		if self.layout.kernel:
-			self.startup.fixKernelDevice(device(self.layout.kernel), self.uuid)
-		mount(device(self.layout.data), self.dataRoot, "ext4")
+			self.attempt("Start records", self.startup.fixKernelDevice, device(self.layout.kernel), self.uuid)
+		mounted = self.attempt("Opening the slot partition", self.mountData)
 		self.androidInfo()  # amlx3sd/android.txt for Enigma2
+		return mounted
+
+	def showProblems(self):
+		"""Name the steps of prepare() that failed, on the screen and for support on the card."""
+		if not self.problems:
+			return
+		path = join(self.bootRoot, CARD, "diag-error.txt")
+		try:
+			writeDiagnostics(path)
+			sync()
+		except OSError as error:
+			log(f"diagnostics: {error}")
+		self.openScreen()
+		self.screen.notice("Start problem", "\n".join(self.problems) + f"\nDetails for support: {CARD}/{basename(path)} on the boot partition.", seconds=30)
+		self.problems = []
 
 	def entries(self):
 		result = []
@@ -2302,10 +2350,13 @@ def main():
 	protectEmmc()
 	app = App()
 	if command == "recovery":
+		app.attempt("Opening the slot partition", app.mountData)  # the recovery lists the slots, too
+		app.showProblems()
 		choice = "recovery"
 	else:
-		app.prepare()
-		choice = app.bootMenu()
+		ready = app.prepare()
+		app.showProblems()
+		choice = app.bootMenu() if ready else "recovery"
 	while True:
 		if choice in ("recovery", "menu"):
 			choice = app.recovery(0 if choice == "menu" else 1)
