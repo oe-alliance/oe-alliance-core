@@ -7,8 +7,6 @@ PROVIDES = "openvix-softcams"
 DEPENDS = "\
     enigma2-plugin-softcams-oscam-emu \
     enigma2-plugin-softcams-oscam-latest \
-    enigma2-plugin-softcams-oscam-emu-nodvbcsa \
-    enigma2-plugin-softcams-oscam-latest-nodvbcsa \
     \    
     enigma2-plugin-softcams-oscam-pcscd-latest \
     \
