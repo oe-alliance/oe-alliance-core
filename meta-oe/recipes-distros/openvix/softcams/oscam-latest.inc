@@ -6,8 +6,7 @@ DESCRIPTION:${PN} = "OSCam Open Source Softcam\n \
 SRC_URI += "gitsm://github.com/oscam-mirror/oscam.git;protocol=https;branch=master"
 SRC_URI:append:openvix = " file://oscam-latest-stale-ecm-info.patch"
 
-CAMNAME ??= "oscam-latest"
-OSCAM_CONFDIR = "oscam-latest"
+CAMNAME = "oscam-latest"
 
 EXTRA_OECMAKE += "\
 	-DHAVE_PCSC=0 \
@@ -20,4 +19,4 @@ inherit gittag
 SRCREV = "${AUTOREV}"
 
 PKGV = "${GITPKGVTAG}"
-PR = "r7"
+PR = "r8"
