@@ -3,7 +3,7 @@ HOMEPAGE = "http://www.fail2ban.org"
 SECTION = "devel/python"
 BBCLASSEXTEND = "native"
 RDPEPENDS_${PN} += " iptables "
-SRC_URI = "git://github.com/fail2ban/fail2ban.git;branch=master"
+SRC_URI = "git://github.com/fail2ban/fail2ban.git;protocol=https;branch=master"
 S = "${WORKDIR}/git"
 inherit setuptools3
 
