@@ -259,7 +259,11 @@ RDEPENDS:${PN} = "\
     zerotier \
     "
 
-WIREGUARD_MODULE = "${@bb.utils.contains_any("MACHINE", "ed72604 gtcombo gtxcombo u5pvr", "", "wireguard-module", d)}"
+WIREGUARD_MODULE = "${@bb.utils.contains_any("MACHINE", "ed72604 u5pvr", "", "wireguard-module", d)}"
+# WeTek GXBB already provides WireGuard through its mainline kernel.
+WIREGUARD_MODULE:wetek-gxbb = ""
+# Amlogic linux-gtx driver stack (SM1, SC2): WireGuard is built into the kernel tree.
+WIREGUARD_MODULE:gtmedia-combo = ""
 
 # Normal feed packages, independent of STATIC_FEED; OpenATV rollout is gated above.
 RETROGAMING_FEED_PACKAGES = "\

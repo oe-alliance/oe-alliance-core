@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Tue, 8 Dec 2026 21:00:00 +0000
+Subject: [PATCH] drm/meson: dreamvideo: slow start instead of a still picture
+
+In a broadcast transport stream the picture of a moment comes up to a
+few seconds before its sound. After a start or a seek in a recording the
+audio service starts the system clock with the first sound, or moves it
+back for it, and the first picture is then seconds ahead of the clock:
+it went up at once (show_first) and stood still until the clock reached
+the next one, 1.6 to 3.2 s on a recording of RTL2.
+
+Show the pictures ahead of the clock at a half to a quarter of their
+rate instead (2 times their duration below 1.5 s ahead, 3 times below
+2.25 s, else 4 times), so the picture moves from the start and meets the
+clock in a few seconds. Slow motion starts with the first picture after
+a start or a clear and ends with the first picture that is due. The
+module parameter slow_start=0 restores the still picture.
+---
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -69,6 +69,10 @@
+ module_param(show_first, bool, 0644);
+ MODULE_PARM_DESC(show_first, "put the first picture after a start up at once, before it is due");
+ 
++static bool slow_start = true;
++module_param(slow_start, bool, 0644);
++MODULE_PARM_DESC(slow_start, "after a start or a seek, run pictures ahead of the clock slowly until it reaches them instead of holding them");
++
+ static int vsync_delay_us;
+ module_param(vsync_delay_us, int, 0644);
+ MODULE_PARM_DESC(vsync_delay_us, "time from the vsync interrupt to the picture on the screen");
+@@ -166,6 +170,8 @@
+ 	struct dv_frame *current_frame;
+ 	struct dv_frame *retiring;
+ 	unsigned int current_vsyncs;
++	/* after a start or a clear: pictures ahead of the clock run slowly */
++	bool catch_up;
+ 	/* mode the window of the current picture was set up for */
+ 	u32 mode_seq;
+ 	bool window_dirty;
+@@ -271,6 +277,7 @@
+ 	kfifo_reset(&dev->fifo);
+ 	dev->mem_valid = false;
+ 	dv_drop_queue(dev);
++	dev->catch_up = true;
+ 	wake_up_interruptible(&dev->room);
+ 	dev->state.clear_seq++;
+ 	dv_changed(dev);
+@@ -381,6 +388,12 @@
+  * Without a PCR (a file through the player or a recording through the DVR
+  * device) the pictures start and restart the clock. dvb_stc_set() refuses
+  * while the demux owns the clock.
++ *
++ * After a start or a seek the picture of a recording comes seconds before
++ * its sound: the audio starts or moves back the clock and the picture
++ * waits for it. Instead of a still picture, slow_start shows the pictures
++ * ahead of the clock at a half to a quarter of their rate until the clock
++ * reaches them.
+  */
+ static struct dv_frame *dv_pick(struct dreamvideo *dev, ktime_t now,
+ 				u64 period_ns)
+@@ -431,8 +444,28 @@
+ 	}
+ 
+ 	d = dv_pts_diff(f->pts, stc.stc);
+-	if (d > half && (dev->current_frame || !show_first))
++	if (d <= half) {
++		dev->catch_up = false;
++	} else if (!dev->current_frame) {
++		if (!show_first)
++			return NULL;
++		dev->catch_up = true;
++	} else if (dev->catch_up && slow_start) {
++		/* the further ahead, the slower: 2 below 1.5 s, 3 below
++		 * 2.25 s, else 4 times the duration of the picture shown
++		 */
++		unsigned int k = d < 135000 ? 2 : d < 202500 ? 3 : 4;
++
++		dur = dev->current_frame->duration;
++		if (!dur && dev->info_valid && dev->info.frame_rate)
++			dur = 90000000 / dev->info.frame_rate;
++		need = dur ? div64_u64(dv_90k_to_ns(dur) * k + period_ns / 2,
++				       period_ns) : k;
++		if (dev->current_vsyncs < max(need, 1U))
++			return NULL;
++	} else {
+ 		return NULL;
++	}
+ 	dev->status.sync = 1;
+ 	dev->status.last_error_us = (s32)div_s64(d * 100, 9);
+ 	goto take;

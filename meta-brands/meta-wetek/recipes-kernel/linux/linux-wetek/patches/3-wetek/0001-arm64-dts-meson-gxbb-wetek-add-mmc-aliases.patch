@@ -1,0 +1,24 @@
+From: meta-wetek <noreply@oe-alliance.org>
+Subject: [PATCH] arm64: dts: meson-gxbb-wetek: add mmc aliases
+
+Without aliases the eMMC, the SD card and the SDIO WLAN get their mmc
+index in probe order. Enigma2 (MTD_BLACK), the boot script and the
+flashing tools need fixed names: eMMC = mmcblk0, SD card = mmcblk1.
+
+---
+ arch/arm64/boot/dts/amlogic/meson-gxbb-wetek.dtsi | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek.dtsi b/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek.dtsi
+--- a/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek.dtsi
++++ b/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek.dtsi
+@@ -13,6 +13,9 @@
+ 	aliases {
+ 		serial0 = &uart_AO;
+ 		ethernet0 = &ethmac;
++		mmc0 = &sd_emmc_c;
++		mmc1 = &sd_emmc_b;
++		mmc2 = &sd_emmc_a;
+ 	};
+ 
+ 	chosen {

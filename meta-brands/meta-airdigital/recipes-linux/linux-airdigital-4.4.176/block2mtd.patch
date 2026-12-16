@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [vendor kernel block2mtd and UBI behaviour]
+
 --- a/drivers/mtd/devices/block2mtd.c	2013-03-08 15:04:13.272322463 +0100
 +++ b/drivers/mtd/devices/block2mtd.c	2013-03-08 15:04:13.272322463 +0100
 @@ -31,6 +31,8 @@
@@ -138,19 +140,17 @@
  
  static int __init block2mtd_init(void)
  {
---- a/drivers/mtd/mtdcore.c.org	2017-02-01 06:08:50.000000000 +0100
-+++ a/drivers/mtd/mtdcore.c	2025-05-03 18:30:01.740014600 +0200
-@@ -522,6 +522,7 @@
- 	mutex_unlock(&mtd_table_mutex);
+--- a/drivers/mtd/mtdcore.c	2017-02-01 06:08:50.000000000 +0100
++++ b/drivers/mtd/mtdcore.c	2025-05-03 18:30:01.740014600 +0200
+@@ -518,4 +518,5 @@ int del_mtd_device(struct mtd_info *mtd)
  	return ret;
  }
 +EXPORT_SYMBOL_GPL(del_mtd_device);
  
  static int mtd_add_device_partitions(struct mtd_info *mtd,
- 				     struct mtd_partitions *parts)
 --- a/drivers/mtd/ubi/eba.c	2017-02-01 06:08:50.000000000 +0100
 +++ b/drivers/mtd/ubi/eba.c	2025-05-03 23:27:03.623899200 +0200
-@@ -1436,17 +1436,18 @@
+@@ -1552,17 +1552,18 @@
  		}
  	}
  
@@ -179,7 +179,7 @@
  		ubi_calculate_reserved(ubi);
 --- a/drivers/mtd/ubi/build.c	2017-02-01 06:08:50.000000000 +0100
 +++ b/drivers/mtd/ubi/build.c	2025-05-08 19:43:39.967135300 +0200
-@@ -818,19 +818,19 @@
+@@ -813,19 +813,19 @@
  		vtbl_rec = ubi->vtbl[vol_id];
  		err = ubi_change_vtbl_record(ubi, vol_id, &vtbl_rec);
  		if (err)
@@ -204,8 +204,7 @@
  		vol_id, vol->name, old_reserved_pebs, vol->reserved_pebs);
 --- a/drivers/mtd/ubi/wl.c	2017-02-01 06:08:50.000000000 +0100
 +++ b/drivers/mtd/ubi/wl.c	2025-05-03 21:51:56.252423900 +0200
-@@ -1641,14 +1641,14 @@
- 	ubi_fastmap_init(ubi, &reserved_pebs);
+@@ -1691,12 +1691,12 @@
  
  	if (ubi->avail_pebs < reserved_pebs) {
 -		ubi_err(ubi, "no enough physical eraseblocks (%d, need %d)",
@@ -222,4 +221,3 @@
 +
  	ubi->avail_pebs -= reserved_pebs;
  	ubi->rsvd_pebs += reserved_pebs;
- 

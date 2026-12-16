@@ -1,0 +1,97 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          wetek-multiboot
+# Required-Start:    $local_fs
+# Required-Stop:
+# Default-Start:     S
+# Default-Stop:
+# Short-Description: Tell Enigma2 MultiBoot which slot is running
+### END INIT INFO
+#
+# The boot partition (p1 of the disk with the root filesystem) holds the
+# STARTUP files. STARTUP names the default slot, STARTUP_ONCE a one-time
+# start. Enigma2 takes cmdline.txt for the running slot when it is there, so
+# this copies the STARTUP_N record of the running slot to cmdline.txt.
+# It also writes bootconfig.txt with the image name of every filled slot for
+# the boot menu (bootmenu.bin): "[name]" and "cmd=root=... rootsubdir=...".
+
+[ "$1" = "start" ] || [ -z "$1" ] || exit 0
+
+log() {
+	echo "wetek-multiboot: $*" > /dev/kmsg 2>/dev/null
+}
+
+root=
+subdir=
+for arg in $(cat /proc/cmdline); do
+	case "$arg" in
+	root=*) root=${arg#root=} ;;
+	rootsubdir=*) subdir=${arg#rootsubdir=} ;;
+	esac
+done
+# a system without slots (old SD layout)
+[ -n "$subdir" ] || exit 0
+
+case "$root" in
+UUID=*) dev=$(blkid -U "${root#UUID=}") ;;
+*) dev=$root ;;
+esac
+case "$dev" in
+/dev/mmcblk*p[0-9]*) boot=${dev%p*}p1 ;;
+*) log "root $root is no MMC partition"; exit 0 ;;
+esac
+
+mnt=/run/wetek-multiboot
+mkdir -p "$mnt"
+mount -t vfat "$boot" "$mnt" 2>/dev/null || { log "cannot mount $boot"; exit 0; }
+
+record=
+for f in "$mnt"/STARTUP_[0-9]*; do
+	[ -f "$f" ] || continue
+	line=$(tr -s ' \r\n' '   ' < "$f" | sed 's/^ *//; s/ *$//')
+	case " $line " in *" root=$root "*) ;; *) continue ;; esac
+	case " $line " in *" rootsubdir=$subdir "*) record=$f; break ;; esac
+done
+
+if [ -n "$record" ]; then
+	if ! cmp -s "$record" "$mnt/cmdline.txt"; then
+		cp "$record" "$mnt/cmdline.txt" && log "running slot $(basename "$record")"
+	fi
+else
+	rm -f "$mnt/cmdline.txt"
+	log "no STARTUP record for $subdir on $boot"
+fi
+# Slot names for the boot menu from usr/lib/enigma.info of each slot
+data=/run/wetek-multiboot-data
+names=/run/wetek-multiboot-names
+mkdir -p "$data"
+# p3 is mounted rw as /, a second mount has to be rw as well, then only this
+# mount point is made read only
+if mount -t ext4 "$dev" "$data" 2>/dev/null && mount -o remount,bind,ro "$data" 2>/dev/null; then
+	: > "$names"
+	for f in "$mnt"/STARTUP_[0-9]*; do
+		[ -f "$f" ] || continue
+		line=$(tr -s ' \r\n' '   ' < "$f")
+		sroot= ssub=
+		for arg in $line; do
+			case "$arg" in
+			root=*) sroot=${arg#root=} ;;
+			rootsubdir=*) ssub=${arg#rootsubdir=} ;;
+			esac
+		done
+		info="$data/$ssub/usr/lib/enigma.info"
+		[ -n "$sroot" ] && [ -n "$ssub" ] && [ -f "$info" ] || continue
+		name=$(sed -n "s/^displaydistro=//p; s/^imgversion=//p" "$info" | tr -d "'\"[]" | tr '\n' ' ' | sed 's/ *$//')
+		[ -n "$name" ] || name=Enigma2
+		printf '[%s]\ncmd=root=%s rootsubdir=%s\n\n' "$name" "$sroot" "$ssub" >> "$names"
+	done
+	umount "$data"
+	if ! cmp -s "$names" "$mnt/bootconfig.txt"; then
+		cp "$names" "$mnt/bootconfig.txt" && log "slot names updated"
+	fi
+	rm -f "$names"
+fi
+
+sync
+umount "$mnt"
+exit 0

@@ -1,7 +1,9 @@
 SUMMARY = "Prepare the GT Combo for Enigma2 deep standby and timed wake-up"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
-COMPATIBLE_MACHINE = "^gtcombo$"
+# amlx3sd: the same BL30 behaviour (KM1, Octagon Spirit: the older BL30 hangs in
+# deep standby while secondary cores are only parked).
+COMPATIBLE_MACHINE = "^(gtcombo|amlsd)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 PR = "r2"
 SRC_URI = "file://gtcombo-rtc-wakeup file://gtcombo-standby-cpus"

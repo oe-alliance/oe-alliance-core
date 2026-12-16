@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Sun, 13 Dec 2026 20:15:00 +0000
+Subject: [PATCH] tee: optee: disable the logger only when it was enabled
+
+The BL32 (OP-TEE 2.4) of the Octagon Spirit has no logger buffer. It
+refuses OPTEE_SMC_ENABLE_LOGGER with TEEC_ERROR_BAD_PARAMETERS
+("logger share-mem(paddr = 0x0, size = 0) not in system shared memory"),
+and the error path of optee_log_init() then disables the logger, which
+crashes the secure OS ("core data-abort at address 0x8 ... Panic"). CPU 0
+never comes back and the boot stalls with RCU stall reports.
+
+Only disable a logger that was enabled.
+
+---
+--- a/common_drivers/drivers/aml_tee/optee/log.c
++++ b/common_drivers/drivers/aml_tee/optee/log.c
+@@ -138,6 +138,13 @@
+ 		pr_err("%s:%d Failed to join the workqueue\n", __func__, __LINE__);
+ }
+ 
++/*
++ * Some BL32 builds (OP-TEE 2.4 on the Octagon Spirit) refuse to enable a logger
++ * without a buffer and then crash on the disable call: only disable a logger
++ * that was enabled.
++ */
++static bool log_enabled;
++
+ int optee_log_init(void)
+ {
+ 	int rc = 0;
+@@ -185,6 +192,7 @@
+ 		rc = -EACCES;
+ 		goto err;
+ 	}
++	log_enabled = true;
+ 
+ 	log_ctl = (struct loopbuffer_ctl_s *)log_buf_va;
+ 	if (log_ctl->magic != LOGGER_LOOPBUFFER_MAGIC || log_ctl->inited != 1) {
+@@ -205,7 +213,10 @@
+ 	return rc;
+ 
+ err:
+-	arm_smccc_smc(OPTEE_SMC_ENABLE_LOGGER, 0, 0, 0, 0, 0, 0, 0, &smccc);
++	if (log_enabled) {
++		arm_smccc_smc(OPTEE_SMC_ENABLE_LOGGER, 0, 0, 0, 0, 0, 0, 0, &smccc);
++		log_enabled = false;
++	}
+ 
+ 	return rc;
+ }
+@@ -219,5 +230,8 @@
+ 		destroy_workqueue(log_workqueue);
+ 	}
+ 
+-	arm_smccc_smc(OPTEE_SMC_ENABLE_LOGGER, 0, 0, 0, 0, 0, 0, 0, &smccc);
++	if (log_enabled) {
++		arm_smccc_smc(OPTEE_SMC_ENABLE_LOGGER, 0, 0, 0, 0, 0, 0, 0, &smccc);
++		log_enabled = false;
++	}
+ }

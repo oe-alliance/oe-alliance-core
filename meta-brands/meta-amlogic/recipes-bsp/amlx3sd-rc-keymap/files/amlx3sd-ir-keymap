@@ -1,0 +1,115 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Remote control keymap for Enigma2 on amlx3sd, in this order:
+#  1. taught on the box (Recovery > Teach the remote control):
+#     amlx3sd/rc_keymap.toml on the SD boot partition, shared by all slots
+#  2. /etc/rc_keymaps/amlx3sd.toml, when the image ships a default remote
+#  3. no keys, all protocols (ir-keytable -t shows the codes)
+# udev passes the event device; "amlx3sd-ir-keymap reload" loads it again.
+# The IR decoder measures each interval, but a NEC bit lasts 0.56 ms: when its interrupt
+# waits longer, an edge is lost. On CPU 0 the video vsync, rdma, CEC and Ethernet
+# interrupts delay it (measured on the KM1, as on GT Combo). The IR interrupt goes to
+# CPU 3. CPU 3 also avoids slow idle states, should a kernel offer them (this one has
+# no cpuidle).
+ir_low_latency() {
+	cpu=3
+	[ "$(cat /sys/devices/system/cpu/cpu$cpu/online 2>/dev/null)" = 1 ] || cpu=0
+	controller=$(readlink -f "/sys/class/rc/$1/device") || return 0
+	name=${controller##*/}
+	irq=
+	while read -r number rest; do
+		case "$rest" in *" $name") irq=${number%:}; break ;; esac
+	done < /proc/interrupts
+	[ -n "$irq" ] && echo "$cpu" > "/proc/irq/$irq/smp_affinity_list"
+	for state in /sys/devices/system/cpu/cpu$cpu/cpuidle/state*; do
+		[ -r "$state/latency" ] || continue
+		[ "$(cat "$state/latency")" -gt 100 ] && echo 1 > "$state/disable"
+	done
+	# S905X2 (G12A): schedutil changed the clock of all four cores about 80 times a
+	# second, and with it every second NEC frame lost edges (Mecool KM9 Pro: 18 of 18
+	# frames whole at a fixed clock, 5 of 19 with schedutil). Keep the top clock there.
+	case "$(tr -d '\0' < /proc/device-tree/coreelec-dt-id 2>/dev/null)" in
+	g12a_*)
+		for policy in /sys/devices/system/cpu/cpufreq/policy*; do
+			[ -w "$policy/scaling_governor" ] && echo performance > "$policy/scaling_governor"
+		done
+		;;
+	esac
+	echo "IR interrupt ${irq:-?} ($name) on CPU $cpu"
+}
+
+# Standby firmware (BL30): after power off it wakes the box with the power key of the
+# original remote, built into the bootloader, and with one more key that Linux sends
+# (amlx3sd-ir-wakeup), until the power is cut. That is KEY_POWER of the NEC keymap here.
+# The firmware compares the 32-bit frame of the IR decoder: address, its inverse or a
+# second address byte (NECX), command, inverse command; least significant byte first.
+ir_wake_key() {
+	set -- $(awk -F'"' '
+		{ sub(/\r$/, "") }
+		/^\[\[protocols\]\]/ { protocol = ""; variant = "" }
+		/^protocol[ \t]*=/ { protocol = $2 }
+		/^variant[ \t]*=/ { variant = $2 }
+		/^0x[0-9a-fA-F]+[ \t]*=/ && $2 == "KEY_POWER" && protocol == "nec" {
+			split($0, field, "="); gsub(/[ \t]/, "", field[1])
+			print (variant == "" ? "nec" : variant), field[1]; exit
+		}' "$1")
+	[ $# = 2 ] || return 0
+	scan=$(($2))
+	case "$1" in
+	nec) address=$((scan >> 8 & 0xff)); second=$((~address & 0xff)) ;;
+	necx) address=$((scan >> 16 & 0xff)); second=$((scan >> 8 & 0xff)) ;;
+	*) return 0 ;;
+	esac
+	command=$((scan & 0xff))
+	frame=$(printf %08x $(((~command & 0xff) << 24 | command << 16 | second << 8 | address)))
+	key=/sys/devices/platform/bl30_manager/ir_power_key
+	[ -e "$key" ] || /sbin/modprobe amlx3sd_ir_wakeup 2>/dev/null
+	[ -w "$key" ] && echo "$frame" > "$key" && echo "IR power key $frame for the standby firmware"
+}
+
+if [ "${1:-}" = reload ]; then
+	set -- $(ls -d /sys/class/rc/rc*/input*/event* 2>/dev/null | head -n 1)
+fi
+rcdir=${1%/input*/event*}
+rc=${rcdir##*/}
+case "$rc" in rc[0-9]*) ;; *) exit 1 ;; esac
+for decoder in nec rc5 rc6 sony jvc sanyo sharp rcmm xmp; do
+	/sbin/modprobe "ir-$decoder-decoder" 2>/dev/null
+done
+
+taught=/run/amlx3sd-rc_keymap.toml
+rm -f "$taught"
+boot=
+for dev in /dev/mmcblk*p1 /dev/sd?1; do
+	[ -b "$dev" ] || continue
+	if blkid "$dev" 2>/dev/null | grep -q 'LABEL="AMLX[0-9]BOOT"'; then boot=$dev; break; fi
+done
+if [ -n "$boot" ]; then
+	mounted=
+	while read -r source target rest; do
+		[ -b "$source" ] && [ "$(readlink -f "$source")" = "$boot" ] && { mounted=$target; break; }
+	done < /proc/mounts
+	if [ -n "$mounted" ]; then
+		cp "$mounted/amlx3sd/rc_keymap.toml" "$taught" 2>/dev/null
+	else
+		tmp=/run/amlx3sd-boot.$$
+		mkdir -p "$tmp" && mount -t vfat -o ro "$boot" "$tmp" && {
+			cp "$tmp/amlx3sd/rc_keymap.toml" "$taught" 2>/dev/null
+			umount "$tmp"
+		}
+		rmdir "$tmp" 2>/dev/null
+	fi
+fi
+
+if [ -s "$taught" ]; then
+	/usr/bin/ir-keytable -s "$rc" -c -w "$taught" || exit 1
+	ir_wake_key "$taught"
+elif [ -s /etc/rc_keymaps/amlx3sd.toml ]; then
+	/usr/bin/ir-keytable -s "$rc" -c -w /etc/rc_keymaps/amlx3sd.toml || exit 1
+	ir_wake_key /etc/rc_keymaps/amlx3sd.toml
+else
+	/usr/bin/ir-keytable -s "$rc" -c -p all || exit 1
+fi
+
+ir_low_latency "$rc"
+exit 0

@@ -1,0 +1,4 @@
+# The internal BCM4330 (hci_uart on the UART at c11084c0) comes up without a
+# Bluetooth address and stays unconfigured until it gets one. USB adapters
+# bring their own and are left alone.
+ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci[0-9]*", DEVPATH=="*/c11084c0.serial/*", RUN+="/usr/sbin/wetek-btaddr %k"

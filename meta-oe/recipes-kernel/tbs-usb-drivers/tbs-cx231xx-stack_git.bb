@@ -2,7 +2,7 @@ SUMMARY = "TBS-modified CX231xx stack for the TBS5990 dual DVB-S/S2 CI tuner"
 
 require tbs-module.inc
 
-PR = "r1"
+PR = "r2"
 
 TBS_MODULE_DEPENDS = "tbs-frontend-tas2101 tbs-tuner-av201x"
 TBS_SOURCE_FILES = " \

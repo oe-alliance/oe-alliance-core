@@ -1,0 +1,5 @@
+# dwc2 on the S905 misses the connect of a device on a runtime-suspended
+# root hub or hub: a card reader plugged into the internal hub of the Play2
+# stayed invisible until the hubs were woken by hand. Keep all hubs awake;
+# devices behind them still suspend on their own.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}=="09", TEST=="power/control", ATTR{power/control}="on"

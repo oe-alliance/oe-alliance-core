@@ -1,0 +1,64 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 16 Dec 2026 07:00:00 +0000
+Subject: [PATCH] mmc: meson-g12a: keep the tuned delays across time-sharing
+
+With time-sharing (SD card and SDIO on one controller, as on the DreamTV
+Mini UltraHD) aml_save_parameter() writes clock, configuration, adjust,
+delay1, delay2 and intf3 of the device back before each of its requests,
+but only clock and configuration were ever stored: the others went back
+as zero. The SDR50 tuning of the BCM43455 was lost after the first SD
+card request, CMD53 then failed with CRC errors and timeouts and the box
+hung. Store all six after set_ios and after tuning. Only time-sharing
+hosts restore them.
+
+Upstream-Status: Inappropriate [Amlogic vendor driver]
+---
+--- a/common_drivers/drivers/mmc/host/meson-g12a-mmc.c
++++ b/common_drivers/drivers/mmc/host/meson-g12a-mmc.c
+@@ -1370,6 +1370,26 @@
+ 			__func__, ios->timing, mmc_hostname(mmc));
+ }
+ 
++/*
++ * Time-sharing (one controller for the SD card and SDIO): aml_save_parameter()
++ * writes these values back before each request of this device. Keep all of
++ * them, not only clock and configuration: the adjust and delay registers hold
++ * the tuning result, without them a tuned SDIO card (SDR50) gets CRC errors and
++ * timeouts after the first request of the other device.
++ */
++static void aml_store_parameter(struct mmc_host *mmc)
++{
++	struct amlsd_platform *pdata = mmc_priv(mmc);
++	struct meson_host *host = pdata->host;
++
++	pdata->clkc = readl(host->regs + SD_EMMC_CLOCK);
++	pdata->ctrl = readl(host->regs + SD_EMMC_CFG);
++	pdata->adj = readl(host->regs + SD_EMMC_V3_ADJUST);
++	pdata->dly1 = readl(host->regs + SD_EMMC_DELAY1);
++	pdata->dly2 = readl(host->regs + SD_EMMC_DELAY2);
++	pdata->intf3 = readl(host->regs + SD_EMMC_INTF3);
++}
++
+ static void meson_mmc_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
+ {
+ 	struct amlsd_platform *pdata = mmc_priv(mmc);
+@@ -1444,8 +1464,7 @@
+ 	if (err)
+ 		dev_err(host->dev, "Failed to set clock: %d\n,", err);
+ 
+-	pdata->clkc = readl(host->regs + SD_EMMC_CLOCK);
+-	pdata->ctrl = readl(host->regs + SD_EMMC_CFG);
++	aml_store_parameter(mmc);
+ 	dev_dbg(host->dev, "SD_EMMC_CFG:  0x%08x, %s\n", val, mmc_hostname(mmc));
+ 	dev_dbg(host->dev, "SD_EMMC_clock:  0x%08x, %s\n", readl(host->regs), mmc_hostname(mmc));
+ 
+@@ -2192,6 +2211,7 @@
+ 	pdata->is_tuning = 1;
+ 	err = meson_mmc_fixadj_tuning(mmc, opcode);
+ 	pdata->is_tuning = 0;
++	aml_store_parameter(mmc);
+ 	if (host->tdma)
+ 		complete(&host->drv_completion);
+ 
+-- 
+2.43.0

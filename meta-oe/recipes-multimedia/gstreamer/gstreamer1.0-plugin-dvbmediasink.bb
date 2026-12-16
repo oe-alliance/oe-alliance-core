@@ -24,7 +24,7 @@ FILES:${PN}-dev += "${libdir}/gstreamer-${GSTVERSION}/*.la"
 FILES:${PN}-staticdev += "${libdir}/gstreamer-${GSTVERSION}/*.a"
 FILES:${PN}-dbg += "${libdir}/gstreamer-${GSTVERSION}/.debug"
 
-EXTRA_OECONF = "${DVBMEDIASINK_CONFIG} --with-gstversion=${GSTVERSION} --with-machine=${MACHINE}"
+EXTRA_OECONF = "${DVBMEDIASINK_CONFIG} --with-gstversion=${GSTVERSION} --with-machine=${MACHINE} --with-socfamily=${SOC_FAMILY}"
 
 pkg_preinst:${PN}:prepend () {
 	if [ -d "/.cache/gstreamer-1.0" ]

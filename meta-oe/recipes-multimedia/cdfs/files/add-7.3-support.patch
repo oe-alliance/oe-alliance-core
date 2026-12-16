@@ -1,0 +1,1520 @@
+From: OpenATV Team <info@opena.tv>
+Subject: [PATCH] cdfs: port WeTek builds to the Linux 7.3 interfaces
+
+Use fs_context, inode timestamp/state helpers and synchronous folio reads.
+Replace the removed addr_limit/block ioctl path with CD-ROM kernel packet
+commands. Preserve mount options and track formats, propagate read errors,
+serialize the sector cache and zero the final folio past EOF. Fix the audio
+cache overflow and bound track metadata while adapting the read path.
+
+This patch is selected only for wetek-gxbb; older receivers retain the
+existing compatibility patches.
+
+Upstream-Status: Inappropriate [legacy filesystem, WeTek kernel compatibility]
+
+diff --git a/audio.c b/audio.c
+--- a/audio.c
++++ b/audio.c
+@@ -57,7 +57,7 @@
+ }
+ /***************************************************************************/
+ 
+-void cdfs_copy_from_cd(struct super_block * sb, int inode, unsigned int start, 
++int cdfs_copy_from_cd(struct super_block * sb, int inode, unsigned int start, 
+     unsigned int stop, char * buf){
+   int start_sector, start_byte, stop_sector, stop_byte, sector;
+   int status;
+@@ -73,7 +73,7 @@
+ 
+   PRINT("copy_from_cd(%x, %d, %d, %d, %x)\n", sb, inode, start, stop, buf);
+ 
+-  temp = this_cd->cache+CD_FRAMESIZE_RAWER;
++  temp = this_cd->cache;
+ 
+   start_sector = start/read_size;
+   start_byte   = start%read_size;
+@@ -104,12 +104,13 @@
+ 
+     if (!((this_cd->cache_sector<=sector) && (sector<this_cd->cache_sector+CACHE_SIZE))) { 
+       PRINT("reading sector %d from CD\n", sector);
+-      this_cd->cache_sector = cdda.addr.lba = sector;
++      cdda.addr.lba = sector;
+       status = cdfs_ioctl(sb, CDROMREADAUDIO, (unsigned long)&cdda);
+       if (status) {
+ 	printk("copy_from_cd(%d) ioctl failed: %d\n", cdda.addr.lba, status);
+-	return;
+-      }      
++	return status;
++      }
++      this_cd->cache_sector = sector;
+     } else {
+       PRINT("getting sector %d from cache\n", sector);
+     }
+@@ -134,64 +135,37 @@
+     memcpy(buf, (char*)temp_start, temp_length);
+     buf += temp_length;
+ 
+-  } 
++  }
++  return 0;
+ }
+ 
+ /***************************************************************************/
+ 
+-void cdfs_cdda_file_read(struct inode * inode, char * buf, size_t count, unsigned start, int raw){
+-  unsigned stop=start+count;
++int cdfs_cdda_file_read(struct inode *inode, char *buf, size_t count,
++                        unsigned start, int raw) {
++  if (!raw && start < WAV_HEADER_SIZE) {
++    char header[WAV_HEADER_SIZE];
++    size_t length = min_t(size_t, count, WAV_HEADER_SIZE - start);
+ 
+-  PRINT("cdda_file_read(%x, %x, %d, %d)\n", inode, buf, count, start);
+-
+-  if (raw) {
+-    cdfs_copy_from_cd(inode->i_sb, inode->i_ino, start, stop, buf);      
+-  } else {
+-    if (start < WAV_HEADER_SIZE) {
+-      if (stop > WAV_HEADER_SIZE) {
+-	cdfs_cdda_file_read( inode,  buf,                        WAV_HEADER_SIZE-start,  start , 0 );
+-	cdfs_cdda_file_read( inode,  buf+WAV_HEADER_SIZE-start,  stop-WAV_HEADER_SIZE,   WAV_HEADER_SIZE, 0 );
+-      } else {
+-	char temp[44];
+-	cdfs_make_header(temp, inode->i_size);
+-	memcpy(buf, temp+start, stop-start);
+-      }
+-    } else {
+-      start -= WAV_HEADER_SIZE;
+-      stop  -= WAV_HEADER_SIZE;
+-      cdfs_copy_from_cd(inode->i_sb, inode->i_ino, start, stop, buf);
+-    }
++    cdfs_make_header(header, i_size_read(inode));
++    memcpy(buf, header + start, length);
++    buf += length;
++    count -= length;
++    start += length;
+   }
++  if (!count)
++    return 0;
++  if (!raw)
++    start -= WAV_HEADER_SIZE;
++  return cdfs_copy_from_cd(inode->i_sb, inode->i_ino, start, start + count, buf);
+ }
+ 
+ /***************************************************************************/
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,1,0)
+-ssize_t
+-generic_file_readv(struct kiocb *iocb, struct iov_iter *to)
+-{
+-	size_t count = iov_length(to->iov, to->nr_segs);
+-	struct iov_iter i;
+-
+-	iov_iter_init(&i, READ, to->iov, to->nr_segs, count);
+-	return generic_file_read_iter(iocb, &i);
+-}
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3,16,0)
+-ssize_t
+-generic_file_aio_read(struct kiocb *iocb, const struct iovec *iov,
+-		unsigned long nr_segs, loff_t pos)
+-{
+-	size_t count = iov_length(iov, nr_segs);
+-	struct iov_iter i;
+-
+-	iov_iter_init(&i, READ, iov, nr_segs, count);
+-	return generic_file_read_iter(iocb, &i);
+-}
+-#endif
+-
+ struct file_operations cdfs_cdda_file_operations = {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4,1,0)
+-    .read_iter = generic_file_readv,
++    .read_iter = generic_file_read_iter,
++    .llseek = generic_file_llseek,
+ #else
+     .read = do_sync_read,
+     .aio_read = generic_file_aio_read,
+@@ -199,28 +173,18 @@
+     .mmap = generic_file_mmap,
+ };
+ 
+-int kcdfsd_add_cdda_request(struct file * file, struct page *page){
+-  PRINT("kcdfsd_add_cdda_request(%x, %x)\n", file, page);
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
+-  return kcdfsd_add_request(file->f_path.dentry, page, CDDA_REQUEST);
+-#else
+-  return kcdfsd_add_request(file->f_dentry, page, CDDA_REQUEST);
+-#endif
++int kcdfsd_add_cdda_request(struct file *file, struct folio *folio) {
++  return cdfs_read_folio(folio, CDDA_REQUEST);
+ }
+ 
+-int kcdfsd_add_cdda_raw_request(struct file * file, struct page *page){
+-  PRINT("kcdfsd_add_cdda_request(%x, %x)\n", file, page);
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
+-  return kcdfsd_add_request(file->f_path.dentry, page, CDDA_RAW_REQUEST);
+-#else
+-  return kcdfsd_add_request(file->f_dentry, page, CDDA_RAW_REQUEST);
+-#endif
++int kcdfsd_add_cdda_raw_request(struct file *file, struct folio *folio) {
++  return cdfs_read_folio(folio, CDDA_RAW_REQUEST);
+ }
+ 
+ struct address_space_operations cdfs_cdda_aops = {
+-    .readpage = kcdfsd_add_cdda_request,
++    .read_folio = kcdfsd_add_cdda_request,
+ };
+ 
+ struct address_space_operations cdfs_cdda_raw_aops = {
+-    .readpage = kcdfsd_add_cdda_raw_request,
++    .read_folio = kcdfsd_add_cdda_raw_request,
+ };
+diff --git a/cddata.c b/cddata.c
+--- a/cddata.c
++++ b/cddata.c
+@@ -77,7 +77,8 @@
+ 
+ struct file_operations cdfs_cddata_file_operations = {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4,1,0)
+-    .read_iter = generic_file_readv,
++    .read_iter = generic_file_read_iter,
++    .llseek = generic_file_llseek,
+ #else
+   .read = do_sync_read,
+   .aio_read = generic_file_aio_read,
+@@ -89,23 +90,19 @@
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,27)
+   .sendfile         = generic_file_sendfile
+ #else
+-  .splice_read      = generic_file_splice_read
++  .splice_read      = filemap_splice_read
+ #endif
+ #endif
+ };
+ 
+ struct address_space_operations cdfs_cddata_aops = {
+-  .readpage         = kcdfsd_add_cddata_request
++  .read_folio         = kcdfsd_add_cddata_request
+ };
+ 
+ /************************************************************/
+ 
+-int kcdfsd_add_cddata_request(struct file * file, struct page *page){
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
+-  return kcdfsd_add_request(file->f_path.dentry, page, CDDATA_REQUEST);
+-#else
+-  return kcdfsd_add_request(file->f_dentry, page, CDDATA_REQUEST);
+-#endif
++int kcdfsd_add_cddata_request(struct file *file, struct folio *folio) {
++  return cdfs_read_folio(folio, CDDATA_REQUEST);
+ }
+ 
+ /***********************************************************/            
+@@ -116,7 +113,8 @@
+   bh=cdfs_bread(sb, lba, CD_FRAMESIZE);
+   if (!bh) {
+     // dit gebeurt indien track1!=ISO is, bv. De Morgen CD
+-    printk("cdfs_read_rawDATA(%x, %u, %x) FAILED!\n", (unsigned)sb, lba, (unsigned)buf);
++    printk("cdfs_read_rawDATA(%p, %u, %p) FAILED!\n", sb, lba, buf);
++    return -EIO;
+   } else {
+     memcpy(buf, bh->b_data, CD_FRAMESIZE);
+     brelse(bh);
+@@ -126,7 +124,7 @@
+ 
+ /***********************************************************/            
+ 
+-void cdfs_copy_from_cddata(struct super_block * sb, int inode, unsigned int start,
++int cdfs_copy_from_cddata(struct super_block * sb, int inode, unsigned int start,
+ 	unsigned int stop, char * buf){
+   int start_sector, start_byte, stop_sector, stop_byte, sector;
+   int status;
+@@ -156,11 +154,12 @@
+     if (this_cd->cache_sector == lba) {
+       PRINT("using cache\n");
+     } else {
+-      this_cd->cache_sector = lba;
++      /* Publish the cached sector only after a successful read. */
+       if((status = cdfs_read_rawDATA_frame(sb, lba, this_cd->cache))) {
+         printk("copy_from_cddata(%d): ioctl failed: %d\n", lba, status);
+-        return;
+-      }          
++        return status;
++      }
++      this_cd->cache_sector = lba;          
+     }
+     
+     {
+@@ -186,6 +185,7 @@
+     }
+ 
+   }
++  return 0;
+ }
+ 
+ 
+diff --git a/cdfs.h b/cdfs.h
+--- a/cdfs.h
++++ b/cdfs.h
+@@ -56,6 +56,8 @@
+ #include <linux/time.h>
+ #include <linux/proc_fs.h>
+ #include <linux/string.h>
++#include <linux/mutex.h>
++#include <linux/splice.h>
+ #include <asm/uaccess.h>
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(3,16,0)
+ #include <linux/fs.h>
+@@ -148,7 +150,7 @@
+   int single;
+   unsigned size;                      /* bytes */
+   unsigned tracks;                    /* number of tracks */
+-  track_info track[MAX_TRACKS];       /* info per track */
++  track_info track[MAX_TRACKS + 4];       /* info per track */
+   int nr_iso_sessions;
+   int discid;                         /* disc id hash */
+   iso_track lba_iso_sessions[MAX_TRACKS];
+@@ -156,6 +158,7 @@
+   char videocd_title[17];
+   char * cache;
+   int cache_sector;
++  struct mutex read_lock;
+   int raw_audio;
+   int toc_scsi;
+ } cd;
+@@ -189,34 +192,21 @@
+ int cdfs_get_hfs_info(struct super_block *sb, unsigned track);
+ void cdfs_check_bootable(struct super_block *sb);
+ void cdfs_get_XA_info(struct super_block * sb, int inode);
+-void cdfs_copy_from_cdXA(struct super_block * sb, int inode, unsigned int start,
++int cdfs_copy_from_cdXA(struct super_block * sb, int inode, unsigned int start,
+ 	unsigned int stop, char * buf);
+-void cdfs_copy_from_cddata(struct super_block * sb, int inode, unsigned int start,
++int cdfs_copy_from_cddata(struct super_block * sb, int inode, unsigned int start,
+ 	unsigned int stop, char * buf);
+-void cdfs_copy_from_cdhfs(struct super_block * sb, int inode, unsigned int start,
++int cdfs_copy_from_cdhfs(struct super_block * sb, int inode, unsigned int start,
+ 	 unsigned int stop, char * buf);
+-void cdfs_cdda_file_read(struct inode * inode, char * buf, size_t count, unsigned start /*loff_t *ppos*/,int raw);
+-
+-int kcdfsd_add_cdXA_request(struct file * file, struct page *page);
+-int kcdfsd_add_cddata_request(struct file * file, struct page *page);
+-int kcdfsd_add_cdda_request(struct file * file, struct page *page);
+-int kcdfsd_add_cdda_raw_request(struct file * file, struct page *page);
+-int kcdfsd_add_cdhfs_request(struct file * file, struct page *page);
+-
+-int kcdfsd_add_request(struct dentry *dentry, struct page *page, unsigned type);
+-int kcdfsd_thread(void *unused);
+-void kcdfsd_cleanup_thread(void);
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
+-extern int kcdfsd_pid;
+-#else
+-extern struct task_struct *kcdfsd_pid;
+-#endif
+-
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,1,0)
+-ssize_t generic_file_readv(struct kiocb *iocb, struct iov_iter *to);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3,16,0)
+-ssize_t generic_file_aio_read(struct kiocb *iocb, const struct iovec *iov, unsigned long nr_segs, loff_t pos);
+-#endif
++int cdfs_cdda_file_read(struct inode * inode, char * buf, size_t count, unsigned start /*loff_t *ppos*/,int raw);
++
++int kcdfsd_add_cdXA_request(struct file * file, struct folio *folio);
++int kcdfsd_add_cddata_request(struct file * file, struct folio *folio);
++int kcdfsd_add_cdda_request(struct file * file, struct folio *folio);
++int kcdfsd_add_cdda_raw_request(struct file * file, struct folio *folio);
++int kcdfsd_add_cdhfs_request(struct file * file, struct folio *folio);
++
++int cdfs_read_folio(struct folio *folio, unsigned type);
+ 
+ /* for discid stuff */
+ unsigned long discid(cd *);
+diff --git a/cdXA.c b/cdXA.c
+--- a/cdXA.c
++++ b/cdXA.c
+@@ -27,7 +27,8 @@
+ 
+ struct file_operations cdfs_cdXA_file_operations = {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4,1,0)
+-    .read_iter = generic_file_readv,
++    .read_iter = generic_file_read_iter,
++    .llseek = generic_file_llseek,
+ #else
+     .read = do_sync_read,
+     .aio_read = generic_file_aio_read,
+@@ -36,17 +37,13 @@
+ };
+ 
+ struct address_space_operations cdfs_cdXA_aops = {
+-    .readpage = kcdfsd_add_cdXA_request,
++    .read_folio = kcdfsd_add_cdXA_request,
+ };
+ 
+ /************************************************************/
+ 
+-int kcdfsd_add_cdXA_request(struct file * file, struct page *page){
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
+-  return kcdfsd_add_request(file->f_path.dentry, page, CDXA_REQUEST);
+-#else
+-  return kcdfsd_add_request(file->f_dentry, page, CDXA_REQUEST);
+-#endif
++int kcdfsd_add_cdXA_request(struct file *file, struct folio *folio) {
++  return cdfs_read_folio(folio, CDXA_REQUEST);
+ }
+ 
+ /***********************************************************/            
+@@ -94,16 +91,16 @@
+     return;
+   }
+ 
+-  strncpy(this_cd->videocd_type, frame+this_track->xa_data_offset, 8);
++  memcpy(this_cd->videocd_type, frame+this_track->xa_data_offset, 8);
+   this_cd->videocd_type[8]=0;
+-  strncpy(this_cd->videocd_title, frame+this_track->xa_data_offset+10, 16);
++  memcpy(this_cd->videocd_title, frame+this_track->xa_data_offset+10, 16);
+   this_cd->videocd_title[16]=0;
+ 
+ }
+ 
+ /***********************************************************/
+ 
+-void cdfs_copy_from_cdXA(struct super_block * sb, int inode, unsigned int start,
++int cdfs_copy_from_cdXA(struct super_block * sb, int inode, unsigned int start,
+ 	unsigned int stop, char * buf){
+   int start_sector, start_byte, stop_sector, stop_byte, sector;
+   int status;
+@@ -113,6 +110,9 @@
+   unsigned int data_size = this_track->xa_data_size;
+   unsigned int data_offset = this_track->xa_data_offset;
+   
++  if (!data_size || data_size + data_offset > CD_FRAMESIZE_RAW0)
++    return -EIO;
++
+   PRINT("start_lba=%d\n", start_lba);
+   
+   start_sector = start / data_size;
+@@ -138,11 +138,12 @@
+     if (this_cd->cache_sector == lba) {
+       PRINT("using cache\n");
+     } else {
+-      this_cd->cache_sector = lba;
++      /* Publish the cached sector only after a successful read. */
+       if((status = cdfs_read_raw_frame(sb, lba, this_cd->cache))) {
+         printk("copy_from_cdXA(%d): ioctl failed: %d\n", lba, status);
+-        return;
++        return status;
+       }
++      this_cd->cache_sector = lba;
+     }
+ 
+     {
+@@ -168,6 +169,7 @@
+     }
+ 
+   }
++  return 0;
+ }
+ 
+ 
+diff --git a/daemon.c b/daemon.c
+--- a/daemon.c
++++ b/daemon.c
+@@ -1,6 +1,6 @@
+ /*
+ 
+-   File daemon.c - kernel thread routines for asynchronuous I/O
++   File daemon.c - synchronous folio reads
+ 
+    Initial code written by Chih-Chung Chang
+ 
+@@ -28,195 +28,66 @@
+ 
+ 
+ #include "cdfs.h"
+-#include <linux/sched.h>
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
+-#include <linux/sched/signal.h>
+-#endif
+-#include <linux/wait.h>
++#include <linux/highmem.h>
+ 
+-#ifndef PAGE_CACHE_SHIFT
+-#define PAGE_CACHE_SHIFT	PAGE_SHIFT
+-#endif
++/* read_folio may sleep. Serialize access to the shared, per-disc sector cache. */
++int cdfs_read_folio(struct folio *folio, unsigned request) {
++  struct inode *inode = folio->mapping->host;
++  cd *this_cd = cdfs_info(inode->i_sb);
++  track_info *track = &this_cd->track[inode->i_ino];
++  loff_t size = i_size_read(inode);
++  loff_t position = folio_pos(folio);
++  size_t offset;
++  int error = 0;
+ 
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
+-int kcdfsd_pid = 0;
+-#else
+-struct task_struct *kcdfsd_pid = NULL;
+-#endif
+-static int kcdfsd_running = 0;
+-static DECLARE_WAIT_QUEUE_HEAD(kcdfsd_wait);
+-static LIST_HEAD(kcdfsd_req_list);       /* List of requests needing servicing */
++  mutex_lock(&this_cd->read_lock);
++  /* Audio, XA and data sectors use different representations. */
++  this_cd->cache_sector = -CACHE_SIZE;
++  for (offset = 0; offset < folio_size(folio); offset += PAGE_SIZE) {
++    char *buffer = kmap_local_folio(folio, offset);
++    size_t count = position < size ? min_t(loff_t, PAGE_SIZE, size - position) : 0;
++    unsigned start = position;
+ 
+-struct kcdfsd_req {
+-  struct list_head req_list;
+-  struct dentry *dentry;
+-  struct page *page;
+-  unsigned request_type;
+-};
+-
+-/*********************************************************************************/
+-
+-int kcdfsd_add_request(struct dentry *dentry, struct page *page, unsigned request){
+-  struct kcdfsd_req *req = NULL;
+-  int count=0;
+-
+-  do {
+-     req = (struct kcdfsd_req *) kmalloc (sizeof (struct kcdfsd_req), GFP_KERNEL);
+-    count++;
+-  } while (req==NULL && count <5);
+-   
+-  if (req != NULL){
+-    INIT_LIST_HEAD (&req->req_list);
+-    req->dentry = dentry;
+-    req->page = page;
+-    req->request_type = request;
+-    list_add_tail (&req->req_list, &kcdfsd_req_list);
+-    wake_up (&kcdfsd_wait);
+-    return(0);
+-  }
+-
+-  return (-ENOMEM);
+-}
+-
+-/*********************************************************************************/
+-
+-static void kcdfsd_process_request(void){
+-  struct list_head * tmp;
+-  struct kcdfsd_req * req;
+-  struct page * page;
+-  struct inode * inode;
+-  unsigned request;
+-  
+-  while (!list_empty (&kcdfsd_req_list)){
+-    /* Grab the next entry from the beginning of the list */
+-    tmp = kcdfsd_req_list.next;
+-    req = list_entry (tmp, struct kcdfsd_req, req_list);
+-    list_del (tmp);
+-    page = req->page;
+-    inode = req->dentry->d_inode;
+-    request = req->request_type;
+-    if (!PageLocked(page))
+-#if (LINUX_VERSION_CODE < KERNEL_VERSION(2,6,12))
+-      PAGE_BUG(page);
+-#else
+-      BUG();
+-#endif
+-
+-    switch (request){
++    memset(buffer, 0, PAGE_SIZE);
++    if (count) {
++      switch (request) {
+       case CDDA_REQUEST:
+       case CDDA_RAW_REQUEST:
+-        {
+-          cd *this_cd = cdfs_info (inode->i_sb);
+-          char *p;
+-          track_info *this_track = &(this_cd->track[inode->i_ino]);
+-          cdfs_cdda_file_read (inode,
+-                               p = (char *) kmap (page),
+-                               1 << PAGE_CACHE_SHIFT,
+-                               (page->index << PAGE_CACHE_SHIFT) +
+-                               ((this_track->avi) ? this_track->
+-                                avi_offset : 0),
+-                               (request == CDDA_RAW_REQUEST));
+-          if ((this_track->avi) && (this_track->avi_swab)){
+-              int k;
+-              for (k=0; k<(1 << PAGE_CACHE_SHIFT); k+=2){
+-                  char c;
+-                  c = p[k];
+-                  p[k] = p[k + 1];
+-                  p[k + 1] = c;
+-                }
+-            }
++        if (track->avi)
++          start += track->avi_offset;
++        error = cdfs_cdda_file_read(inode, buffer, count, start,
++                                    request == CDDA_RAW_REQUEST);
++        if (!error && track->avi && track->avi_swab) {
++          size_t i;
++          for (i = 0; i + 1 < count; i += 2)
++            swap(buffer[i], buffer[i + 1]);
+         }
+         break;
+       case CDXA_REQUEST:
+-        cdfs_copy_from_cdXA(inode->i_sb,
+-                            inode->i_ino,
+-                            page->index << PAGE_CACHE_SHIFT,
+-                            (page->index + 1) << PAGE_CACHE_SHIFT,
+-                            (char *)kmap(page));
++        error = cdfs_copy_from_cdXA(inode->i_sb, inode->i_ino,
++                                    start, start + count, buffer);
+         break;
+       case CDDATA_REQUEST:
+-        cdfs_copy_from_cddata(inode->i_sb,
+-                              inode->i_ino,
+-                              page->index << PAGE_CACHE_SHIFT,
+-                              (page->index + 1) << PAGE_CACHE_SHIFT,
+-                              (char *)kmap(page));
++        error = cdfs_copy_from_cddata(inode->i_sb, inode->i_ino,
++                                      start, start + count, buffer);
+         break;
+       case CDHFS_REQUEST:
+-        cdfs_copy_from_cdhfs(inode->i_sb,
+-                             inode->i_ino,
+-                             page->index << PAGE_CACHE_SHIFT,
+-                             (page->index + 1) << PAGE_CACHE_SHIFT,
+-                             (char *)kmap(page));
++        error = cdfs_copy_from_cdhfs(inode->i_sb, inode->i_ino,
++                                     start, start + count, buffer);
+         break;
++      default:
++        error = -EINVAL;
++      }
+     }
+-
+-    SetPageUptodate (page);
+-    kunmap (page);
+-    unlock_page (page);
+-    kfree (req);
++    kunmap_local(buffer);
++    if (error)
++      break;
++    position += PAGE_SIZE;
+   }
++  mutex_unlock(&this_cd->read_lock);
++  flush_dcache_folio(folio);
++  if (!error)
++    folio_mark_uptodate(folio);
++  folio_unlock(folio);
++  return error;
+ }
+-
+-/****************************************************************************/
+-
+-int kcdfsd_thread(void *unused){
+-  kcdfsd_running = 1;
+-
+-  /*
+-   * This thread doesn't need any user-level access,
+-   * so get rid of all our resources
+-   */
+-#ifdef OLD_KERNEL
+-  exit_files(current);  /* daemonize doesn't do exit_files */
+-  daemonize();
+-#elif LINUX_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
+-  daemonize("k"FSNAME"d");
+-
+-  /* Allow SIGTERM to quit properly when removing module */
+-  /* By default with daemonize all signals are dropped */
+-  allow_signal(SIGTERM);
+-#endif
+-
+-  /* Setup a nice name */
+-  strcpy(current->comm, "k"FSNAME"d");
+-
+-  /* Send me a signal to get me die */
+-  do {
+-    kcdfsd_process_request();
+-    wait_event_interruptible(kcdfsd_wait, !kcdfsd_running);
+-  } while (!signal_pending(current));
+-
+-  kcdfsd_running = 0;
+-  return 0;
+-}
+-
+-/****************************************************************************/
+-
+-void kcdfsd_cleanup_thread(){
+-  int ret;
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,27)
+-  ret = kill_proc(kcdfsd_pid, SIGTERM, 1);
+-#else
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
+-  ret = kill_pid(find_vpid(kcdfsd_pid), SIGTERM, 1);
+-#else
+-  ret = kill_pid(find_vpid(kcdfsd_pid->pid), SIGTERM, 1);
+-#endif
+-#endif
+-
+-  if (!ret) {
+-    /* Wait 10 seconds */
+-    int count = 10 * HZ;
+-
+-    while (kcdfsd_running && --count) {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5,14,0)
+-      __set_current_state(TASK_INTERRUPTIBLE);
+-#else
+-      current->state = TASK_INTERRUPTIBLE;
+-#endif
+-      schedule_timeout(1);
+-    }
+-    if (!count)
+-      printk(FSNAME": Giving up on killing k"FSNAME"d!\n");
+-  }
+-}
+diff --git a/hfs.c b/hfs.c
+--- a/hfs.c
++++ b/hfs.c
+@@ -60,6 +60,10 @@
+   if (!strncmp(bh->b_data,"ER",2)){
+     pmapp=(struct new_pmap*)(bh->b_data+512);   /* 2e blok van 512 bytes */
+     if (!strncmp(pmapp->pmSig,"PM",2)){
++      if (this_cd->tracks >= MAX_TRACKS) {
++        brelse(bh);
++        return -1;
++      }
+       this_cd->tracks++;
+       thistrack = this_cd->tracks+2;
+       this_cd->track[thistrack].type       = HFS;
+@@ -68,8 +72,9 @@
+       this_cd->track[thistrack].size       = ntohl(*(unsigned*)(pmapp->pmPartBlkCnt))*512;
+       this_cd->track[thistrack].stop_lba   = this_cd->track[thistrack].start_lba + this_cd->track[thistrack].size/2048;
+       this_cd->track[thistrack].time       = 0;
+-      sprintf(this_cd->track[thistrack].name, "%d.1.%s", track, (char*)&pmapp->pmPartType);
+-      strcpy(this_cd->track[thistrack].bootID,(char*)&pmapp->pmPartName);
++      sprintf(this_cd->track[thistrack].name, "%d.1.%.32s", track, pmapp->pmPartType);
++      memcpy(this_cd->track[thistrack].bootID, pmapp->pmPartName, 32);
++      this_cd->track[thistrack].bootID[32] = 0;
+       this_cd->track[thistrack].start_lba  += start_lba;
+       this_cd->track[thistrack].stop_lba   += start_lba;
+       PRINT("Found HFS: %s, starts at %d (offset=%d), stops at %d\n", &pmapp->pmPartName, 
+@@ -80,7 +85,10 @@
+       PRINT(">>%d<<\n", aantal);
+       for (part=2; part<aantal+2; part++){
+ 	PRINT("getting %d\n", start_lba+part/4);
++	brelse(bh);
+ 	bh = cdfs_bread(sb, start_lba+part/4, CD_FRAMESIZE);
++        if (!bh)
++          return -1;
+ 	PRINT("mapping @ %d\n",(part%4)*512);
+ 	pmapp=(struct new_pmap*)(bh->b_data+(part%4)*512);
+ 	if (!strncmp(pmapp->pmSig,"PM",2)&&*(unsigned*)(pmapp->pmPartBlkCnt)){
+@@ -88,6 +96,10 @@
+ 	    //printk("done!!\n");
+ 	    part=aantal*2;
+ 	  } else {
++	    if (this_cd->tracks >= MAX_TRACKS) {
++              brelse(bh);
++              return -1;
++            }
+ 	    this_cd->tracks++;
+ 	    thistrack = this_cd->tracks+2;
+ 	    this_cd->track[thistrack].type       = HFS;
+@@ -96,8 +108,9 @@
+ 	    this_cd->track[thistrack].size       = ntohl(*(unsigned*)(pmapp->pmPartBlkCnt))*512;
+ 	    this_cd->track[thistrack].stop_lba   = this_cd->track[thistrack].start_lba + this_cd->track[thistrack].size/2048;
+ 	    this_cd->track[thistrack].time       = 0;
+-	    sprintf(this_cd->track[thistrack].name, "%d.%d.%s", track, part, (char*)&pmapp->pmPartType);
+-	    strcpy(this_cd->track[thistrack].bootID,(char*)&pmapp->pmPartName);
++	    sprintf(this_cd->track[thistrack].name, "%d.%d.%.32s", track, part, pmapp->pmPartType);
++	    memcpy(this_cd->track[thistrack].bootID, pmapp->pmPartName, 32);
++      this_cd->track[thistrack].bootID[32] = 0;
+ 	    this_cd->track[thistrack].start_lba  += start_lba;
+ 	    this_cd->track[thistrack].stop_lba   += start_lba;
+ 	    PRINT("Found HFS: %s/%s, starts at %d (offset=%d), stops at %d\n", &pmapp->pmPartName, 
+@@ -121,7 +134,7 @@
+ /***********************************************************/
+ 
+ 
+-void cdfs_copy_from_cdhfs(struct super_block * sb, int inode, unsigned int start, 
++int cdfs_copy_from_cdhfs(struct super_block * sb, int inode, unsigned int start, 
+ 	 unsigned int stop, char * buf){
+   int start_sector, start_byte, stop_sector, stop_byte, sector;
+   unsigned int read_size=2048;
+@@ -161,7 +174,7 @@
+     
+     if (!(bh = cdfs_bread(sb, sector, CD_FRAMESIZE))) { /* read 2048 bytes */
+       PRINT("FAILED\n");
+-      return;
++      return -EIO;
+     }
+ 
+     temp = bh->b_data;
+@@ -189,13 +202,15 @@
+     buf_ptr+=temp_length;
+     
+   }
++  return 0;
+ };
+ 
+ /***************************************************************************/
+ 
+ struct file_operations cdfs_cdhfs_file_operations = {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4,1,0)
+-    .read_iter = generic_file_readv,
++    .read_iter = generic_file_read_iter,
++    .llseek = generic_file_llseek,
+ #else
+   .read = do_sync_read,
+   .aio_read = generic_file_aio_read,
+@@ -204,14 +219,10 @@
+ };
+ 
+ 
+-int kcdfsd_add_cdhfs_request(struct file * file, struct page *page){
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
+-  return kcdfsd_add_request(file->f_path.dentry, page, CDHFS_REQUEST);
+-#else
+-  return kcdfsd_add_request(file->f_dentry, page, CDHFS_REQUEST);
+-#endif
++int kcdfsd_add_cdhfs_request(struct file *file, struct folio *folio) {
++  return cdfs_read_folio(folio, CDHFS_REQUEST);
+ }
+ 
+ struct address_space_operations cdfs_cdhfs_aops = {
+-  .readpage         = kcdfsd_add_cdhfs_request
+-};
++  .read_folio         = kcdfsd_add_cdhfs_request
++};
+diff --git a/iso.c b/iso.c
+--- a/iso.c
++++ b/iso.c
+@@ -63,7 +63,14 @@
+              *(unsigned char*)(bh2->b_data), 
+ 	     *(unsigned char*)(bh2->b_data+1), bh2->b_data+4);
+       
++      if (!bh2) {
++        brelse(bh1);
++        return;
++      }
+       do {
++        if (this_cd->tracks >= MAX_TRACKS || sectionoffset + 64 > CD_FRAMESIZE ||
++            (bh2->b_data[33 + sectionoffset] & 15) >= ARRAY_SIZE(cdfs_bootmedia))
++          break;
+ 	this_cd->tracks++;
+         boottrack = this_cd->tracks+2;
+ 		
+@@ -86,12 +93,14 @@
+ 		start_lba + this_cd->track[boottrack].size/CD_FRAMESIZE -1;
+         this_cd->track[boottrack].time      = 0;
+         sprintf(this_cd->track[boottrack].name,"boot.image_%d",no_bootimage);
+-        strncpy(this_cd->track[boottrack].bootID,
++        memcpy(this_cd->track[boottrack].bootID,
+ 			bh2->b_data+4+sectionoffset,24);  /* 27?? */
+         this_cd->track[boottrack].bootID[24]=0;     
+ 
+         /* get first sector from boot image */
+         bh3=cdfs_bread(sb, this_cd->track[boottrack].start_lba, CD_FRAMESIZE);
++        if (!bh3)
++          break;
+         if ((*(unsigned char*)(bh3->b_data+511)==0xAA) && 
+ 			(*(unsigned char*)(bh3->b_data+512)==0x55)) {
+           strcat(this_cd->track[boottrack].bootID, 
+@@ -120,9 +129,7 @@
+       brelse(bh2); 
+     }
+     brelse(bh1);
+-#if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,24)
+-    cdfs_iget(sb,boottrack);
+-#endif
++
+ 
+ }
+ 
+@@ -148,6 +155,7 @@
+ 
+   if (!(bh = cdfs_bread(sb, block, CD_FRAMESIZE))) {
+     PRINT("FAILED\n");
++    kfree(iso_info);
+     return NULL;
+   }
+ 
+diff --git a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -1,6 +1,6 @@
+ ifneq ($(KERNELRELEASE),)
+ obj-m := cdfs.o
+-cdfs-objs := root.o audio.o cdXA.o cddata.o hfs.o iso.o proc.o root.o utils.o daemon.o discid.o toc.o
++cdfs-objs := root.o audio.o cdXA.o cddata.o hfs.o iso.o proc.o utils.o daemon.o discid.o toc.o
+ 
+ else
+ KDIR        := /lib/modules/$(shell uname -r)/build
+diff --git a/proc.c b/proc.c
+--- a/proc.c
++++ b/proc.c
+@@ -211,7 +211,7 @@
+  *============================================================================*/
+ 
+ #define TRACK_POINTER_TO_TRACK_NUMBER(pointer) \
+-    ((pointer - &cdfs_proc_cd->track[0]) - 3) + 1
++    (int)(((pointer - &cdfs_proc_cd->track[0]) - 3) + 1)
+ 
+ static int
+ cdfs_show(struct seq_file *file_p, void *data_p) {
+diff --git a/root.c b/root.c
+--- a/root.c
++++ b/root.c
+@@ -25,6 +25,8 @@
+ #include "cdfs.h"
+ 
+ #include <linux/module.h>
++#include <linux/fs_context.h>
++#include <linux/fs_parser.h>
+ #include <linux/sched.h>
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)
+ #include <linux/kthread.h>
+@@ -123,7 +125,16 @@
+ 
+ static struct super_operations cdfs_ops;
+ 
+-void cdfs_parse_options(char *, cd *);
++static void cdfs_umount(struct super_block *sb);
++
++struct cdfs_options {
++  umode_t mode;
++  uid_t uid;
++  gid_t gid;
++  bool single;
++  bool raw;
++  bool toc_scsi;
++};
+ 
+ extern struct proc_dir_entry * cdfs_proc_entry;
+ 
+@@ -137,8 +148,9 @@
+   int i, j, t;
+   struct cdrom_tochdr  hdr;
+ #else
+-static int cdfs_fill_super(struct super_block *sb, void *data, int silent){
+-  int i, t;
++static int cdfs_fill_super(struct super_block *sb, struct fs_context *fc){
++  struct cdfs_options *options = fc->fs_private;
++  int i, t, error = -EINVAL;
+ #endif
+   struct cdrom_tocentry   entry;   
+   int no_audio=0, no_data=0;
+@@ -158,7 +170,7 @@
+   sb->s_blocksize = CD_FRAMESIZE;
+   sb->s_blocksize_bits = 11;
+ 
+-  if (!(this_cd = cdfs_info(sb) = kmalloc(sizeof(cd), GFP_KERNEL))){
++  if (!(this_cd = cdfs_info(sb) = kzalloc(sizeof(cd), GFP_KERNEL))){
+ #ifdef OLD_KERNEL
+     MOD_DEC_USE_COUNT;     
+     return NULL;
+@@ -167,12 +179,13 @@
+ #endif
+   }
+ 
+-  this_cd->mode           = MODE;
+-  this_cd->gid            = GID;
+-  this_cd->uid            = UID;
+-  this_cd->single         = FALSE;
+-  this_cd->raw_audio      = 0;
+-  this_cd->toc_scsi       = FALSE;
++  mutex_init(&this_cd->read_lock);
++  this_cd->mode           = options->mode;
++  this_cd->gid            = options->gid;
++  this_cd->uid            = options->uid;
++  this_cd->single         = options->single;
++  this_cd->raw_audio      = options->raw;
++  this_cd->toc_scsi       = options->toc_scsi;
+ 
+   // Initialize cache for maximum sector size
+   if (!(this_cd->cache = kmalloc(CD_FRAMESIZE_RAWER*CACHE_SIZE, GFP_KERNEL))) {
+@@ -180,15 +193,14 @@
+     MOD_DEC_USE_COUNT;
+     return NULL;
+ #else
+-    kfree(cdfs_info(sb));
+-    return -ENOMEM;
++    error = -ENOMEM;
++    goto invalid;
+ #endif
+   }
+ 
+   // Cache is still invalid
+   this_cd->cache_sector = -CACHE_SIZE;
+ 
+-  cdfs_parse_options((char *) data, this_cd);
+ 
+   /* Populate CD info with '.' and '..' */
+   strcpy(this_cd->track[1].name, ".");  this_cd->track[1].start_lba=0;
+@@ -224,7 +236,7 @@
+   /* Collect track info */
+   entry.cdte_format = CDROM_LBA;
+ 
+-  for (t=this_cd->tracks; t>=0; t--) {
++  for (t=this_cd->tracks-1; t>=0; t--) {
+ 
+     i = T2I(t);
+ //    j = this_cd->tracks-i;
+@@ -244,7 +256,7 @@
+ 
+     PRINT("Start[%d]: %d\n", i, this_cd->track[i].start_lba);
+ 
+-    if (t!=this_cd->tracks) {                 /* all tracks but the LEADOUT */
++    {                 /* all tracks but the LEADOUT */
+       if (this_cd->track[i].type==DATA) {
+ 	//int track=i;
+ 	no_data++;
+@@ -264,6 +276,8 @@
+ 	  if (cdfs_get_hfs_info(sb, i)==-1){
+ 	    printk("CHECKING VIDEOCD!!\n");
+ 	    cdfs_get_XA_info(sb, i);
++            if (!this_cd->track[i].xa_data_size)
++              goto invalid;
+ 	    this_cd->track[i].time       = 0;
+ 	    this_cd->track[i].iso_size   = 0;
+ 	    this_cd->track[i].track_size = (this_cd->track[i].track_size-1) * this_cd->track[i].xa_data_size;
+@@ -296,7 +310,8 @@
+ 	  buf=kmalloc(CD_FRAMESIZE_RAW*2,GFP_KERNEL);
+ 	  if(buf==NULL) {
+ 		printk(FSNAME ": kmalloc failed in root.c !\n");
+-		return(-ENOMEM);
++		error = -ENOMEM;
++                goto invalid;
+ 	  }
+ 	  for (j=0;j<10;j++) {
+ 	    cdda.addr_format = CDROM_LBA;
+@@ -382,7 +397,7 @@
+         no_audio, no_data, this_cd->size);
+   
+   sb->s_magic  = CDFS_MAGIC;
+-  sb->s_flags |= MS_RDONLY;
++  sb->s_flags |= SB_RDONLY;
+   sb->s_op     = &cdfs_ops;
+   /* always get inode status */
+ #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,24)
+@@ -390,8 +405,10 @@
+ #else
+   retinode=iget(sb, 0);
+ #endif
+-  if ( IS_ERR(retinode) )
+-    return PTR_ERR(retinode);
++  if (IS_ERR(retinode)) {
++    error = PTR_ERR(retinode);
++    goto invalid;
++  }
+ 
+   PRINT("retinode = %ld\n", retinode->i_ino);
+ 
+@@ -401,6 +418,11 @@
+   sb->s_root   = d_alloc_root(retinode);
+ #endif
+ 
++  if (!sb->s_root) {
++    error = -ENOMEM;
++    goto invalid;
++  }
++
+   cdfs_proc_cd = this_cd;
+ 
+ #ifdef OLD_KERNEL
+@@ -409,9 +431,8 @@
+   return 0;
+ 
+ invalid:
+-  kfree(this_cd->cache);
+-  kfree(cdfs_info(sb));
+-  return -EINVAL;
++  cdfs_umount(sb);
++  return error;
+ #endif
+ }
+ 
+@@ -421,9 +442,12 @@
+   int t;
+   cd * this_cd = cdfs_info(sb);
+ 
++  if (!this_cd)
++    return;
++
+   PRINT("cdfs_umount\n");
+ 
+-  for (t=0; t<=this_cd->tracks; t++)
++  for (t=0; t<this_cd->tracks; t++)
+     if ((this_cd->track[T2I(t)].type == DATA) && this_cd->track[T2I(t)].iso_info)
+       kfree(this_cd->track[T2I(t)].iso_info);
+   
+@@ -432,8 +456,10 @@
+   this_cd->cache_sector = -CACHE_SIZE;
+ 
+   // Remove /proc entry
+-  cdfs_proc_cd = NULL; 
+-  kfree(cdfs_info(sb));
++  if (cdfs_proc_cd == this_cd)
++    cdfs_proc_cd = NULL;
++  kfree(this_cd);
++  sb->s_fs_info = NULL;
+ 
+ #ifdef OLD_KERNEL
+   MOD_DEC_USE_COUNT;
+@@ -467,31 +493,20 @@
+ 
+ /************************************************************************/
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
+-static int cdfs_readdir(struct file *filp, struct dir_context *ctx) {
+-#else
+-static int cdfs_readdir(struct file *filp, void *dirent, filldir_t filldir) {
+-#endif
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
+-  struct inode *inode = filp->f_path.dentry->d_inode;
+-#else
+-  struct inode *inode = filp->f_dentry->d_inode;
+-#endif
+-  int i;
+-  cd * this_cd = cdfs_info(inode->i_sb);
+-
+-  PRINT("cdfs_readdir ino=%ld f_pos=%u\n", inode->i_ino, (int)filp->f_pos);
+-
+-  for(i=filp->f_pos; i<T2I(this_cd->tracks); i++) {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
+-    if (!dir_emit(ctx, this_cd->track[i].name, strlen(this_cd->track[i].name), i, DT_UNKNOWN) < 0)
+-#else
+-    if (filldir(dirent, this_cd->track[i].name, strlen(this_cd->track[i].name), 0, i, DT_UNKNOWN) < 0)
+-#endif
++static int cdfs_readdir(struct file *file, struct dir_context *ctx) {
++  cd *this_cd = cdfs_info(file_inode(file)->i_sb);
++
++  if (!dir_emit_dots(file, ctx))
++    return 0;
++  while (ctx->pos - 2 < this_cd->tracks) {
++    unsigned ino = T2I(ctx->pos - 2);
++    track_info *track = &this_cd->track[ino];
++
++    if (track->type && !dir_emit(ctx, track->name, strlen(track->name), ino, DT_REG))
+       return 0;
+-    filp->f_pos++;
+-  }
+-  return 1;
++    ctx->pos++;
++  }
++  return 0;
+ }
+ 
+ /************************************************************************/
+@@ -539,7 +554,8 @@
+ static struct file_operations cdfs_dir_operations = {
+   .read     = generic_read_dir,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
+-  .iterate  = cdfs_readdir,
++  .iterate_shared = cdfs_readdir,
++  .llseek = generic_file_llseek,
+ #else
+   .readdir  = cdfs_readdir,
+ #endif
+@@ -578,7 +594,7 @@
+   if (i->i_ino <= 2) {                               /* . and .. */
+     i->i_size  = 0;                      /* Uuugh ?? */
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4,12,0)
+-    i->i_mtime = i->i_atime = i->i_ctime = current_time(i);
++    simple_inode_init_ts(i);
+ #else
+     i->i_mtime = i->i_atime = i->i_ctime = CURRENT_TIME;
+ #endif
+@@ -589,8 +605,9 @@
+ #ifdef OLD_KERNEL
+     i->i_mtime = i->i_atime = i->i_ctime = this_cd->track[i->i_ino].time;
+ #else
+-    i->i_mtime.tv_sec = i->i_atime.tv_sec = i->i_ctime.tv_sec = this_cd->track[i->i_ino].time;
+-    i->i_mtime.tv_nsec = i->i_atime.tv_nsec = i->i_ctime.tv_nsec = 0;
++    inode_set_mtime(i, this_cd->track[i->i_ino].time, 0);
++    inode_set_atime(i, this_cd->track[i->i_ino].time, 0);
++    inode_set_ctime(i, this_cd->track[i->i_ino].time, 0);
+ #endif
+     i->i_mode  = this_cd->mode;
+     if ((this_cd->track[i->i_ino].type==DATA) && this_cd->track[i->i_ino].iso_size) {
+@@ -629,7 +646,7 @@
+     PRINT("cdfs_iget NOT inode\n");
+     return ERR_PTR(-ENOMEM); 
+   }
+-  if (!(i->i_state & I_NEW)) {
++  if (!(inode_state_read_once(i) & I_NEW)) {
+     PRINT("cdfs_iget NOT I_NEW\n");
+     return i;
+   }
+@@ -652,34 +669,90 @@
+   .statfs     = cdfs_statfs
+ };
+ 
+-#ifdef OLD_KERNEL
+-static DECLARE_FSTYPE_DEV(cdfs_fs_type, FSNAME, cdfs_mount);
+-#else
+-
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,37)
+-static struct dentry *cdfs_mount(struct file_system_type *fs_type, int flags, const char *dev_name, void *data) {
+-  return mount_bdev(fs_type, flags, dev_name, data, cdfs_fill_super);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,18)
+-static int cdfs_get_sb(struct file_system_type *fs_type, int flags, const char *dev_name, void *data, struct vfsmount *mnt) {
+-  return get_sb_bdev(fs_type, flags, dev_name, data, cdfs_fill_super, mnt);
+-#else
+-static struct super_block *cdfs_get_sb(struct file_system_type *fs_type, int flags, const char *dev_name, void *data) {
+-  return get_sb_bdev(fs_type, flags, dev_name, data, cdfs_fill_super);
+-#endif
++enum {
++  Opt_single, Opt_raw, Opt_toc_scsi, Opt_mode, Opt_uid, Opt_gid
++};
++
++static const struct fs_parameter_spec cdfs_parameters[] = {
++  fsparam_flag("single", Opt_single),
++  fsparam_flag("raw", Opt_raw),
++  fsparam_flag("toc_scsi", Opt_toc_scsi),
++  fsparam_u32("mode", Opt_mode),
++  fsparam_u32("uid", Opt_uid),
++  fsparam_u32("gid", Opt_gid),
++  {}
++};
++
++static int cdfs_parse_param(struct fs_context *fc, struct fs_parameter *param) {
++  struct cdfs_options *options = fc->fs_private;
++  struct fs_parse_result result;
++  int option = fs_parse(fc, cdfs_parameters, param, &result);
++
++  if (option < 0)
++    return option;
++  switch (option) {
++  case Opt_single:
++    options->single = true;
++    break;
++  case Opt_raw:
++    options->raw = true;
++    break;
++  case Opt_toc_scsi:
++    options->toc_scsi = true;
++    break;
++  case Opt_mode:
++    options->mode = (result.uint_32 & 0777) | S_IFREG;
++    break;
++  case Opt_uid:
++    if (!uid_valid(make_kuid(&init_user_ns, result.uint_32)))
++      return -EINVAL;
++    options->uid = result.uint_32;
++    break;
++  case Opt_gid:
++    if (!gid_valid(make_kgid(&init_user_ns, result.uint_32)))
++      return -EINVAL;
++    options->gid = result.uint_32;
++    break;
++  }
++  return 0;
++}
++
++static int cdfs_get_tree(struct fs_context *fc) {
++  fc->sb_flags |= SB_RDONLY;
++  return get_tree_bdev(fc, cdfs_fill_super);
++}
++
++static void cdfs_free_context(struct fs_context *fc) {
++  kfree(fc->fs_private);
++}
++
++static const struct fs_context_operations cdfs_context_ops = {
++  .free = cdfs_free_context,
++  .parse_param = cdfs_parse_param,
++  .get_tree = cdfs_get_tree,
++};
++
++static int cdfs_init_fs_context(struct fs_context *fc) {
++  struct cdfs_options *options = kzalloc(sizeof(*options), GFP_KERNEL);
++
++  if (!options)
++    return -ENOMEM;
++  options->mode = MODE;
++  options->uid = UID;
++  options->gid = GID;
++  fc->fs_private = options;
++  fc->ops = &cdfs_context_ops;
++  return 0;
+ }
+ 
+ static struct file_system_type cdfs_fs_type = {
+-  .owner    = THIS_MODULE,
+-  .name     = "cdfs",
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,37)
+-  .mount    = cdfs_mount,
+-#else
+-  .get_sb   = cdfs_get_sb,
+-#endif
+-  .kill_sb  = kill_block_super,
+-  .fs_flags = FS_REQUIRES_DEV
+-};
+-#endif
++  .owner = THIS_MODULE,
++  .name = "cdfs",
++  .init_fs_context = cdfs_init_fs_context,
++  .parameters = cdfs_parameters,
++  .kill_sb = kill_block_super,
++  .fs_flags = FS_REQUIRES_DEV,
++};
+ 
+ /******************************************************/
+ 
+@@ -712,22 +785,6 @@
+ #endif
+   cdfs_proc_cd=NULL;
+ 
+-  // start kernel thread
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
+-  if ((kcdfsd_pid = kernel_thread(kcdfsd_thread, NULL, CLONE_FS | CLONE_FILES | CLONE_SIGHAND)) >0 ) {
+-    return 0;
+-  } else {
+-    printk(FSNAME" kernel_thread failed.\n");
+-#else
+-  kcdfsd_pid = kthread_run(kcdfsd_thread, NULL, "kcdfsd_thread");
+-  if (IS_ERR(kcdfsd_pid)) {
+-    printk(FSNAME" kthread_run failed.\n");
+-#endif
+-    if (cdfs_proc_entry) remove_proc_entry(FSNAME, NULL);
+-    unregister_filesystem(&cdfs_fs_type);
+-    return -1;
+-  }
+-
+   return 0;
+ }
+ 
+@@ -735,7 +792,6 @@
+ 
+ static void __exit cdfs_exit(void) {
+   PRINT("cleanup_module (rmmod)\n");
+-  kcdfsd_cleanup_thread();
+   if (cdfs_proc_entry) remove_proc_entry(FSNAME, NULL);
+   unregister_filesystem(&cdfs_fs_type);
+ }
+@@ -746,44 +802,3 @@
+ module_exit(cdfs_exit);
+ 
+ /******************************************************************/
+-
+-void cdfs_parse_options(char *options, cd * this_cd) {  
+-  char *this_char,*value;
+-  
+-  /* from isofs */
+-  
+-  if (!options) return;
+-  
+-#ifdef OLD_KERNEL
+-  for (this_char = strtok(options,","); this_char; this_char = strtok(NULL,",")) {
+-#else
+-  while ((this_char = strsep(&options,",")) != NULL) {
+-#endif
+-    
+-    if (!strcmp(this_char,"single")) 
+-      this_cd->single=TRUE;
+-    else if (!strcmp(this_char,"raw")) 
+-      this_cd->raw_audio=TRUE;
+-    else if (!strcmp(this_char,"toc_scsi")) {
+-      printk("Using new TOC function!\n");
+-      this_cd->toc_scsi=TRUE;
+-    } else {
+-      if ((value = strchr(this_char,'=')) != NULL)
+-        *value++ = 0;     
+-      if (value &&
+-          (!strcmp(this_char,"mode") ||
+-           !strcmp(this_char,"uid") ||
+-           !strcmp(this_char,"gid"))) {
+-        char * vpnt = value;                                   
+-        unsigned int ivalue = simple_strtoul(vpnt, &vpnt, 0);
+-        if (*vpnt) return;
+-        switch(*this_char) {
+-        case 'u':  this_cd->uid = ivalue;              break;
+-        case 'g':  this_cd->gid = ivalue;              break;
+-        case 'm':  this_cd->mode = ivalue | S_IFREG ;  break;
+-        }
+-      } else 
+-        return;
+-    }
+-  }
+-}
+diff --git a/toc.c b/toc.c
+--- a/toc.c
++++ b/toc.c
+@@ -160,9 +160,13 @@
+ 	    if ( track->point == 0xa2 )
+ 	        /* Lead out start. Needed to compute the size of the last track */
+ 		lead_out = TIME2LBA( track->pmin, track->psec, track->pframe ) - 150;
+-	    else if ( track->point <= 0x63 )
++	    else if (track->point >= 1 && track->point <= 0x63)
+ 	    {
+ 	        /* This is a true track descriptor */
++                if (cur_track >= T2I(MAX_TRACKS)) {
++                    kfree(stoc);
++                    return -EINVAL;
++                }
+ 		this_cd->track[cur_track].type = ( track->adr_control & 0x04 ) ? DATA : AUDIO;
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(5,11,0)
+ 		this_cd->track[cur_track].time = get_seconds();
+@@ -181,6 +185,8 @@
+ 	break; ////////////
+     }
+ 
++    if (cur_track == T2I(0) || lead_out <= this_cd->track[cur_track - 1].start_lba)
++        return -EINVAL;
+     this_cd->track[cur_track].start_lba = lead_out;
+     this_cd->tracks = cur_track-T2I(0);
+     return 0;
+@@ -199,6 +205,8 @@
+         return -1;
+     }
+ 
++    if (!hdr.cdth_trk0 || hdr.cdth_trk1 < hdr.cdth_trk0 || hdr.cdth_trk1 > MAX_TRACKS)
++        return -EINVAL;
+     this_cd->tracks = hdr.cdth_trk1 - hdr.cdth_trk0 + 1;
+     PRINT( "CD contains %d tracks: %d-%d\n", this_cd->tracks, hdr.cdth_trk0, hdr.cdth_trk1 );
+ 
+@@ -212,7 +220,7 @@
+     {
+         i = T2I(t);
+ 
+-        entry.cdte_track = ( t == this_cd->tracks ) ? CDROM_LEADOUT : t+1;
++        entry.cdte_track = ( t == this_cd->tracks ) ? CDROM_LEADOUT : t + hdr.cdth_trk0;
+         PRINT( "Read track %d/%d/%d\n", entry.cdte_track, t, i );
+ 
+         if ( cdfs_ioctl( sb, CDROMREADTOCENTRY, (unsigned long)&entry ) )
+@@ -222,7 +230,8 @@
+         }
+ 
+         this_cd->track[i].start_lba  = entry.cdte_addr.lba;
+-        this_cd->track[i].stop_lba   = this_cd->track[i+1].start_lba - 1;
++        if (t != this_cd->tracks)
++            this_cd->track[i].stop_lba = this_cd->track[i+1].start_lba - 1;
+ 
+         PRINT("Start[%d]: %d\n", i, this_cd->track[i].start_lba);
+ 
+diff --git a/utils.c b/utils.c
+--- a/utils.c
++++ b/utils.c
+@@ -24,6 +24,7 @@
+ 
+ 
+ #include "cdfs.h"
++#include <scsi/scsi_common.h>
+ 
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5,9,0))
+ #include <linux/blkdev.h>
+@@ -85,28 +86,93 @@
+ }
+ 
+ /***********************************************************************/
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5,8,0))
+-int ioctl_by_bdev(struct block_device *bdev, unsigned cmd, unsigned long arg)
+-{
+-       int res;
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+-       mm_segment_t old_fs = force_uaccess_begin();
+-#else
+-       mm_segment_t old_fs = get_fs();
+-       set_fs(KERNEL_DS);
+-#endif
+-       res = blkdev_ioctl(bdev, 0, cmd, arg);
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+-       force_uaccess_end(old_fs);
+-#else
+-       set_fs(old_fs);
+-#endif
+-       return res;
+-}
+-#endif
++/* The block ioctl interface takes userspace pointers. Submit kernel buffers
++ * through the CD-ROM driver's packet interface instead of changing addr_limit.
++ */
++static int cdfs_packet(struct cdrom_device_info *cdi,
++                       struct packet_command *command, void *buffer) {
++  struct scsi_sense_hdr sense = {};
++  unsigned int length = command->buflen;
++  int error;
+ 
+-int cdfs_ioctl(struct super_block *s, int cmd, unsigned long arg) {
+-  return ioctl_by_bdev(s->s_bdev, cmd, arg); 
++  if (!cdi->ops->generic_packet)
++    return -EOPNOTSUPP;
++  /* Metadata callers also use stack buffers, which are not DMA-safe. */
++  command->buffer = kzalloc(length, GFP_KERNEL);
++  if (!command->buffer)
++    return -ENOMEM;
++  command->sshdr = &sense;
++  error = cdi->ops->generic_packet(cdi, command);
++  if (!error)
++    memcpy(buffer, command->buffer, length);
++  kfree(command->buffer);
++  return error;
+ }
+ 
+-/************************/
++int cdfs_ioctl(struct super_block *sb, int cmd, unsigned long arg) {
++  struct cdrom_device_info *cdi = disk_to_cdi(sb->s_bdev->bd_disk);
++  struct packet_command command;
++  void *buffer = (void *)arg;
++  int lba, frames, bytes, format;
++
++  if (!cdi)
++    return -ENODEV;
++  switch (cmd) {
++  case CDROMREADTOCHDR:
++    if (!cdi->ops->audio_ioctl)
++      return -EOPNOTSUPP;
++    return cdi->ops->audio_ioctl(cdi, cmd, buffer);
++  case CDROMREADTOCENTRY:
++    return cdrom_read_tocentry(cdi, buffer);
++  case CDROM_SEND_PACKET: {
++    struct cdrom_generic_command *packet = buffer;
++
++    if (packet->data_direction != CGC_DATA_READ || !packet->buflen)
++      return -EINVAL;
++    init_cdrom_command(&command, NULL, packet->buflen, CGC_DATA_READ);
++    memcpy(command.cmd, packet->cmd, sizeof(command.cmd));
++    command.timeout = msecs_to_jiffies(packet->timeout);
++    command.quiet = packet->quiet;
++    packet->stat = cdfs_packet(cdi, &command, packet->buffer);
++    return packet->stat;
++  }
++  case CDROMREADAUDIO: {
++    struct cdrom_read_audio *audio = buffer;
++
++    if (audio->addr_format != CDROM_LBA || audio->nframes != CACHE_SIZE)
++      return -EINVAL;
++    lba = audio->addr.lba;
++    frames = audio->nframes;
++    bytes = CD_FRAMESIZE_RAW;
++    format = 1;
++    buffer = audio->buf;
++    break;
++  }
++  case CDROMREADMODE2: {
++    struct cdrom_msf *msf = buffer;
++
++    lba = ((msf->cdmsf_min0 * CD_SECS + msf->cdmsf_sec0) * CD_FRAMES
++            + msf->cdmsf_frame0) - CD_MSF_OFFSET;
++    frames = 1;
++    bytes = CD_FRAMESIZE_RAW0;
++    format = 0;
++    break;
++  }
++  default:
++    return -EOPNOTSUPP;
++  }
++  if (lba < 0)
++    return -EINVAL;
++  init_cdrom_command(&command, NULL, bytes * frames, CGC_DATA_READ);
++  command.cmd[0] = GPCMD_READ_CD;
++  command.cmd[1] = format << 2;
++  command.cmd[2] = lba >> 24;
++  command.cmd[3] = lba >> 16;
++  command.cmd[4] = lba >> 8;
++  command.cmd[5] = lba;
++  command.cmd[6] = frames >> 16;
++  command.cmd[7] = frames >> 8;
++  command.cmd[8] = frames;
++  command.cmd[9] = bytes == CD_FRAMESIZE_RAW0 ? 0x58 : 0xf8;
++  return cdfs_packet(cdi, &command, buffer);
++}

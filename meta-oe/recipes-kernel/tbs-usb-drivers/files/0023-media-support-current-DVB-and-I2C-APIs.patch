@@ -1,0 +1,243 @@
+From: OpenATV <openatv@gmail.com>
+Subject: [PATCH] media: support current DVB and I2C APIs
+
+Select I2C callback signatures and mux arguments from the machine kernel
+headers. Keep the vendor set_property callbacks where available and provide
+static multi-standard frequency limits where that callback is absent. The
+DVB core validates frequencies before calling the driver's tuning callbacks.
+
+Remove an unused dvb_math.h include, which no longer exists on new kernels.
+Use the common mux wrapper for all three independently built frontends.
+
+Upstream-Status: Inappropriate [receiver kernel compatibility layer]
+
+diff --git a/drivers/media/dvb-frontends/cxd2878.c b/drivers/media/dvb-frontends/cxd2878.c
+--- a/drivers/media/dvb-frontends/cxd2878.c
++++ b/drivers/media/dvb-frontends/cxd2878.c
+@@ -3796,6 +3796,7 @@
+ 	return 0;
+ }
+ 
++#ifndef TBS_NO_DVB_SET_PROPERTY
+ static int cxd2878_set_property(struct dvb_frontend *fe,
+ 		struct dtv_property *tvp)
+ {
+@@ -3836,6 +3837,7 @@
+ 
+ 	return ret;
+ }
++#endif
+ static enum dvbfe_algo cxd2878_get_algo(struct dvb_frontend *fe)
+ {
+ 	return DVBFE_ALGO_HW;
+@@ -3903,8 +3905,16 @@
+ 		SYS_ATSC},
+ 	.info = {
+ 			.name = "sony cxd2878 familly",
++#ifdef TBS_NO_DVB_SET_PROPERTY
++			/* Cover every delivery system without a set_property callback. */
++			.frequency_min_hz = 42 * MHz,
++			.frequency_max_hz = 1002 * MHz,
++			.symbol_rate_min = 1700000,
++			.symbol_rate_max = 7200000,
++#else
+ 			.frequency_min_hz = 45*MHz,
+ 			.frequency_max_hz = 868*MHz,
++#endif
+ 			.frequency_stepsize_hz = 1 * kHz,
+ 		    .caps = FE_CAN_INVERSION_AUTO |
+ 				FE_CAN_FEC_1_2 |
+@@ -3939,7 +3949,9 @@
+ 			.read_snr				= cxd2878_read_snr,
+ 			.read_ucblocks			= cxd2878_read_ucblocks,
+ 
++#ifndef TBS_NO_DVB_SET_PROPERTY
+ 			.set_property			= cxd2878_set_property,
++#endif
+ };
+ 
+ static struct cxd_base *match_base(struct i2c_adapter *i2c,u8 adr)
+diff --git a/drivers/media/dvb-frontends/gx1133.c b/drivers/media/dvb-frontends/gx1133.c
+--- a/drivers/media/dvb-frontends/gx1133.c
++++ b/drivers/media/dvb-frontends/gx1133.c
+@@ -793,10 +793,10 @@
+ 		goto err1;
+ 	}
+ 	priv->muxc->priv = priv;
+-	ret = i2c_mux_add_adapter(priv->muxc, 0, 0, 0);
++	ret = tbs_i2c_mux_add_adapter(priv->muxc, 0, 0);
+ 	if (ret)
+ 		goto err1;
+-	ret = i2c_mux_add_adapter(priv->muxc, 0, 1, 0);
++	ret = tbs_i2c_mux_add_adapter(priv->muxc, 0, 1);
+ 	if (ret)
+ 		goto err1;
+ 	priv->i2c_demod = priv->muxc->adapter[0];
+diff --git a/drivers/media/dvb-frontends/m88rs6060.c b/drivers/media/dvb-frontends/m88rs6060.c
+--- a/drivers/media/dvb-frontends/m88rs6060.c
++++ b/drivers/media/dvb-frontends/m88rs6060.c
+@@ -5,7 +5,6 @@
+  * Copyright (c) 2021 Davin zhang <Davin@tbsdtv.com> www.Turbosight.com
+  *
+ */
+-#include <media/dvb_math.h>
+ 
+ #include "m88rs6060_priv.h"
+ #include <linux/mutex.h>
+@@ -3600,8 +3599,12 @@
+ 	return NULL;
+ 
+ }
++#ifdef TBS_I2C_PROBE_ONE_ARG
++static int m88rs6060_probe(struct i2c_client *client)
++#else
+ static int m88rs6060_probe(struct i2c_client *client,
+ 		const struct i2c_device_id *id)
++#endif
+ {
+ 	struct m88rs6060_cfg *cfg = client->dev.platform_data;
+ 	struct m88rs6060_dev *dev;
+@@ -3614,7 +3617,9 @@
+ 	};
+ 
+ 	dev_dbg(&client->dev, "\n");
++#ifndef TBS_I2C_PROBE_ONE_ARG
+ 	(void)id;
++#endif
+ 
+ 	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
+ 	if (!dev) {
+@@ -3752,7 +3757,11 @@
+ 	return ret;
+ }
+ 
++#ifdef TBS_I2C_REMOVE_VOID
++static void m88rs6060_remove(struct i2c_client *client)
++#else
+ static int m88rs6060_remove(struct i2c_client *client)
++#endif
+ {
+ 	struct m88rs6060_dev *dev = i2c_get_clientdata(client);
+ 	
+@@ -3776,7 +3785,9 @@
+ 	dev->fe.demodulator_priv = NULL;
+ 
+ 	kfree(dev);
++#ifndef TBS_I2C_REMOVE_VOID
+ 	return 0;
++#endif
+ }
+ 
+ static const struct i2c_device_id m88rs6060_id_table[] = {
+diff --git a/drivers/media/dvb-frontends/si2183.c b/drivers/media/dvb-frontends/si2183.c
+--- a/drivers/media/dvb-frontends/si2183.c
++++ b/drivers/media/dvb-frontends/si2183.c
+@@ -1440,6 +1440,7 @@
+ 	return DVBFE_ALGO_HW;
+ }
+ 
++#ifndef TBS_NO_DVB_SET_PROPERTY
+ static int si2183_set_property(struct dvb_frontend *fe,
+ 		struct dtv_property *tvp)
+ {
+@@ -1483,6 +1484,7 @@
+ 
+ 	return ret;
+ }
++#endif
+ 
+ 
+ static int send_diseqc_cmd(struct dvb_frontend *fe,
+@@ -1594,6 +1596,11 @@
+ 		   SYS_DVBS, SYS_DVBS2, SYS_DSS},
+ 	.info = {
+ 		.name = "Silicon Labs Si2183",
++#ifdef TBS_NO_DVB_SET_PROPERTY
++		/* The core checks these limits before calling set_frontend. */
++		.frequency_min_hz = 42 * MHz,
++		.frequency_max_hz = 2150 * TBS_SAT_MHZ,
++#endif
+ 		.symbol_rate_min = 1000000,
+ 		.symbol_rate_max = 45000000,
+ 		.caps =	FE_CAN_FEC_1_2 |
+@@ -1633,7 +1640,9 @@
+ 	.get_frontend_algo = si2183_get_algo,
+ 	.tune = si2183_tune,
+ 
++#ifndef TBS_NO_DVB_SET_PROPERTY
+ 	.set_property		= si2183_set_property,
++#endif
+ 
+ 	.set_tone			= si2183_set_tone,
+ 	.diseqc_send_burst	= si2183_diseqc_send_burst,
+@@ -1654,8 +1663,12 @@
+ 	return NULL;
+ }
+ 
++#ifdef TBS_I2C_PROBE_ONE_ARG
++static int si2183_probe(struct i2c_client *client)
++#else
+ static int si2183_probe(struct i2c_client *client,
+ 		const struct i2c_device_id *id)
++#endif
+ {
+ 	struct si2183_config *config = client->dev.platform_data;
+ 	struct si2183_dev *dev;
+@@ -1663,7 +1676,9 @@
+ 	int ret;
+ 
+ 	dev_dbg(&client->dev, "\n");
++#ifndef TBS_I2C_PROBE_ONE_ARG
+ 	(void)id;
++#endif
+ 	
+ 	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
+ 	if (!dev) {
+@@ -1698,7 +1713,7 @@
+ 			goto err_base_kfree;
+ 		}
+ 		base->muxc->priv = client;
+-		ret = i2c_mux_add_adapter(base->muxc, 0, 0, 0);
++		ret = tbs_i2c_mux_add_adapter(base->muxc, 0, 0);
+ 		if (ret)
+ 			goto err_base_kfree;
+ 		base->tuner_adapter = base->muxc->adapter[0];
+@@ -1759,7 +1774,11 @@
+ 	return ret;
+ }
+ 
++#ifdef TBS_I2C_REMOVE_VOID
++static void si2183_remove(struct i2c_client *client)
++#else
+ static int si2183_remove(struct i2c_client *client)
++#endif
+ {
+ 	struct si2183_dev *dev = i2c_get_clientdata(client);
+ 
+@@ -1782,7 +1801,9 @@
+ 	dev->fe.demodulator_priv = NULL;
+ 
+ 	kfree(dev);
+-	return 0;
++#ifndef TBS_I2C_REMOVE_VOID
++	return 0;
++#endif
+ }
+ 
+ static const struct i2c_device_id si2183_id_table[] = {
+diff --git a/drivers/media/dvb-frontends/tas2101.c b/drivers/media/dvb-frontends/tas2101.c
+--- a/drivers/media/dvb-frontends/tas2101.c
++++ b/drivers/media/dvb-frontends/tas2101.c
+@@ -587,10 +587,10 @@
+ 		goto err1;
+ 	}
+ 	priv->muxc->priv = priv;
+-	ret = i2c_mux_add_adapter(priv->muxc, 0, 0);
++	ret = tbs_i2c_mux_add_adapter(priv->muxc, 0, 0);
+ 	if (ret)
+ 		goto err1;
+-	ret = i2c_mux_add_adapter(priv->muxc, 0, 1);
++	ret = tbs_i2c_mux_add_adapter(priv->muxc, 0, 1);
+ 	if (ret)
+ 		goto err1;
+ 	priv->i2c_demod = priv->muxc->adapter[0];

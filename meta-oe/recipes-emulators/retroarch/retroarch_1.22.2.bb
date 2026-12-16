@@ -27,6 +27,8 @@ SRC_URI:append = "${@bb.utils.contains('MACHINE_FEATURES', 'retrogaming-bcm-vupl
 B = "${S}"
 
 DEPENDS = "alsa-lib udev virtual/egl virtual/libgles2 zlib"
+# Mesa machines (e.g. Lima): EGL on GBM surfaces, the display through KMS
+DEPENDS:append = "${@bb.utils.contains('MACHINE_FEATURES', 'retrogaming-kms', ' libdrm virtual/libgbm', '', d)}"
 
 inherit pkgconfig
 
@@ -57,11 +59,13 @@ RDEPENDS:${PN}:append = "${@bb.utils.contains('MACHINE_FEATURES', 'retrogaming-d
 # architecture and must therefore use the normal compiler flags.
 RETROARCH_NEON = "${@bb.utils.contains('TUNE_FEATURES', 'neon', '--enable-neon', '--disable-neon', d)}"
 
+RETROARCH_DISPLAY = "${@bb.utils.contains('MACHINE_FEATURES', 'retrogaming-kms', '--enable-kms --disable-mali_fbdev', '--enable-mali_fbdev --disable-kms', d)}"
+
 RETROARCH_OECONF = " \
     --enable-alsa \
     --enable-dylib \
     --enable-egl \
-    --enable-mali_fbdev \
+    ${RETROARCH_DISPLAY} \
     ${RETROARCH_NEON} \
     --enable-networking \
     --enable-networkgamepad \
@@ -80,7 +84,6 @@ RETROARCH_OECONF = " \
     --disable-gfx_widgets \
     --disable-hid \
     --disable-jack \
-    --disable-kms \
     --disable-libusb \
     --disable-materialui \
     --disable-mpv \

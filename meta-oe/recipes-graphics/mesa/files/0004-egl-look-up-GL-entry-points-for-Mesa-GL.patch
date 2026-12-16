@@ -1,0 +1,24 @@
+From: OE-Alliance <info@oe-alliance.com>
+Subject: [PATCH] egl: look up GL entry points again when Mesa provides GL
+
+0003 drops the glapi lookup from eglGetProcAddress, which is fine while
+the SoC vendor provides GLES. Machines that run GLES on Mesa itself
+(MESA_SOC_GL = "0", e.g. Lima) need it: without it eglGetProcAddress
+returns NULL for every GL extension function (glTexStorage2DEXT,
+glEGLImageTargetTexture2DOES, ...) and applications call through NULL.
+
+Upstream-Status: Inappropriate [reverts a part of an OE-Alliance patch]
+---
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -2786,8 +2786,8 @@ eglGetProcAddress(const char *procname)
+          ret = entrypoint->function;
+    }
+ 
+-//  if (!ret)
+-//     ret = _mesa_glapi_get_proc_address(procname);
++   if (!ret)
++      ret = _mesa_glapi_get_proc_address(procname);
+ 
+    RETURN_EGL_SUCCESS(NULL, ret);
+ }

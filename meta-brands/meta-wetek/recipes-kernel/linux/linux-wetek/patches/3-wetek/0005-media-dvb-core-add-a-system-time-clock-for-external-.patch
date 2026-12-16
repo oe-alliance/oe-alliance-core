@@ -1,0 +1,458 @@
+From 2ca22357d67f49b7a470cd4b42236c5e7e8f4c2c Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sat, 5 Dec 2026 21:12:28 +0000
+Subject: [PATCH 5/6] media: dvb-core: add a system time clock for external
+ decoders
+
+Audio and video decoders outside the demux need one common clock to time
+their output against, so that both stay in sync with each other (lip
+sync) and with the broadcast.
+
+dvb_stc keeps a 90 kHz clock as a function of CLOCK_MONOTONIC with an
+offset and a rate correction, so it advances smoothly between updates.
+In PCR mode a demux driver feeds it the PCR of the primary programme
+(DMX_PES_PCR0) with its capture time, and a critically damped PI loop
+(8 s / 32 s, limited to +-500 ppm) locks the rate to the encoder clock.
+Errors above 500 ms or a signalled discontinuity make it jump. Without a
+PCR, a decoder can start it from a PTS and hold it for pause. An epoch
+counter tells consumers about jumps and restarts.
+
+DMX_GET_STC falls back to this clock for demux drivers without get_stc.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+---
+ drivers/media/dvb-core/Makefile  |   2 +-
+ drivers/media/dvb-core/dmxdev.c  |  11 +-
+ drivers/media/dvb-core/dvb_stc.c | 284 +++++++++++++++++++++++++++++++
+ include/media/dvb_stc.h          |  86 ++++++++++
+ 4 files changed, 381 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/media/dvb-core/dvb_stc.c
+ create mode 100644 include/media/dvb_stc.h
+
+diff --git a/drivers/media/dvb-core/Makefile b/drivers/media/dvb-core/Makefile
+index 1cb3ca6..1265258 100644
+--- a/drivers/media/dvb-core/Makefile
++++ b/drivers/media/dvb-core/Makefile
+@@ -7,7 +7,7 @@ dvb-net-$(CONFIG_DVB_NET) := dvb_net.o
+ dvb-vb2-$(CONFIG_DVB_MMAP) := dvb_vb2.o
+ 
+ dvb-core-objs := dvbdev.o dmxdev.o dvb_demux.o			\
+-		 dvb_ca_en50221.o dvb_frontend.o		\
++		 dvb_ca_en50221.o dvb_frontend.o dvb_stc.o	\
+ 		 $(dvb-net-y) dvb_ringbuffer.o $(dvb-vb2-y)
+ 
+ obj-$(CONFIG_DVB_CORE) += dvb-core.o
+diff --git a/drivers/media/dvb-core/dmxdev.c b/drivers/media/dvb-core/dmxdev.c
+index 0d19709..0a6c4f2 100644
+--- a/drivers/media/dvb-core/dmxdev.c
++++ b/drivers/media/dvb-core/dmxdev.c
+@@ -20,6 +20,7 @@
+ #include <linux/rcupdate.h>
+ #include <media/dmxdev.h>
+ #include <media/dmxdev_av.h>
++#include <media/dvb_stc.h>
+ #include <media/dvb_vb2.h>
+ 
+ static int debug;
+@@ -1260,7 +1261,15 @@ static int dvb_demux_do_ioctl(struct file *file,
+ 
+ 	case DMX_GET_STC:
+ 		if (!dmxdev->demux->get_stc) {
+-			ret = -EINVAL;
++			struct dmx_stc *stc = parg;
++			struct dvb_stc_sample s;
++
++			/* the system time clock of the external decoders */
++			ret = stc->num ? -EINVAL : dvb_stc_read(&s);
++			if (!ret) {
++				stc->stc = s.stc;
++				stc->base = 1;
++			}
+ 			break;
+ 		}
+ 		ret = dmxdev->demux->get_stc(dmxdev->demux,
+diff --git a/drivers/media/dvb-core/dvb_stc.c b/drivers/media/dvb-core/dvb_stc.c
+new file mode 100644
+index 0000000..283e23d
+--- /dev/null
++++ b/drivers/media/dvb-core/dvb_stc.c
+@@ -0,0 +1,284 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++/*
++ * dvb_stc.c - system time clock for decoders outside the demux
++ *
++ * The clock keeps its value as unwrapped stream time in nanoseconds at a
++ * base time, plus a rate correction:
++ *
++ *   stc_ns(t) = base_ns + (t - base_time) * (1 + ppb / 10^9)
++ *
++ * so it advances smoothly between PCRs instead of in display refresh steps.
++ * Each PCR is compared with the clock at the time the demux captured it;
++ * the error drives a critically damped PI loop on the rate. Large errors
++ * and signalled discontinuities make the clock jump and bump the epoch.
++ */
++
++#define pr_fmt(fmt) "dvb_stc: " fmt
++
++#include <linux/bitops.h>
++#include <linux/math64.h>
++#include <linux/minmax.h>
++#include <linux/module.h>
++#include <linux/seqlock.h>
++#include <media/dvb_stc.h>
++
++/* PI loop time constants: proportional 8 s, integral 32 s (zeta = 1) */
++#define STC_TP_S		8
++#define STC_TI_S		32
++#define STC_MAX_PPB		500000			/* +-500 ppm */
++#define STC_JUMP_NS		(500 * NSEC_PER_MSEC)
++#define STC_STALE_NS		(2 * NSEC_PER_SEC)
++#define STC_MAX_DT_NS		NSEC_PER_SEC
++
++enum dvb_stc_state {
++	STC_STOPPED,
++	STC_WAIT_PCR,
++	STC_RUNNING,
++};
++
++static struct {
++	seqlock_t lock;
++	enum dvb_stc_state state;
++	bool pcr;		/* PCR mode, owned by the demux */
++	bool hold;
++	ktime_t base_time;
++	u64 base_ns;		/* unwrapped stream time at base_time */
++	s32 ppb;		/* rate correction */
++	s64 integ;		/* integral term of the loop, ppb */
++	ktime_t last_pcr;
++	u32 epoch;
++} stc = {
++	.lock = __SEQLOCK_UNLOCKED(stc.lock),
++};
++
++static bool stc_debug;
++module_param(stc_debug, bool, 0644);
++MODULE_PARM_DESC(stc_debug, "log every PCR update of the system time clock");
++
++static u64 stc_90k_to_ns(u64 ticks)
++{
++	return div_u64(ticks * 100000, 9);
++}
++
++static u64 stc_ns_to_90k(u64 ns)
++{
++	return div_u64(ns * 9, 100000);
++}
++
++/* d * ppb / 10^9 without overflowing for long intervals */
++static s64 stc_scale(s64 d, s32 ppb)
++{
++	u64 corr = mul_u64_u32_div(abs(d), abs(ppb), NSEC_PER_SEC);
++
++	return ((d < 0) != (ppb < 0)) ? -(s64)corr : (s64)corr;
++}
++
++static u64 stc_ns_at(ktime_t t)
++{
++	s64 d;
++
++	if (stc.hold)
++		return stc.base_ns;
++
++	d = ktime_to_ns(ktime_sub(t, stc.base_time));
++	return stc.base_ns + d + stc_scale(d, stc.ppb);
++}
++
++static void stc_rebase(ktime_t t)
++{
++	stc.base_ns = stc_ns_at(t);
++	stc.base_time = t;
++}
++
++int dvb_stc_read_at(ktime_t time, struct dvb_stc_sample *s)
++{
++	unsigned int seq;
++	int ret;
++
++	do {
++		seq = read_seqbegin(&stc.lock);
++		if (stc.state != STC_RUNNING) {
++			ret = -ENODATA;
++			continue;
++		}
++
++		ret = 0;
++		s->stc = stc_ns_to_90k(stc_ns_at(time)) & DVB_STC_MASK;
++		s->time = time;
++		s->epoch = stc.epoch;
++		s->ppb = stc.ppb;
++		s->flags = 0;
++		if (stc.pcr) {
++			s->flags |= DVB_STC_PCR;
++			if (ktime_to_ns(ktime_sub(time, stc.last_pcr)) >
++			    STC_STALE_NS)
++				s->flags |= DVB_STC_STALE;
++		}
++		if (stc.hold)
++			s->flags |= DVB_STC_HOLD;
++	} while (read_seqretry(&stc.lock, seq));
++
++	return ret;
++}
++EXPORT_SYMBOL(dvb_stc_read_at);
++
++int dvb_stc_read(struct dvb_stc_sample *s)
++{
++	return dvb_stc_read_at(ktime_get(), s);
++}
++EXPORT_SYMBOL(dvb_stc_read);
++
++/* The demux started the PCR filter of the primary programme. */
++void dvb_stc_pcr_start(void)
++{
++	unsigned long flags;
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	stc.pcr = true;
++	stc.hold = false;
++	stc.state = STC_WAIT_PCR;
++	stc.epoch++;
++	write_sequnlock_irqrestore(&stc.lock, flags);
++}
++EXPORT_SYMBOL(dvb_stc_pcr_start);
++
++/**
++ * dvb_stc_pcr_update - feed one PCR of the primary programme
++ * @pcr:		PCR base, 90 kHz, 33 bits
++ * @time:		CLOCK_MONOTONIC time the demux captured it
++ * @discontinuity:	discontinuity indicator of the packet
++ *
++ * May be called from interrupt context.
++ */
++void dvb_stc_pcr_update(u64 pcr, ktime_t time, bool discontinuity)
++{
++	unsigned long flags;
++	s64 err_ns = 0;
++	bool jump;
++
++	pcr &= DVB_STC_MASK;
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	if (!stc.pcr)
++		goto out;
++
++	if (stc.state != STC_RUNNING) {
++		jump = true;
++	} else {
++		u64 now = stc_ns_to_90k(stc_ns_at(time));
++		s64 err = sign_extend64((pcr - now) & DVB_STC_MASK, 32);
++
++		err_ns = err < 0 ? -(s64)stc_90k_to_ns(-err) :
++				   (s64)stc_90k_to_ns(err);
++		jump = discontinuity || abs(err_ns) > STC_JUMP_NS;
++	}
++
++	if (jump) {
++		/* keep the frequency estimate, it belongs to the local clock */
++		stc.base_time = time;
++		stc.base_ns = stc_90k_to_ns(pcr);
++		stc.ppb = stc.integ;
++		if (stc.state == STC_RUNNING)
++			pr_debug("jump by %lld ms\n", div_s64(err_ns, NSEC_PER_MSEC));
++		stc.state = STC_RUNNING;
++		stc.epoch++;
++	} else {
++		s64 dt = ktime_to_ns(ktime_sub(time, stc.last_pcr));
++
++		dt = clamp_t(s64, dt, 0, STC_MAX_DT_NS);
++		stc.integ += div_s64(err_ns * div_s64(dt, NSEC_PER_USEC),
++				     STC_TP_S * STC_TI_S * USEC_PER_SEC);
++		stc.integ = clamp_t(s64, stc.integ, -STC_MAX_PPB, STC_MAX_PPB);
++
++		stc_rebase(time);
++		stc.ppb = clamp_t(s64, div_s64(err_ns, STC_TP_S) + stc.integ,
++				  -STC_MAX_PPB, STC_MAX_PPB);
++	}
++	stc.last_pcr = time;
++
++	if (stc_debug)
++		pr_info("pcr %09llx err %lld us ppb %d%s\n", pcr,
++			div_s64(err_ns, NSEC_PER_USEC), stc.ppb,
++			jump ? " jump" : "");
++out:
++	write_sequnlock_irqrestore(&stc.lock, flags);
++}
++EXPORT_SYMBOL(dvb_stc_pcr_update);
++
++/* The PCR filter of the primary programme was stopped. */
++void dvb_stc_pcr_stop(void)
++{
++	unsigned long flags;
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	if (stc.pcr) {
++		stc.pcr = false;
++		stc.state = STC_STOPPED;
++		stc.epoch++;
++	}
++	write_sequnlock_irqrestore(&stc.lock, flags);
++}
++EXPORT_SYMBOL(dvb_stc_pcr_stop);
++
++/**
++ * dvb_stc_set - start or move the free-running clock
++ * @pts: clock value for now, 90 kHz
++ *
++ * For playback without a PCR. Returns -EBUSY while a PCR drives the clock.
++ */
++int dvb_stc_set(u64 pts)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	if (stc.pcr) {
++		ret = -EBUSY;
++	} else {
++		stc.base_time = ktime_get();
++		stc.base_ns = stc_90k_to_ns(pts & DVB_STC_MASK);
++		stc.ppb = 0;
++		stc.state = STC_RUNNING;
++		stc.epoch++;
++	}
++	write_sequnlock_irqrestore(&stc.lock, flags);
++
++	return ret;
++}
++EXPORT_SYMBOL(dvb_stc_set);
++
++/* Freeze or continue the free-running clock (pause). Ignored for PCR. */
++void dvb_stc_hold(bool hold)
++{
++	unsigned long flags;
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	if (!stc.pcr && stc.hold != hold) {
++		ktime_t now = ktime_get();
++
++		if (hold) {
++			stc_rebase(now);
++			stc.hold = true;
++		} else {
++			stc.base_time = now;
++			stc.hold = false;
++		}
++	}
++	write_sequnlock_irqrestore(&stc.lock, flags);
++}
++EXPORT_SYMBOL(dvb_stc_hold);
++
++/* Stop the free-running clock. */
++void dvb_stc_stop(void)
++{
++	unsigned long flags;
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	if (!stc.pcr && stc.state != STC_STOPPED) {
++		stc.state = STC_STOPPED;
++		stc.hold = false;
++		stc.epoch++;
++	}
++	write_sequnlock_irqrestore(&stc.lock, flags);
++}
++EXPORT_SYMBOL(dvb_stc_stop);
+diff --git a/include/media/dvb_stc.h b/include/media/dvb_stc.h
+new file mode 100644
+index 0000000..36b1c56
+--- /dev/null
++++ b/include/media/dvb_stc.h
+@@ -0,0 +1,86 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * dvb_stc.h - system time clock for decoders outside the demux
++ *
++ * One 90 kHz clock that audio and video output are both timed against, so
++ * that they stay in sync with each other (lip sync) and with the broadcast.
++ *
++ * The clock is a function of CLOCK_MONOTONIC with an offset and a rate
++ * correction. In PCR mode a demux driver feeds it the PCR values of the
++ * primary programme (DMX_PES_PCR0) and a PI loop locks it to the encoder
++ * clock. Without a PCR (file playback) a decoder starts it from a PTS and
++ * it runs at nominal rate, with hold for pause.
++ */
++
++#ifndef _DVB_STC_H_
++#define _DVB_STC_H_
++
++#include <linux/bits.h>
++#include <linux/errno.h>
++#include <linux/ktime.h>
++#include <linux/types.h>
++
++#define DVB_STC_MASK		((1ULL << 33) - 1)
++
++/* struct dvb_stc_sample flags */
++#define DVB_STC_PCR		BIT(0)	/* locked to a PCR */
++#define DVB_STC_HOLD		BIT(1)	/* frozen by dvb_stc_hold() */
++#define DVB_STC_STALE		BIT(2)	/* PCR mode, no PCR for a while */
++
++/**
++ * struct dvb_stc_sample - one reading of the clock
++ * @stc:	clock value, 90 kHz, 33 bits like a PTS
++ * @time:	CLOCK_MONOTONIC time the value belongs to
++ * @epoch:	changes whenever the clock jumps or restarts; consumers
++ *		that queued data against an older epoch should resync
++ * @flags:	DVB_STC_* flags
++ * @ppb:	current rate correction in parts per billion
++ */
++struct dvb_stc_sample {
++	u64 stc;
++	ktime_t time;
++	u32 epoch;
++	u32 flags;
++	s32 ppb;
++};
++
++#if IS_REACHABLE(CONFIG_DVB_CORE)
++/* consumers */
++int dvb_stc_read(struct dvb_stc_sample *s);
++int dvb_stc_read_at(ktime_t time, struct dvb_stc_sample *s);
++
++/* demux drivers: PCR of the primary programme */
++void dvb_stc_pcr_start(void);
++void dvb_stc_pcr_update(u64 pcr, ktime_t time, bool discontinuity);
++void dvb_stc_pcr_stop(void);
++
++/* decoders: free-running clock when there is no PCR */
++int dvb_stc_set(u64 pts);
++void dvb_stc_hold(bool hold);
++void dvb_stc_stop(void);
++#else
++static inline int dvb_stc_read(struct dvb_stc_sample *s)
++{
++	return -ENODATA;
++}
++
++static inline int dvb_stc_read_at(ktime_t time, struct dvb_stc_sample *s)
++{
++	return -ENODATA;
++}
++
++static inline void dvb_stc_pcr_start(void) {}
++static inline void dvb_stc_pcr_update(u64 pcr, ktime_t time,
++				      bool discontinuity) {}
++static inline void dvb_stc_pcr_stop(void) {}
++
++static inline int dvb_stc_set(u64 pts)
++{
++	return -ENODEV;
++}
++
++static inline void dvb_stc_hold(bool hold) {}
++static inline void dvb_stc_stop(void) {}
++#endif
++
++#endif /* _DVB_STC_H_ */
+-- 
+2.43.0
+

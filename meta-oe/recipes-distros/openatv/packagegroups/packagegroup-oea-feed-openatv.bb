@@ -52,6 +52,7 @@ RRECOMMENDS:${PN} = "\
     enigma2-plugin-skins-blue-line-oe-4atv \
     enigma2-plugin-skins-blueaccents-fhd-4atv \
     enigma2-plugin-skins-pli-hd-fullnight-4atv \
+    enigma2-plugin-skins-plifullnightfhd-stein17-mod \
     enigma2-plugin-skins-plifullnightwqhd-stein17-mod \
     enigma2-plugin-skins-gradient-fhd-4atv \
     enigma2-plugin-skins-steampunk \
@@ -63,6 +64,7 @@ RRECOMMENDS:${PN} = "\
     enigma2-plugin-skins-bundesligawqhd \
     enigma2-plugin-skins-bundesligafhd \
     enigma2-plugin-skins-umbra \
+    enigma2-plugin-skins-metrix-atv \
     enigma2-plugin-skincomponents-skincomponents-poster-pli-hd-fullnight \
     enigma2-plugin-extensions-oaweather \
     enigma2-plugin-systemplugins-m3uiptv \

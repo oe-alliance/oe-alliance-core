@@ -90,7 +90,7 @@ do_configure:prepend(){
     elif [ "${BRAND_OEM}" = "ultramini" ]; then
         DRIVERSDATE=`grep "SRCDATE = " ${OEA-META-ULTRAMINI-BASE}/recipes-drivers/ultramini-dvb-modules-${MACHINE_DRIVER}.bb | cut -b 12-19`
     elif [ "${BRAND_OEM}" = "wetek" ]; then
-        DRIVERSDATE=`grep "SRCDATE = " ${OEA-META-WETEK-BASE}/recipes-drivers/wetek-dvb-modules-${MACHINE}.bb | cut -b 12-19`
+        DRIVERSDATE="${@d.getVar('WETEK_DRIVERSDATE') or 'N/A'}"
     elif [ "${BRAND_OEM}" = "protek" ]; then
         DRIVERSDATE=`grep "SRCDATE = " ${OEA-META-PROTEK-BASE}/recipes-drivers/protek-dvb-modules-${MACHINE}.bb | cut -b 12-19`
     elif [ "${BRAND_OEM}" = "edision" ]; then

@@ -1,0 +1,178 @@
+From 1a6042c1600e604f8f1de864947236bd9421b6ad Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Mon, 14 Dec 2026 13:16:40 +0000
+Subject: [PATCH] arm64: dts: amlogic: add the generic S905X4 SD image boards
+ (amlx4sd)
+
+Add the CoreELEC generic SC2 board files with the oe-alliance,amlx4sd
+compatible. Treat amlx4sd like amlx3sd for the Enigma2 framebuffer, DVB,
+eMMC partition naming and /proc/stb/info/model.
+---
+ arch/arm64/boot/dts/amlogic/Makefile          |  6 +++++
+ arch/arm64/boot/dts/amlogic/amlx4sd.dtsi      | 30 +++++++++++++++++++++++
+ .../amlogic/sc2_s905x4_2g_1gbit_amlx4sd.dts   |  9 +++++++
+ .../dts/amlogic/sc2_s905x4_2g_amlx4sd.dts     |  9 +++++++
+ .../amlogic/sc2_s905x4_4g_1gbit_amlx4sd.dts   |  9 +++++++
+ .../dts/amlogic/sc2_s905x4_4g_amlx4sd.dts     |  9 +++++++
+ .../drivers/mmc/host/mmc_partitions.c         |  1 +
+ drivers/platform/gtx-stb-info.c               |  2 ++
+ include/linux/gtmedia-combo.h                 |  3 ++-
+ 9 files changed, 77 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm64/boot/dts/amlogic/amlx4sd.dtsi
+ create mode 100644 arch/arm64/boot/dts/amlogic/sc2_s905x4_2g_1gbit_amlx4sd.dts
+ create mode 100644 arch/arm64/boot/dts/amlogic/sc2_s905x4_2g_amlx4sd.dts
+ create mode 100644 arch/arm64/boot/dts/amlogic/sc2_s905x4_4g_1gbit_amlx4sd.dts
+ create mode 100644 arch/arm64/boot/dts/amlogic/sc2_s905x4_4g_amlx4sd.dts
+
+diff --git a/arch/arm64/boot/dts/amlogic/Makefile b/arch/arm64/boot/dts/amlogic/Makefile
+index 56055b7af..0f149b1df 100644
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -70,3 +70,9 @@ dtb-y += sm1_s905x3_mecool_k5_amlx3sd.dtb
+ dtb-y += sm1_s905x3_ugoos_x3_pro_4g_1gbit_amlx3sd.dtb
+ dtb-y += sm1_s905x3_beelink_gt1mini2_4g_amlx3sd.dtb
+ dtb-y += sm1_s905x3_octagon_spirit_amlx3sd.dtb
++
++# OE-Alliance generic S905X4 SD image (amlx4sd)
++dtb-y += sc2_s905x4_2g_amlx4sd.dtb
++dtb-y += sc2_s905x4_2g_1gbit_amlx4sd.dtb
++dtb-y += sc2_s905x4_4g_amlx4sd.dtb
++dtb-y += sc2_s905x4_4g_1gbit_amlx4sd.dtb
+diff --git a/arch/arm64/boot/dts/amlogic/amlx4sd.dtsi b/arch/arm64/boot/dts/amlogic/amlx4sd.dtsi
+new file mode 100644
+index 000000000..b0fd3e79f
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/amlx4sd.dtsi
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/*
++ * OE-Alliance generic S905X4 SD image (amlx4sd).
++ * Include after a CoreELEC sc2_s905x4_* board file.
++ */
++
++/ {
++	aocec {
++		/* The standard CEC driver reads the controller selector as a u32. */
++		ee_cec = <1>;
++	};
++
++	/*
++	 * Hardware demux on every board: Enigma2 feeds USB and network tuners
++	 * (vtuner) into it. Without an internal tuner there is no TS input, so
++	 * the TS1 pins stay free; a board with a tuner sets ts1 again.
++	 * meson-sc2.dtsi already describes the OP-TEE of the BL32.
++	 */
++	dvb-demux {
++		status = "okay";
++		/delete-property/ ts1;
++		/delete-property/ pinctrl-names;
++		/delete-property/ pinctrl-0;
++	};
++};
++
++/* Virtual RTC of the BL30: Enigma2 timers wake the box from deep standby. */
++&vrtc {
++	status = "okay";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sc2_s905x4_2g_1gbit_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/sc2_s905x4_2g_1gbit_amlx4sd.dts
+new file mode 100644
+index 000000000..a3a4ca4ec
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sc2_s905x4_2g_1gbit_amlx4sd.dts
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sc2_s905x4_2g_1gbit.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Amlogic S905X4 2GB 1Gbit";
++	compatible = "amlogic,sc2-s905x4-2g-1gbit", "oe-alliance,amlx4sd", "amlogic, sc2";
++	coreelec-dt-id = "sc2_s905x4_2g_1gbit";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sc2_s905x4_2g_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/sc2_s905x4_2g_amlx4sd.dts
+new file mode 100644
+index 000000000..aaebadde1
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sc2_s905x4_2g_amlx4sd.dts
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sc2_s905x4_2g.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Amlogic S905X4 2GB";
++	compatible = "amlogic,sc2-s905x4-2g", "oe-alliance,amlx4sd", "amlogic, sc2";
++	coreelec-dt-id = "sc2_s905x4_2g";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sc2_s905x4_4g_1gbit_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/sc2_s905x4_4g_1gbit_amlx4sd.dts
+new file mode 100644
+index 000000000..c01ad4e8d
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sc2_s905x4_4g_1gbit_amlx4sd.dts
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sc2_s905x4_4g_1gbit.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Amlogic S905X4 4GB 1Gbit";
++	compatible = "amlogic,sc2-s905x4-4g-1gbit", "oe-alliance,amlx4sd", "amlogic, sc2";
++	coreelec-dt-id = "sc2_s905x4_4g_1gbit";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sc2_s905x4_4g_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/sc2_s905x4_4g_amlx4sd.dts
+new file mode 100644
+index 000000000..74ead6354
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sc2_s905x4_4g_amlx4sd.dts
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sc2_s905x4_4g.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Amlogic S905X4 4GB";
++	compatible = "amlogic,sc2-s905x4-4g", "oe-alliance,amlx4sd", "amlogic, sc2";
++	coreelec-dt-id = "sc2_s905x4_4g";
++};
+diff --git a/common_drivers/drivers/mmc/host/mmc_partitions.c b/common_drivers/drivers/mmc/host/mmc_partitions.c
+index c889b8573..88f3e7ed7 100644
+--- a/common_drivers/drivers/mmc/host/mmc_partitions.c
++++ b/common_drivers/drivers/mmc/host/mmc_partitions.c
+@@ -140,6 +140,7 @@ static struct block_device *add_emmc_each_part(struct gendisk *disk, int partno,
+ 	if (!strcmp(info->volname, "misc") &&
+ 	    (of_machine_is_compatible("gtmedia,gt-combo") ||
+ 	     of_machine_is_compatible("oe-alliance,amlx3sd") ||
++	     of_machine_is_compatible("oe-alliance,amlx4sd") ||
+ 	     (!strcmp(dname, "mmcblk0") && of_machine_is_compatible("gtmedia,gtx-combo"))))
+ 		dev_set_name(pdev, "%sp%d", dname, partno);
+ 	else
+diff --git a/drivers/platform/gtx-stb-info.c b/drivers/platform/gtx-stb-info.c
+index d8b993318..2142ee2c7 100644
+--- a/drivers/platform/gtx-stb-info.c
++++ b/drivers/platform/gtx-stb-info.c
+@@ -21,6 +21,8 @@ static int __init gtx_stb_info_init(void)
+ 		model = "gtxcombo";
+ 	else if (of_machine_is_compatible("oe-alliance,amlx3sd"))
+ 		model = "amlx3sd";
++	else if (of_machine_is_compatible("oe-alliance,amlx4sd"))
++		model = "amlx4sd";
+ 	else
+ 		return 0;
+ 	stb = proc_mkdir("stb", NULL);
+diff --git a/include/linux/gtmedia-combo.h b/include/linux/gtmedia-combo.h
+index 01692309d..f53179724 100644
+--- a/include/linux/gtmedia-combo.h
++++ b/include/linux/gtmedia-combo.h
+@@ -8,7 +8,8 @@ static inline bool gtmedia_is_combo(void)
+ {
+ 	return of_machine_is_compatible("gtmedia,gt-combo") ||
+ 	       of_machine_is_compatible("gtmedia,gtx-combo") ||
+-	       of_machine_is_compatible("oe-alliance,amlx3sd");
++	       of_machine_is_compatible("oe-alliance,amlx3sd") ||
++	       of_machine_is_compatible("oe-alliance,amlx4sd");
+ }
+ 
+ #endif
+-- 
+2.43.0
+

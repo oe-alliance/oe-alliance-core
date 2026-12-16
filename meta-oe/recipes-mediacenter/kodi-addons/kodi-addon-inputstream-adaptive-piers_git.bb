@@ -13,11 +13,11 @@ RRECOMMENDS:${PN} = "kernel-module-ext2"
 
 # Track the Piers branch together with Kodi 22 so its binary API and third-party
 # add-on properties match the public STB Kodi build.
-SRCREV_default = "4bbfbc67f97b5c06760c7b40bfc51b787e4bd542"
+SRCREV_default = "ba7c48115cbb913e10681a4a0eafe653b7f15319"
 SRCREV_bento4 = "a4a4172467e592c17c7d823f81196e77e4486f91"
 SRCREV_FORMAT = "default_bento4"
 PV = "22.3.24+gitr"
-PR = "r1"
+PR = "r2"
 
 KODIADDONBRANCH = "Piers"
 

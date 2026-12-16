@@ -1,0 +1,33 @@
+From: OE-Alliance <oe-alliance@localhost>
+Subject: [PATCH] swt6621s_wifi: take the Wi-Fi address of Amlogic boxes
+
+The module made up a random address at every load.
+---
+--- a/src/swt6621s_wifi/skw_core.c
++++ b/src/swt6621s_wifi/skw_core.c
+@@ -59,6 +59,10 @@
+ };
+ 
+ static u8 skw_mac[ETH_ALEN];
++
++#if IS_ENABLED(CONFIG_AMLOGIC_WIFI)
++extern u8 *wifi_get_mac(void);	/* drivers/wireless/wifi/wifi_dt.c */
++#endif
+ static struct skw_global_config g_skw_config;
+ 
+ static unsigned long skw_chip_idx = 0;
+@@ -2442,6 +2446,14 @@
+ 		rockchip_wifi_mac_addr(skw_mac);
+ #endif
+ 
++#if IS_ENABLED(CONFIG_AMLOGIC_WIFI)
++	/* Amlogic: U-Boot passes the address of the box (mac_wifi=). Without it the
++	 * driver makes up a new one at every start, and the router a new IP address.
++	 */
++	if (!is_valid_ether_addr(skw_mac) && is_valid_ether_addr(wifi_get_mac()))
++		skw_ether_copy(skw_mac, wifi_get_mac());
++#endif
++
+ 	skw_setup_mac_address(wiphy, skw_mac, chip.mac);
+ 
+ 	if (skw_calib_download(wiphy, skw->fw.calib_file) < 0)

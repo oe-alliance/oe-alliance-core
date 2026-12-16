@@ -23,7 +23,7 @@ diff --git a/src/libcec/CECClient.cpp b/src/libcec/CECClient.cpp
 index ca061c3..f2b1afc 100644
 --- a/src/libcec/CECClient.cpp
 +++ b/src/libcec/CECClient.cpp
-@@ -329,6 +329,23 @@ bool CCECClient::AllocateLogicalAddresses(void)
+@@ -401,6 +401,23 @@ bool CCECClient::AllocateLogicalAddresses(void)
    // reset all previous LAs that were set
    m_configuration.logicalAddresses.Clear();
  
@@ -51,7 +51,7 @@ diff --git a/src/libcec/CECProcessor.cpp b/src/libcec/CECProcessor.cpp
 index 54ad956..7533de1 100644
 --- a/src/libcec/CECProcessor.cpp
 +++ b/src/libcec/CECProcessor.cpp
-@@ -210,6 +210,16 @@ void CCECProcessor::SetCECInitialised(bool bSetTo /* = true */)
+@@ -218,6 +218,16 @@ void CCECProcessor::SetCECInitialised(bool bSetTo /* = true */)
      UnregisterClients();
  }
  
@@ -68,7 +68,7 @@ index 54ad956..7533de1 100644
  bool CCECProcessor::TryLogicalAddress(cec_logical_address address, cec_version libCECSpecVersion /* = CEC_VERSION_1_4 */)
  {
    // find the device
-@@ -276,6 +286,8 @@ void *CCECProcessor::Process(void)
+@@ -284,6 +294,8 @@ void *CCECProcessor::Process(void)
      if (m_inBuffer.Pop(command, timeout))
        ProcessCommand(command);
  
@@ -77,7 +77,7 @@ index 54ad956..7533de1 100644
      if (CECInitialised() && !IsStopped())
      {
        // check clients for keypress timeouts
-@@ -297,7 +309,7 @@ void *CCECProcessor::Process(void)
+@@ -305,7 +317,7 @@ void *CCECProcessor::Process(void)
        {
          CECClientPtr primary = GetPrimaryClient();
          // only check whether the tv responds to polls when a client is connected and not in monitoring mode
@@ -86,7 +86,7 @@ index 54ad956..7533de1 100644
          {
            if (!m_busDevices->At(CECDEVICE_TV)->IsPresent())
            {
-@@ -537,7 +549,8 @@ bool CCECProcessor::Transmit(const cec_command &data, bool bIsReply)
+@@ -545,7 +557,8 @@ bool CCECProcessor::Transmit(const cec_command &data, bool bIsReply)
  
    return bIsReply ?
        adapterState == ADAPTER_MESSAGE_STATE_SENT_ACKED || adapterState == ADAPTER_MESSAGE_STATE_SENT || adapterState == ADAPTER_MESSAGE_STATE_WAITING_TO_BE_SENT :
@@ -96,7 +96,7 @@ index 54ad956..7533de1 100644
  }
  
  void CCECProcessor::TransmitAbort(cec_logical_address source, cec_logical_address destination, cec_opcode opcode, cec_abort_reason reason /* = CEC_ABORT_REASON_UNRECOGNIZED_OPCODE */)
-@@ -865,7 +878,9 @@ bool CCECProcessor::RegisterClient(CECClientPtr client)
+@@ -873,7 +886,9 @@ bool CCECProcessor::RegisterClient(CECClientPtr client)
  
    // source logical address for requests
    cec_logical_address sourceAddress(CECDEVICE_UNREGISTERED);
@@ -107,7 +107,7 @@ index 54ad956..7533de1 100644
    {
      if (m_communication->SupportsSourceLogicalAddress(CECDEVICE_FREEUSE))
        sourceAddress = CECDEVICE_FREEUSE;
-@@ -878,6 +893,9 @@ bool CCECProcessor::RegisterClient(CECClientPtr client)
+@@ -886,6 +901,9 @@ bool CCECProcessor::RegisterClient(CECClientPtr client)
  
    // ensure that we know the vendor id of the TV
    CCECBusDevice *tv = GetTV();
@@ -681,7 +681,7 @@ diff --git a/src/libcec/devices/CECBusDevice.cpp b/src/libcec/devices/CECBusDevi
 index ebab741..d846011 100644
 --- a/src/libcec/devices/CECBusDevice.cpp
 +++ b/src/libcec/devices/CECBusDevice.cpp
-@@ -870,7 +870,7 @@ cec_bus_device_status CCECBusDevice::GetStatus(bool bForcePoll /* = false */, bo
+@@ -878,7 +878,7 @@ cec_bus_device_status CCECBusDevice::GetStatus(bool bForcePoll /* = false */, bo
    {
      CLockObject lock(m_mutex);
      status = m_deviceStatus;
@@ -690,7 +690,7 @@ index ebab741..d846011 100644
          m_deviceStatus != CEC_DEVICE_STATUS_HANDLED_BY_LIBCEC &&
          // don't poll Samsung TVs because they can power on randomly
          (m_processor->GetDevice(CECDEVICE_TV)->GetCurrentVendorId() != CEC_VENDOR_SAMSUNG || m_iLogicalAddress != CECDEVICE_TV) &&
-@@ -978,6 +978,8 @@ bool CCECBusDevice::TransmitPoll(const cec_logical_address dest, bool bUpdateDev
+@@ -986,6 +986,8 @@ bool CCECBusDevice::TransmitPoll(const cec_logical_address dest, bool bUpdateDev
      destination = m_iLogicalAddress;
  
    CCECBusDevice *destDevice = m_processor->GetDevice(destination);

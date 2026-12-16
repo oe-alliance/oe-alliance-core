@@ -1,0 +1,17 @@
+#!/bin/sh
+# Called by udev for the input device of the meson-ir receiver: $1 = rc device
+# (rc0). Loads the Enigma2 keymap over the Kodi table of the kernel.
+rc=$1
+case "$rc" in rc[0-9]*) ;; *) exit 1 ;; esac
+/usr/bin/ir-keytable -c -w /etc/rc_keymaps/wetek-play2-e2.toml -s "$rc" || exit 1
+
+# The raw NEC decoder timestamps the edges in the interrupt handler. The demux,
+# DVR FIFO, video decoder and vsync interrupts all run on CPU 0 and can delay
+# a 560 us edge beyond its tolerance, which drops key presses. Move the IR
+# interrupt to CPU 3.
+irq=$(awk '$NF == "meson_ir" { sub(/:$/, "", $1); print $1; exit }' /proc/interrupts)
+if [ -n "$irq" ] && [ -w "/proc/irq/$irq/smp_affinity_list" ] &&
+   [ "$(cat /sys/devices/system/cpu/cpu3/online 2>/dev/null)" = 1 ]; then
+	echo 3 > "/proc/irq/$irq/smp_affinity_list"
+fi
+exit 0

@@ -1,7 +1,8 @@
 require kodi-addon-visualization.inc
 
 KODIADDONPLUGIN = "shadertoy"
-SRCREV = "034413fa3c8a1488c5f2a0603430439b242aa49f"
+SRCREV = "3d2b45888698f8330009670b632e805aa7889736"
 PV = "22.1.1+gitr"
+PR = "r1"
 
 DEPENDS += "jsoncpp"

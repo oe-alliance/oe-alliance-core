@@ -91,6 +91,8 @@ fi
         # hardware slave. Use native PCM with RetroArch's RW_INTERLEAVED
         # writes instead; keep other receiver audio configurations untouched.
         printf 'audio_device = "hw:0,0"\n'
+    elif [ -f /usr/share/retrogaming/kms ]; then
+        printf 'video_context_driver = "kms"\n'
     else
         printf 'video_context_driver = "fbdev_mali"\n'
     fi
@@ -237,6 +239,35 @@ restore_hisi_display()
             "${RETRO_HISI_ORIGINAL_HEIGHT}" >>"${RETRO_ARCH_LOG}" 2>&1 || true
         RETRO_HISI_ORIGINAL_WIDTH=""
         RETRO_HISI_ORIGINAL_HEIGHT=""
+    fi
+}
+
+# GTX (SM1, SC2): the video plane under the transparent pixels of a game shows
+# the last DVB frame or, after the service stopped, an empty (green) picture.
+# Switch it off for RetroArch and back on afterwards, as the standalone launcher
+# does; Enigma2 starts this one directly.
+RETRO_GTX_VIDEO_PLANE="/sys/class/video/disable_video"
+RETRO_GTX_VIDEO_STATE=""
+
+prepare_gtx_video_plane()
+{
+    [ -e /sys/class/misc/gtx-player-video0 ] && [ -w "${RETRO_GTX_VIDEO_PLANE}" ] || return 0
+    IFS= read -r RETRO_GTX_VIDEO_STATE < "${RETRO_GTX_VIDEO_PLANE}" || RETRO_GTX_VIDEO_STATE=""
+    case "${RETRO_GTX_VIDEO_STATE}" in
+        0|2)
+            printf '1\n' > "${RETRO_GTX_VIDEO_PLANE}" || RETRO_GTX_VIDEO_STATE=""
+            ;;
+        *)
+            RETRO_GTX_VIDEO_STATE=""
+            ;;
+    esac
+}
+
+restore_gtx_video_plane()
+{
+    if [ -n "${RETRO_GTX_VIDEO_STATE}" ]; then
+        printf '%s\n' "${RETRO_GTX_VIDEO_STATE}" > "${RETRO_GTX_VIDEO_PLANE}" || true
+        RETRO_GTX_VIDEO_STATE=""
     fi
 }
 
@@ -465,9 +496,10 @@ retro_prepare_log "${RETRO_PLATFORM_LOG}"
 retro_prepare_log "${RETRO_ARCH_LOG}"
 retro_prepare_log "${RETRO_EXIT_LOG}"
 : > "${RETRO_PLATFORM_LOG}"
-trap 'restore_nextv_display; restore_hisi_display' EXIT
+trap 'restore_nextv_display; restore_hisi_display; restore_gtx_video_plane' EXIT
 trap 'exit 143' HUP INT TERM
 prepare_hisi_display
+prepare_gtx_video_plane
 if ! prepare_nextv_display >> "${RETRO_PLATFORM_LOG}" 2>&1; then
     cp "${RETRO_PLATFORM_LOG}" "${RETRO_ARCH_LOG}"
     cat "${RETRO_PLATFORM_LOG}" >&2
@@ -500,5 +532,6 @@ if [ -n "${RETROARCH_MONITOR_PID}" ]; then
 fi
 restore_nextv_display
 restore_hisi_display
+restore_gtx_video_plane
 trap - EXIT HUP INT TERM
 exit "${RETROARCH_RESULT}"

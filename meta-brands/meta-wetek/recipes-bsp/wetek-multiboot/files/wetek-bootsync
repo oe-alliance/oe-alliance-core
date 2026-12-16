@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+# wetek-bootsync: copies the static boot files of an Enigma2 eMMC
+# installation (they come with the image) from FAT p1 (WETEKBOOT) into the
+# raw eMMC boot area at 620 MiB. U-Boot cannot find partitions on the eMMC:
+# the GXBB boot ROM checks the whole of sector 0, so the eMMC has no
+# partition table and Linux gets the partitions from blkdevparts. Layout:
+# docs/RECOVERY.md, boot-emmc.cmd.in.
+#
+#   620 MiB + 0        boot.scr (at most 256 KiB)
+#           + 256 KiB  marker "WETEKBD1" of the installation
+#           + 1 MiB    bootmenu.bin (below 1 MiB - 4 KiB)
+#           + 2 MiB    splash.bmp (at most 4 MiB)
+#   628 MiB            U-Boot environment (never written here)
+#
+# STARTUP, STARTUP_N, STARTUP_ONCE, settings.txt and bootconfig.txt are not
+# copied: the boot script reads p1 whole into memory and the boot menu reads
+# them from its FAT (go --fat), so the box always boots what is on p1.
+#
+# Nothing outside 620..628 MiB is ever written. Without --init the area has
+# to hold the boot data magic already (it was set up by the recovery), with
+# --init (eMMC installation in the recovery) it has to be empty.
+#
+#   wetek-bootsync [--init] [--quiet]
+from argparse import ArgumentParser
+from os import fsync, listdir, rmdir
+from os.path import exists, join
+from subprocess import run
+from sys import exit, stderr
+from tempfile import mkdtemp
+
+EMMC = "mmcblk0"
+MIB = 1 << 20
+AREA_START = 620 * MIB
+AREA_SIZE = 8 * MIB
+SCRIPT = (0, 256 << 10)
+DATA = (256 << 10, 768 << 10)
+MENU = (MIB, 0x7f8 * 512)
+SPLASH = (2 * MIB, 4 * MIB)
+MAGIC = b"WETEKBD1"
+# STARTUP_N the boot menu reads (fat.h of wetek-bootmenu)
+SLOTS = 32
+# p1 of the eMMC installation: 32 MiB at 4 MiB
+BOOT_PART = (4 * MIB // 512, 32 * MIB // 512)
+BLOCK = 4096
+
+
+def textFile(path):
+	try:
+		with open(path) as source:
+			return source.read().strip()
+	except OSError:
+		return ""
+
+
+def readArea(offset, size):
+	with open(f"/dev/{EMMC}", "rb") as source:
+		source.seek(offset)
+		return source.read(size)
+
+
+def bootPartition():
+	part = f"{EMMC}p1"
+	start = textFile(f"/sys/class/block/{part}/start")
+	size = textFile(f"/sys/class/block/{part}/size")
+	if (start, size) != tuple(str(x) for x in BOOT_PART):
+		return None
+	label = run(["blkid", "-o", "value", "-s", "LABEL", f"/dev/{part}"], capture_output=True, text=True).stdout.strip()
+	return part if label == "WETEKBOOT" else None
+
+
+def mountPoint(device):
+	for line in textFile("/proc/mounts").splitlines():
+		fields = line.split()
+		if len(fields) > 2 and fields[0] == f"/dev/{device}" and fields[2] == "vfat":
+			return fields[1].replace("\\040", " ")
+	return None
+
+
+def readFiles(directory):
+	files = {}
+	extra = [x for x in listdir(directory) if x.startswith("STARTUP_") and x[8:].isdigit() and int(x[8:]) > SLOTS]
+	if extra:
+		print(f"wetek-bootsync: only STARTUP_1..{SLOTS} reach the boot menu, left out: {' '.join(sorted(extra))}", file=stderr)
+	for name in ("boot.scr", "bootmenu.bin", "splash.bmp"):
+		path = join(directory, name)
+		if exists(path):
+			with open(path, "rb") as source:
+				files[name] = source.read()
+	return files
+
+
+def buildArea(files):
+	area = bytearray(AREA_SIZE)
+
+	def put(region, data, name):
+		offset, size = region
+		if len(data) > size:
+			raise ValueError(f"{name} is larger than its place in the boot area")
+		area[offset:offset + len(data)] = data
+
+	script = files.get("boot.scr", b"")
+	if script[:4] != bytes.fromhex("27051956"):
+		raise ValueError("boot.scr on p1 is missing or damaged")
+	put(SCRIPT, script, "boot.scr")
+	menu = files.get("bootmenu.bin", b"")
+	if not menu:
+		raise ValueError("bootmenu.bin on p1 is missing")
+	put(MENU, menu, "bootmenu.bin")
+	splash = files.get("splash.bmp", b"")
+	if splash[:2] == b"BM":
+		put(SPLASH, splash, "splash.bmp")
+
+	put(DATA, MAGIC, "marker")
+	return bytes(area)
+
+
+def writeArea(new, old):
+	# only the 4 KiB blocks that differ, the marker last
+	blocks = [x for x in range(0, AREA_SIZE, BLOCK) if new[x:x + BLOCK] != old[x:x + BLOCK]]
+	data = [x for x in blocks if DATA[0] <= x < DATA[0] + DATA[1]]
+	order = [x for x in blocks if x not in data] + data
+	with open(f"/dev/{EMMC}", "r+b", buffering=0) as sink:
+		for offset in order:
+			assert 0 <= offset and offset + BLOCK <= AREA_SIZE
+			sink.seek(AREA_START + offset)
+			sink.write(new[offset:offset + BLOCK])
+		fsync(sink.fileno())
+	run(["sync"], check=False)
+	with open("/proc/sys/vm/drop_caches", "w") as sink:
+		sink.write("3")
+	if readArea(AREA_START, AREA_SIZE) != new:
+		raise OSError("the eMMC boot area reads back differently")
+	return len(order)
+
+
+def main():
+	parser = ArgumentParser(description="Copy the eMMC boot files from p1 into the raw eMMC boot area.")
+	parser.add_argument("--init", action="store_true", help="first write into an empty area (recovery)")
+	parser.add_argument("--quiet", action="store_true")
+	args = parser.parse_args()
+	part = bootPartition()
+	if not part:
+		if not args.quiet:
+			print("wetek-bootsync: no Enigma2 eMMC installation")
+		return 0 if not args.init else 1
+	old = readArea(AREA_START, AREA_SIZE)
+	if args.init:
+		if old != bytes(AREA_SIZE) and old[DATA[0]:DATA[0] + 8] != MAGIC:
+			raise ValueError("the eMMC boot area at 620 MiB is not empty")
+	elif old[DATA[0]:DATA[0] + 8] != MAGIC:
+		raise ValueError("the eMMC boot area at 620 MiB holds no boot data")
+	directory = mountPoint(part)
+	temporary = None
+	if not directory:
+		temporary = directory = mkdtemp(prefix="wetek-bootsync-")
+		run(["mount", "-t", "vfat", "-o", "ro", f"/dev/{part}", directory], check=True, capture_output=True)
+	try:
+		files = readFiles(directory)
+	finally:
+		if temporary:
+			run(["umount", temporary], check=False)
+			rmdir(temporary)
+	new = buildArea(files)
+	if new == old:
+		if not args.quiet:
+			print("wetek-bootsync: boot area up to date")
+		return 0
+	count = writeArea(new, old)
+	print(f"wetek-bootsync: {count} blocks of the boot area written")
+	return 0
+
+
+if __name__ == "__main__":
+	try:
+		exit(main())
+	except (OSError, ValueError) as error:
+		print(f"wetek-bootsync: {error}", file=stderr)
+		exit(1)

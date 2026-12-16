@@ -10,7 +10,7 @@ require conf/python/python3-compileall.inc
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "${GITPKGVTAG}"
-PR = "r4"
+PR = "r6"
 
 inherit gittag allarch
 

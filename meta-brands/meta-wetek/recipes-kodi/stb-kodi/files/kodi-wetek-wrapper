@@ -1,0 +1,27 @@
+#!/bin/sh
+
+# WeTek GXBB: Kodi decodes through the V4L2 request API of amvdec and shows
+# the DRM PRIME frames on the video plane of meson-drm. dreamvideod holds
+# that plane (and the decoder) for Enigma2 while it runs, so it stops for
+# Kodi's lifetime and comes back before the init loop restarts Enigma2.
+
+if [ -r /tmp/stb-kodi-e2-audio ]; then
+    IFS=' ' read -r KODI_STB_INITIAL_VOLUME KODI_STB_INITIAL_MUTED < /tmp/stb-kodi-e2-audio
+    case "${KODI_STB_INITIAL_VOLUME:-}" in
+        ''|*[!0-9]*) unset KODI_STB_INITIAL_VOLUME ;;
+        *) export KODI_STB_INITIAL_VOLUME ;;
+    esac
+    case "${KODI_STB_INITIAL_MUTED:-}" in
+        0|1) export KODI_STB_INITIAL_MUTED ;;
+        *) unset KODI_STB_INITIAL_MUTED ;;
+    esac
+fi
+
+[ -x /etc/init.d/dreamvideod ] && /etc/init.d/dreamvideod stop
+
+. /usr/lib/kodi/kodi-stb-runtime.sh
+stb_kodi_run /usr/bin/kodi.real "$@"
+_kodi_status=$?
+
+[ -x /etc/init.d/dreamvideod ] && /etc/init.d/dreamvideod start
+exit ${_kodi_status}

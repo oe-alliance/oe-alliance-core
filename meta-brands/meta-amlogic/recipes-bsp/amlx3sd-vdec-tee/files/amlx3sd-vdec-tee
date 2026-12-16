@@ -1,0 +1,114 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Video decoder of amlx3sd boxes. The secure OS (Amlogic BL32) lets the decoder run
+# only after its trusted application has checked the signed decoder firmware
+# package; without it every picture times out (no video, no boot logo). The trusted
+# application belongs to the box's BL32: the boot menu copies it (read only) from the
+# box's Android to amlx3sd/tee/ on the SD boot partition, with Android's firmware.
+# The decoder driver of this image needs its own firmware (/lib/firmware/video):
+# Android's older one decodes MPEG-2 and H.264 still pictures, but HEVC times out
+# (Mecool KM1). Android's is only the fallback. Runs before the boot logo.
+# The image also ships a newer trusted application for the firmware: older BL32
+# builds (Octagon Spirit, TA v0.2) take this image's firmware package (v0.4) only with
+# a warning and then fail on every HEVC picture. The shipped one is tried first, the
+# box's own one is the fallback when its BL32 refuses the shipped one.
+# SC2 (S905X4) and S4 (S905Y4): the trusted application has another interface
+# (amlx3sd-vdec-fw finds it); the shipped trusted application is signed for SM1 and is
+# refused there. On SC2 only the box's own firmware package is known to decode, so it
+# comes first. On S4 (Dreambox Play UltraHD, TA v0.2) the box's package (v0.3) decodes
+# H.264 only, this image's (v0.4) also HEVC, VP9 and AV1: it comes first there.
+# S7 (S905Y5): own interface again; the BL32 refuses this image's package, only the
+# box's own one loads. Once loaded, it stays until the next start.
+# The S4 BL32 loads trusted applications from Linux only after the kernel has reported
+# the boot as complete (tee_info/sys_boot_complete, an SMC to BL32; it reads back 0).
+case "${1:-}" in
+start) ;;
+*) exit 0 ;;
+esac
+
+log() {
+	echo "amlx3sd-vdec-tee: $*"
+	echo "amlx3sd-vdec-tee: $*" > /dev/kmsg 2>/dev/null
+}
+param=/sys/module/firmware/parameters/dos_tee_enabled
+boot_complete=/sys/class/tee_info/sys_boot_complete
+files=/run/amlx3sd-tee
+shipped=/usr/share/amlx3sd-tee
+uuid=526fc4fc-7ee6-4a12-96e3-83da9565bce8
+
+[ -c /dev/tee0 ] || { log "no TEE device, decoder firmware stays local"; exit 0; }
+
+rm -rf "$files"
+mkdir -p "$files"
+boot=
+for dev in /dev/mmcblk*p1 /dev/sd?1; do
+	[ -b "$dev" ] || continue
+	if blkid "$dev" 2>/dev/null | grep -q 'LABEL="AMLX[0-9]BOOT"'; then boot=$dev; break; fi
+done
+if [ -n "$boot" ]; then
+	mounted=
+	while read -r source target rest; do
+		[ -b "$source" ] && [ "$(readlink -f "$source")" = "$boot" ] && { mounted=$target; break; }
+	done < /proc/mounts
+	if [ -n "$mounted" ]; then
+		cp "$mounted"/amlx3sd/tee/* "$files"/ 2>/dev/null
+	else
+		tmp=/run/amlx3sd-boot.$$
+		mkdir -p "$tmp" && mount -t vfat -o ro "$boot" "$tmp" && {
+			cp "$tmp"/amlx3sd/tee/* "$files"/ 2>/dev/null
+			umount "$tmp"
+		}
+		rmdir "$tmp" 2>/dev/null
+	fi
+fi
+[ -s "$files/$uuid.ta" ] && cp "$files/$uuid.ta" "$files/box-$uuid"
+if ! [ -s "$files/box-$uuid" ] && ! [ -s "$shipped/$uuid.ta" ]; then
+	log "no trusted applications in amlx3sd/tee/ on the boot partition (copied by the boot menu from Android)"
+	exit 0
+fi
+
+pidof tee-supplicant >/dev/null || /usr/sbin/tee-supplicant -d -l "$files" || { log "tee-supplicant failed"; exit 0; }
+[ -e "$param" ] || /sbin/modprobe amvdec_mmpeg12 2>/dev/null
+firmwares="/lib/firmware/video/video_ucode.bin $files/video_ucode.bin"
+tas="shipped box"
+compatible=$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null)
+if echo "$compatible" | grep -qx 'amlogic, *sc2'; then
+	firmwares="$files/video_ucode.bin /lib/firmware/video/video_ucode.bin"
+	tas="box"
+elif echo "$compatible" | grep -qx 'amlogic, *s4'; then
+	tas="box"
+elif echo "$compatible" | grep -qx 'amlogic, *s7'; then
+	firmwares="$files/video_ucode.bin"
+	tas="box"
+fi
+for firmware in $firmwares; do
+	[ -s "$firmware" ] || continue
+	for ta in $tas; do
+		case $ta in
+		shipped) source=$shipped/$uuid.ta ;;
+		box) source=$files/box-$uuid ;;
+		esac
+		[ -s "$source" ] && cp "$source" "$files/$uuid.ta" || continue
+		# exit status 2: the secure OS cannot load trusted applications yet
+		tries=4
+		while :; do
+			out=$(/usr/bin/amlx3sd-vdec-fw "$firmware" 2>&1)
+			rc=$?
+			log "$ta trusted application, $firmware: $out"
+			[ $rc -eq 2 ] && [ $tries -gt 0 ] || break
+			tries=$((tries - 1))
+			if [ -w "$boot_complete" ] && [ -z "$reported" ]; then
+				echo 1 > "$boot_complete" && log "boot reported as complete to the TEE"
+				reported=1
+			else
+				sleep 0.5
+			fi
+		done
+		if [ $rc -eq 0 ]; then
+			echo Y > "$param" && log "decoder firmware $firmware through the TEE ($ta trusted application)"
+			exit 0
+		fi
+	done
+done
+log "the TEE refused the decoder firmware, it stays local"
+exit 0

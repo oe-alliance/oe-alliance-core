@@ -14,6 +14,32 @@ PR = "r1"
 PR:gtcombo = "r2"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
+# Generic SD images (amlx3sd S905X3, amlx4sd S905X4): board files of the boxes and of
+# CoreELEC (SM1, SC2) plus board detection.
+FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
+SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
+    file://0002-media-dvbsky-give-the-bulk-stream-more-room.patch \
+    file://0003-media-meson-ir-take-the-interval-from-the-decoder.patch \
+    file://0004-media-video_sink-stop-the-keeper-free-recursion.patch \
+    file://0005-bluetooth-btmtksdio-bring-up-the-mt7668.patch \
+    file://0006-tee-optee-disable-the-logger-only-when-it-was-enabled.patch \
+    file://0007-amlx3sd-octagon-spirit-board.patch \
+    file://0008-amlx4sd-boards.patch \
+    file://0009-amlx4sd-octagon-spirit-pro-max-board.patch \
+    file://0010-media-dvbdev-keep-adapter-0-for-the-sc2-demux.patch \
+    file://0011-media-tsync-take-the-stream-input-pcr-on-sc2.patch \
+    file://0012-amlx4sd-s905y4-boards.patch \
+    file://0013-amlx4sd-dreambox-play-ultrahd-board.patch \
+    file://0014-amlx4sd-octagon-spirit-white-board.patch \
+    file://0015-amlx3sd-s905x2-boards-dreamtv-mini-ultrahd.patch \
+    file://0016-mmc-meson-g12a-acknowledge-an-interrupt-without-request.patch \
+    file://0017-mmc-meson-g12a-keep-the-tuned-delays-across-time-sharing.patch \
+    file://0018-mmc-meson-g12a-use-the-bounce-buffer-for-sdio-data.patch \
+    file://0019-media-tsync-start-the-live-tv-clock-after-a-media-player.patch \
+    file://0020-media-hdmitx21-add-the-audio-source-selection.patch \
+    file://0021-media-sc2-demux-take-the-data-written-to-the-dvr-device.patch \
+    file://0022-amlx4sd-s905y5-boards-hs86-pro-16.patch"
+
 DEPENDS += "flex-native openssl-native"
 
 # OE installs DTBs from arch/arm64/boot/dts. Keep the vendor header search path.
@@ -23,4 +49,14 @@ do_configure:prepend() {
     install -m 0644 ${S}/arch/arm64/configs/gtxcombo_defconfig ${B}/.config
     ${S}/scripts/config --file ${B}/.config --set-str MODPROBE_PATH "${base_sbindir}/modprobe"
     ${S}/scripts/config --file ${B}/.config --keep-case --module MT76x0U
+}
+
+# amlx3sd: Bluetooth of the MediaTek MT7668 on SDIO (Mecool KM1), see amlx3sd-bluetooth.
+# Broadcom SDIO WLAN (BCM43455 of the DreamTV Mini UltraHD, S905X2).
+do_configure:append:amlsd() {
+    ${S}/scripts/config --file ${B}/.config --module BT_MTKSDIO
+    ${S}/scripts/config --file ${B}/.config --module BRCMFMAC --enable BRCMFMAC_SDIO
+    # Enigma2 starts wpa_supplicant with -D wext: the cfg80211 compatibility layer.
+    ${S}/scripts/config --file ${B}/.config --enable CFG80211_WEXT
+    ${KERNEL_CONFIG_COMMAND}
 }

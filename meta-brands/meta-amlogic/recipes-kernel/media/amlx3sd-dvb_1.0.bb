@@ -1,0 +1,59 @@
+SUMMARY = "Tuner drivers for S905X3 boxes with an internal DVB frontend (e.g. Mecool K5)"
+DESCRIPTION = "Builds dvb_meson.ko (AVL6862/AVL6762, R848, R912, MxL603/608, AV201x, \
+M88RS6060, CXD2878 and more) from gtx-dvb-frontends. The module plugs into the \
+built-in aml_dvb_extern driver and is loaded only on boxes whose device tree \
+enables dvb-extern. Boxes without a tuner (e.g. Mecool KM1) never load it."
+LICENSE = "GPL-2.0-or-later"
+LIC_FILES_CHKSUM = "file://aml_dvb_extern_wrappers.c;beginline=1;endline=18;md5=b2e4d2e73c369838850f2319bfccb22f"
+COMPATIBLE_MACHINE = "^amlsd$"
+
+SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH} \
+    file://Kbuild.amlx3sd \
+    file://82-amlx3sd-dvb.rules \
+    file://amlx3sd-dvb.conf \
+"
+SRCREV = "${AUTOREV}"
+PV = "git"
+PKGV = "git${GITPKGV}"
+PR = "r0"
+S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
+
+inherit gitpkgv module
+
+# The upstream Kbuild only builds the GT Combo tuner module; build dvb_meson instead.
+do_configure:prepend() {
+    install -m 0644 ${UNPACKDIR}/Kbuild.amlx3sd ${S}/Kbuild
+}
+
+MAKE_TARGETS = "modules"
+EXTRA_OEMAKE += "-C ${STAGING_KERNEL_DIR} M=${S}"
+
+do_compile:append() {
+    test -s "${S}/dvb_meson.ko" || bbfatal "Kbuild did not produce dvb_meson.ko"
+}
+
+do_install:append() {
+    install -Dm0644 ${UNPACKDIR}/82-amlx3sd-dvb.rules ${D}${sysconfdir}/udev/rules.d/82-amlx3sd-dvb.rules
+    install -Dm0644 ${UNPACKDIR}/amlx3sd-dvb.conf ${D}${sysconfdir}/modprobe.d/amlx3sd-dvb.conf
+    # ${PN}-usb: DVBSky S960/S952 (mainline m88ds3103) ask for this name; same DS3103 firmware.
+    install -d ${D}${nonarch_base_libdir}/firmware
+    ln -sf dvb-fe-ds3103.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103.fw
+}
+
+# ${PN}: built-in tuners only (goes into the image).
+FILES:${PN} += "${sysconfdir}/udev/rules.d ${sysconfdir}/modprobe.d \
+    ${nonarch_base_libdir}/modules/${KERNEL_VERSION}/extra/modules.order.*"
+RDEPENDS:${PN} += "kernel-module-dvb-meson"
+
+# ${PN}-usb: USB tuners (DVBSky S960/T330 etc.). Meant for the feed; amlx3sd.conf
+# pulls it into the image only for the first USB tuner tests.
+PACKAGES =+ "${PN}-usb"
+ALLOW_EMPTY:${PN}-usb = "1"
+FILES:${PN}-usb = "${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103.fw"
+RDEPENDS:${PN}-usb = "firmware-dvb-fe-ds3xxx"
+# dvbsky loads its i2c drivers by name (dvb_module_probe), not by symbol: list them all.
+# sp2 is the CI of the S960CI/T680CI: without it, the 5.15 error path of
+# dvbsky_s960c_attach detaches the freed frontend, an oops, and PANIC_ON_OOPS resets
+# the box into Android (KM1, 12.12.2026).
+RRECOMMENDS:${PN}-usb = "kernel-module-dvb-usb-dvbsky kernel-module-m88ds3103 kernel-module-ts2020 \
+    kernel-module-si2168 kernel-module-si2157 kernel-module-sp2"

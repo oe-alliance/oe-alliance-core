@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Wed, 16 Dec 2026 18:45:00 +0000
+Subject: [PATCH] media: hdmitx21: add the audio_source selection of hdmitx20
+
+Enigma2 and the GTX audio service share the audio output (HDMI, S/PDIF,
+Bluetooth) in the attribute audio_source, which only hdmitx20 has. Newer SoCs
+such as the S905Y5 (S7) use hdmitx21: Enigma2 offered no selection and the
+service stayed on HDMI with a Bluetooth speaker connected.
+---
+--- a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c	2026-12-16 17:38:27.940445331 +0000
++++ b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c	2026-12-16 17:38:27.969445414 +0000
+@@ -3794,6 +3794,30 @@
+ static DEVICE_ATTR_RO(cs);
+ static DEVICE_ATTR_RO(cd);
+ static DEVICE_ATTR_RW(vid_mute);
++/* Shared output selection for Enigma2 and the GTX audio service, as in hdmitx20.
++ * The service configures the ALSA device and transmitter for this route.
++ */
++static unsigned int audio_source;
++
++static ssize_t audio_source_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%u\n", READ_ONCE(audio_source));
++}
++
++static ssize_t audio_source_store(struct device *dev,
++				  struct device_attribute *attr,
++				  const char *buf, size_t count)
++{
++	unsigned int source;
++
++	if (kstrtouint(buf, 10, &source) || source > 2)
++		return -EINVAL;
++	WRITE_ONCE(audio_source, source);
++	return count;
++}
++
++static DEVICE_ATTR_RW(audio_source);
+ static DEVICE_ATTR_RW(config);
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ static DEVICE_ATTR_RO(vrr_cap);
+@@ -4904,6 +4928,7 @@
+ 	ret = device_create_file(dev, &dev_attr_cd);
+ 	ret = device_create_file(dev, &dev_attr_vid_mute);
+ 	ret = device_create_file(dev, &dev_attr_config);
++	ret = device_create_file(dev, &dev_attr_audio_source);
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ 	ret = device_create_file(dev, &dev_attr_vrr_cap);
+ 	ret = device_create_file(dev, &dev_attr_vrr_mode);
+@@ -5130,6 +5155,7 @@
+ 	device_remove_file(dev, &dev_attr_cd);
+ 	device_remove_file(dev, &dev_attr_vid_mute);
+ 	device_remove_file(dev, &dev_attr_config);
++	device_remove_file(dev, &dev_attr_audio_source);
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ 	device_remove_file(dev, &dev_attr_vrr_cap);
+ 	device_remove_file(dev, &dev_attr_vrr_mode);

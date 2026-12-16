@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Mon, 7 Dec 2026 09:10:00 +0000
+Subject: [PATCH] media: meson-demux: allow 64 demux file descriptors
+
+The software demux had as many filters and feeds as the hardware has
+channels (31), and dmxdev takes its filter count from it. Every open of
+/dev/dvb/adapter0/demuxN takes one of them. Enigma2 alone held 26 on a
+service; with OSCam (dvbapi) the 31 ran out, opens failed with EMFILE
+and picture and sound stopped.
+
+A feed takes a hardware channel only while it runs, and the section
+filters of one PID share it, so the software side can be larger than the
+hardware. Give the software demux 64 filters and feeds; the tap array,
+indexed by the feed index, grows with it. The hardware channel and
+section filter counts stay as they are.
+
+Tested on the WeTek Play 2: Enigma2 and OSCam with 33 demux0
+descriptors open, no EMFILE, live TV runs.
+---
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
+@@ -50,6 +50,15 @@
+ #define FE_DEV_COUNT 		2
+ #define CHANNEL_COUNT 		31
+ #define FILTER_COUNT 		31
++/*
++ * Filters and feeds of the software demux, i.e. demux file descriptors.
++ * A feed takes a hardware channel only while it runs, and section filters
++ * of one PID share it, so this can be larger than the 31 hardware
++ * channels and filters. Enigma2 alone held 26 demux0 descriptors on a
++ * service; with a softcam the 31 ran out (EMFILE) and picture and sound
++ * stopped.
++ */
++#define SW_FILTER_COUNT		64
+ #define FILTER_LEN 		15
+ #define DSC_DEV_COUNT 		2
+ #define DSC_COUNT 		8
+@@ -221,7 +230,7 @@
+ 
+ 	/* TS taps, filtered in software from the full transport stream */
+ 	struct dvb_demux tap_demux;
+-	struct dmx_ts_feed *tap_feeds[FILTER_COUNT];
++	struct dmx_ts_feed *tap_feeds[SW_FILTER_COUNT];
+ 	unsigned int tap_users;
+ 
+ 	/* PCR of the primary programme, fed to dvb_stc */
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -322,7 +322,7 @@
+ 	dmx->demux.dmx.capabilities =
+ 		(DMX_TS_FILTERING | DMX_SECTION_FILTERING |
+ 		 DMX_MEMORY_BASED_FILTERING);
+-	dmx->demux.filternum = dmx->demux.feednum = FILTER_COUNT;
++	dmx->demux.filternum = dmx->demux.feednum = SW_FILTER_COUNT;
+ 	dmx->demux.priv = advb;
+ 	dmx->demux.start_feed = aml_dmx_hw_start_feed;
+ 	dmx->demux.stop_feed = aml_dmx_hw_stop_feed;

@@ -11,11 +11,13 @@ DEPENDS = "python3-backports-lzma"
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "${GITPKGVTAG}"
-PR = "r3"
+PR = "r4"
 
 inherit gittag allarch
 
-SRC_URI = "git://github.com/kiddac/Jedi-EPG-XStream.git;protocol=https;branch=main"
+SRC_URI = "git://github.com/kiddac/Jedi-EPG-XStream.git;protocol=https;branch=main \
+           file://0001-restore-missing-epg-directory-on-startup.patch \
+"
 
 S = "${UNPACKDIR}/${BP}/JediEPGXtream"
 
@@ -25,6 +27,9 @@ do_install () {
     chmod -R a+rX ${D}${libdir}/
     install -d ${D}${sysconfdir}
     cp -rf ${S}/etc/* ${D}${sysconfdir}/
+    install -m 0644 ${S}/etc/enigma2/jediepgxtream/epglist.txt \
+        ${D}${libdir}/enigma2/python/Plugins/Extensions/JediEPGXtream/epglist.txt
 }
 
 FILES:${PN} = "${libdir} ${sysconfdir}"
+CONFFILES:${PN} = "${sysconfdir}/enigma2/jediepgxtream/epglist.txt ${sysconfdir}/enigma2/jediepgxtream/epgdatalocation.txt"

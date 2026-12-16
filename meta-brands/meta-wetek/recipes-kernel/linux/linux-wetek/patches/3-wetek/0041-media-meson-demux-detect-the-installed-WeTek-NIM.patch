@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Mon, 7 Dec 2026 08:00:00 +0000
+Subject: [PATCH] media: meson-demux: detect the installed WeTek NIM
+
+The WeTek Play 2 takes one of three exchangeable NIMs in the same slot,
+on the same I2C bus and GPIOs: DVB-T/T2/C (CXD2841ER with the Sony
+Ascot3 or the MxL603), ATSC (MN88436 with the MxL603) or DVB-S/S2
+(AVL6211 with the AV2011). So far a device tree per NIM selected the
+driver, and the user had to pick the right one in boot.ini.
+
+Add the frontend compatible "wetek,nim", which probes the NIMs in the
+order of the vendor nimdetect (DVB-T, ATSC, DVB-S), and the overlay
+meson-gxbb-wetek-play2-auto with it. Every attach checks its chip and
+returns NULL on an I2C error; the chips sit at different addresses.
+The DVB-T NIM now also takes the MxL603 (vendor settings) and, as in the
+vendor driver, runs the IF AGC of the CXD2841ER without inversion.
+
+Attach every frontend part through dvb_attach(). With
+CONFIG_MEDIA_ATTACH, dvb_frontend_detach() drops one module reference
+per release op; the direct calls never took one, so a failed probe or a
+driver unbind left the frontend modules at a reference count of -1. The
+MxL60x release op lives in mxl60x_common, so the reference for those
+tuners is taken on that module. symbol_get() only takes GPL exports, so
+avl6211_attach() becomes EXPORT_SYMBOL_GPL like the other frontends.
+
+Tested on the WeTek Play 2 with the DVB-S NIM: the CXD2841ER probe finds
+no chip, the MN88436 probe gets no ACK, the AVL6211 attaches, and live
+TV runs. The DVB-T and ATSC NIMs are untested.
+---
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -56,6 +56,7 @@
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-wetek-play2-dvb-t.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-wetek-play2-dvb-s.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-wetek-play2-atsc.dtb
++dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-wetek-play2-auto.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s805x-libretech-ac.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s805x-p241.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s805y-xiaomi-aquaman.dtb
+@@ -114,4 +115,5 @@
+ meson-gxbb-wetek-play2-dvb-t-dtbs	:= meson-gxbb-wetek-play2.dtb meson-gxbb-wetek-play2-dvb-t.dtbo
+ meson-gxbb-wetek-play2-dvb-s-dtbs	:= meson-gxbb-wetek-play2.dtb meson-gxbb-wetek-play2-dvb-s.dtbo
+ meson-gxbb-wetek-play2-atsc-dtbs	:= meson-gxbb-wetek-play2.dtb meson-gxbb-wetek-play2-atsc.dtbo
++meson-gxbb-wetek-play2-auto-dtbs	:= meson-gxbb-wetek-play2.dtb meson-gxbb-wetek-play2-auto.dtbo
+ meson-sm1-khadas-vim3l-ts050-dtbs	:= meson-sm1-khadas-vim3l.dtb meson-khadas-vim3-ts050.dtbo
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek-play2-auto.dtso
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * WeTek Play 2 frontend overlay that detects the installed NIM:
++ * DVB-T/T2/C (CXD2841ER + Ascot3 or MxL603), ATSC (MN88436 + MxL603)
++ * or DVB-S/S2 (AVL6211 + AV2011)
++ */
++
++/dts-v1/;
++/plugin/;
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/gpio/meson-gxbb-gpio.h>
++
++&dvb_demux {
++	nim: frontend@0 {
++		compatible = "wetek,nim";
++		i2c-bus = <&i2c_A>;
++		fec-reset-gpios = <&gpio GPIOY_13 GPIO_ACTIVE_HIGH>;
++		power-ctrl-gpios = <&gpio GPIOY_15 GPIO_ACTIVE_HIGH>;
++	};
++};
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -40,6 +40,7 @@
+ #include <dvb-frontends/avl6862.h>
+ #include <dvb-frontends/ascot3.h>
+ #include <tuners/mxl603.h>
++#include <tuners/mxl60x_common.h>
+ #include <tuners/mxl608.h>
+ #include "c_stb_define.h"
+ #include "c_stb_regs_define.h"
+@@ -2389,6 +2390,25 @@
+ 	.i2c_address = 0x60,
+ };
+ 
++/* WeTek DVB-T NIM with the MxL603 instead of the Ascot3 (vendor nimdetect) */
++static struct mxl603_config mxl603cfg_dvbt = {
++	.xtal_freq_hz = MXL603_XTAL_24MHz,
++	.if_freq_hz = MXL603_IF_5MHz,
++	.agc_type = MXL603_AGC_SELF,
++	.xtal_cap = 16,
++	.gain_level = 11,
++	.if_out_gain_level = 11,
++	.agc_set_point = 66,
++	.agc_invert_pol = 0,
++	.invert_if = 1,
++	.loop_thru_enable = 0,
++	.clk_out_enable = 1,
++	.clk_out_div = 0,
++	.clk_out_ext = 0,
++	.xtal_sharing_mode = 0,
++	.single_supply_3_3V = 1,
++};
++
+ static struct mxl603_config mxl603cfg_atsc = {
+ 	.xtal_freq_hz = MXL603_XTAL_24MHz,
+ 	.if_freq_hz = MXL603_IF_5MHz,
+@@ -2479,6 +2499,127 @@
+ 	.use_lnb_pin60 = 0,
+ };
+ 
++/*
++ * With CONFIG_MEDIA_ATTACH, dvb_frontend_detach() drops one module
++ * reference per release op (demod, tuner), as taken by dvb_attach(). So
++ * every frontend part is attached through dvb_attach(); a direct call left
++ * the reference counts of the frontend modules at -1 after a detach. The
++ * MxL60x tuners are the exception: mxl603_attach() and mxl608_attach() live
++ * in their own modules, their release op in mxl60x_common, so the
++ * reference is taken on that one.
++ */
++static struct dvb_frontend *aml_mxl603_attach(struct dvb_frontend *fe,
++					      struct i2c_adapter *i2c, u8 addr,
++					      struct mxl603_config *cfg)
++{
++	if (!mxl603_attach(fe, i2c, addr, cfg))
++		return NULL;
++#ifdef CONFIG_MEDIA_ATTACH
++	symbol_get(mxl60x_attach);
++#endif
++	return fe;
++}
++
++static struct dvb_frontend *aml_mxl608_attach(struct dvb_frontend *fe,
++					      struct mxl608_config *cfg,
++					      struct i2c_adapter *i2c)
++{
++	if (!mxl608_attach(fe, cfg, i2c))
++		return NULL;
++#ifdef CONFIG_MEDIA_ATTACH
++	symbol_get(mxl60x_attach);
++#endif
++	return fe;
++}
++
++/*
++ * WeTek DVB-T/T2/C NIM: Sony CXD2841ER with either the Sony Ascot3 or the
++ * MaxLinear MxL603 tuner, both at 0x60. The Ascot3 has an ID register, so
++ * it goes first. The demod setup differs between the two tuners (group
++ * delay equaliser, IF frequency), so the demod is attached again for the
++ * MxL603. The IF AGC is not inverted, as in the vendor driver.
++ */
++static struct dvb_frontend *wetek_attach_dvb_t(struct device *dev,
++					       struct i2c_adapter *i2c)
++{
++	struct dvb_frontend *fe;
++
++	cxd2841cfg.flags = CXD2841ER_USE_GATECTRL | CXD2841ER_ASCOT |
++			   CXD2841ER_NO_AGCNEG;
++	fe = dvb_attach(cxd2841er_attach_t_c, &cxd2841cfg, i2c);
++	if (!fe)
++		return NULL;
++	if (dvb_attach(ascot3_attach, fe, &ascot3cfg, i2c)) {
++		dev_info(dev, "DVB-T/T2/C frontend: cxd2841er + ascot3\n");
++		return fe;
++	}
++	dvb_frontend_detach(fe);
++
++	cxd2841cfg.flags = CXD2841ER_USE_GATECTRL | CXD2841ER_AUTO_IFHZ |
++			   CXD2841ER_NO_AGCNEG;
++	fe = dvb_attach(cxd2841er_attach_t_c, &cxd2841cfg, i2c);
++	if (!fe)
++		return NULL;
++	if (aml_mxl603_attach(fe, i2c, 0x60, &mxl603cfg_dvbt)) {
++		dev_info(dev, "DVB-T/T2/C frontend: cxd2841er + mxl603\n");
++		return fe;
++	}
++	dev_err(dev, "DVB-T tuner attach failed\n");
++	dvb_frontend_detach(fe);
++	return NULL;
++}
++
++/* WeTek ATSC NIM: Panasonic MN88436 with the MxL603 */
++static struct dvb_frontend *wetek_attach_atsc(struct device *dev,
++					      struct i2c_adapter *i2c)
++{
++	struct dvb_frontend *fe;
++
++	fe = dvb_attach(mn88436_attach, i2c, 0);
++	if (!fe)
++		return NULL;
++	if (aml_mxl603_attach(fe, i2c, 0x60, &mxl603cfg_atsc)) {
++		dev_info(dev, "ATSC frontend: mn88436 + mxl603\n");
++		return fe;
++	}
++	dev_err(dev, "ATSC tuner attach failed\n");
++	dvb_frontend_detach(fe);
++	return NULL;
++}
++
++/* WeTek DVB-S/S2 NIM: Availink AVL6211 with the AV2011 */
++static struct dvb_frontend *wetek_attach_dvb_s(struct device *dev,
++					       struct i2c_adapter *i2c)
++{
++	struct dvb_frontend *fe;
++
++	fe = dvb_attach(avl6211_attach, i2c, &avl6211cfg, 0);
++	if (fe)
++		dev_info(dev, "DVB-S/S2 frontend: avl6211 + av2011\n");
++	return fe;
++}
++
++/*
++ * The WeTek NIMs are exchangeable and share the slot, its I2C bus and its
++ * GPIOs. "wetek,nim" probes them in the order of the vendor nimdetect:
++ * DVB-T, ATSC, DVB-S. Each attach checks its chip and gives up quietly on
++ * an I2C error, and the chips sit at different addresses.
++ */
++static struct dvb_frontend *wetek_attach_nim(struct device *dev,
++					     struct i2c_adapter *i2c)
++{
++	struct dvb_frontend *fe;
++
++	fe = wetek_attach_dvb_t(dev, i2c);
++	if (!fe)
++		fe = wetek_attach_atsc(dev, i2c);
++	if (!fe)
++		fe = wetek_attach_dvb_s(dev, i2c);
++	if (!fe)
++		dev_warn(dev, "no WeTek NIM found\n");
++	return fe;
++}
++
+ static void aml_dvb_attach_frontends(struct aml_dvb *advb,
+ 				     struct dvb_adapter *padapter)
+ {
+@@ -2549,20 +2690,15 @@
+ 		dev_info(dev, "using i2c adapter %s (bus %d)\n",
+ 			 i2c->name, i2c->nr);
+ 
+-		if (!strcmp(compat, "wetek,dvb-t")) {
+-			dev_info(dev, "attaching DVB-T frontend (cxd2841er + ascot3)\n");
+-			cxd2841cfg.flags = CXD2841ER_USE_GATECTRL | CXD2841ER_ASCOT;
+-			fe = cxd2841er_attach_t_c(&cxd2841cfg, i2c);
+-			if (fe && !ascot3_attach(fe, &ascot3cfg, i2c)) {
+-				dev_err(dev, "DVB-T tuner attach failed\n");
+-				dvb_frontend_detach(fe);
+-				fe = NULL;
+-			}
++		if (!strcmp(compat, "wetek,nim")) {
++			fe = wetek_attach_nim(dev, i2c);
++		} else if (!strcmp(compat, "wetek,dvb-t")) {
++			fe = wetek_attach_dvb_t(dev, i2c);
+ 		} else if (!strcmp(compat, "gtmedia,cxd2878")) {
+ 			dev_info(dev, "attaching DVB-T/T2/C frontend (cxd2878 + mxl603)\n");
+-			fe = cxd2878_attach(&cxd2878cfg, i2c);
++			fe = dvb_attach(cxd2878_attach, &cxd2878cfg, i2c);
+ 			if (fe) {
+-				if (!mxl603_attach(fe, i2c, 0x63,
++				if (!aml_mxl603_attach(fe, i2c, 0x63,
+ 						   &mxl603cfg_cxd2878)) {
+ 					dev_err(dev, "cxd2878 tuner attach failed\n");
+ 					dvb_frontend_detach(fe);
+@@ -2570,24 +2706,14 @@
+ 				}
+ 			}
+ 		} else if (!strcmp(compat, "wetek,dvb-s")) {
+-			dev_info(dev, "attaching DVB-S frontend (avl6211)\n");
+-			fe = avl6211_attach(i2c, &avl6211cfg, 0);
++			fe = wetek_attach_dvb_s(dev, i2c);
+ 		} else if (!strcmp(compat, "wetek,atsc")) {
+-			dev_info(dev, "attaching ATSC frontend (mn88436 + mxl603)\n");
+-			fe = mn88436_attach(i2c, 0);
+-			if (fe) {
+-				if (!mxl603_attach(fe, i2c, 0x60,
+-						   &mxl603cfg_atsc)) {
+-					dev_err(dev, "ATSC tuner attach failed\n");
+-					dvb_frontend_detach(fe);
+-					fe = NULL;
+-				}
+-			}
++			fe = wetek_attach_atsc(dev, i2c);
+ 		} else if (!strcmp(compat, "smartlabs,avl6762")) {
+ 			dev_info(dev, "attaching DVB-T/T2/C frontend (avl6762 + mxl608)\n");
+-			fe = avl6862_attach(&avl6862cfg, i2c);
++			fe = dvb_attach(avl6862_attach, &avl6862cfg, i2c);
+ 			if (fe) {
+-				if (!mxl608_attach(fe, &mxl608cfg, i2c)) {
++				if (!aml_mxl608_attach(fe, &mxl608cfg, i2c)) {
+ 					dev_err(dev, "avl6762 tuner attach failed\n");
+ 					dvb_frontend_detach(fe);
+ 					fe = NULL;
+--- a/drivers/media/dvb-frontends/avl6211.c
++++ b/drivers/media/dvb-frontends/avl6211.c
+@@ -2620,7 +2620,7 @@
+ 	return NULL;
+ }
+ 
+-EXPORT_SYMBOL(avl6211_attach);
++EXPORT_SYMBOL_GPL(avl6211_attach);
+ 
+ MODULE_DESCRIPTION("Availink AVL6211/AV2011 Demod/Tuner Driver");
+ MODULE_AUTHOR("Sasa Savic <sasa.savic.sr@gmail.com>");

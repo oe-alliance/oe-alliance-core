@@ -1,0 +1,286 @@
+From 962f9c15e8b0ebac5601a1fef0a6ab8b1422f4f7 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 10:38:36 +0000
+Subject: [PATCH 21/22] drm/meson: e2osd: place the OSD in the window of the
+ OSD calibration
+
+The OSD calibration of Enigma2 moves and sizes the OSD through
+/proc/stb/fb/dst_left, dst_top, dst_width and dst_height, hex values in a
+720x576 grid whatever the output mode. Enigma2 offers the calibration
+only when dst_left is writable.
+
+Offer the four entries. The primary plane then covers that window of the
+screen instead of all of it, scaled to the mode; each write moves the OSD
+at once, as the video tuning plugin writes the values without an apply.
+The window keeps at least half the screen each way.
+
+meson_plane accepted only planes that cover the CRTC. Let it take a
+window. With the scaler on, the OSD output window is the scaler input,
+which starts at the origin; the scaler output window places the picture.
+Setting the OSD window to the destination there worked only while the
+destination started at the origin too.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/meson/meson_e2osd.c | 126 ++++++++++++++++++++++++++--
+ drivers/gpu/drm/meson/meson_plane.c |  17 +++-
+ 2 files changed, 131 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_e2osd.c b/drivers/gpu/drm/meson/meson_e2osd.c
+index db858b4..026b80a 100644
+--- a/drivers/gpu/drm/meson/meson_e2osd.c
++++ b/drivers/gpu/drm/meson/meson_e2osd.c
+@@ -14,8 +14,9 @@
+  * with meson_ext_video (dreamvideo); commits here leave it alone.
+  *
+  * It also creates /proc/stb with what belongs to the box and its outputs
+- * rather than to a decoder: info, video/videomode* and the audio settings
+- * the audio service reads. The decoder drivers add their entries to it.
++ * rather than to a decoder: info, video/videomode*, the OSD window
++ * fb/dst_* and the audio settings the audio service reads. The decoder
++ * drivers add their entries to it.
+  */
+ 
+ #include <linux/ctype.h>
+@@ -46,6 +47,7 @@
+ #include <drm/drm_plane.h>
+ #include <drm/drm_prime.h>
+ #include <drm/drm_print.h>
++#include <drm/drm_rect.h>
+ #include <drm/drm_vblank.h>
+ 
+ #include "meson_drv.h"
+@@ -65,6 +67,17 @@ MODULE_PARM_DESC(e2osd, "fbdev OSD and /proc/stb for Enigma2 instead of the gene
+ #define MODE_NAME_LEN	16
+ #define SETTING_LEN	24
+ 
++/*
++ * fb/dst_*: the OSD window of the Enigma2 OSD calibration, in a 720x576
++ * grid whatever the mode; at least half the screen each way
++ */
++#define WIN_W		720
++#define WIN_H		576
++enum { WIN_LEFT, WIN_TOP, WIN_WIDTH, WIN_HEIGHT, WIN_N };
++static const char * const e2osd_win_names[WIN_N] = {
++	"dst_left", "dst_top", "dst_width", "dst_height",
++};
++
+ /* the output modes by their Enigma2 names, as CEA-861 video codes */
+ static const struct {
+ 	const char *name;
+@@ -129,6 +142,8 @@ struct meson_e2osd {
+ 	/* the OSD page shown, as fbdev sets it */
+ 	unsigned int xres, yres, yoffset;
+ 	bool blank;
++	/* the OSD window, fb/dst_* */
++	u32 win[WIN_N];
+ 	struct proc_dir_entry *stb;
+ };
+ 
+@@ -287,6 +302,25 @@ static void e2osd_initial_mode(struct meson_e2osd *osd)
+ 		e2osd_mode_name(osd, &osd->mode, osd->mode_name);
+ }
+ 
++/* caller holds osd->lock: the OSD window in pixels of the mode */
++static void e2osd_window(struct meson_e2osd *osd, struct drm_rect *r)
++{
++	unsigned int hd = osd->mode.hdisplay, vd = osd->mode.vdisplay;
++	u32 left = min(osd->win[WIN_LEFT], WIN_W / 2);
++	u32 top = min(osd->win[WIN_TOP], WIN_H / 2);
++	u32 width = clamp(osd->win[WIN_WIDTH], WIN_W / 2, WIN_W - left);
++	u32 height = clamp(osd->win[WIN_HEIGHT], WIN_H / 2, WIN_H - top);
++	int x = left * hd / WIN_W, y = top * vd / WIN_H;
++	int w = width * hd / WIN_W, h = height * vd / WIN_H;
++
++	/* an interlaced mode shows the OSD by fields */
++	if (osd->mode.flags & DRM_MODE_FLAG_INTERLACE) {
++		y &= ~1;
++		h &= ~1;
++	}
++	drm_rect_init(r, x, y, w, h);
++}
++
+ /*
+  * Caller holds osd->lock: put the output mode and the OSD page on the
+  * screen. Fails with -EBUSY while a userspace DRM master owns the display.
+@@ -303,6 +337,7 @@ static int e2osd_commit(struct meson_e2osd *osd)
+ 	struct drm_crtc_state *crtc_state;
+ 	struct drm_atomic_commit *state;
+ 	struct drm_connector *connector;
++	struct drm_rect win;
+ 	int ret;
+ 
+ 	if (!osd->mode_valid || !osd->connector || !osd->buffer)
+@@ -365,10 +400,11 @@ retry:
+ 		plane_state->src_y = osd->yoffset << 16;
+ 		plane_state->src_w = osd->xres << 16;
+ 		plane_state->src_h = osd->yres << 16;
+-		plane_state->crtc_x = 0;
+-		plane_state->crtc_y = 0;
+-		plane_state->crtc_w = osd->mode.hdisplay;
+-		plane_state->crtc_h = osd->mode.vdisplay;
++		e2osd_window(osd, &win);
++		plane_state->crtc_x = win.x1;
++		plane_state->crtc_y = win.y1;
++		plane_state->crtc_w = drm_rect_width(&win);
++		plane_state->crtc_h = drm_rect_height(&win);
+ 		plane_state->rotation = DRM_MODE_ROTATE_0;
+ 		/* Enigma2 draws with straight alpha */
+ 		plane_state->pixel_blend_mode = DRM_MODE_BLEND_COVERAGE;
+@@ -802,6 +838,72 @@ static const struct proc_ops e2osd_setting_ops = {
+ 	.proc_release = single_release,
+ };
+ 
++static int e2osd_win_show(struct seq_file *m, void *v)
++{
++	struct meson_e2osd *osd = m->private;
++	const char *name = m->file->f_path.dentry->d_name.name;
++	u32 value = 0;
++	int i;
++
++	i = match_string(e2osd_win_names, WIN_N, name);
++	if (i < 0)
++		return -EINVAL;
++	mutex_lock(&osd->lock);
++	value = osd->win[i];
++	mutex_unlock(&osd->lock);
++	seq_printf(m, "%08x\n", value);
++	return 0;
++}
++
++static int e2osd_win_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, e2osd_win_show, pde_data(inode));
++}
++
++/* hex like all dst_* entries of Enigma2; the OSD moves at once */
++static ssize_t e2osd_win_write(struct file *file, const char __user *ubuf,
++			       size_t len, loff_t *ppos)
++{
++	struct meson_e2osd *osd = pde_data(file_inode(file));
++	const char *name = file->f_path.dentry->d_name.name;
++	char buf[16];
++	u32 value, old;
++	int i, ret;
++
++	i = match_string(e2osd_win_names, WIN_N, name);
++	if (i < 0)
++		return -EINVAL;
++	if (!len || len >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++	buf[len] = '\0';
++	if (kstrtou32(strim(buf), 16, &value))
++		return -EINVAL;
++	if (value > (i == WIN_LEFT || i == WIN_WIDTH ? WIN_W : WIN_H))
++		return -EINVAL;
++
++	mutex_lock(&osd->lock);
++	old = osd->win[i];
++	osd->win[i] = value;
++	ret = e2osd_commit(osd);
++	if (ret == -EBUSY)
++		ret = 0;
++	else if (ret)
++		osd->win[i] = old;
++	mutex_unlock(&osd->lock);
++
++	return ret ? ret : len;
++}
++
++static const struct proc_ops e2osd_win_ops = {
++	.proc_open = e2osd_win_open,
++	.proc_read = seq_read,
++	.proc_write = e2osd_win_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
+ static const char *e2osd_model(void)
+ {
+ 	static const struct {
+@@ -838,7 +940,7 @@ static const char *e2osd_chipset(struct meson_drm *priv)
+ 
+ static int e2osd_proc_create(struct meson_e2osd *osd)
+ {
+-	struct proc_dir_entry *info, *video, *audio;
++	struct proc_dir_entry *info, *video, *audio, *fb;
+ 	char name[32];
+ 	int i;
+ 
+@@ -848,7 +950,8 @@ static int e2osd_proc_create(struct meson_e2osd *osd)
+ 	info = proc_mkdir("info", osd->stb);
+ 	video = proc_mkdir("video", osd->stb);
+ 	audio = proc_mkdir("audio", osd->stb);
+-	if (!info || !video || !audio)
++	fb = proc_mkdir("fb", osd->stb);
++	if (!info || !video || !audio || !fb)
+ 		goto err;
+ 
+ 	if (!proc_create_single_data("model", 0444, info, e2osd_show_str,
+@@ -878,6 +981,11 @@ static int e2osd_proc_create(struct meson_e2osd *osd)
+ 			goto err;
+ 	}
+ 
++	for (i = 0; i < WIN_N; i++)
++		if (!proc_create_data(e2osd_win_names[i], 0644, fb,
++				      &e2osd_win_ops, osd))
++			goto err;
++
+ 	return 0;
+ 
+ err:
+@@ -953,6 +1061,8 @@ int meson_e2osd_init(struct meson_drm *priv)
+ 		return -ENOMEM;
+ 	osd->priv = priv;
+ 	mutex_init(&osd->lock);
++	osd->win[WIN_WIDTH] = WIN_W;
++	osd->win[WIN_HEIGHT] = WIN_H;
+ 
+ 	ret = drm_client_init(dev, &osd->client, "meson-e2osd",
+ 			      &e2osd_client_funcs);
+diff --git a/drivers/gpu/drm/meson/meson_plane.c b/drivers/gpu/drm/meson/meson_plane.c
+index 422017a..c832ae4 100644
+--- a/drivers/gpu/drm/meson/meson_plane.c
++++ b/drivers/gpu/drm/meson/meson_plane.c
+@@ -93,13 +93,13 @@ static int meson_plane_atomic_check(struct drm_plane *plane,
+ 	 * - Downscaling up to 3x, for an OSD larger than the mode (a 1080
+ 	 *   line OSD on 720p or SD); the vertical scaler already halves
+ 	 *   every interlaced output
+-	 * - Final coordinates must match crtc size
++	 * - A window of the screen, for the OSD calibration of Enigma2
+ 	 */
+ 	return drm_atomic_helper_check_plane_state(new_plane_state,
+ 						   crtc_state,
+ 						   FRAC_16_16(1, 5),
+ 						   FRAC_16_16(3, 1),
+-						   false, true);
++						   true, true);
+ }
+ 
+ #define MESON_MOD_AFBC_VALID_BITS (AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 |	\
+@@ -354,8 +354,17 @@ static void meson_plane_atomic_update(struct drm_plane *plane,
+ 	priv->viu.osd1_blk0_cfg[2] =
+ 				((fixed16_to_int(new_state->src.y2) - 1) << 16) |
+ 				fixed16_to_int(new_state->src.y1);
+-	priv->viu.osd1_blk0_cfg[3] = ((dest.x2 - 1) << 16) | dest.x1;
+-	priv->viu.osd1_blk0_cfg[4] = ((dest.y2 - 1) << 16) | dest.y1;
++	/*
++	 * With the scaler on, the OSD feeds the scaler input from its origin
++	 * and the scaler output window places the picture on the screen.
++	 */
++	if (priv->viu.osd_sc_ctrl0) {
++		priv->viu.osd1_blk0_cfg[3] = (src_w - 1) << 16;
++		priv->viu.osd1_blk0_cfg[4] = (src_h - 1) << 16;
++	} else {
++		priv->viu.osd1_blk0_cfg[3] = ((dest.x2 - 1) << 16) | dest.x1;
++		priv->viu.osd1_blk0_cfg[4] = ((dest.y2 - 1) << 16) | dest.y1;
++	}
+ 
+ 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A) ||
+ 	    meson_vpu_is_compatible(priv, VPU_COMPATIBLE_S4)) {
+-- 
+2.43.0
+

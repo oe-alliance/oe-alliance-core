@@ -1,0 +1,94 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          wetek-resizerootfs
+# Required-Start:    $local_fs
+# Required-Stop:
+# Default-Start:     S
+# Default-Stop:
+# Short-Description: Grow the root partition to the end of the SD card once
+### END INIT INFO
+#
+# The SD card image carries a root partition of IMAGE_ROOTFS_SIZE. On the
+# first boot after flashing this grows the root partition to the end of the
+# card, tells the kernel the new size and grows the mounted ext4 with it.
+# Only a root partition on an MBR disk with no partition behind it is grown.
+
+MARKER=/etc/.wetek-resizerootfs-done
+# Less free space behind the root partition is not worth a resize
+MIN_GROW_SECTORS=65536
+
+[ "$1" = "start" ] || [ -z "$1" ] || exit 0
+[ -e "$MARKER" ] && exit 0
+
+log() {
+	echo "wetek-resizerootfs: $*"
+	echo "wetek-resizerootfs: $*" > /dev/kmsg 2>/dev/null
+}
+
+done_marker() {
+	touch "$MARKER"
+	exit 0
+}
+
+majmin=$(awk '$5 == "/" { print $3; exit }' /proc/self/mountinfo)
+sys=$(readlink -f "/sys/dev/block/$majmin" 2>/dev/null)
+if [ -z "$sys" ] || [ ! -f "$sys/partition" ]; then
+	log "root ($majmin) is not a disk partition, nothing to do"
+	done_marker
+fi
+
+part=$(cat "$sys/partition")
+pname=$(basename "$sys")
+dname=$(basename "$(dirname "$sys")")
+disk=/dev/$dname
+start=$(cat "$sys/start")
+size=$(cat "$sys/size")
+disksize=$(cat "/sys/block/$dname/size")
+
+# Never on the eMMC (it has boot0/boot1): it has no partition table, the
+# GXBB boot ROM checks the whole of sector 0 as part of the loader, and its
+# root partition already reaches the end (blkdevparts)
+if [ -e "/sys/block/$dname/${dname}boot0" ]; then
+	log "$disk is the eMMC, never partitioned here"
+	done_marker
+fi
+
+if ! sfdisk --dump "$disk" 2>/dev/null | grep -q '^label: dos'; then
+	log "$disk has no MBR partition table, not resized"
+	done_marker
+fi
+
+for p in /sys/block/"$dname"/"$dname"*; do
+	[ -f "$p/start" ] || continue
+	if [ "$(cat "$p/start")" -gt "$start" ]; then
+		log "$(basename "$p") lies behind the root partition $pname, not resized"
+		done_marker
+	fi
+done
+
+newsize=$((disksize - start))
+if [ "$newsize" -lt $((size + MIN_GROW_SECTORS)) ]; then
+	# the table may have been grown on an earlier boot whose resize failed
+	resize2fs "/dev/$pname" >/dev/null 2>&1 || { log "resize2fs failed"; exit 1; }
+	log "$pname already fills $disk"
+	done_marker
+fi
+
+log "growing $pname from $((size / 2048)) MiB to $((newsize / 2048)) MiB, do not unplug power"
+if ! echo ",$newsize" | sfdisk --force --no-reread --no-tell-kernel -N "$part" "$disk" >/dev/null 2>&1; then
+	log "sfdisk failed"
+	exit 1
+fi
+sync
+# The disk is busy, so the kernel cannot reread the table: resize the
+# partition in place (BLKPG)
+if ! resizepart "$disk" "$part" "$newsize"; then
+	log "resizepart failed, the filesystem is grown on the next boot"
+	exit 1
+fi
+if ! resize2fs "/dev/$pname"; then
+	log "resize2fs failed"
+	exit 1
+fi
+log "root filesystem grown to $((newsize / 2048)) MiB"
+done_marker

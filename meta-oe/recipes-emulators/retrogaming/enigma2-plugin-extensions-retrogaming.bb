@@ -69,6 +69,11 @@ do_install:append() {
         install -m 0755 ${B}/openatv-retrogaming-hisi-display ${D}${bindir}/
     fi
 
+    # Mesa machines: RetroArch takes the display as DRM master (KMS/GBM)
+    if ${@bb.utils.contains('MACHINE_FEATURES', 'retrogaming-kms', 'true', 'false', d)}; then
+        touch ${D}${datadir}/retrogaming/kms
+    fi
+
     if ${@bb.utils.contains('MACHINE_FEATURES', 'retrogaming-highperformance', 'true', 'false', d)}; then
         install -d ${D}${datadir}/retrogaming
         touch ${D}${datadir}/retrogaming/high-performance

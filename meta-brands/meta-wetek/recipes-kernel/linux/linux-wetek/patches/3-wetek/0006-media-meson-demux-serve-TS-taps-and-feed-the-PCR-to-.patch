@@ -1,0 +1,641 @@
+From dfa2656aa8345a9eb659539ff9e2b4d938c17841 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sat, 5 Dec 2026 21:19:20 +0000
+Subject: [PATCH 6/6] media: meson-demux: serve TS taps and feed the PCR to
+ dvb_stc
+
+The hardware channels of the Amlogic demux only feed the on-chip
+parsers, the section filters and the recorder. Filters that want complete
+TS packets or PES payload (DMX_OUT_TSDEMUX_TAP, DMX_OUT_TAP and decoder
+filters taken over by a dmxdev_av sink) never received data.
+
+Add a software tap demux per hardware demux. Such filters get no
+hardware channel; while any of them runs, the recorder writes the whole
+transport stream into the async FIFO (TS_RECORDER_SELECT) and the tap
+demux filters it. A free async FIFO is linked to the demux if none is.
+DVR feeds are mirrored into the tap demux so that recordings still get
+only their PIDs in that mode. During DVR playback from memory no feed
+touches the hardware, dvb_demux filters the written data itself. The FIFO
+flush size drops from 256 KiB to 32 KiB to keep the delivery latency low
+on the full stream. The module parameter taps=0 restores the old
+behaviour.
+
+For DMX_PES_PCR0 decoder filters, enable the PCR capture on the system
+channel (ASSIGN_PID_NUMBER, PCR90K_CTL from clk81) and feed dvb_stc. The
+PCR_READY interrupt provides the capture time and PCR_DEMUX bits 31..0;
+bit 32 is taken from the same PCR in the software filtered stream.
+
+Based on the TS tap and PCR handling of the GTMedia GTX media modules.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+---
+ .../platform/amlogic/meson-demux/aml_dmx.c    | 390 +++++++++++++++++-
+ .../platform/amlogic/meson-demux/aml_dvb.c    |  27 +-
+ .../platform/amlogic/meson-demux/aml_dvb.h    |  15 +
+ 3 files changed, 409 insertions(+), 23 deletions(-)
+
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_dmx.c b/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
+index 9e92b3a..f6c9a0d 100644
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
+@@ -34,6 +34,8 @@
+ #include <linux/dvb/aml_dmx_ext.h>
+ #include <linux/sched/signal.h>
+ 
++#include <media/dvb_stc.h>
++
+ #include "c_stb_define.h"
+ #include "c_stb_regs_define.h"
+ #include "aml_dvb.h"
+@@ -498,6 +500,7 @@ static void dmxn_op_chan(int dmx, int ch, int (*op)(int, int), int ch_op)
+ 
+ static int dmx_remove_feed(struct aml_dmx *dmx, struct dvb_demux_feed *feed);
+ static void reset_async_fifos(struct aml_dvb *dvb);
++static int dmx_enable(struct aml_dmx *dmx);
+ static int dmx_add_feed(struct aml_dmx *dmx, struct dvb_demux_feed *feed);
+ static int dmx_smallsec_set(struct aml_smallsec *ss, int enable, int bufsize,
+ 			    int force);
+@@ -1302,6 +1305,11 @@ static irqreturn_t dmx_irq_handler(int irq_number, void *para)
+ 	}
+ 	if (status & (1 << OTHER_PES_READY))
+ 		process_pes(dmx);
++	if ((status & (1 << PCR_READY)) && dmx->pcr_stc) {
++		dmx->pcr_hw_time = ktime_get();
++		dmx->pcr_hw = DMX_READ_REG(dmx->id, PCR_DEMUX);
++		dmx->pcr_hw_valid = true;
++	}
+ 	if (status & (1 << OM_CMD_READ_PENDING))
+ 		process_om_read(dmx);
+ 	if (status & (1 << TS_ERROR_PIN))
+@@ -1389,6 +1397,262 @@ static inline int dmx_get_afifo_size(struct aml_asyncfifo *afifo)
+ 							asyncfifo_buf_len;
+ }
+ 
++/*
++ * TS taps
++ *
++ * Filters that want complete TS packets or PES payload from the live input
++ * (decoder filters taken over by a dmxdev_av sink, DMX_OUT_TSDEMUX_TAP and
++ * DMX_OUT_TAP) cannot be served by the hardware channels, which only feed
++ * the on-chip parsers, the section filters and the recorder. While such a
++ * filter runs, the recorder writes the whole transport stream into the
++ * async FIFO and tap_demux filters it in software. DVR feeds are mirrored
++ * into tap_demux so that recordings still get just their PIDs then.
++ *
++ * During DVR playback (memory frontend) dvb_demux filters the written data
++ * itself, so no feed touches the hardware.
++ */
++static bool taps = true;
++module_param(taps, bool, 0444);
++MODULE_PARM_DESC(taps, "serve TS taps from the full transport stream");
++
++static struct lock_class_key dmx_tap_mutex_key;
++static struct lock_class_key dmx_tap_lock_key;
++
++static bool dmx_tap_feed(struct dvb_demux_feed *feed)
++{
++	return feed->type == DMX_TYPE_TS && feed->pes_type == DMX_PES_OTHER &&
++	       (feed->ts_type & ~TS_PAYLOAD_ONLY) == (TS_PACKET | TS_DEMUX);
++}
++
++static bool dmx_pcr_feed(struct dvb_demux_feed *feed)
++{
++	return feed->type == DMX_TYPE_TS && feed->pes_type == DMX_PES_PCR0 &&
++	       (feed->ts_type & TS_DECODER);
++}
++
++static bool dmx_memory_input(struct aml_dmx *dmx)
++{
++	return dmx->demux.dmx.frontend &&
++	       dmx->demux.dmx.frontend->source == DMX_MEMORY_FE;
++}
++
++/* The async FIFO recording this demux; links a free one. Under dvb->slock. */
++static struct aml_asyncfifo *dmx_tap_fifo(struct aml_dmx *dmx)
++{
++	struct aml_dvb *dvb = (struct aml_dvb *)dmx->demux.priv;
++	struct aml_asyncfifo *unused = NULL;
++	int i;
++
++	for (i = 0; i < dvb->async_fifo_total_count; i++) {
++		struct aml_asyncfifo *afifo = &dvb->asyncfifo[i];
++
++		if (!afifo->init || afifo->secure_enable || sf_afifo_sf(afifo))
++			continue;
++		if (afifo->source == dmx->id)
++			return afifo;
++		if (afifo->source == AM_DMX_MAX && !unused)
++			unused = afifo;
++	}
++
++	if (unused) {
++		pr_inf("asyncfifo %d linked to demux %d for TS taps\n",
++		       unused->id, dmx->id);
++		unused->source = dmx->id;
++		reset_async_fifos(dvb);
++	}
++
++	return unused;
++}
++
++/* Under dvb->slock. */
++static int dmx_tap_get(struct aml_dmx *dmx)
++{
++	if (!dmx_tap_fifo(dmx))
++		return -ENODEV;
++
++	if (++dmx->tap_users == 1) {
++		dmx->tap_demux.tsbufp = 0;
++		dmx_enable(dmx);
++	}
++
++	return 0;
++}
++
++/* Under dvb->slock. */
++static void dmx_tap_put(struct aml_dmx *dmx)
++{
++	if (!--dmx->tap_users)
++		dmx_enable(dmx);
++}
++
++static int dmx_tap_forward(const u8 *buf1, size_t len1, const u8 *buf2,
++			   size_t len2, struct dmx_ts_feed *tap, u32 *flags)
++{
++	struct dvb_demux_feed *feed = tap->priv;
++
++	return feed->cb.ts(buf1, len1, buf2, len2, &feed->feed.ts, flags);
++}
++
++static int dmx_tap_open(struct aml_dmx *dmx, struct dvb_demux_feed *feed)
++{
++	struct dmx_demux *sw = &dmx->tap_demux.dmx;
++	struct dmx_ts_feed *tap;
++	int ret;
++
++	ret = sw->allocate_ts_feed(sw, &tap, dmx_tap_forward);
++	if (ret < 0)
++		return ret;
++
++	tap->priv = feed;
++	ret = tap->set(tap, feed->pid,
++		       feed->ts_type & (TS_PACKET | TS_DEMUX | TS_PAYLOAD_ONLY),
++		       DMX_PES_OTHER, 0);
++	if (!ret)
++		ret = tap->start_filtering(tap);
++	if (ret < 0) {
++		sw->release_ts_feed(sw, tap);
++		return ret;
++	}
++
++	dmx->tap_feeds[feed->index] = tap;
++	return 0;
++}
++
++static void dmx_tap_close(struct aml_dmx *dmx, struct dvb_demux_feed *feed)
++{
++	struct dmx_ts_feed *tap = dmx->tap_feeds[feed->index];
++	struct dmx_demux *sw = &dmx->tap_demux.dmx;
++
++	if (!tap)
++		return;
++
++	tap->stop_filtering(tap);
++	sw->release_ts_feed(sw, tap);
++	dmx->tap_feeds[feed->index] = NULL;
++}
++
++/*
++ * PCR of the primary programme for dvb_stc. PCR_DEMUX holds bits 31..0 of
++ * the newest PCR, latched by the hardware; the PCR_READY interrupt gives
++ * the capture time. Bit 32 comes from the same PCR seen in the software
++ * filtered stream. Runs under dvb->slock from the FIFO tasklet.
++ */
++static int dmx_pcr_tap(const u8 *buf1, size_t len1, const u8 *buf2,
++		       size_t len2, struct dmx_ts_feed *tap, u32 *flags)
++{
++	struct aml_dmx *dmx = tap->priv;
++	const u8 *p = buf1;
++	u64 pcr;
++
++	if (len1 != 188 || (p[1] & 0x80) || !(p[3] & 0x20) || p[4] < 7 ||
++	    !(p[5] & 0x10))
++		return 0;
++	if (!dmx->pcr_stc || !dmx->pcr_hw_valid)
++		return 0;
++
++	pcr = ((u64)p[6] << 25) | (p[7] << 17) | (p[8] << 9) | (p[9] << 1) |
++	      (p[10] >> 7);
++	pcr = (pcr + (s32)(dmx->pcr_hw - (u32)pcr)) & DVB_STC_MASK;
++
++	dvb_stc_pcr_update(pcr, dmx->pcr_hw_time, p[5] & 0x80);
++	dmx->pcr_hw_valid = false;
++
++	return 0;
++}
++
++static int dmx_pcr_tap_open(struct aml_dmx *dmx, u16 pid)
++{
++	struct dmx_demux *sw = &dmx->tap_demux.dmx;
++	struct dmx_ts_feed *tap;
++	int ret;
++
++	ret = sw->allocate_ts_feed(sw, &tap, dmx_pcr_tap);
++	if (ret < 0)
++		return ret;
++
++	tap->priv = dmx;
++	ret = tap->set(tap, pid, TS_PACKET, DMX_PES_OTHER, 0);
++	if (!ret)
++		ret = tap->start_filtering(tap);
++	if (ret < 0) {
++		sw->release_ts_feed(sw, tap);
++		return ret;
++	}
++
++	dmx->pcr_tap = tap;
++	return 0;
++}
++
++static void dmx_pcr_tap_close(struct aml_dmx *dmx)
++{
++	struct dmx_demux *sw = &dmx->tap_demux.dmx;
++
++	if (!dmx->pcr_tap)
++		return;
++
++	dmx->pcr_tap->stop_filtering(dmx->pcr_tap);
++	sw->release_ts_feed(sw, dmx->pcr_tap);
++	dmx->pcr_tap = NULL;
++}
++
++/* Data from the async FIFO. Under dvb->slock. */
++static void dmx_fifo_ts(struct aml_asyncfifo *afifo,
++			struct aml_channel *channel, u8 *data, size_t len)
++{
++	struct aml_dmx *dmx = &afifo->dvb->dmx[afifo->source];
++
++	if (dmx->tap_users) {
++		dvb_dmx_swfilter(&dmx->tap_demux, data, len);
++		if (!dmx->dump_ts_select)
++			return;
++	}
++
++	if (channel)
++		channel->dvr_feed->cb.ts(data, len, NULL, 0,
++					 &channel->dvr_feed->feed.ts, NULL);
++}
++
++static int dmx_tap_start_feed(struct dvb_demux_feed *feed)
++{
++	return 0;
++}
++
++static int dmx_tap_stop_feed(struct dvb_demux_feed *feed)
++{
++	return 0;
++}
++
++int aml_dmx_taps_init(struct aml_dmx *dmx)
++{
++	struct dvb_demux *sw = &dmx->tap_demux;
++	int ret;
++
++	if (!taps)
++		return 0;
++
++	/* one tap per feed of the hardware demux, plus the PCR tap */
++	sw->feednum = sw->filternum = FILTER_COUNT + 1;
++	sw->priv = dmx;
++	sw->start_feed = dmx_tap_start_feed;
++	sw->stop_feed = dmx_tap_stop_feed;
++	ret = dvb_dmx_init(sw);
++	if (ret < 0)
++		return ret;
++
++	lockdep_set_class(&sw->mutex, &dmx_tap_mutex_key);
++	lockdep_set_class(&sw->lock, &dmx_tap_lock_key);
++	return 0;
++}
++
++void aml_dmx_taps_release(struct aml_dmx *dmx)
++{
++	if (!dmx->tap_demux.feed)
++		return;
++
++	dvb_dmx_release(&dmx->tap_demux);
++	dmx->tap_demux.feed = NULL;
++}
++
+ static void dvr_process_channel(struct aml_asyncfifo *afifo,
+ 				struct aml_channel *channel, u32 total,
+ 				u32 size, struct aml_swfilter *sf)
+@@ -1411,11 +1675,10 @@ static void dvr_process_channel(struct aml_asyncfifo *afifo,
+ 								  size,
+ 						  cnt * size);
+ 			else
+-				channel->dvr_feed->cb.ts(
+-					(u8 *)afifo->pages +
+-						afifo->buf_read * size,
+-					cnt * size, NULL, 0,
+-					&channel->dvr_feed->feed.ts, 0);
++				dmx_fifo_ts(afifo, channel,
++					    (u8 *)afifo->pages +
++						    afifo->buf_read * size,
++					    cnt * size);
+ 		} else {
+ 			blk.addr = afifo->blk.addr + afifo->buf_read * size;
+ 			blk.len = cnt * size;
+@@ -1425,7 +1688,7 @@ static void dvr_process_channel(struct aml_asyncfifo *afifo,
+ 							  afifo->buf_read *
+ 								  size,
+ 						  cnt * size);
+-			else {
++			else if (channel) {
+ 				channel->dvr_feed->cb.ts(
+ 					(u8 *)&blk,
+ 					sizeof(struct aml_dvr_block), NULL, 0,
+@@ -1450,11 +1713,10 @@ static void dvr_process_channel(struct aml_asyncfifo *afifo,
+ 							afifo->buf_read * size,
+ 						cnt * size);
+ 			} else {
+-				channel->dvr_feed->cb.ts(
+-					(u8 *)afifo->pages +
+-						afifo->buf_read * size,
+-					cnt * size, NULL, 0,
+-					&channel->dvr_feed->feed.ts, 0);
++				dmx_fifo_ts(afifo, channel,
++					    (u8 *)afifo->pages +
++						    afifo->buf_read * size,
++					    cnt * size);
+ 			}
+ 		} else {
+ 			blk.addr = afifo->blk.addr + afifo->buf_read * size;
+@@ -1465,7 +1727,7 @@ static void dvr_process_channel(struct aml_asyncfifo *afifo,
+ 							  afifo->buf_read *
+ 								  size,
+ 						  cnt * size);
+-			else {
++			else if (channel) {
+ 				channel->dvr_feed->cb.ts(
+ 					(u8 *)&blk,
+ 					sizeof(struct aml_dvr_block), NULL, 0,
+@@ -1525,6 +1787,9 @@ static void dvr_irq_bh_handler(unsigned long arg)
+ 					break;
+ 				}
+ 			}
++			if (i == CHANNEL_COUNT && dmx->tap_users && !issf)
++				dvr_process_channel(afifo, NULL, total, size,
++						    NULL);
+ 		}
+ 	}
+ 	if (dvb)
+@@ -3027,7 +3292,8 @@ static int dmx_get_record_flag(struct aml_dmx *dmx)
+ 	}
+ 
+ 	for (i = 0; i < CHANNEL_COUNT; i++) {
+-		if (dmx->channel[i].used && dmx->channel[i].dvr_feed) {
++		if (dmx->tap_users ||
++		    (dmx->channel[i].used && dmx->channel[i].dvr_feed)) {
+ 			if (!dmx->record) {
+ 				pr_error(
+ 					"dmx_get_record_flag set record dmx->id: %d\n",
+@@ -3239,7 +3505,7 @@ static int dmx_enable(struct aml_dmx *dmx)
+ 	pr_dbg("[dmx-%d]src: %d, rec: %d, hi_bsf: %d, dsc: %d\n", dmx->id,
+ 	       dmx->source, record, hi_bsf, fec_core_sel);
+ 
+-	if (dmx->chan_count) {
++	if (dmx->chan_count || dmx->tap_users) {
+ 		if (set_stb) {
+ 			u32 v = READ_MPEG_REG(STB_TOP_CONFIG);
+ 			int i;
+@@ -3361,8 +3627,8 @@ static int dmx_enable(struct aml_dmx *dmx)
+ 				      (0 << INSERT_VIDEO_PES_STRONG_SYNC) |
+ 				      (0 << OTHER_INT_AT_PES_BEGINNING) |
+ 				      (0 << DISCARD_AV_PACKAGE) |
+-				      ((!!dmx->dump_ts_select)
+-				       << TS_RECORDER_SELECT) |
++				      ((dmx->dump_ts_select || dmx->tap_users)
++				       ? (1 << TS_RECORDER_SELECT) : 0) |
+ 				      (record << TS_RECORDER_ENABLE) |
+ 				      (keep_duplicate_packet
+ 				       << KEEP_DUPLICATE_PACKAGE) |
+@@ -5160,30 +5426,110 @@ int aml_dmx_hw_start_feed(struct dvb_demux_feed *dvbdmxfeed)
+ {
+ 	struct aml_dmx *dmx = (struct aml_dmx *)dvbdmxfeed->demux;
+ 	struct aml_dvb *dvb = (struct aml_dvb *)dmx->demux.priv;
++	bool have_taps = dmx->tap_demux.feed;
++	bool tap = have_taps && dmx_tap_feed(dvbdmxfeed);
++	bool mirror = have_taps && (tap || DVR_FEED(dvbdmxfeed));
++	bool pcr = have_taps && dmx_pcr_feed(dvbdmxfeed);
++	int divider = 0;
+ 	unsigned long flags;
+ 	int ret = 0;
+ 
++	/* DVR playback: dvb_demux filters the written data in software */
++	if (have_taps && dmx_memory_input(dmx)) {
++		dvbdmxfeed->priv = &dmx->mem_fe;
++		return 0;
++	}
++
++	if (pcr) {
++		divider = aml_dvb_pcr_divider();
++		if (divider < 0 || dmx_pcr_tap_open(dmx, dvbdmxfeed->pid)) {
++			pr_error("demux %d: no PCR for the system time clock\n",
++				 dmx->id);
++			pcr = false;
++		} else {
++			dvb_stc_pcr_start();
++		}
++	}
++
++	if (mirror) {
++		ret = dmx_tap_open(dmx, dvbdmxfeed);
++		if (ret) {
++			mirror = false;
++			goto out;
++		}
++	}
++
+ 	spin_lock_irqsave(&dvb->slock, flags);
+-	ret = dmx_add_feed(dmx, dvbdmxfeed);
++	if (tap) {
++		ret = dmx_tap_get(dmx);
++	} else {
++		ret = dmx_add_feed(dmx, dvbdmxfeed);
++		if (!ret && pcr) {
++			int cid = dmx_get_chan(dmx, dvbdmxfeed->pid);
++
++			/* only the system channels can carry the PCR */
++			if (cid >= 0 && cid < SYS_CHAN_COUNT && !dmx_tap_get(dmx)) {
++				DMX_WRITE_REG(dmx->id, ASSIGN_PID_NUMBER, cid);
++				DMX_WRITE_REG(dmx->id, PCR90K_CTL,
++					      (1 << PCR_EN) | divider);
++				dmx->pcr_hw_valid = false;
++				dmx->pcr_stc = true;
++			} else {
++				pcr = false;
++			}
++		}
++	}
+ 	spin_unlock_irqrestore(&dvb->slock, flags);
+ 
+-	/* handle errors silently*/
+-	if (ret != 0)
+-		ret = 0;
++	if (ret && mirror)
++		dmx_tap_close(dmx, dvbdmxfeed);
++out:
++	/* the PCR tap stays only with a working hardware PCR */
++	if (dmx_pcr_feed(dvbdmxfeed) && dmx->pcr_tap && !dmx->pcr_stc) {
++		dmx_pcr_tap_close(dmx);
++		dvb_stc_pcr_stop();
++	}
+ 
+-	return ret;
++	/* hardware channel errors were always ignored here */
++	return have_taps && (tap || DVR_FEED(dvbdmxfeed)) ? ret : 0;
+ }
+ 
+ int aml_dmx_hw_stop_feed(struct dvb_demux_feed *dvbdmxfeed)
+ {
+ 	struct aml_dmx *dmx = (struct aml_dmx *)dvbdmxfeed->demux;
+ 	struct aml_dvb *dvb = (struct aml_dvb *)dmx->demux.priv;
++	bool have_taps = dmx->tap_demux.feed;
++	bool pcr_stop = false;
+ 	unsigned long flags;
+ 
++	if (dvbdmxfeed->priv == &dmx->mem_fe) {
++		dvbdmxfeed->priv = NULL;
++		return 0;
++	}
++
+ 	spin_lock_irqsave(&dvb->slock, flags);
+-	dmx_remove_feed(dmx, dvbdmxfeed);
++	if (have_taps && dmx_tap_feed(dvbdmxfeed)) {
++		if (dmx->tap_feeds[dvbdmxfeed->index])
++			dmx_tap_put(dmx);
++	} else {
++		if (dmx_pcr_feed(dvbdmxfeed) && dmx->pcr_stc) {
++			DMX_WRITE_REG(dmx->id, PCR90K_CTL, 0);
++			dmx->pcr_stc = false;
++			dmx->pcr_hw_valid = false;
++			dmx_tap_put(dmx);
++			pcr_stop = true;
++		}
++		dmx_remove_feed(dmx, dvbdmxfeed);
++	}
+ 	spin_unlock_irqrestore(&dvb->slock, flags);
+ 
++	if (pcr_stop) {
++		dmx_pcr_tap_close(dmx);
++		dvb_stc_pcr_stop();
++	}
++	if (have_taps)
++		dmx_tap_close(dmx, dvbdmxfeed);
++
+ 	return 0;
+ }
+ 
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+index 15db641..0a6ca6e 100644
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -88,6 +88,21 @@ static int dmx_reset_all_flag = 0;
+ 
+ /*no used reset ctl,need use clk in 4.9 kernel*/
+ static struct clk *aml_dvb_demux_clk;
++
++/* PCR90K_CTL divider: the demux clock (clk81) down to 90 kHz */
++int aml_dvb_pcr_divider(void)
++{
++	unsigned long rate;
++
++	if (IS_ERR_OR_NULL(aml_dvb_demux_clk))
++		return -ENODEV;
++
++	rate = clk_get_rate(aml_dvb_demux_clk);
++	if (rate < 90000 || rate / 90000 > 0xfff)
++		return -EINVAL;
++
++	return rate / 90000;
++}
+ static struct clk *aml_dvb_afifo_clk;
+ static struct clk *aml_dvb_ahbarb0_clk;
+ static struct clk *aml_dvb_uparsertop_clk;
+@@ -223,6 +238,7 @@ static void aml_dvb_dmx_release(struct aml_dvb *advb, struct aml_dmx *dmx)
+ 		dmx->demux.dmx.remove_frontend(&dmx->demux.dmx, &dmx->hw_fe[i]);
+ 
+ 	dvb_dmxdev_release(&dmx->dmxdev);
++	aml_dmx_taps_release(dmx);
+ 	dvb_dmx_release(&dmx->demux);
+ 	pr_inf("[dmx_kpi] %s Exit.\n", __func__);
+ }
+@@ -277,6 +293,13 @@ static int aml_dvb_dmx_init(struct aml_dvb *advb, struct aml_dmx *dmx, int id)
+ 		goto error_dmx_init;
+ 	}
+ 
++	ret = aml_dmx_taps_init(dmx);
++	if (ret < 0) {
++		pr_error("tap demux init failed: error %d\n", ret);
++		dvb_dmx_release(&dmx->demux);
++		goto error_dmx_init;
++	}
++
+ 	dmx->dmxdev.filternum = dmx->demux.feednum;
+ 	dmx->dmxdev.demux = &dmx->demux.dmx;
+ 	dmx->dmxdev.capabilities = 0;
+@@ -357,6 +380,7 @@ error_add_hw_fe:
+ 	}
+ 	dvb_dmxdev_release(&dmx->dmxdev);
+ error_dmxdev_init:
++	aml_dmx_taps_release(dmx);
+ 	dvb_dmx_release(&dmx->demux);
+ error_dmx_init:
+ 	return ret;
+@@ -776,7 +800,8 @@ static int aml_dvb_asyncfifo_init(struct aml_dvb *advb,
+ 	asyncfifo->dvb = advb;
+ 	asyncfifo->id = id;
+ 	asyncfifo->init = 0;
+-	asyncfifo->flush_size = 256 * 1024;
++	/* TS taps run on the full TS; keep the delivery steps short */
++	asyncfifo->flush_size = 32 * 1024;
+ 	asyncfifo->secure_enable = 0;
+ 	asyncfifo->blk.addr = 0;
+ 	asyncfifo->blk.len = 0;
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_dvb.h b/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
+index eaa6ee6..f6f58ba 100644
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
+@@ -214,6 +214,18 @@ struct aml_dmx {
+ 	u32 crc_check_time;
+ 	int om_status_error_count;
+ 	irq_handler_t thread_irq_handler;
++
++	/* TS taps, filtered in software from the full transport stream */
++	struct dvb_demux tap_demux;
++	struct dmx_ts_feed *tap_feeds[FILTER_COUNT];
++	unsigned int tap_users;
++
++	/* PCR of the primary programme, fed to dvb_stc */
++	bool pcr_stc;
++	bool pcr_hw_valid;
++	u32 pcr_hw;
++	ktime_t pcr_hw_time;
++	struct dmx_ts_feed *pcr_tap;
+ };
+ 
+ struct aml_dvr_block {
+@@ -320,6 +332,9 @@ extern int aml_dmx_set_skipbyte(struct aml_dvb *dvb, int skipbyte);
+ extern int aml_dmx_set_demux(struct aml_dvb *dvb, int id);
+ extern int aml_dmx_hw_set_dump_ts_select(struct dmx_demux *demux,
+ 					 int dump_ts_select);
++extern int aml_dmx_taps_init(struct aml_dmx *dmx);
++extern void aml_dmx_taps_release(struct aml_dmx *dmx);
++extern int aml_dvb_pcr_divider(void);
+ 
+ extern int dmx_alloc_chan(struct aml_dmx *dmx, int type, int pes_type, int pid);
+ extern void dmx_free_chan(struct aml_dmx *dmx, int cid);
+-- 
+2.43.0
+

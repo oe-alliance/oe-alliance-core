@@ -1,0 +1,21 @@
+From: OpenATV <openatv@gmail.com>
+Subject: [PATCH] cx231xx: use the common I2C mux compatibility wrapper
+
+The CX231xx stack still passes the removed class argument directly to
+i2c_mux_add_adapter. Use the existing header-detected wrapper so the
+TBS5990 stack builds with both the three- and four-argument APIs.
+The legacy i2c_add_mux_adapter path remains unchanged.
+
+Upstream-Status: Inappropriate [receiver kernel compatibility layer]
+
+--- a/drivers/media/usb/cx231xx/cx231xx-i2c.c
++++ b/drivers/media/usb/cx231xx/cx231xx-i2c.c
+@@ -619,7 +619,7 @@ int cx231xx_i2c_mux_register(struct cx231xx *dev, int mux_no)
+ 		cx231xx_i2c_mux_select, NULL);
+ 	return dev->i2c_mux_adap[mux_no] ? 0 : -ENOMEM;
+ #else
+-	return i2c_mux_add_adapter(dev->muxc, 0, mux_no, 0);
++	return tbs_i2c_mux_add_adapter(dev->muxc, 0, mux_no);
+ #endif
+ }
+ 

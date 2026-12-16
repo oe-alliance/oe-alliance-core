@@ -34,6 +34,10 @@ SRC_URI = " \
 
 SRC_URI:append:gtmedia-combo = " file://0001-import-vfs-namespace.patch"
 
+# The Linux 7.3 port is specific to the mainline WeTek build.
+SRC_URI:append:wetek-gxbb = " file://add-7.3-support.patch"
+MACHINE_KERNEL_PR:append:wetek-gxbb = ".1"
+
 SRC_URI[md5sum] = "ac64c014a90e3c488394832ea29605b3"
 SRC_URI[sha256sum] = "d034f6c6d9578fe2addfaeceaa101584a4a1fc9f27d825c340baebd345d8d724"
 

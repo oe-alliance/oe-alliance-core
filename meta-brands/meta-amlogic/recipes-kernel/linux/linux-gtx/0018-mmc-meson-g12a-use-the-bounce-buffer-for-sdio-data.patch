@@ -1,0 +1,29 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 16 Dec 2026 08:00:00 +0000
+Subject: [PATCH] mmc: meson-g12a: use the bounce buffer for SDIO data
+
+Descriptor chain mode breaks SD_IO_RW_EXTENDED with the AP6255 (BCM43455),
+as the driver comment notes for the Khadas VIM Pro; mainline meson-gx-mmc
+keeps the bounce buffer fallback for it, the Amlogic driver had it
+commented out. On the DreamTV Mini UltraHD brcmfmac then saw CRC errors
+and timeouts on CMD53 glom reads and writes at any clock, also with no SD
+card, and the box crashed. Restore the fallback.
+
+Upstream-Status: Inappropriate [Amlogic vendor driver]
+---
+--- a/common_drivers/drivers/mmc/host/meson-g12a-mmc.c
++++ b/common_drivers/drivers/mmc/host/meson-g12a-mmc.c
+@@ -439,9 +439,8 @@
+ 	 * chain mode only. So let's fall back to bounce buffer mode
+ 	 * for command SD_IO_RW_EXTENDED.
+ 	 */
+-	/*if (mrq->cmd->opcode == SD_IO_RW_EXTENDED)
+-	 *	return;
+-	 */
++	if (mrq->cmd->opcode == SD_IO_RW_EXTENDED)
++		return;
+ 
+ 	for_each_sg(data->sg, sg, data->sg_len, i)
+ 		/* check for 8 byte alignment */
+-- 
+2.43.0

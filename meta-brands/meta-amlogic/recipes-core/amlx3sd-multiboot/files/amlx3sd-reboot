@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Reboot policy of the amlx3sd SD card (runlevel 6).
+#  prepare (S35, file systems still mounted): decide the target.
+#  final   (S89, after umountfs): restart. "update" makes the vendor U-Boot run
+#          aml_autoscript from the SD card again; a normal restart starts Android.
+# The openATV rc calls the S scripts of runlevels 0 and 6 with "stop", other
+# rc implementations with "start": accept both.
+state=/dev/.amlx3sd-reboot
+case "$(basename "$0")" in
+    *prepare*)
+        case "${1:-}" in start|stop) ;; *) exit 0 ;; esac
+        target=update
+        boot=/dev/block/by-name/bootoptions
+        [ -b "$boot" ] || exit 0
+        dir=$(mktemp -d)
+        if mount -t vfat "$boot" "$dir" 2>/dev/null; then
+            startup=$(cat "$dir/STARTUP" 2>/dev/null | tr -s ' \t\r\n' ' ')
+            android=$(cat "$dir/STARTUP_ANDROID" 2>/dev/null | tr -s ' \t\r\n' ' ')
+            if [ -n "$android" ] && [ "$startup" = "$android" ]; then
+                target=android
+                # Next SD start: back to the slot that ran last.
+                [ -s "$dir/cmdline.txt" ] && cp "$dir/cmdline.txt" "$dir/STARTUP"
+            fi
+            sync
+            umount "$dir"
+        fi
+        rmdir "$dir"
+        echo "$target" > "$state"
+        ;;
+    *)
+        case "${1:-}" in start|stop) ;; *) exit 0 ;; esac
+        [ "$(cat "$state" 2>/dev/null)" = update ] || exit 0
+        sync
+        echo "amlx3sd: restarting into the SD card (reboot update)"
+        python3 -c 'from ctypes import CDLL, c_char_p, c_long, c_ulong; CDLL(None).syscall(c_long(142), c_ulong(0xfee1dead), c_ulong(672274793), c_ulong(0xa1b2c3d4), c_char_p(b"update"))'
+        ;;
+esac
+exit 0

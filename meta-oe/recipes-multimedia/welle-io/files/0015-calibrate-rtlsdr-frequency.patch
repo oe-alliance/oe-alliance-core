@@ -1,0 +1,252 @@
+Subject: [PATCH] welle-e2: learn RTL-SDR frequency correction from decoded ensembles
+
+Opt in through E2_DAB_PPM_FILE. Only consider stable offsets backed by
+fresh CRC-valid FIBs and a named audio service. Apply the result when
+opening the next channel, never while streaming or recording.
+
+Upstream-Status: Inappropriate [OpenATV DAB USB frontend]
+
+--- a/src/welle-e2/welle-e2.cpp
++++ b/src/welle-e2/welle-e2.cpp
+@@ -6,13 +6,16 @@
+  */
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <cerrno>
+ #include <chrono>
++#include <cmath>
+ #include <csignal>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <fstream>
+ #include <iomanip>
+ #include <iostream>
+ #include <memory>
+@@ -124,8 +127,90 @@
+     return !options.channel.empty();
+ }
+ 
++// Collect independent 200 ms estimates on the demodulator thread. Only the
++// control loop reads/writes the cache, never retune a running receiver.
++class FrequencyCalibration {
++public:
++    int start(int frequencyHz, int manual)
++    {
++        const char *path = std::getenv("E2_DAB_PPM_FILE");
++        if (!path || !*path)
++            return manual;
++        file = path;
++        frequency = frequencyHz;
++        std::ifstream input(file);
++        int ppm;
++        if ((input >> ppm) && (input >> std::ws).eof() && ppm >= -200 && ppm <= 200)
++            saved = applied = ppm;
++        return applied;
++    }
++
++    bool enabled() const { return frequency != 0; }
++
++    void disable() { frequency = 0; }
++
++    void observe(int offset, bool locked)
++    {
++        if (!frequency)
++            return;
++        const unsigned good = validFibs.exchange(0, std::memory_order_relaxed);
++        if (!locked || good < 8) {
++            count = 0;
++            return;
++        }
++        offsets[count++] = offset;
++        if (count < offsets.size())
++            return;
++        count = 0;
++        std::sort(offsets.begin(), offsets.end());
++        if (offsets.back() - offsets.front() > 100)
++            return;
++        // Welle reports residual Hz with the opposite sign to librtlsdr.
++        const int ppm = applied - std::lround(offsets[offsets.size() / 2] * 1e6 / frequency);
++        if (ppm >= -200 && ppm <= 200)
++            pending.store(ppm);
++    }
++
++    void save()
++    {
++        const int ppm = pending.exchange(unknown);
++        if (ppm == unknown || (saved != unknown && std::abs(ppm - saved) < 2))
++            return;
++        const auto now = std::chrono::steady_clock::now();
++        if (now < nextWrite)
++            return;
++        nextWrite = now + std::chrono::minutes(1);
++        const std::string temp = file + ".tmp";
++        std::ofstream output(temp);
++        output << ppm << '\n';
++        output.close();
++        if (!output || std::rename(temp.c_str(), file.c_str()) != 0) {
++            std::remove(temp.c_str());
++            std::cerr << "RTL_SDR: cannot save frequency correction" << std::endl;
++            return;
++        }
++        saved = ppm;
++        std::cerr << "RTL_SDR: learned " << ppm << " ppm for next tune" << std::endl;
++    }
++
++    std::atomic<unsigned> validFibs{0};
++
++private:
++    static constexpr int unknown = 1000;
++    std::string file;
++    int frequency = 0;
++    int applied = 0;
++    int saved = unknown;
++    std::chrono::steady_clock::time_point nextWrite{};
++    std::array<int, 5> offsets{};
++    size_t count = 0;
++    std::atomic<int> pending{unknown};
++};
++
+ class EnigmaRadioController : public RadioControllerInterface {
+ public:
++    FrequencyCalibration calibration;
++
+     void onSNR(float value) override
+     {
+         std::lock_guard<std::mutex> lock(rfMutex);
+@@ -137,6 +222,7 @@
+     {
+         std::lock_guard<std::mutex> lock(rfMutex);
+         correction = fine + coarse;
++        calibration.observe(correction, synced && snr >= 5.0f && ensembleId.load());
+     }
+ 
+     void onSyncChange(char value) override
+@@ -169,7 +255,11 @@
+     }
+ 
+     void onDateTimeUpdate(const dab_date_time_t&) override { }
+-    void onFIBDecodeSuccess(bool, const uint8_t*) override { }
++    void onFIBDecodeSuccess(bool valid, const uint8_t*) override
++    {
++        if (valid)
++            calibration.validFibs.fetch_add(1, std::memory_order_relaxed);
++    }
+     void onNewImpulseResponse(std::vector<float>&&) override { }
+     void onConstellationPoints(std::vector<DSPCOMPLEX>&&) override { }
+     void onNewNullSymbol(std::vector<DSPCOMPLEX>&&) override { }
+@@ -432,7 +522,6 @@
+     EnigmaRadioController controller;
+     try {
+         CRTL_SDR input(controller, options.deviceIndex);
+-        input.setFrequencyCorrection(options.ppm);
+         std::cerr << "Found " << input.getTunerName() << " tuner" << std::endl;
+ 
+         Channels channels;
+@@ -442,6 +531,20 @@
+             return 3;
+         }
+ 
++        const int ppm = controller.calibration.start(frequency, options.ppm);
++        if (!input.setFrequencyCorrection(ppm) && ppm) {
++            std::cerr << "RTL_SDR: frequency correction failed" << std::endl;
++            controller.calibration.disable();
++        }
++        else
++            std::cerr << "RTL_SDR: using " << ppm << " ppm" << std::endl;
++
++        // setFrequency starts USB streaming. Construct the FFT plans and
++        // oscillator table first so the input ring cannot overflow during setup.
++        RadioReceiverOptions receiverOptions;
++        if (controller.calibration.enabled())
++            receiverOptions.freqsyncMethod = FreqsyncMethod::DifferentialPRS;
++        RadioReceiver receiver(controller, input, receiverOptions);
+         input.setFrequency(frequency);
+         if (options.automaticGain) {
+             input.setAgc(true);
+@@ -452,9 +555,6 @@
+             input.setGain((options.gainPercent * maximum + 50) / 100);
+         }
+ 
+-        RadioReceiverOptions receiverOptions;
+-        receiverOptions.decodeTII = false;
+-        RadioReceiver receiver(controller, input, receiverOptions);
+         receiver.restart(false);
+ 
+         std::set<uint32_t> announced;
+@@ -509,6 +609,8 @@
+                 break;
+             if (awaitingStart)
+                 continue;
++            if (!announced.empty())
++                controller.calibration.save();
+             for (const auto& service : receiver.getServiceList()) {
+                 if (!receiver.serviceHasAudioComponent(service))
+                     continue;
+--- a/src/backend/ofdm-processor.cpp
++++ b/src/backend/ofdm-processor.cpp
+@@ -579,6 +579,32 @@
+             //  Now map the index back to the right carrier
+             return T_u - SEARCH_RANGE / 2 + index - T_u;
+         }
++        case FreqsyncMethod::DifferentialPRS:
++        {
++            // Compare adjacent carrier pairs on both sides of DC. The phase
++            // from a timing offset is common to the pairs, so take the
++            // magnitude after summing. Never chase a peak in pure noise.
++            constexpr int span = 64;
++            DSPCOMPLEX reference[2 * span];
++            for (int k = -span; k < span; ++k)
++                reference[k + span] = conj(phaseRef[(T_u + k) % T_u]) *
++                    phaseRef[(T_u + k + 1) % T_u];
++            float best = 0.35f;
++            for (int shift = -SEARCH_RANGE / 2; shift < SEARCH_RANGE / 2; ++shift) {
++                DSPCOMPLEX sum(0, 0);
++                float power = 0;
++                for (int k = -span; k < span; ++k) {
++                    const int bin = (T_u + shift + k) % T_u;
++                    sum += fft_buffer[bin] * conj(fft_buffer[(bin + 1) % T_u]) * reference[k + span];
++                    power += norm(fft_buffer[bin]);
++                }
++                if (power > 0 && abs(sum) > best * power) {
++                    best = abs(sum) / power;
++                    index = shift;
++                }
++            }
++            return index;
++        }
+         case FreqsyncMethod::PatternOfZeros:
+         {
+             //  An alternative way is to look at a special pattern consisting
+--- a/src/backend/radio-receiver-options.h
++++ b/src/backend/radio-receiver-options.h
+@@ -33,7 +33,7 @@
+ #pragma once
+ 
+ // see OFDMProcessor::processPRS() for more information about these methods
+-enum class FreqsyncMethod { GetMiddle = 0, CorrelatePRS = 1, PatternOfZeros = 2 };
++enum class FreqsyncMethod { GetMiddle = 0, CorrelatePRS = 1, PatternOfZeros = 2, DifferentialPRS = 3 };
+ 
+ enum class FFTPlacementMethod {
+     /* Old method: places the FFT on the strongest peak, which must be at least
+--- a/src/backend/radio-receiver.cpp
++++ b/src/backend/radio-receiver.cpp
+@@ -59,6 +59,8 @@
+             return "GetMiddle";
+         case FreqsyncMethod::PatternOfZeros:
+             return "PatternOfZeros";
++        case FreqsyncMethod::DifferentialPRS:
++            return "DifferentialPRS";
+     }
+     throw std::logic_error("Unhandled freqsyncMethod placement");
+ }
+@@ -107,6 +109,7 @@
+         case FreqsyncMethod::GetMiddle: fsm = "GetMiddle"; break;
+         case FreqsyncMethod::CorrelatePRS: fsm = "CorrelatePRS"; break;
+         case FreqsyncMethod::PatternOfZeros: fsm = "PatternOfZeros"; break;
++        case FreqsyncMethod::DifferentialPRS: fsm = "DifferentialPRS"; break;
+     }
+ 
+     clog << "New Receiver Options: " <<
