@@ -11,32 +11,17 @@ inherit gitpkgv autotools pkgconfig upx-compress
 DEPENDS = "ffmpeg"
 SRC_URI = "git://github.com/oe-alliance/exteplayer3.git;branch=master;protocol=https"
 SRC_URI:openbh = "git://github.com/BlackHole/exteplayer3.git;branch=master;protocol=https"
+SRC_URI:openvix = "git://github.com/OpenViX/exteplayer3.git;branch=master;protocol=https"
 SRCREV = "${AUTOREV}"
 PV = "188+git"
 PV:openbh = "190+git"
+PV:openvix = "190+git"
 PKGV = "${PV}${GITPKGV}"
-
-# This player forks still use the FFmpeg 6 API.
-SRC_URI:openvix = "git://github.com/OpenViX/exteplayer3.git;branch=master;protocol=https"
-PV:openvix = "185+git"
-LEGACY_DEPENDS = "ffmpeg-ext zlib bzip2 libxml2 xz libbluray openssl librtmp libudfread"
-LEGACY_RDEPENDS = "ffmpeg-ext-libs libxml2 zlib bzip2 liblzma libbluray openssl librtmp libudfread"
-DEPENDS:openvix = "${LEGACY_DEPENDS}"
-RDEPENDS:${PN}:append:openvix = " ${LEGACY_RDEPENDS}"
 
 PACKAGECONFIG ??= ""
 PACKAGECONFIG:append:dreamone = " dreamnextgen"
 PACKAGECONFIG:append:dreamtwo = " dreamnextgen"
 PACKAGECONFIG:append:gtmedia-combo = " dreamnextgen"
 PACKAGECONFIG[dreamnextgen] = "--enable-dreamnextgen,--disable-dreamnextgen,alsa-lib"
-
-FFMPEG_EXT_LDFLAGS = " \
-    -L${STAGING_LIBDIR}/ffmpeg-ext \
-    -Wl,-rpath,/usr/lib/ffmpeg-ext \
-    -Wl,-rpath-link,${STAGING_LIBDIR}/ffmpeg-ext \
-"
-LDFLAGS:append:openvix = "${FFMPEG_EXT_LDFLAGS}"
-
-PKG_CONFIG_PATH:prepend:openvix = "${STAGING_LIBDIR}/ffmpeg-ext/pkgconfig:"
 
 INSANE_SKIP:${PN} += "ldflags rpaths"
