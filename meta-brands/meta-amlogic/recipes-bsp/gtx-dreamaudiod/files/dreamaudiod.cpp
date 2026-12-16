@@ -299,8 +299,9 @@ public:
 			return;
 		}
 		m_masterElem = element("Master");
-		/* a mute left by an earlier run */
+		/* a mute and a player's clock left by an earlier run */
 		muteSpdif(false);
+		releaseClock();
 	}
 
 	~Output()
@@ -492,8 +493,19 @@ public:
 				writeFile("/proc/stb/auto_pcr_offset", m_autoPcrOffset.c_str());
 		}
 
-		if (m_pcm && m_ptsElem)
-			setControlInt((m_prefix + "Audio Sync Clock").c_str(), on ? 1 : 0);
+		if (!on)
+			releaseClock();
+		else if (m_pcm && m_ptsElem)
+			setControlInt((m_prefix + "Audio Sync Clock").c_str(), 1);
+	}
+
+	/* the driver keeps the clock of a player until the HDMI output opens
+	 * again, which never happens with the audio on Bluetooth: live TV
+	 * would stop at its first picture */
+	void releaseClock()
+	{
+		setControlInt("SPDIF Audio Sync Clock", 0);
+		setControlInt("Audio Sync Clock", 0);
 	}
 
 	void close()
