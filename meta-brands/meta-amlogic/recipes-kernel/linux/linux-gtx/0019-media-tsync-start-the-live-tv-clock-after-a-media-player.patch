@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Wed, 16 Dec 2026 18:00:00 +0000
+Subject: [PATCH] media: tsync: start the live TV clock after a media player
+
+Switching from a media file to live TV leaves tsync on the system clock of
+the player. On SC2 and later no PTS is checked in for the transport streams
+fed by software (USB and network tuners of gtx_vtuner), so nothing starts
+the clock: the audio plays and the picture freezes on the first frame. Seen
+on a S905Y5 (S7) with a DVBSky S960CI, 3 of 3 times; from channel to channel
+it works. Follow the stream PCR from the first picture on, or run the system
+clock from that picture when there is no PCR yet.
+Do the same when the player lets go of the clock (which it may hold in pause)
+only after the first picture.
+---
+--- a/common_drivers/drivers/media/frame_sync/tsync_pcr.c	2026-12-16 17:07:33.937934730 +0000
++++ b/common_drivers/drivers/media/frame_sync/tsync_pcr.c	2026-12-16 17:34:49.293405094 +0000
+@@ -1378,6 +1378,26 @@
+ 		if (first_apts == 0 &&
+ 			cur_checkin_apts == 0xffffffff &&
+ 			tsync_get_audio_pid_valid()) {
++			/* live TV after a media player: tsync started (or was
++			 * left) on the system clock of the player and nobody
++			 * checks in a PTS, so the clock stays at 0 and the
++			 * first picture waits for it forever
++			 */
++			if (tsync_get_new_arch() && !tsync_use_demux_pcr &&
++			    !tsync_disable_demux_pcr &&
++			    !(tsync_pcr_inited_flag & complete_init_flag)) {
++				cur_pcr = 0;
++				tsync_get_demux_pcr(&cur_pcr);
++				if (cur_pcr && cur_pcr != 0xffffffff) {
++					tsync_set_pcr_mode(1, cur_pcr);
++					tsync_pcr_inited_mode =
++						INIT_PRIORITY_PCR;
++				} else if (param) {
++					tsync_set_pcr_mode(0, param);
++				}
++				pr_info("tsync_pcr: clock from the first picture, pcr %x mode:%d\n",
++					cur_pcr, tsync_use_demux_pcr);
++			}
+ 		} else {
+ 			tsync_get_demux_pcr(&cur_pcr);
+ 			cur_checkin_vpts = get_last_checkin_pts(PTS_TYPE_VIDEO);
+@@ -1870,6 +1890,27 @@
+ 		pr_info("tsync_pcr: system clock from 0x%x\n",
+ 			timestamp_pcrscr_get());
+ 	}
++	/* live TV took over: its first picture may have come before the player
++	 * let go, with the clock still held by the pause of the player
++	 */
++	if (!on) {
++		tsync_pcr_vpause_flag = 0;
++		if (tsync_get_new_arch() && tsync_pcr_vstart_flag &&
++		    !tsync_use_demux_pcr &&
++		    tsync_get_mode() == TSYNC_MODE_PCRMASTER) {
++			u32 pcr = 0;
++
++			tsync_get_demux_pcr(&pcr);
++			if (pcr && pcr != 0xffffffff) {
++				tsync_set_pcr_mode(1, pcr);
++				tsync_pcr_inited_mode = INIT_PRIORITY_PCR;
++			} else {
++				timestamp_pcrscr_enable(1);
++			}
++			pr_info("tsync_pcr: the player let go of the clock, pcr %x mode:%d\n",
++				pcr, tsync_use_demux_pcr);
++		}
++	}
+ 	spin_unlock_irqrestore(&tsync_pcr_lock, flags);
+ }
+ EXPORT_SYMBOL(tsync_pcr_set_sysclock);
