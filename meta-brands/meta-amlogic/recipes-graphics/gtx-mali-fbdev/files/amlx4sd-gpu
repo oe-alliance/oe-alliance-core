@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# One image, two kinds of GPU. The device tree names the GPU:
+# - arm,mali-bifrost (S905X4, S905Y4, S905Y5): mali_kbase, loaded at every start
+# - arm,mali-valhall-csf (S905X5M, S905A): mali_kbase_csf, with the GPU firmware that
+#   the boot menu copied from the box's Android (amlx3sd-vdec-tee puts it into /run)
+# libMali.so points to the library of that GPU; a card can move to another box.
+# Runs in rcS after amlx3sd-vdec-tee, before Enigma2.
+case "${1:-}" in
+start) ;;
+*) exit 0 ;;
+esac
+
+log() {
+	echo "amlx4sd-gpu: $*"
+	echo "amlx4sd-gpu: $*" > /dev/kmsg 2>/dev/null
+}
+kind=bifrost
+for node in /proc/device-tree/*/compatible; do
+	if tr '\0' '\n' < "$node" 2>/dev/null | grep -qx 'arm,mali-valhall-csf'; then kind=valhall; break; fi
+done
+link=/usr/lib/libMali.so
+target=mali/$kind/libMali.so
+if [ "$(readlink "$link")" != "$target" ] && [ -s "/usr/lib/$target" ]; then
+	ln -s "$target" "$link.new" && mv -f "$link.new" "$link" && log "libMali.so is now the $kind one"
+fi
+[ "$kind" = valhall ] || exit 0
+[ -s /lib/firmware/mali_csffw.bin ] || log "no mali_csffw.bin in amlx3sd/tee/ on the boot partition (copied by the boot menu from Android)"
+modprobe mali_kbase_csf && log "mali_kbase_csf loaded" || log "mali_kbase_csf failed"
+exit 0

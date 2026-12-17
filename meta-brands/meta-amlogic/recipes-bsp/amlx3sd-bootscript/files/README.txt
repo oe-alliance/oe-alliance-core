@@ -1,6 +1,7 @@
 Amlogic SD image - Enigma2 from SD card or USB stick, Android stays in the eMMC
 ===============================================================================
-amlx3sd: S905X3 and S905X2. amlx4sd: S905X4, S905Y4 and S905Y5.
+amlx3sd: S905X3 and S905X2. amlx4sd: S905X4, S905Y4,
+S905Y5 and S905X5M / S905A.
 
 Start
 -----
@@ -61,6 +62,13 @@ amlx4sd, S905Y4:
 amlx4sd, S905Y5:
   s7_s905y5_hs86_pro_16.dtb             HS86 Pro 16 (tested)
   s7_s905y5_2g.dtb, s7_s905y5_4g.dtb    generic S905Y5, 2 or 4 GB RAM
+
+amlx4sd, S905X5M and S905A:
+  s7d_s905a_x88_pro_x5m.dtb             X88 Pro X5M, S905A, 2 GB RAM (tested)
+  s7d_s905x5m_2g.dtb, s7d_s905x5m_4g.dtb
+                                        generic, 2 or 4 GB RAM, 100 Mbit/s Ethernet
+  s7d_s905x5m_2g_1gbit.dtb, s7d_s905x5m_4g_1gbit.dtb
+                                        generic, 2 or 4 GB RAM, 1 Gbit/s Ethernet
 The recovery (System information) shows the model of the box's Android and the
 running device tree. For a known box with another dtb.img it offers the matching one.
 

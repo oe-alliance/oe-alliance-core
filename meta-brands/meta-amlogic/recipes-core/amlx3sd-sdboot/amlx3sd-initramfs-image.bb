@@ -17,6 +17,8 @@ PACKAGE_INSTALL = "base-files base-passwd busybox busybox-udhcpc amlx3sd-initram
     kernel-module-ir-rc6-decoder kernel-module-ir-sony-decoder kernel-module-ir-jvc-decoder \
     kernel-module-ir-sanyo-decoder kernel-module-ir-sharp-decoder kernel-module-ir-rcmm-decoder \
     kernel-module-ir-xmp-decoder amlx3sd-ir-wakeup amlx3sd-fp-led"
+# S905X5M / S905A: reads Android's vendor partition, see init.sh
+PACKAGE_INSTALL:append:amlx4sd = " kernel-module-aml-erofs"
 IMAGE_ROOTFS_EXTRA_SPACE = "0"
 
 ROOTFS_POSTPROCESS_COMMAND += "amlx3sd_initramfs_trim"

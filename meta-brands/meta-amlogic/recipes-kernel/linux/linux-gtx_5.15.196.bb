@@ -43,7 +43,8 @@ SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
     file://0019-media-tsync-start-the-live-tv-clock-after-a-media-player.patch \
     file://0020-media-hdmitx21-add-the-audio-source-selection.patch \
     file://0021-media-sc2-demux-take-the-data-written-to-the-dvr-device.patch \
-    file://0022-amlx4sd-s905y5-boards-hs86-pro-16.patch"
+    file://0022-amlx4sd-s905y5-boards-hs86-pro-16.patch \
+    file://0023-amlx4sd-s7d-boards-x88-pro-x5m.patch"
 
 DEPENDS += "flex-native openssl-native"
 

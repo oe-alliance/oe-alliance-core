@@ -9,7 +9,7 @@
  * SCPI_CL_REMOTE ("pwr_key=" on its console). The frame is the 32-bit word of the
  * IR decoder, for NEC: ~command << 24 | command << 16 | ~address << 8 | address.
  *
- * The standby firmware of the S905Y5 (S7) has no built-in keys and takes no user
+ * The standby firmware of the S905Y5 (S7) and S905X5M (S7D) has no built-in keys and takes no user
  * key: it wakes with the list of the "set IR state" command, which Android sends
  * from the device tree node ir_wakeup_key. There the power keys of that node (the
  * original remote) and the user key go out together; each list replaces the last.
@@ -142,7 +142,8 @@ static int ir_wakeup_probe(struct platform_device *pdev)
 		mbox_free_channel(wake->chan);
 		return ret;
 	}
-	wake->list = of_machine_is_compatible("amlogic, s7");
+	wake->list = of_machine_is_compatible("amlogic, s7") ||
+		     of_machine_is_compatible("amlogic, s7d");
 	if (wake->list)
 		read_board_keys(dev, wake);
 	/* the original remote wakes the box without a user key, too */

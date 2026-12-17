@@ -1071,6 +1071,7 @@ def exportAndroidDtb(progress, bootRoot):
 TEE_FOLDER = "tee"
 TEE_FIRMWARE = "lib/firmware/video/video_ucode.bin"
 TEE_TA_DIR = "lib/teetz"
+GPU_FIRMWARE = "lib/firmware/mali_csffw.bin"  # S905X5M / S905A only, see amlx4sd-gpu
 LP_GEOMETRY_MAGIC, LP_HEADER_MAGIC = 0x616C4467, 0x414C5030
 LOOP_CTL_GET_FREE, LOOP_SET_FD, LOOP_CLR_FD, LOOP_SET_STATUS64 = 0x4C82, 0x4C00, 0x4C01, 0x4C04
 LO_FLAGS_READ_ONLY = 1
@@ -1249,7 +1250,8 @@ def exportVideoTee(bootRoot):
 			if exists(folder):
 				rmtree(folder)
 			makedirs(folder)
-			for path in [firmware] + apps:
+			gpu = join(mountPoint, GPU_FIRMWARE)
+			for path in [firmware] + ([gpu] if isfile(gpu) else []) + apps:
 				with open(path, "rb") as reader, open(join(folder, basename(path)), "wb") as writer:
 					writer.write(reader.read())
 			writeText(join(folder, "cid.txt"), cid + "\n")
@@ -1274,6 +1276,7 @@ KNOWN_BOXES = (("spiritpromax", "sc2_s905x4_octagon_spirit_pro_max"),
                ("spiritwhite", "s4_s905y4_octagon_spirit_white"),
                ("dreambox ultrahd", "s4_s905y4_dreambox_play_ultrahd"),
                ("hs86pro16", "s7_s905y5_hs86_pro_16"),
+               ("x88pro s905a", "s7d_s905a_x88_pro_x5m"),
                ("spirit", "sm1_s905x3_octagon_spirit"), ("km1", "sm1_s905x3_mecool_km1"),
                ("dreamtv", "g12a_s905x2_dreamtv_mini_ultrahd"),
                ("km9pro", "g12a_s905x2_mecool_km9pro"))

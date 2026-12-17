@@ -77,7 +77,7 @@ if echo "$compatible" | grep -qx 'amlogic, *sc2'; then
 	tas="box"
 elif echo "$compatible" | grep -qx 'amlogic, *s4'; then
 	tas="box"
-elif echo "$compatible" | grep -qx 'amlogic, *s7'; then
+elif echo "$compatible" | grep -qxE 'amlogic, *s7d?'; then
 	firmwares="$files/video_ucode.bin"
 	tas="box"
 fi

@@ -75,6 +75,9 @@ ir_low_latency() {
 # Front display (FD650, e.g. Octagon Spirit / Spirit Pro Max): binds only where the device
 # tree has it. Its shutdown blanks the panel, also on "Power off" in the boot menu.
 modprobe amlx3sd_fd650 2>/dev/null
+# S905X5M / S905A: Android compresses its vendor partition for the decompressor of this SoC,
+# the standard erofs cannot read it. aml-erofs takes the place of erofs (read only).
+grep -qa "amlogic, s7d" /proc/device-tree/compatible && modprobe aml-erofs
 modprobe usb-storage 2>/dev/null
 modprobe sd_mod 2>/dev/null
 

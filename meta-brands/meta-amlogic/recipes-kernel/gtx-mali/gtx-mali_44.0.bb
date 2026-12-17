@@ -5,10 +5,13 @@ COMPATIBLE_MACHINE = "^gtmedia-combo$"
 inherit gitpkgv module
 
 SRC_URI = "git://github.com/oe-alliance-kernels/gtx-mali.git;protocol=https;branch=5.15.196"
+# amlx4sd also has boxes with a CSF GPU: amlx4sd-mali-csf is the second build for them.
+SRC_URI:append:amlx4sd = " file://0001-one-image-for-bifrost-and-csf.patch;patchdir=../../../.."
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
 PR = "r1"
+PR:append:amlx4sd = ".1"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}/kernel/drivers/gpu/arm"
 
 # SM1 uses the Bifrost job manager. The board clock is managed by the
