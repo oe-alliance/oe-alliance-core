@@ -5,9 +5,9 @@ Enabled only by these recipes:
   gigablue-platform-util-gb7252pro: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
   vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
   vuplus-dvb-proxy-vuultimo4k, -vuduo4kse: DVB gamma, DD+ / DTS-HD audio,
-  video window at 2160p25 (profiles ultimo4k and vuduo4kse)
+  video window at 2160p25, recpump hang (profiles ultimo4k and vuduo4kse)
   vuplus-dvb-proxy-vuduo4k, -vusolo4k, -vuuno4k, -vuuno4kse,
-  -vuzero4k: video window at 2160p25 (profile vuplus4k)
+  -vuzero4k: video window at 2160p25, recpump hang (profile vuplus4k)
 
 The recipes require vendor-driver-fixes.inc and select a fix profile.
 do_install first installs the vendor originals, then the append patches ${D}.
@@ -38,6 +38,8 @@ Supplied patchers and their source references:
     from "patch_dvb_bcm7444_gamma Ultimo4K.py"
   patch_dvb_video_window.py:
     full size video window at 3840x2160p25, see its docstring and below
+  patch_dvb_recpump.py:
+    no more hang when recording filters are closed, see its docstring and below
   patch_dvb_bcm7444_audio.py:
     DD+ reconnect, DTS-HD passthrough and audio output timebase for
     Ultimo 4K / Duo 4K SE,
@@ -214,3 +216,44 @@ Original / patched dvb-bcm7444.ko (gamma + audio + video window):
   vuduo4kse 20250706.r2:
     sha256 72724a90a64fbd2cfbe2758407fbec9cae97254cbe6fde716e1ee1a35f20fba8
     sha256 d0208a109ed53c83ab9f337d43736181ebfa12b856b15dd4b208368a378d6134
+
+Hang on closing recording filters, all VU+ 4K proxies, on 2026-12-17
+--------------------------------------------------------------------
+A filter with DMX_OUT_TS_TAP on the video PID, opened and closed at every zap,
+ends in a kernel Oops in bcm7335_recpump_dataready or in a deadlock between it
+and bcm7335_recpump_stop; enigma2 hangs either way.  All seven drivers have the
+same code there.  patch_dvb_recpump.py runs last, after the other patchers.  It
+does not depend on known checksums: it finds the functions through the symbol
+table, compares every instruction it replaces and stops the build otherwise.
+
+Hardware test on the Uno 4K, a zap every 0.6 to 1.2 s with such filters open:
+  without the fix an Oops after 19 to 220 zaps, five times out of five
+  with the patched driver 400 zaps without an Oops or a blocked task
+  two streams at the same time deliver data as before
+On the Ultimo 4K of a user the hang is gone so far.  The other five outputs were
+only compared with the Uno 4K's code, not run.
+Not fixed: when several filters share a recpump and the first one is closed,
+the others may get no more data, as before.
+
+All fixes before this one / with it:
+  vuultimo4k:
+    6cb006b83125ac899759d5971a4314ddb9c3f996608c0fd70e557bfca086eb6f
+    6b74a22505548115bdfe95d56874604635caca960d7386276d5513ae7c708e8d
+  vuduo4kse:
+    d0208a109ed53c83ab9f337d43736181ebfa12b856b15dd4b208368a378d6134
+    7984a4fd8cc53aad96ba26d612240f43b9df242736fc1b06036a9e363daf4a89
+  vuuno4k:
+    d7d245ca92c154df648dd3a00935c652d52b82e13e4af0147c8f8799c2f3f9b4
+    c0ecc161e685a790d701368cd8aaf6b214db4b7a75d900770f548e77a2c046bd
+  vuuno4kse:
+    52d04048f126925e3d4c45c27d83a256694e4ae3ac2f2b1cab72df7be62d7c39
+    d00e4c2e1f8704e1877c8596717d4490ae907f324e671ba44b87468f56298833
+  vuduo4k:
+    c4bfe6b8ce70b05f7cb974ce1f9ea40e5956cdca47037690f2890c67a13ff282
+    d96a6f02b2531d5a66203b297c4a0b90aa8182c5775337884a19297336119335
+  vusolo4k:
+    6b0b5e526cb7fedc949dafea32f1c18d0b5f60bdd81219451385ca9f0f4b86d3
+    ff14a747781ffeb58dd12fe5b442047992a9f7267bee1a5a162a1a83669abc34
+  vuzero4k:
+    f3e1fb68b73472a2b8e6360414ad1cfa37309cdca0544896019bb71a5a2e0827
+    b8812adfe97691dd0e5f2fa37b372d4a2470dd24932e00d1d054b050107adb20

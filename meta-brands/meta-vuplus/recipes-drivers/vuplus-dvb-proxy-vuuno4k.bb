@@ -5,7 +5,7 @@ SRCDATE_PR = "r1"
 
 require vuplus-dvb-proxy.inc
 
-PR:append = ".1"
+PR:append = ".2"
 VENDOR_DRIVER_FIX_PROFILE = "vuplus4k"
 require recipes-bsp/vendor-driver-fixes/vendor-driver-fixes.inc
 
