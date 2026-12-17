@@ -9,7 +9,7 @@ COMPATIBLE_MACHINE = "gbmv200"
 
 inherit kernel machine_kernel_pr kernel-fixups
 
-MACHINE_KERNEL_PR:append = "42"
+MACHINE_KERNEL_PR:append = "43"
 
 SRC_URI[md5sum] = "ad7eab17a5071a0d5f9ff44eb44e027d"
 SRC_URI[sha256sum] = "0654d5aa21c51eaea46f7203014afe60052ec0990a92b9e289e1ca8a2793907c"
@@ -19,6 +19,7 @@ LIC_FILES_CHKSUM = "file://${UNPACKDIR}/linux-${PV}/COPYING;md5=d7810fab7487fb0a
 SRC_URI += "https://source.mynonpublic.com/gigablue/mv200/gigablue-linux-${PV}-${SRCDATE}.tar.gz \
     file://defconfig \
     ${KERNEL_PATCHES_SERIES_4_4_35} \
+    ${KERNEL_PATCH_HISI_WQHD_MMZ} \
     ${KERNEL_PATCH_DVB_CORE_FIX} \
     file://initramfs-subdirboot.cpio.gz;unpack=0 \
     file://findkerneldevice.sh \

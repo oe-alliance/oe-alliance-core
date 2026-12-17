@@ -10,7 +10,7 @@ COMPATIBLE_MACHINE = "^(og2ott4k|og2s4k)$"
 
 inherit kernel machine_kernel_pr kernel-fixups
 
-MACHINE_KERNEL_PR:append = "6"
+MACHINE_KERNEL_PR:append = "7"
 
 KVTYPE = "mv200"
 KVTYPE:og2s4k = "mv300"
@@ -24,6 +24,7 @@ LIC_FILES_CHKSUM = "file://${UNPACKDIR}/linux-${PV}/COPYING;md5=d7810fab7487fb0a
 
 SRC_URI += "https://source.mynonpublic.com/qviart/qviart-linux-${PV}-${SRCDATE}.tar.gz;name=${KVTYPE} \
     file://defconfig \
+    ${KERNEL_PATCH_HISI_WQHD_MMZ} \
     file://initramfs-subdirboot.cpio.gz;unpack=0 \
     file://findkerneldevice.sh \
     ${KERNEL_PATCH_BINUTILS241_V3} \

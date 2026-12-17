@@ -10,7 +10,7 @@ COMPATIBLE_MACHINE = "^(ustym4kottpremium|ustym4ks2ottx)$"
 
 inherit kernel machine_kernel_pr kernel-fixups
 
-MACHINE_KERNEL_PR:append = "6"
+MACHINE_KERNEL_PR:append = "7"
 
 KVTYPE = "mv200"
 KVTYPE:ustym4ks2ottx = "mv300"
@@ -24,6 +24,7 @@ LIC_FILES_CHKSUM = "file://${UNPACKDIR}/linux-${PV}/COPYING;md5=d7810fab7487fb0a
 
 SRC_URI += "https://source.mynonpublic.com/uclan/uclan-linux-${PV}-${SRCDATE}.tar.gz;name=${KVTYPE} \
     file://defconfig \
+    ${KERNEL_PATCH_HISI_WQHD_MMZ} \
     file://initramfs-subdirboot.cpio.gz;unpack=0 \
     file://findkerneldevice.sh \
     ${KERNEL_PATCH_BINUTILS241_V3} \

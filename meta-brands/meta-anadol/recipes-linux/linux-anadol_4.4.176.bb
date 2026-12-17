@@ -10,7 +10,7 @@ SRCDATE = "20220302"
 
 inherit kernel machine_kernel_pr kernel-fixups
 
-MACHINE_KERNEL_PR:append = "7"
+MACHINE_KERNEL_PR:append = "8"
 
 SRC_URI[md5sum] = "96c57616c9e0121a57b34c93e6453824"
 SRC_URI[sha256sum] = "fd113f78998a63702e6e0ea62e9133d7865edb0e5172f79ab2779c5ae850fb71"
@@ -19,6 +19,7 @@ LIC_FILES_CHKSUM = "file://${UNPACKDIR}/linux-${PV}/COPYING;md5=d7810fab7487fb0a
 
 SRC_URI += "https://source.mynonpublic.com/anadol/anadol-linux-${PV}-${SRCDATE}.tar.gz \
     file://defconfig \
+    ${KERNEL_PATCH_HISI_WQHD_MMZ} \
     file://initramfs-subdirboot.cpio.gz;unpack=0 \
     file://findkerneldevice.sh \
     ${KERNEL_PATCH_BINUTILS241_V3} \

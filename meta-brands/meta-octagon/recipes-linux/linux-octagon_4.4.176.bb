@@ -11,7 +11,7 @@ COMPATIBLE_MACHINE = "^(sfx6008|sx988|sx88v2)$"
 
 inherit kernel machine_kernel_pr kernel-fixups
 
-MACHINE_KERNEL_PR:append = "8"
+MACHINE_KERNEL_PR:append = "9"
 
 KVTYPE = "mv200"
 KVTYPE:sx88v2 = "mv300"
@@ -25,6 +25,7 @@ LIC_FILES_CHKSUM = "file://${UNPACKDIR}/linux-${PV}/COPYING;md5=d7810fab7487fb0a
 
 SRC_URI += "https://source.mynonpublic.com/octagon/octagon-linux-${PV}-${SRCDATE}.tar.gz;name=${KVTYPE} \
     file://defconfig \
+    ${KERNEL_PATCH_HISI_WQHD_MMZ} \
     file://initramfs-subdirboot.cpio.gz;unpack=0 \
     file://initramfs.cpio.gz;unpack=0 \
     file://findkerneldevice.sh \

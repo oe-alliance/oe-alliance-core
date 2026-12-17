@@ -1,0 +1,56 @@
+Subject: [PATCH] ARM: HiSilicon: raise the 72 MiB MMZ profile to 84 MiB
+
+The vendor bootloader supplies the MMZ size for every Linux slot. The
+WQHD framebuffer can use 43200 KiB of this pool. Allow another 12 MiB
+for media buffers without changing the bootloader or other slots.
+
+Replace the exact single DDR zone in the boot command line before the
+kernel copies it and parses early parameters. Appending a second mmz=
+would register another CMA zone. Preserve smaller and larger profiles,
+explicit addresses and multi-zone layouts.
+
+Upstream-Status: Inappropriate [HiSilicon vendor kernel and bootloader]
+
+diff --git a/arch/arm/kernel/setup.c b/arch/arm/kernel/setup.c
+--- a/arch/arm/kernel/setup.c
++++ b/arch/arm/kernel/setup.c
+@@ -932,6 +932,30 @@
+ #endif
+ }
+ 
++/*
++ * These HiSilicon receivers share their bootloader settings across slots.
++ * Update the single vendor MMZ reservation before both the early CMA
++ * parser and the media drivers see it. Keep custom zones and sizes intact.
++ */
++static void __init hisi_fixup_mmz(char *cmdline)
++{
++	const char old[] = "mmz=ddr,0,0,72M";
++	const char replacement[] = "mmz=ddr,0,0,84M";
++	char *mmz = strstr(cmdline, "mmz=");
++	size_t len = sizeof(old) - 1;
++
++	BUILD_BUG_ON(sizeof(old) != sizeof(replacement));
++	if (!mmz || (mmz != cmdline && mmz[-1] != ' '))
++		return;
++	if (strncmp(mmz, old, len) || (mmz[len] && mmz[len] != ' '))
++		return;
++	if (memchr(cmdline, '"', mmz - cmdline) || strstr(mmz + len, "mmz="))
++		return;
++
++	memcpy(mmz, replacement, len);
++	pr_info("HiSilicon: increased MMZ from 72 to 84 MiB for WQHD\n");
++}
++
+ void __init setup_arch(char **cmdline_p)
+ {
+ 	const struct machine_desc *mdesc;
+@@ -951,6 +975,8 @@
+ 	init_mm.end_code   = (unsigned long) _etext;
+ 	init_mm.end_data   = (unsigned long) _edata;
+ 	init_mm.brk	   = (unsigned long) _end;
++
++	hisi_fixup_mmz(boot_command_line);
+ 
+ 	/* populate cmd_line too for later use, preserving boot_command_line */
+ 	strlcpy(cmd_line, boot_command_line, COMMAND_LINE_SIZE);
