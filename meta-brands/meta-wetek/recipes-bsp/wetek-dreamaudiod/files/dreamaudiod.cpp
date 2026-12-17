@@ -1057,6 +1057,13 @@ class Stream
 		return readFile("/proc/stb/audio/multichannel_pcm").compare(0, 6, "enable") == 0;
 	}
 
+	/* the AC-3 setting asks for stereo PCM */
+	static bool ac3Downmix()
+	{
+		std::string value = audioMode("ac3", "config.av.downmix_ac3", "True");
+		return value == "downmix" || value == "True";
+	}
+
 	/* AC-3 instead of AAC or E-AC-3 as the settings ask */
 	bool wantTranscode(AVCodecID codec)
 	{
@@ -1065,6 +1072,10 @@ class Stream
 			value = audioMode("aac_transcode", "config.av.transcodeaac", "off");
 		else if (codec == AV_CODEC_ID_EAC3)
 			value = audioMode("ac3plus", "config.av.transcodeac3plus", "force_ac3");
+		/* E-AC-3 as AC-3 follows the AC-3 setting: with the downmix it is
+		 * decoded, a bitstream would take no volume */
+		if (codec == AV_CODEC_ID_EAC3 && ac3Downmix())
+			return false;
 		/* use_hdmi_caps: E-AC-3 the sink does not take goes as AC-3 */
 		if (value != "force_ac3" &&
 		    !(codec == AV_CODEC_ID_EAC3 && value == "use_hdmi_caps"))
