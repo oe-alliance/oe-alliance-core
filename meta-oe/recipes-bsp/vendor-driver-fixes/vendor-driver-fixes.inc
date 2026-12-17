@@ -50,7 +50,7 @@ do_install:append() {
             bbnote "Vendor driver hash before fixes (${PN})"
             sha256sum "$driver_file"
             vendor_driver_apply_patch patch_dvb_bcm7444_gamma.py "$driver_file"
-            vendor_driver_apply_patch patch_dvb_bcm7444_audio.py --machine "${MACHINE}" "$driver_file"
+            vendor_driver_apply_patch patch_dvb_bcm7444_audio.py --machine "${MACHINEBUILD}" "$driver_file"
             vendor_driver_apply_patch patch_dvb_video_window.py "$driver_file"
             bbnote "Vendor driver hash after fixes (${PN})"
             sha256sum "$driver_file"
