@@ -44,6 +44,7 @@ amlx3sd, S905X3:
   sm1_s905x3_4g.dtb                     generic S905X3, 4 GB RAM, 100 Mbit Ethernet
   sm1_s905x3_4g_1gbit.dtb               generic S905X3, 4 GB RAM, Gigabit Ethernet
   sm1_s905x3_mecool_k5.dtb              Mecool K5
+  sm1_s905x3_beacon_bi60r.dtb           Beacon UCA-BI60R
   sm1_s905x3_ugoos_x3_pro_4g_1gbit.dtb  Ugoos X3 Pro
   sm1_s905x3_beelink_gt1mini2_4g.dtb    Beelink GT1 mini 2
 amlx3sd, S905X2:

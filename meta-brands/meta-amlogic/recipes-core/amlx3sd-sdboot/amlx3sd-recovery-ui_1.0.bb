@@ -10,7 +10,7 @@ SRC_URI = "gitsm://github.com/oe-alliance/OpenRecoveryManager.git;protocol=https
     file://amlx3sd-ui.c"
 SRCREV = "fa5c8b14f5fff3e409ffa768b2763db3c6688197"
 PV = "1.0+git"
-PR = "r1"
+PR = "r2"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 B = "${S}"
 

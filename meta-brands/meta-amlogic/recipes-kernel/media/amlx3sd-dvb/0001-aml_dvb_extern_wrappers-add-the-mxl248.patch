@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Thu, 17 Dec 2026 12:00:00 +0000
+Subject: [PATCH] aml_dvb_extern_wrappers: add the MaxLinear MxL248
+
+DVB-C tuner and demodulator of the Beacon UCA-BI60R, driver mxl248.c.
+
+Upstream-Status: Pending
+---
+--- a/aml_dvb_extern_wrappers.c
++++ b/aml_dvb_extern_wrappers.c
+@@ -29,6 +29,7 @@
+ #include "av201x_avl_top.h"
+ #include "cxd2878.h"
+ #include "m88tc6800.h"
++#include "mxl248.h"
+ 
+ static void aml_dvb_extern_reset(const struct gpio_config *reset)
+ {
+@@ -313,6 +314,21 @@
+ 	return m88tc6800_attach(fe, cfg->i2c_adap, &m88tc6800cfg);
+ }
+ 
++/* tuner and demodulator in one chip: no tuner0 */
++static struct dvb_frontend *aml_mxl248_attach(const struct demod_config *cfg)
++{
++	struct mxl248_config mxl248cfg = {
++		.i2c_address = cfg->i2c_addr,
++		.ts_parallel = cfg->ts_out_mode,
++	};
++
++	if (!cfg->i2c_adap)
++		return NULL;
++	aml_dvb_extern_reset(&cfg->reset);
++	msleep(100); /* the chip answers 200 ms after the reset */
++	return mxl248_attach(&mxl248cfg, cfg->i2c_adap);
++}
++
+ static int __init aml_dvb_extern_wrappers_init(void)
+ {
+ 	int m88rs6060_i2c_register(void);
+@@ -331,6 +347,7 @@
+ 	demod_attach_register_cb(AM_DTV_DEMOD_M88DM6K, aml_m88dm6k_attach);
+ 	demod_attach_register_cb(AM_DTV_DEMOD_AVL6221C, aml_avl6221c_attach);
+ 	demod_attach_register_cb(AM_DTV_DEMOD_CXD2878, aml_cxd2878_attach);
++	demod_attach_register_cb(AM_DTV_DEMOD_MXL248, aml_mxl248_attach);
+ 	return 0;
+ }
+ 

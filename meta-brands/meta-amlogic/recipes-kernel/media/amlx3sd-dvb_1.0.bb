@@ -1,6 +1,6 @@
 SUMMARY = "Tuner drivers for S905X3 boxes with an internal DVB frontend (e.g. Mecool K5)"
 DESCRIPTION = "Builds dvb_meson.ko (AVL6862/AVL6762, R848, R912, MxL603/608, AV201x, \
-M88RS6060, CXD2878 and more) from gtx-dvb-frontends. The module plugs into the \
+M88RS6060, CXD2878, MxL248 and more) from gtx-dvb-frontends. The module plugs into the \
 built-in aml_dvb_extern driver and is loaded only on boxes whose device tree \
 enables dvb-extern. Boxes without a tuner (e.g. Mecool KM1) never load it."
 LICENSE = "GPL-2.0-or-later"
@@ -8,6 +8,9 @@ LIC_FILES_CHKSUM = "file://aml_dvb_extern_wrappers.c;beginline=1;endline=18;md5=
 COMPATIBLE_MACHINE = "^amlsd$"
 
 SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH} \
+    file://0001-aml_dvb_extern_wrappers-add-the-mxl248.patch \
+    file://mxl248.c \
+    file://mxl248.h \
     file://Kbuild.amlx3sd \
     file://82-amlx3sd-dvb.rules \
     file://amlx3sd-dvb.conf \
@@ -15,7 +18,7 @@ SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=h
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
-PR = "r0"
+PR = "r1"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 inherit gitpkgv module
@@ -23,6 +26,7 @@ inherit gitpkgv module
 # The upstream Kbuild only builds the GT Combo tuner module; build dvb_meson instead.
 do_configure:prepend() {
     install -m 0644 ${UNPACKDIR}/Kbuild.amlx3sd ${S}/Kbuild
+    install -m 0644 ${UNPACKDIR}/mxl248.c ${UNPACKDIR}/mxl248.h ${S}/
 }
 
 MAKE_TARGETS = "modules"
@@ -38,10 +42,14 @@ do_install:append() {
     # ${PN}-usb: DVBSky S960/S952 (mainline m88ds3103) ask for this name; same DS3103 firmware.
     install -d ${D}${nonarch_base_libdir}/firmware
     ln -sf dvb-fe-ds3103.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103.fw
+    # MxL248 (Beacon UCA-BI60R): the boot menu reads its firmware from Android (read only)
+    # to amlx3sd/tee/, amlx3sd-vdec-tee copies it from there.
+    ln -sf /run/amlx3sd-tee/dvb-demod-mxl248.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-mxl248.fw
 }
 
 # ${PN}: built-in tuners only (goes into the image).
 FILES:${PN} += "${sysconfdir}/udev/rules.d ${sysconfdir}/modprobe.d \
+    ${nonarch_base_libdir}/firmware/dvb-demod-mxl248.fw \
     ${nonarch_base_libdir}/modules/${KERNEL_VERSION}/extra/modules.order.*"
 RDEPENDS:${PN} += "kernel-module-dvb-meson"
 

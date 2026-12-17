@@ -1072,6 +1072,11 @@ TEE_FOLDER = "tee"
 TEE_FIRMWARE = "lib/firmware/video/video_ucode.bin"
 TEE_TA_DIR = "lib/teetz"
 GPU_FIRMWARE = "lib/firmware/mali_csffw.bin"  # S905X5M / S905A only, see amlx4sd-gpu
+# MaxLinear MxL248 tuner (Beacon UCA-BI60R): its firmware is part of Android's driver.
+TUNER_MODULE = "lib/modules/mxl248_fe.ko"
+TUNER_FIRMWARE = "dvb-demod-mxl248.fw"  # the name the driver asks for, see amlx3sd-dvb
+TUNER_MAGIC = bytes.fromhex("4d31100240000080")
+TEE_CONTENT = "2"  # raised when more files are copied: the folder is filled again once
 LP_GEOMETRY_MAGIC, LP_HEADER_MAGIC = 0x616C4467, 0x414C5030
 LOOP_CTL_GET_FREE, LOOP_SET_FD, LOOP_CLR_FD, LOOP_SET_STATUS64 = 0x4C82, 0x4C00, 0x4C01, 0x4C04
 LO_FLAGS_READ_ONLY = 1
@@ -1221,6 +1226,27 @@ def vendorSource():
 	return None
 
 
+def tunerFirmware(path):
+	"""The MxL248 firmware inside Android's tuner driver, None when there is none.
+
+	Header of 16 bytes: magic, size of the rest (24 bit), sum of the rest (8 bit).
+	"""
+	try:
+		with open(path, "rb") as source:
+			module = source.read()
+	except OSError:
+		return None
+	start = module.find(TUNER_MAGIC)
+	while start >= 0:
+		end = start + 16 + int.from_bytes(module[start + 8:start + 11], "big")
+		firmware = module[start:end]
+		if end <= len(module) and len(firmware) > 16 and sum(firmware[16:]) & 0xFF == firmware[11]:
+			return firmware
+		start = module.find(TUNER_MAGIC, start + 1)
+	log(f"tuner: no firmware in {path}")
+	return None
+
+
 def exportVideoTee(bootRoot):
 	folder = join(bootRoot, CARD, TEE_FOLDER)
 	try:
@@ -1228,7 +1254,8 @@ def exportVideoTee(bootRoot):
 	except ValueError as error:
 		log(error)
 		return
-	if textFile(join(folder, "cid.txt")) == cid and isfile(join(folder, "video_ucode.bin")):
+	content = f"{cid} {TEE_CONTENT}"
+	if textFile(join(folder, "cid.txt")) == content and isfile(join(folder, "video_ucode.bin")):
 		return
 	source = vendorSource()
 	if not source:
@@ -1254,7 +1281,13 @@ def exportVideoTee(bootRoot):
 			for path in [firmware] + ([gpu] if isfile(gpu) else []) + apps:
 				with open(path, "rb") as reader, open(join(folder, basename(path)), "wb") as writer:
 					writer.write(reader.read())
-			writeText(join(folder, "cid.txt"), cid + "\n")
+			tuner = join(mountPoint, TUNER_MODULE)
+			data = tunerFirmware(tuner) if isfile(tuner) else None
+			if data:
+				with open(join(folder, TUNER_FIRMWARE), "wb") as writer:
+					writer.write(data)
+				log("tuner: MxL248 firmware from Android")
+			writeText(join(folder, "cid.txt"), content + "\n")
 			log(f"video TEE: firmware and {len(apps)} trusted applications from {source[0]}")
 		finally:
 			umount(mountPoint)
@@ -1278,6 +1311,7 @@ KNOWN_BOXES = (("spiritpromax", "sc2_s905x4_octagon_spirit_pro_max"),
                ("hs86pro16", "s7_s905y5_hs86_pro_16"),
                ("x88pro s905a", "s7d_s905a_x88_pro_x5m"),
                ("spirit", "sm1_s905x3_octagon_spirit"), ("km1", "sm1_s905x3_mecool_km1"),
+               ("bi60r", "sm1_s905x3_beacon_bi60r"),
                ("dreamtv", "g12a_s905x2_dreamtv_mini_ultrahd"),
                ("km9pro", "g12a_s905x2_mecool_km9pro"))
 

@@ -1,14 +1,15 @@
 #!/bin/sh
-# Bluetooth of the Realtek RTL8822CS (Octagon Spirit Pro Max, Spirit White, Nokia 8000).
-# WLAN is the SDIO card 024C:C822 (88x2cs); Bluetooth is on the UART with RTS/CTS: fe080000
+# Bluetooth of the Realtek RTL8822CS (Octagon Spirit Pro Max, Spirit White, Nokia 8000) and
+# RTL8723DS (Beacon UCA-BI60R). WLAN is the SDIO card 024C:C822 (88x2cs) or 024C:D723
+# (8723ds); Bluetooth is on the UART with RTS/CTS: fe080000
 # on the S905X4 (SC2), fe078000 on the S905Y4 (S4), ffd24000 (uart_A) on the S905X3 (SM1)
 # and S905X2 (G12A). Boxes without that SDIO card are left alone.
 
 pidfile=/run/amlx4sd-rtk-hciattach.pid
 attach=/usr/bin/rtk_hciattach
 
-rtl8822cs_present() {
-	grep -qs '^SDIO_ID=024C:C822$' /sys/bus/sdio/devices/*/uevent
+realtek_present() {
+	grep -qs -E '^SDIO_ID=024C:(C822|D723)$' /sys/bus/sdio/devices/*/uevent
 }
 
 bt_uart() {
@@ -37,10 +38,10 @@ bt_power() {
 case "$1" in
 start)
 	for n in 1 2 3 4 5; do
-		rtl8822cs_present && break
+		realtek_present && break
 		sleep 1
 	done
-	rtl8822cs_present || exit 0
+	realtek_present || exit 0
 	uart=$(bt_uart) || exit 0
 	modprobe hci_uart || exit 1
 	[ -d /sys/class/bluetooth/hci0 ] && exit 0
