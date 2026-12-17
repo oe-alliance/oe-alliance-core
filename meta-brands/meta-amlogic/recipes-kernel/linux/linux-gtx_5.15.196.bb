@@ -10,16 +10,21 @@ GTMEDIA_KERNEL_BRANCH ?= "${PV}"
 SRC_URI = "git://github.com/oe-alliance-kernels/linux-amlogic.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH}"
 SRCREV = "${AUTOREV}"
 PKGV = "${PV}+git${GITPKGV}"
-PR = "r1"
-PR:gtcombo = "r2"
+PR = "r2"
+PR:gtcombo = "r3"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
+
+FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
+
+# IR remote control, all boxes: measure the edges in the decoder instead of the
+# interrupt handler and accept NEC frames with shortened or split pulses.
+SRC_URI += "file://0003-media-meson-ir-take-the-interval-from-the-decoder.patch \
+    file://0024-media-ir-nec-decoder-read-disturbed-frames.patch"
 
 # Generic SD images (amlx3sd S905X3, amlx4sd S905X4): board files of the boxes and of
 # CoreELEC (SM1, SC2) plus board detection.
-FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
 SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
     file://0002-media-dvbsky-give-the-bulk-stream-more-room.patch \
-    file://0003-media-meson-ir-take-the-interval-from-the-decoder.patch \
     file://0004-media-video_sink-stop-the-keeper-free-recursion.patch \
     file://0005-bluetooth-btmtksdio-bring-up-the-mt7668.patch \
     file://0006-tee-optee-disable-the-logger-only-when-it-was-enabled.patch \
