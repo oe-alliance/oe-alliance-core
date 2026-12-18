@@ -201,6 +201,7 @@ RDEPENDS:${PN} = "\
     python3-futures3 \
     python3-fuzzywuzzy \
     python3-ipaddress \
+    python3-jinja2 \
     python3-js2py \
     python3-mechanize \
     python3-netifaces \
