@@ -1,0 +1,5 @@
+# The ethernet and WLAN LEDs of the WeTek Play2 front had no trigger and
+# never lit. Light each while its interface has a link: the netdev trigger
+# follows the interface by name, so wlan0 may appear later.
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="wetek-play:ethernet-status", ATTR{trigger}="netdev", ATTR{device_name}="eth0", ATTR{link}="1"
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="wetek-play:wifi-status", ATTR{trigger}="netdev", ATTR{device_name}="wlan0", ATTR{link}="1"
