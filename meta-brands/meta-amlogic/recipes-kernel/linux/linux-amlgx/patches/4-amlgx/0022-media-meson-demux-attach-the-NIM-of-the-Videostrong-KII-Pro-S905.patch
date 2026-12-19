@@ -1,0 +1,133 @@
+From 4ccf0be175bec32cd85b104b58e526ddb92317f9 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 19 Dec 2026 21:04:28 +0000
+Subject: [PATCH 22/23] media: meson-demux: attach the NIM of the Videostrong
+ KII Pro (S905)
+
+Frontend compatible "videostrong,kii-pro-nim": AVL6862 at 0x14 with the
+DVB-S/S2 operations as well (dual_tuner) and a parallel TS, the R912 at
+0x7a behind its repeater. The first board revision with an AVL6211 is
+tried second. When the first i2c-bus finds no NIM, a second i2c-bus
+entry of the node is tried.
+
+Based on a patch by taki_tr, rebased onto the KII Pro (S905D) entry.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../platform/amlogic/meson-demux/Kconfig      |  1 +
+ .../platform/amlogic/meson-demux/aml_dvb.c    | 66 +++++++++++++++++++
+ 2 files changed, 67 insertions(+)
+
+diff --git a/drivers/media/platform/amlogic/meson-demux/Kconfig b/drivers/media/platform/amlogic/meson-demux/Kconfig
+index fa3a6bd..8c36762 100644
+--- a/drivers/media/platform/amlogic/meson-demux/Kconfig
++++ b/drivers/media/platform/amlogic/meson-demux/Kconfig
+@@ -10,6 +10,7 @@ config DVB_MESON
+ 	select MEDIA_TUNER_MXL603 if MEDIA_SUBDRV_AUTOSELECT
+ 	select MEDIA_TUNER_MXL608 if MEDIA_SUBDRV_AUTOSELECT
+ 	select MEDIA_TUNER_R848 if MEDIA_SUBDRV_AUTOSELECT
++	select MEDIA_TUNER_R912 if MEDIA_SUBDRV_AUTOSELECT
+ 	help
+ 	  This is a DVB demux driver for Amlogic.
+ 
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+index 7c537d3..70a8cc3 100644
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -43,6 +43,7 @@
+ #include <tuners/mxl60x_common.h>
+ #include <tuners/mxl608.h>
+ #include <tuners/r848.h>
++#include <tuners/r912.h>
+ #include "c_stb_define.h"
+ #include "c_stb_regs_define.h"
+ #include "aml_dvb.h"
+@@ -2654,6 +2655,22 @@ static struct r848_config r848cfg = {
+ 	.i2c_address = 0x7a,
+ };
+ 
++/*
++ * Videostrong KII Pro with the S905 (GXBB): AVL6862 with the hybrid R912
++ * tuner behind its I2C repeater, 8-bit parallel TS into TS0. dual_tuner
++ * selects the DVB-S/S2 operations as well (one tuner for all delivery
++ * systems).
++ */
++static struct avl6862_config avl6862cfg_kii_pro = {
++	.demod_address = 0x14,
++	.dual_tuner = 1,
++	.ts_serial = 0,
++};
++
++static struct r912_config r912cfg_kii_pro = {
++	.i2c_address = 0x7a,
++};
++
+ static struct mxl608_config mxl608cfg = {
+ 	.xtal_freq_hz = MXL608_XTAL_16MHz,
+ 	.if_freq_hz = MXL608_IF_5MHz,
+@@ -2810,6 +2827,31 @@ static struct dvb_frontend *wetek_attach_nim(struct device *dev,
+ 	return fe;
+ }
+ 
++/*
++ * KII Pro (S905) NIM: AVL6862 + R912 (DVB-T/T2/C/S/S2). The first board
++ * revision carried an AVL6211 + AV2011 (DVB-S/S2) instead, tried second.
++ */
++static struct dvb_frontend *kii_pro_attach_nim(struct device *dev,
++					       struct i2c_adapter *i2c)
++{
++	struct dvb_frontend *fe;
++
++	fe = dvb_attach(avl6862_attach, &avl6862cfg_kii_pro, i2c);
++	if (fe) {
++		if (dvb_attach(r912_attach, fe, &r912cfg_kii_pro, i2c)) {
++			dev_info(dev, "KII Pro frontend: avl6862 + r912\n");
++			return fe;
++		}
++		dev_err(dev, "KII Pro: r912 tuner attach failed\n");
++		dvb_frontend_detach(fe);
++		return NULL;
++	}
++	fe = wetek_attach_dvb_s(dev, i2c);
++	if (fe)
++		dev_info(dev, "KII Pro frontend: avl6211 (first revision)\n");
++	return fe;
++}
++
+ static void aml_dvb_attach_frontends(struct aml_dvb *advb,
+ 				     struct dvb_adapter *padapter)
+ {
+@@ -2919,6 +2961,30 @@ static void aml_dvb_attach_frontends(struct aml_dvb *advb,
+ 					fe = NULL;
+ 				}
+ 			}
++		} else if (!strcmp(compat, "videostrong,kii-pro-nim")) {
++			fe = kii_pro_attach_nim(dev, i2c);
++			/*
++			 * Which of the I2C controllers carries the NIM is not
++			 * known for every board: a second i2c-bus entry is
++			 * tried when the first finds nothing.
++			 */
++			if (!fe) {
++				struct device_node *alt_node;
++				struct i2c_adapter *alt = NULL;
++
++				alt_node = of_parse_phandle(child, "i2c-bus", 1);
++				if (alt_node) {
++					alt = of_find_i2c_adapter_by_node(alt_node);
++					of_node_put(alt_node);
++				}
++				if (alt) {
++					dev_info(dev, "KII Pro: trying i2c adapter %s (bus %d)\n",
++						 alt->name, alt->nr);
++					i2c_put_adapter(i2c);
++					i2c = alt;
++					fe = kii_pro_attach_nim(dev, i2c);
++				}
++			}
+ 		} else {
+ 			dev_warn(dev, "unknown frontend compatible: %s\n",
+ 				 compat);
+-- 
+2.43.0
+

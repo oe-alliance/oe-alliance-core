@@ -74,6 +74,9 @@ MACHINE_EXTRA_RRECOMMENDS += "kernel-module-brcmfmac kernel-module-brcmfmac-wcc 
 # Built-in tuner of the Mecool KII Pro and KIII Pro (meson-demux "videostrong,avl6862-r848"):
 # meson-demux takes the demod and tuner through dvb_attach, so no module dependency pulls them in.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-avl6862 kernel-module-r848"
+# Videostrong KII Pro with the S905 ("videostrong,kii-pro-nim"): AVL6862 + R912, the first
+# board revision an AVL6211.
+MACHINE_EXTRA_RRECOMMENDS += "kernel-module-r912 kernel-module-avl6211"
 # GPU, RTC for wakeup
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-lima kernel-module-panfrost kernel-module-rtc-meson-vrtc"
 # Power button of the device as gpio-keys-polled (Mecool KII Pro, Phicomm N1, P230, Khadas VIM,

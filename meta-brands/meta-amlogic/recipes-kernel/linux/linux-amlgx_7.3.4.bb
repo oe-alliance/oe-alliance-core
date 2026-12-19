@@ -109,6 +109,9 @@ SRC_URI += "file://patches/4-amlgx/0001-drm-meson-e2osd-box-model-for-boards-wit
             file://patches/4-amlgx/0018-media-dvb-frontends-avl6862-keep-the-firmware-for-LNB-off-and-tone-off.patch \
             file://patches/4-amlgx/0019-media-amlogic-amvdec-GXM-decode-HEVC-to-NV12-only.patch \
             file://patches/4-amlgx/0020-arm64-dts-meson-gxbb-add-the-SEN5-SH6B5A.patch \
+            file://patches/4-amlgx/0021-media-tuners-add-the-Rafael-Micro-R912-tuner.patch \
+            file://patches/4-amlgx/0022-media-meson-demux-attach-the-NIM-of-the-Videostrong-KII-Pro-S905.patch \
+            file://patches/4-amlgx/0023-arm64-dts-meson-gxbb-kii-pro-add-the-NIM-the-SD-card-and-the-LED.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"
