@@ -1,0 +1,85 @@
+From 28724a5614c91ef0a2c03bc25f1bb2a2cc95f674 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 20:07:03 +0000
+Subject: [PATCH] media: rc: meson-ir: restore the decoder registers after
+ suspend
+
+While the S905 sleeps, its SCP firmware (bl30) decodes the remote for
+the power key and leaves its own settings behind: other leader and bit
+timings, glitch filter 3 instead of 7 in REG0, another bit in REG1. The
+decoder init on resume only sets mode, rate, edges and enable, so on the
+WeTek Play2 most key presses got lost after resume, with "rc rc0: two
+consecutive events of type space" in the log, and Enigma2 could not be
+woken from standby with the remote.
+
+Save the registers in suspend and write them back on resume before the
+decoder init. After that the remote works as before the suspend.
+---
+ drivers/media/rc/meson-ir.c | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/drivers/media/rc/meson-ir.c b/drivers/media/rc/meson-ir.c
+index 272ebb0..9d88038 100644
+--- a/drivers/media/rc/meson-ir.c
++++ b/drivers/media/rc/meson-ir.c
+@@ -166,6 +166,7 @@ struct meson_ir {
+ 	struct regmap	*reg;
+ 	struct rc_dev	*rc;
+ 	spinlock_t	lock;
++	u32		*saved_regs;
+ };
+ 
+ static struct regmap_config meson_ir_regmap_config = {
+@@ -471,6 +472,11 @@ static int meson_ir_probe(struct platform_device *pdev)
+ 	if (IS_ERR(ir->reg))
+ 		return PTR_ERR(ir->reg);
+ 
++	ir->saved_regs = devm_kcalloc(dev, ir->param->max_register / 4 + 1,
++				      sizeof(*ir->saved_regs), GFP_KERNEL);
++	if (!ir->saved_regs)
++		return -ENOMEM;
++
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+ 		return irq;
+@@ -567,9 +573,28 @@ static void meson_ir_shutdown(struct platform_device *pdev)
+ 	spin_unlock_irqrestore(&ir->lock, flags);
+ }
+ 
++/*
++ * The firmware that runs the system while it sleeps decodes the remote for
++ * its power key with timings and filter of its own and leaves them behind.
++ * The decoder init on resume sets only the mode, rate, edges and enable, so
++ * the rest of the registers comes back from suspend first; without it the
++ * remote gave garbage ("two consecutive events of type space").
++ */
+ static __maybe_unused int meson_ir_resume(struct device *dev)
+ {
+ 	struct meson_ir *ir = dev_get_drvdata(dev);
++	unsigned long flags;
++	unsigned int reg;
++
++	spin_lock_irqsave(&ir->lock, flags);
++	for (reg = 0; reg <= ir->param->max_register; reg += 4) {
++		u32 val = ir->saved_regs[reg / 4];
++
++		if (reg == IR_DEC_REG1)
++			val &= ~IR_DEC_REG1_ENABLE;
++		regmap_write(ir->reg, reg, val);
++	}
++	spin_unlock_irqrestore(&ir->lock, flags);
+ 
+ 	if (ir->param->support_hw_decoder)
+ 		meson_ir_hw_decoder_init(ir->rc, &ir->rc->enabled_protocols);
+@@ -583,8 +608,11 @@ static __maybe_unused int meson_ir_suspend(struct device *dev)
+ {
+ 	struct meson_ir *ir = dev_get_drvdata(dev);
+ 	unsigned long flags;
++	unsigned int reg;
+ 
+ 	spin_lock_irqsave(&ir->lock, flags);
++	for (reg = 0; reg <= ir->param->max_register; reg += 4)
++		regmap_read(ir->reg, reg, &ir->saved_regs[reg / 4]);
+ 	regmap_update_bits(ir->reg, IR_DEC_REG1, IR_DEC_REG1_ENABLE, 0);
+ 	spin_unlock_irqrestore(&ir->lock, flags);
+ 

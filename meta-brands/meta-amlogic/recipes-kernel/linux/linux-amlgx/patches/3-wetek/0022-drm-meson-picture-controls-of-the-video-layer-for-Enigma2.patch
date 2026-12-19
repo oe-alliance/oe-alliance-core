@@ -1,0 +1,315 @@
+From 80733dde1010afe237f6208d735cb09a77efb7f5 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 10:40:13 +0000
+Subject: [PATCH 22/22] drm/meson: picture controls of the video layer for
+ Enigma2
+
+The video enhancement setup of Enigma2 sets brightness, contrast,
+saturation and hue through /proc/stb/vmpeg/0/pep_*, each the slider
+value 0..255 times 256 in hex with 128 in the middle, and offers itself
+only when pep_apply exists.
+
+meson_ext_video_set_adjust() puts the controls into the video
+adjustment VADJ1 of the VPP. It sits before the OSD blend, so the OSD
+keeps its colours. The contrast scales the luma, the brightness is added
+to it, saturation and hue form the chroma matrix, a rotation in S1.8.
+The controls belong to the display, need no claim of the video layer and
+are set again when the display binds. VADJ1 is switched off while all
+of them are neutral.
+
+dreamvideo offers the four pep_* entries and pep_apply; each value takes
+effect when it is written.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/meson/meson_dreamvideo.c | 67 +++++++++++++++++++++++-
+ drivers/gpu/drm/meson/meson_ext_video.c  | 55 +++++++++++++++++++
+ drivers/gpu/drm/meson/meson_ext_video.h  | 19 +++++++
+ 3 files changed, 140 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_dreamvideo.c b/drivers/gpu/drm/meson/meson_dreamvideo.c
+index 571cbb8..2fba7f9 100644
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -93,6 +93,15 @@ enum dv_fit {
+ #define WIN_W		720
+ #define WIN_H		576
+ 
++/* the picture controls /proc/stb/vmpeg/0/pep_* */
++enum {
++	DV_PEP_BRIGHTNESS,
++	DV_PEP_CONTRAST,
++	DV_PEP_SATURATION,
++	DV_PEP_HUE,
++	DV_PEP_N
++};
++
+ struct dv_frame {
+ 	struct list_head list;
+ 	u64 cookie;
+@@ -137,6 +146,8 @@ struct dreamvideo {
+ 	 */
+ 	int win[4];
+ 	int win_set[4];
++	/* picture controls pep_*, as Enigma2 writes them; under dv_proc_lock */
++	u32 pep[DV_PEP_N];
+ 	bool proc_done;
+ 
+ 	/* presentation, also used in the vsync interrupt */
+@@ -1501,6 +1512,11 @@ enum dv_proc_id {
+ 	DV_PROC_DST_WIDTH,
+ 	DV_PROC_DST_HEIGHT,
+ 	DV_PROC_DST_APPLY,
++	DV_PROC_PEP_BRIGHTNESS,
++	DV_PROC_PEP_CONTRAST,
++	DV_PROC_PEP_SATURATION,
++	DV_PROC_PEP_HUE,
++	DV_PROC_PEP_APPLY,
+ };
+ 
+ static const struct {
+@@ -1524,6 +1540,11 @@ static const struct {
+ 	{ "stb/vmpeg/0/dst_width", DV_PROC_DST_WIDTH, 0644 },
+ 	{ "stb/vmpeg/0/dst_height", DV_PROC_DST_HEIGHT, 0644 },
+ 	{ "stb/vmpeg/0/dst_apply", DV_PROC_DST_APPLY, 0644 },
++	{ "stb/vmpeg/0/pep_brightness", DV_PROC_PEP_BRIGHTNESS, 0644 },
++	{ "stb/vmpeg/0/pep_contrast", DV_PROC_PEP_CONTRAST, 0644 },
++	{ "stb/vmpeg/0/pep_saturation", DV_PROC_PEP_SATURATION, 0644 },
++	{ "stb/vmpeg/0/pep_hue", DV_PROC_PEP_HUE, 0644 },
++	{ "stb/vmpeg/0/pep_apply", DV_PROC_PEP_APPLY, 0644 },
+ };
+ 
+ static const char * const dv_tv_names[] = {
+@@ -1552,6 +1573,24 @@ static const char * const dv_fit_narrow_names[] = {
+ 
+ static DEFINE_MUTEX(dv_proc_lock);
+ 
++/*
++ * dv_proc_lock held: the picture controls to the video layer. Enigma2
++ * writes each as its slider value 0..255 times 256, 128 in the middle.
++ */
++static void dv_pep_apply(struct dreamvideo *dev)
++{
++	struct meson_ext_adjust adj;
++	int v[DV_PEP_N], i;
++
++	for (i = 0; i < DV_PEP_N; i++)
++		v[i] = (dev->pep[i] >> 8) & 0xff;
++	adj.brightness = (v[DV_PEP_BRIGHTNESS] - 128) * 2;
++	adj.contrast = v[DV_PEP_CONTRAST];
++	adj.saturation = v[DV_PEP_SATURATION];
++	adj.hue = (v[DV_PEP_HUE] - 128) * 90 / 128;
++	meson_ext_video_set_adjust(&adj);
++}
++
+ static int dv_proc_show(struct seq_file *m, void *v)
+ {
+ 	struct dreamvideo *dev = &dreamvideo;
+@@ -1612,8 +1651,17 @@ static int dv_proc_show(struct seq_file *m, void *v)
+ 		seq_printf(m, "%x\n", win[id - DV_PROC_DST_LEFT]);
+ 		break;
+ 	case DV_PROC_DST_APPLY:
++	case DV_PROC_PEP_APPLY:
+ 		seq_puts(m, "0\n");
+ 		break;
++	case DV_PROC_PEP_BRIGHTNESS:
++	case DV_PROC_PEP_CONTRAST:
++	case DV_PROC_PEP_SATURATION:
++	case DV_PROC_PEP_HUE:
++		mutex_lock(&dv_proc_lock);
++		seq_printf(m, "%08x\n", dev->pep[id - DV_PROC_PEP_BRIGHTNESS]);
++		mutex_unlock(&dv_proc_lock);
++		break;
+ 	}
+ 
+ 	return 0;
+@@ -1676,6 +1724,21 @@ static ssize_t dv_proc_write(struct file *file, const char __user *ubuf,
+ 	case DV_PROC_DST_APPLY:
+ 		i = 0;
+ 		break;
++	case DV_PROC_PEP_BRIGHTNESS:
++	case DV_PROC_PEP_CONTRAST:
++	case DV_PROC_PEP_SATURATION:
++	case DV_PROC_PEP_HUE:
++		if (kstrtou32(v, 16, &num) || num > 0xffff)
++			return -EINVAL;
++		fallthrough;
++	case DV_PROC_PEP_APPLY:
++		/* each value takes effect at once, apply has nothing left */
++		mutex_lock(&dv_proc_lock);
++		if (id != DV_PROC_PEP_APPLY)
++			dev->pep[id - DV_PROC_PEP_BRIGHTNESS] = num;
++		dv_pep_apply(dev);
++		mutex_unlock(&dv_proc_lock);
++		return len;
+ 	default:
+ 		return -EPERM;
+ 	}
+@@ -1774,7 +1837,7 @@ static int __init dreamvideo_init(void)
+ {
+ 	struct dreamvideo *dev = &dreamvideo;
+ 	void *buf;
+-	int ret;
++	int ret, i;
+ 
+ 	spin_lock_init(&dev->lock);
+ 	init_waitqueue_head(&dev->wait);
+@@ -1789,6 +1852,8 @@ static int __init dreamvideo_init(void)
+ 			 tv_format == TV_ANY ? TV_ANY : VIDEO_FORMAT_16_9;
+ 	dev->win[2] = dev->win_set[2] = WIN_W;
+ 	dev->win[3] = dev->win_set[3] = WIN_H;
++	for (i = 0; i < DV_PEP_N; i++)
++		dev->pep[i] = 0x8000;
+ 
+ 	buf = vmalloc(FIFO_SIZE);
+ 	if (!buf)
+diff --git a/drivers/gpu/drm/meson/meson_ext_video.c b/drivers/gpu/drm/meson/meson_ext_video.c
+index f20202b..9d6d1d6 100644
+--- a/drivers/gpu/drm/meson/meson_ext_video.c
++++ b/drivers/gpu/drm/meson/meson_ext_video.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/export.h>
++#include <linux/fixp-arith.h>
+ #include <linux/interrupt.h>
+ #include <linux/math64.h>
+ #include <linux/mutex.h>
+@@ -20,6 +21,7 @@
+ #include "meson_drv.h"
+ #include "meson_ext_video.h"
+ #include "meson_overlay.h"
++#include "meson_registers.h"
+ 
+ /* VPP limits for the video layer */
+ #define EXT_MAX_WIDTH	4096
+@@ -39,14 +41,43 @@ struct meson_ext_video {
+ 	bool shown;
+ 	struct meson_ext_frame frame;
+ 	u32 shown_seq;
++	/* picture controls, under claim_lock; kept while no display is bound */
++	struct meson_ext_adjust adjust;
+ };
+ 
+ /* one display */
+ static struct meson_ext_video meson_ext = {
+ 	.lock = __SPIN_LOCK_UNLOCKED(meson_ext.lock),
+ 	.claim_lock = __MUTEX_INITIALIZER(meson_ext.claim_lock),
++	.adjust = { .contrast = 128, .saturation = 128 },
+ };
+ 
++/*
++ * claim_lock held, ev->priv set: the picture controls into the video
++ * adjustment VADJ1 of the VPP, which sits before the OSD blend.
++ * Y' = contrast / 128 * Y + brightness; the chroma goes through the matrix
++ * (ma mb; mc md) in S1.8, a rotation by the hue scaled by the saturation.
++ */
++static void meson_ext_video_adjust_hw(struct meson_ext_video *ev)
++{
++	const struct meson_ext_adjust *a = &ev->adjust;
++	void __iomem *base = ev->priv->io_base;
++	int sat = a->saturation * 2;
++	int ma = div_s64((s64)sat * fixp_cos32(a->hue), S32_MAX);
++	int mb = div_s64((s64)sat * fixp_sin32(a->hue), S32_MAX);
++	bool on = a->brightness || a->contrast != 128 ||
++		  a->saturation != 128 || a->hue;
++
++	writel_relaxed((a->brightness & 0x3ff) << 8 | a->contrast,
++		       base + _REG(VPP_VADJ1_Y));
++	writel_relaxed((ma & 0x3ff) << 16 | (mb & 0x3ff),
++		       base + _REG(VPP_VADJ1_MA_MB));
++	writel_relaxed((-mb & 0x3ff) << 16 | (ma & 0x3ff),
++		       base + _REG(VPP_VADJ1_MC_MD));
++	writel_bits_relaxed(BIT(0), on ? BIT(0) : 0,
++			    base + _REG(VPP_VADJ_CTRL));
++}
++
+ /* ev->lock held, ev->priv set and the mode valid */
+ static void meson_ext_video_program(struct meson_ext_video *ev)
+ {
+@@ -307,6 +338,28 @@ void meson_ext_video_hide(struct meson_ext_video *ev)
+ }
+ EXPORT_SYMBOL_GPL(meson_ext_video_hide);
+ 
++/**
++ * meson_ext_video_set_adjust - set the picture controls of the video layer
++ * @adjust: the controls, clamped to their ranges
++ *
++ * Process context. Needs no claim: the controls belong to the display and
++ * stay over a rebind of it.
++ */
++void meson_ext_video_set_adjust(const struct meson_ext_adjust *adjust)
++{
++	struct meson_ext_video *ev = &meson_ext;
++
++	mutex_lock(&ev->claim_lock);
++	ev->adjust.brightness = clamp(adjust->brightness, -255, 255);
++	ev->adjust.contrast = clamp(adjust->contrast, 0, 255);
++	ev->adjust.saturation = clamp(adjust->saturation, 0, 255);
++	ev->adjust.hue = clamp(adjust->hue, -90, 90);
++	if (ev->priv)
++		meson_ext_video_adjust_hw(ev);
++	mutex_unlock(&ev->claim_lock);
++}
++EXPORT_SYMBOL_GPL(meson_ext_video_set_adjust);
++
+ /* the display is up, its vsync interrupt requested */
+ void meson_ext_video_bind(struct meson_drm *priv)
+ {
+@@ -317,6 +370,8 @@ void meson_ext_video_bind(struct meson_drm *priv)
+ 	ev->priv = priv;
+ 	ev->mode_valid = false;
+ 	spin_unlock_irq(&ev->lock);
++	/* the VPP came up neutral */
++	meson_ext_video_adjust_hw(ev);
+ 	mutex_unlock(&ev->claim_lock);
+ }
+ 
+diff --git a/drivers/gpu/drm/meson/meson_ext_video.h b/drivers/gpu/drm/meson/meson_ext_video.h
+index f161216..967069c 100644
+--- a/drivers/gpu/drm/meson/meson_ext_video.h
++++ b/drivers/gpu/drm/meson/meson_ext_video.h
+@@ -65,6 +65,22 @@ struct meson_ext_mode {
+ 	u32 seq;
+ };
+ 
++/**
++ * struct meson_ext_adjust - picture controls of the video layer
++ * @brightness: -255..255 added to the luma (10 bit), 0 neutral
++ * @contrast: 0..255 gain of the luma, 128 = 1
++ * @saturation: 0..255 gain of the chroma, 128 = 1
++ * @hue: -90..90 degrees the chroma turns, 0 neutral
++ *
++ * They act on the video layer only, the OSD keeps its colours.
++ */
++struct meson_ext_adjust {
++	int brightness;
++	int contrast;
++	int saturation;
++	int hue;
++};
++
+ /**
+  * struct meson_ext_video_ops - callbacks of the video source
+  * @vsync: at every vsync, in hard interrupt context, with the time of the
+@@ -87,6 +103,7 @@ int meson_ext_video_get_mode(struct meson_ext_video *ev,
+ int meson_ext_video_show(struct meson_ext_video *ev,
+ 			 const struct meson_ext_frame *frame);
+ void meson_ext_video_hide(struct meson_ext_video *ev);
++void meson_ext_video_set_adjust(const struct meson_ext_adjust *adjust);
+ #else
+ static inline struct meson_ext_video *
+ meson_ext_video_claim(const struct meson_ext_video_ops *ops, void *data)
+@@ -114,6 +131,8 @@ static inline int meson_ext_video_show(struct meson_ext_video *ev,
+ }
+ 
+ static inline void meson_ext_video_hide(struct meson_ext_video *ev) {}
++
++static inline void meson_ext_video_set_adjust(const struct meson_ext_adjust *adjust) {}
+ #endif
+ 
+ /* for meson-drm itself */
+-- 
+2.43.0
+

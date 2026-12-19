@@ -1,0 +1,71 @@
+From: OE-Alliance <oe-alliance@localhost>
+Subject: [PATCH] drm/meson: reset OSD1 in the vertical blank on GXL and GXM
+
+GXL and GXM need a reset of OSD1 before the plane is enabled, against
+an alpha bug of the hardware. meson_plane_atomic_update() did it at
+once, wherever the scan-out was in the picture. On a Mutant Legend
+(S905X) the alpha channel then ran about three OSD pixels behind the
+colours: a black band at the right edge of every graphic over video and
+frayed text edges, while the OSD buffer itself was clean. The box hung
+once right after such a reset, when the OSD was blanked and unblanked.
+
+The vendor driver resets OSD1 in the vertical blank. Do the same:
+atomic_update only asks for the reset, and meson_crtc_irq() does it
+before it writes all OSD1 registers again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/meson/meson_crtc.c  | 11 +++++++++++
+ drivers/gpu/drm/meson/meson_drv.h   |  2 ++
+ drivers/gpu/drm/meson/meson_plane.c |  7 +++++--
+ 3 files changed, 18 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/meson/meson_crtc.c
++++ b/drivers/gpu/drm/meson/meson_crtc.c
+@@ -399,6 +399,17 @@
+ 
+ 	/* Update the OSD registers */
+ 	if (priv->viu.osd1_enabled && priv->viu.osd1_commit) {
++		/*
++		 * The OSD1 reset of GXL/GXM, here in the vertical blank: in
++		 * the middle of a picture it shifted the alpha channel
++		 * against the colours. All OSD1 registers are written again
++		 * below.
++		 */
++		if (priv->viu.osd1_reset) {
++			meson_viu_osd1_reset(priv);
++			priv->viu.osd1_reset = false;
++		}
++
+ 		writel_relaxed(priv->viu.osd1_ctrl_stat,
+ 				priv->io_base + _REG(VIU_OSD1_CTRL_STAT));
+ 		writel_relaxed(priv->viu.osd1_ctrl_stat2,
+--- a/drivers/gpu/drm/meson/meson_drv.h
++++ b/drivers/gpu/drm/meson/meson_drv.h
+@@ -72,6 +72,8 @@
+ 		bool osd1_enabled;
+ 		bool osd1_interlace;
+ 		bool osd1_commit;
++		/* GXL/GXM: reset OSD1 with the next register update */
++		bool osd1_reset;
+ 		bool osd1_afbcd;
+ 		uint32_t osd1_ctrl_stat;
+ 		uint32_t osd1_ctrl_stat2;
+--- a/drivers/gpu/drm/meson/meson_plane.c
++++ b/drivers/gpu/drm/meson/meson_plane.c
+@@ -394,10 +394,13 @@
+ 	}
+ 
+ 	if (!meson_plane->enabled) {
+-		/* Reset OSD1 before enabling it on GXL+ SoCs */
++		/*
++		 * Reset OSD1 before enabling it on GXL+ SoCs, in the
++		 * vertical blank: see meson_crtc_irq()
++		 */
+ 		if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) ||
+ 		    meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL))
+-			meson_viu_osd1_reset(priv);
++			priv->viu.osd1_reset = true;
+ 
+ 		meson_plane->enabled = true;
+ 	}

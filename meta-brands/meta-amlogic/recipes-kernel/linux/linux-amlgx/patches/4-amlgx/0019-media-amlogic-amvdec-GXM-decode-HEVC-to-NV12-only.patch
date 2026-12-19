@@ -1,0 +1,33 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 19 Dec 2026 12:05:00 +0100
+Subject: [PATCH] media: amlogic: amvdec: GXM: decode HEVC to NV12 only
+
+GXM offered the AFBC output AM21B next to NV12 for HEVC. Kodi chose it
+for Main 10 and handed the frames to the video plane, which scans out
+through VD2 on these images (meson_drm.overlay_vd2, VD1 belongs to the
+deinterlacer). Only VD1 has an AFBC reader, so the picture stayed black
+(Mecool KIII Pro, a 3840x1606 Main 10 sample). Offer NV12 only, as on
+GXL, where the same sample plays.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/media/platform/amlogic/amvdec/amvdec_platform.c
++++ b/drivers/media/platform/amlogic/amvdec/amvdec_platform.c
+@@ -291,8 +291,13 @@
+ 		.vdec_ops = &meson_amvdec_hevc_ops,
+ 		.codec_ops = &meson_amvdec_codec_hevc_ops,
+ 		.firmware_path = "meson/vdec/gxl_hevc.bin",
+-		.pixfmts_cap = { V4L2_PIX_FMT_NV12M,
+-				 V4L2_PIX_FMT_AM21B, 0 },
++		/*
++		 * NV12 only, like GXL: the AFBC output (AM21B) is read by VD1
++		 * alone, while the video plane runs on VD2 for the deinterlacer
++		 * (meson_drm.overlay_vd2). Kodi took AM21B for Main 10 and
++		 * stayed black.
++		 */
++		.pixfmts_cap = { V4L2_PIX_FMT_NV12M, 0 },
+ 		.flags = V4L2_FMT_FLAG_COMPRESSED,
+ 	}, {
+ 		.pixfmt = V4L2_PIX_FMT_MPEG2_SLICE,

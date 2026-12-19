@@ -1,0 +1,99 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 21:25:00 +0000
+Subject: [PATCH] arm64: dts: meson-gxl: kii-pro: add the tuner, QCA9377 Bluetooth and the LED
+
+Checked against the vendor Android 7.1 (20171109) of a Mecool KII Pro
+and on the box with mainline:
+
+- Tuner: Availink AVL6862 with a Rafael R848 on I2C B, parallel TS on
+  TS input A, demod reset GPIODV_13 (dtv_params of the vendor tree).
+  GPIODV_14 (antenna power) stays off.
+- Bluetooth: the box has a Qualcomm QCA9377 (WLAN 0271:0701 on SDIO,
+  ath10k_sdio; Android: qcom.bluetooth.soc=rome_uart), not a Broadcom
+  chip. With brcm,bcm43438-bt hci_uart_bcm fails ("failed to write
+  update baudrate (-56)"). Its reset is GPIOX_17 as before.
+- LED: one two-colour LED on GPIOAO_9 ("sysled" of the vendor tree),
+  high blue, low red. GPIODV_24 does not change it. As on the Mutant
+  Legend, amlx3sd_fp_led drives it for Enigma2: blue while running, red
+  in standby.
+
+Upstream-Status: Inappropriate [oe-specific]
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-kii-pro.dts
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-kii-pro.dts
+@@ -39,19 +39,44 @@
+ 		};
+ 	};
+ 
+-	leds {
+-		compatible = "gpio-leds";
++	/*
++	 * One two-colour LED on GPIOAO_9 (the "sysled" of the Android device
++	 * tree): high blue, low red. GPIODV_24 does not change it.
++	 */
++	front-led {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		blue-gpios = <&gpio_ao GPIOAO_9 GPIO_ACTIVE_HIGH>;
++		off-color = <0xff0000>;
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
+ 
+-		led-blue {
+-			color = <LED_COLOR_ID_BLUE>;
+-			function = LED_FUNCTION_POWER;
+-			gpios = <&gpio GPIODV_24 GPIO_ACTIVE_HIGH>;
+-			default-state = "on";
+-			panic-indicator;
++	/*
++	 * Built-in DVB-S/S2/T/T2/C tuner: Availink AVL6862 with a Rafael R848,
++	 * on I2C B, parallel TS on TS input A. As in the vendor Android: demod
++	 * reset GPIODV_13; GPIODV_14 (antenna power) stays off.
++	 */
++	dvb-demux {
++		ts0 = "parallel";
++		ts0_control = <0x0>;
++		ts0_invert = <0x0>;
++		pinctrl-names = "p_ts0";
++		pinctrl-0 = <&dvb_p_ts0_pins>;
++
++		frontend {
++			compatible = "videostrong,avl6862-r848";
++			i2c-bus = <&i2c_B>;
++			fec-reset-gpios = <&gpio GPIODV_13 GPIO_ACTIVE_HIGH>;
+ 		};
+ 	};
+ };
+ 
++&i2c_B {
++	status = "okay";
++	pinctrl-0 = <&i2c_b_pins>;
++	pinctrl-names = "default";
++};
++
+ &ethmac {
+ 	phy-mode = "rmii";
+ 	phy-handle = <&internal_phy>;
+@@ -74,11 +99,15 @@
+ 	pinctrl-names = "default";
+ 	uart-has-rtscts;
+ 
++	/*
++	 * The vendor Android (2017) and the box tested have a Qualcomm QCA9377
++	 * (WLAN 0271:0701 on SDIO, ath10k_sdio), its Bluetooth on this UART
++	 * with the reset on GPIOX_17.
++	 */
+ 	bluetooth {
+-		compatible = "brcm,bcm43438-bt";
+-		shutdown-gpios = <&gpio GPIOX_17 GPIO_ACTIVE_HIGH>;
++		compatible = "qcom,qca9377-bt";
++		enable-gpios = <&gpio GPIOX_17 GPIO_ACTIVE_HIGH>;
+ 		max-speed = <2000000>;
+ 		clocks = <&wifi32k>;
+-		clock-names = "lpo";
+ 	};
+ };
+-- 
+2.43.0

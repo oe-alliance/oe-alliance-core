@@ -1,0 +1,195 @@
+From: meta-wetek <noreply@oe-alliance.org>
+Subject: [PATCH] drm/meson: e2osd: hand out the scanout buffer as a dma-buf
+
+Chromium2 (the GT build, made for the Mali fbdev driver) draws through an
+EGL layer of meta-wetek on Lima. Reading each picture back from Lima and
+copying it into /dev/fb0 costs 30 ms for 1280x720 and limits YouTube to
+some 14 frames a second.
+
+FBIO_E2OSD_GET_DMABUF gives the scanout buffer as a dma-buf, with its
+format, size and pitch. Lima imports the OSD pages as render targets and
+copies each picture there itself; the page goes on screen with
+FBIOPAN_DISPLAY as before. YouTube then runs at 30 frames a second.
+
+Such writes bypass the cached shadow that Enigma2 draws into, and
+Enigma2 redraws only what changes: when the process that took the
+dma-buf closes fb0 (however it ends), and on set_par, the shadow goes
+over the whole buffer again. The restore cannot wait for Enigma2 to set
+its mode: it sets the same one again, which fbdev passes by without
+set_par.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/meson/meson_e2osd.c |  100 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 100 insertions(+)
+
+diff --git a/drivers/gpu/drm/meson/meson_e2osd.c b/drivers/gpu/drm/meson/meson_e2osd.c
+--- a/drivers/gpu/drm/meson/meson_e2osd.c
++++ b/drivers/gpu/drm/meson/meson_e2osd.c
+@@ -28,7 +28,9 @@
+ 
+ #include <linux/atomic.h>
+ #include <linux/ctype.h>
++#include <linux/dma-buf.h>
+ #include <linux/fb.h>
++#include <linux/file.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+@@ -55,6 +57,7 @@
+ #include <drm/drm_modes.h>
+ #include <drm/drm_modeset_lock.h>
+ #include <drm/drm_plane.h>
++#include <drm/drm_prime.h>
+ #include <drm/drm_print.h>
+ #include <drm/drm_rect.h>
+ #include <drm/drm_vblank.h>
+@@ -76,6 +79,25 @@
+ /* deferred I/O: from the first write to a page until the copy */
+ #define E2OSD_DEFIO_DELAY	(HZ / 50)
+ #define MODE_NAME_LEN	16
++
++/*
++ * FBIO_E2OSD_GET_DMABUF: the scanout buffer as a dma-buf, for a GPU to
++ * render the OSD pages into (Chromium2 on Lima). Writes that way bypass
++ * the shadow. When the process that took the dma-buf closes fb0 (it ends,
++ * however), the shadow goes over the whole buffer again: Enigma2 redraws
++ * only what changes, and it sets the same mode again, which fbdev passes
++ * by without set_par.
++ */
++struct fb_e2osd_dmabuf {
++	__s32 fd;
++	__u32 format;	/* DRM fourcc */
++	__u32 width;	/* of the whole buffer, all pages */
++	__u32 height;
++	__u32 pitch;
++	__u32 reserved[3];
++};
++
++#define FBIO_E2OSD_GET_DMABUF	_IOR('F', 0x50, struct fb_e2osd_dmabuf)
+ #define SETTING_LEN	24
+ 
+ /*
+@@ -175,6 +197,9 @@
+ 	/* the OSD page shown, as fbdev sets it */
+ 	unsigned int xres, yres, yoffset;
+ 	bool blank;
++	/* the scanout buffer went out as a dma-buf, to this process */
++	bool exported;
++	pid_t exporter;
+ 	/* the OSD window, fb/dst_* */
+ 	u32 win[WIN_N];
+ 	/* video/videomode_*hz, empty: the current mode */
+@@ -632,12 +657,37 @@
+ 	return 0;
+ }
+ 
++/* caller holds osd->lock: the shadow over what a GPU drew past it */
++static void e2osd_restore(struct meson_e2osd *osd)
++{
++	struct fb_info *info = osd->info;
++
++	if (!osd->exported)
++		return;
++	flush_delayed_work(&info->deferred_work);
++	memcpy(osd->vram, info->screen_buffer, info->screen_size);
++	osd->exported = false;
++}
++
++static int e2osd_fb_release(struct fb_info *info, int user)
++{
++	struct meson_e2osd *osd = info->par;
++
++	mutex_lock(&osd->lock);
++	if (osd->exported && osd->exporter == task_tgid_nr(current))
++		e2osd_restore(osd);
++	mutex_unlock(&osd->lock);
++
++	return 0;
++}
++
+ static int e2osd_fb_set_par(struct fb_info *info)
+ {
+ 	struct meson_e2osd *osd = info->par;
+ 	int ret;
+ 
+ 	mutex_lock(&osd->lock);
++	e2osd_restore(osd);
+ 	osd->xres = info->var.xres;
+ 	osd->yres = info->var.yres;
+ 	osd->yoffset = info->var.yoffset;
+@@ -692,6 +742,53 @@
+ 	return 0;
+ }
+ 
++static int e2osd_get_dmabuf(struct meson_e2osd *osd, void __user *arg)
++{
++	struct fb_e2osd_dmabuf d = {};
++	struct drm_framebuffer *fb;
++	struct drm_gem_object *obj;
++	struct dma_buf *buf;
++	int fd;
++
++	mutex_lock(&osd->lock);
++	if (!osd->buffer) {
++		mutex_unlock(&osd->lock);
++		return -ENODEV;
++	}
++	fb = osd->buffer->fb;
++	obj = fb->obj[0];
++	if (obj->funcs && obj->funcs->export)
++		buf = obj->funcs->export(obj, O_RDWR);
++	else
++		buf = drm_gem_prime_export(obj, O_RDWR);
++	if (IS_ERR(buf)) {
++		mutex_unlock(&osd->lock);
++		return PTR_ERR(buf);
++	}
++	d.format = fb->format->format;
++	d.width = fb->width;
++	d.height = fb->height;
++	d.pitch = fb->pitches[0];
++	osd->exported = true;
++	osd->exporter = task_tgid_nr(current);
++	mutex_unlock(&osd->lock);
++
++	fd = get_unused_fd_flags(O_CLOEXEC);
++	if (fd < 0) {
++		dma_buf_put(buf);
++		return fd;
++	}
++	d.fd = fd;
++	if (copy_to_user(arg, &d, sizeof(d))) {
++		put_unused_fd(fd);
++		dma_buf_put(buf);
++		return -EFAULT;
++	}
++	fd_install(fd, buf->file);
++
++	return 0;
++}
++
+ static int e2osd_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ 			  unsigned long arg)
+ {
+@@ -700,6 +797,8 @@
+ 	switch (cmd) {
+ 	case FBIO_WAITFORVSYNC:
+ 		return drm_crtc_wait_one_vblank(osd->priv->crtc);
++	case FBIO_E2OSD_GET_DMABUF:
++		return e2osd_get_dmabuf(osd, (void __user *)arg);
+ 	default:
+ 		return -ENOTTY;
+ 	}
+@@ -754,6 +853,7 @@
+ static const struct fb_ops e2osd_fb_ops = {
+ 	.owner = THIS_MODULE,
+ 	FB_DEFAULT_DEFERRED_OPS(e2osd),
++	.fb_release = e2osd_fb_release,
+ 	.fb_check_var = e2osd_fb_check_var,
+ 	.fb_set_par = e2osd_fb_set_par,
+ 	.fb_pan_display = e2osd_fb_pan_display,
+-- 
+2.43.0
+

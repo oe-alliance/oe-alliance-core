@@ -1,0 +1,51 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 07:00:00 +0000
+Subject: [PATCH] media: meson-di: GXBB: read the continuity buffer from the
+ first field
+
+The pre stage of the GXBB/GXL deinterlacer never finished: the read MIFs
+prefetched their hold lines (bit 17 of their GEN_REG) about 150 us after
+the start, then nothing moved and every field ran into the timeout. The
+driver set the continuity read (DI_PRE_CTRL bit 25) only from the third
+field on, so the stage hung on the first field and never got there.
+
+The motion core of these SoCs takes no data while the continuity read is
+off. The Amlogic 3.14 and 4.9 drivers set it on every field with motion
+detection (madi_en << 25). Do the same.
+
+Tested on a Mutant Legend (S905X): 576i and 1080i fields pass pre
+and post without a timeout, 1080i in about 6.6 ms per stage; a static
+interlaced picture is woven to full resolution from the sixth output
+frame on, a moving one stays sharp.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/media/platform/amlogic/meson-di/meson-di-hw.c
++++ b/drivers/media/platform/amlogic/meson-di/meson-di-hw.c
+@@ -1121,13 +1121,18 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * The motion core of GXBB/GXL consumes no data unless the
++	 * continuity read is on: without it the pre stage stalls after the
++	 * read MIFs have prefetched their first lines and never signals
++	 * done. The vendor driver sets it on every field with motion
++	 * detection (madi_en << 25), so do the same from the first field.
++	 */
+ 	ctrl = DI_GXBB_PRE_CTRL_NR | DI_GXBB_PRE_CTRL_MTN |
+ 	       DI_GXBB_PRE_CTRL_PD32 | DI_GXBB_PRE_CTRL_PD22_MID |
+-	       DI_GXBB_PRE_CTRL_HIST_CHAN2 |
++	       DI_GXBB_PRE_CTRL_HIST_CHAN2 | DI_PRE_CTRL_CONT_RD |
+ 	       DI_GXBB_PRE_CTRL_HOLD(DI_HOLD_LINES) |
+ 	       DI_GXBB_PRE_CTRL_MTN_AFTER_NR | DI_GXBB_PRE_CTRL_RST;
+-	if (cont)
+-		ctrl |= DI_PRE_CTRL_CONT_RD;
+ 
+ 	meson_di_hw_rd_inp(di, &l->inp, inp, w, h, p->in_stride,
+ 			   bottom, bottom ? 0x00310a11 : 0x00310e11);
+-- 
+2.43.0
+

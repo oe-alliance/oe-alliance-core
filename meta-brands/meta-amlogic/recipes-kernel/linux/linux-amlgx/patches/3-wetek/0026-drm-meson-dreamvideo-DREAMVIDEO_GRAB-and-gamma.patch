@@ -1,0 +1,179 @@
+From 86c91e15bc3cb9b2e6d2eca647ebeb12642b334f Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 14:42:39 +0000
+Subject: [PATCH] drm/meson: dreamvideo: DREAMVIDEO_GRAB and
+ /proc/stb/vmpeg/0/gamma
+
+Screenshots (aio-grab, OpenWebif) need the picture on the video layer.
+DREAMVIDEO_GRAB, open to any opener of the device, returns its geometry
+and its planes as new dma-buf fds to map read only.
+
+Enigma2 reads the transfer function of the stream from
+/proc/stb/vmpeg/0/gamma (0 SDR, 2 HDR10, 3 HLG) for the HDR indicator,
+next to the gamma event dreamvideo already sends. Show the value the
+service reported, -1 while it is unknown.
+---
+ drivers/gpu/drm/meson/meson_dreamvideo.c | 85 ++++++++++++++++++++++++
+ include/uapi/linux/dvb/dreamvideo.h      |  2 +
+ 2 files changed, 87 insertions(+)
+
+diff --git a/drivers/gpu/drm/meson/meson_dreamvideo.c b/drivers/gpu/drm/meson/meson_dreamvideo.c
+index 2fba7f9..f645b25 100644
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -18,6 +18,7 @@
+ #include <linux/delay.h>
+ #include <linux/dma-buf.h>
+ #include <linux/dma-direction.h>
++#include <linux/file.h>
+ #include <linux/fs.h>
+ #include <linux/kernel.h>
+ #include <linux/kfifo.h>
+@@ -114,6 +115,8 @@ struct dv_frame {
+ 	struct dma_buf *buf[2];
+ 	struct dma_buf_attachment *att[2];
+ 	struct sg_table *sgt[2];
++	/* where the planes start in their dma-bufs, for DREAMVIDEO_GRAB */
++	u32 offset[2];
+ };
+ 
+ struct dreamvideo {
+@@ -642,6 +645,8 @@ static int dreamvideo_queue(struct dreamvideo *dev,
+ 	f->ext.height = q.height;
+ 	f->ext.pitch[0] = q.pitch[0];
+ 	f->ext.pitch[1] = q.pitch[1];
++	f->offset[0] = q.offset[0];
++	f->offset[1] = q.offset[1];
+ 	if (q.crop_width) {
+ 		f->crop_x = q.crop_left;
+ 		f->crop_y = q.crop_top;
+@@ -1239,6 +1244,75 @@ static int dreamvideo_service(struct file *file)
+ 	return ret;
+ }
+ 
++/*
++ * Any opener: the picture on the screen for a screenshot (aio-grab). The
++ * planes come back as new dma-buf fds to map read only; fd[1] is -1 when
++ * the chroma plane follows in the first buffer. The buffer may be decoded
++ * into again while it is read.
++ */
++static long dreamvideo_grab(struct dreamvideo *dev,
++			    struct dreamvideo_frame __user *uarg)
++{
++	struct dreamvideo_frame q = { .fd = { -1, -1 } };
++	struct dma_buf *buf[2] = {};
++	unsigned long flags;
++	struct dv_frame *f;
++	unsigned int i, n = 0;
++	int fd[2] = { -1, -1 };
++	int ret = -ENODATA;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	f = dev->current_frame;
++	if (f) {
++		q.pts = f->pts;
++		q.fourcc = f->ext.format;
++		q.width = f->ext.width;
++		q.height = f->ext.height;
++		for (i = 0; i < 2; i++) {
++			q.pitch[i] = f->ext.pitch[i];
++			q.offset[i] = f->offset[i];
++		}
++		q.crop_left = f->crop_x;
++		q.crop_top = f->crop_y;
++		q.crop_width = f->crop_w;
++		q.crop_height = f->crop_h;
++		n = f->nbufs;
++		for (i = 0; i < n; i++) {
++			buf[i] = f->buf[i];
++			get_dma_buf(buf[i]);
++		}
++	}
++	spin_unlock_irqrestore(&dev->lock, flags);
++	if (!n)
++		return ret;
++
++	for (i = 0; i < n; i++) {
++		fd[i] = get_unused_fd_flags(O_CLOEXEC);
++		if (fd[i] < 0) {
++			ret = fd[i];
++			goto err;
++		}
++		q.fd[i] = fd[i];
++	}
++	if (copy_to_user(uarg, &q, sizeof(q))) {
++		ret = -EFAULT;
++		goto err;
++	}
++	/* the references of get_dma_buf go to the new files */
++	for (i = 0; i < n; i++)
++		fd_install(fd[i], buf[i]->file);
++
++	return 0;
++
++err:
++	for (i = 0; i < n; i++) {
++		if (fd[i] >= 0)
++			put_unused_fd(fd[i]);
++		dma_buf_put(buf[i]);
++	}
++	return ret;
++}
++
+ /* ioctls of the decoding service */
+ static long dreamvideo_service_ioctl(struct file *file, unsigned int cmd,
+ 				     unsigned long arg)
+@@ -1252,6 +1326,8 @@ static long dreamvideo_service_ioctl(struct file *file, unsigned int cmd,
+ 
+ 	if (cmd == DREAMVIDEO_SERVICE)
+ 		return dreamvideo_service(file);
++	if (cmd == DREAMVIDEO_GRAB)
++		return dreamvideo_grab(dev, uarg);
+ 	if (dev->service != file)
+ 		return -EPERM;
+ 
+@@ -1507,6 +1583,7 @@ enum dv_proc_id {
+ 	DV_PROC_STREAM_ASPECT,
+ 	DV_PROC_FRAMERATE,
+ 	DV_PROC_PROGRESSIVE,
++	DV_PROC_GAMMA,
+ 	DV_PROC_DST_LEFT,
+ 	DV_PROC_DST_TOP,
+ 	DV_PROC_DST_WIDTH,
+@@ -1535,6 +1612,7 @@ static const struct {
+ 	{ "stb/vmpeg/0/aspect", DV_PROC_STREAM_ASPECT, 0444 },
+ 	{ "stb/vmpeg/0/framerate", DV_PROC_FRAMERATE, 0444 },
+ 	{ "stb/vmpeg/0/progressive", DV_PROC_PROGRESSIVE, 0444 },
++	{ "stb/vmpeg/0/gamma", DV_PROC_GAMMA, 0444 },
+ 	{ "stb/vmpeg/0/dst_left", DV_PROC_DST_LEFT, 0644 },
+ 	{ "stb/vmpeg/0/dst_top", DV_PROC_DST_TOP, 0644 },
+ 	{ "stb/vmpeg/0/dst_width", DV_PROC_DST_WIDTH, 0644 },
+@@ -1644,6 +1722,13 @@ static int dv_proc_show(struct seq_file *m, void *v)
+ 	case DV_PROC_PROGRESSIVE:
+ 		seq_printf(m, "%x\n", valid && info.progressive > 0);
+ 		break;
++	case DV_PROC_GAMMA:
++		/*
++		 * 0 SDR, 1 HDR luminance range, 2 HDR10 (PQ), 3 HLG, as the
++		 * gamma event; -1 while unknown, which Enigma2 leaves alone
++		 */
++		seq_printf(m, "%d\n", valid ? info.gamma : -1);
++		break;
+ 	case DV_PROC_DST_LEFT:
+ 	case DV_PROC_DST_TOP:
+ 	case DV_PROC_DST_WIDTH:
+diff --git a/include/uapi/linux/dvb/dreamvideo.h b/include/uapi/linux/dvb/dreamvideo.h
+index 71ffbfc..55e4170 100644
+--- a/include/uapi/linux/dvb/dreamvideo.h
++++ b/include/uapi/linux/dvb/dreamvideo.h
+@@ -99,5 +99,7 @@ struct dreamvideo_status {
+ #define DREAMVIDEO_SET_INFO	_IOW('o', 0xdc, struct dreamvideo_info)
+ #define DREAMVIDEO_FLUSH	_IO('o', 0xdd)
+ #define DREAMVIDEO_GET_STATUS	_IOR('o', 0xde, struct dreamvideo_status)
++/* any opener: the picture on the screen, planes as new dma-buf fds */
++#define DREAMVIDEO_GRAB		_IOR('o', 0xdf, struct dreamvideo_frame)
+ 
+ #endif
+-- 
+2.43.0
+
