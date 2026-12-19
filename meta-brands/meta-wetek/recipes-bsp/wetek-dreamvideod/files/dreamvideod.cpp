@@ -1849,6 +1849,9 @@ class Decoder
 			int ret = avcodec_receive_frame(m_ctx, m_frame);
 			if (ret < 0)
 				break;
+			if ((m_frame->flags & AV_FRAME_FLAG_CORRUPT) ||
+			    m_frame->decode_error_flags)
+				m_corrupt++;
 			if (m_frame->format == AV_PIX_FMT_DRM_PRIME) {
 				output(m_frame);
 			} else if (m_software) {
@@ -2041,6 +2044,11 @@ class Decoder
 	}
 
 public:
+	/* with -d: breaks in the continuity counter, pictures the decoder
+	 * flagged as damaged
+	 */
+	unsigned int m_ccBreaks = 0, m_corrupt = 0;
+
 	explicit Decoder(Device &dev) : m_dev(dev)
 	{
 		m_pkt = av_packet_alloc();
@@ -2119,8 +2127,10 @@ public:
 			if (!(afc & 1))
 				continue;
 			int cc = ts[3] & 0x0f;
-			if (m_cc >= 0 && cc != ((m_cc + 1) & 0x0f) && cc != m_cc)
+			if (m_cc >= 0 && cc != ((m_cc + 1) & 0x0f) && cc != m_cc) {
 				m_inPes = false;
+				m_ccBreaks++;
+			}
 			m_cc = cc;
 			size_t off = 4;
 			if (afc & 2)
@@ -2214,6 +2224,14 @@ int main(int argc, char **argv)
 				DBG("status queued %u inflight %zu shown %u late %u resyncs %u error %d us sync %u",
 				    s.queued, dev.inflight(), s.shown, s.late, s.resyncs,
 				    s.last_error_us, s.sync);
+			/* packets the kernel FIFO lost; a new state is handled below */
+			dreamvideo_state st;
+			if (ioctl(fd, DREAMVIDEO_GET_STATE, &st) == 0) {
+				if (st.seq != state.seq)
+					changed = true;
+				DBG("loss overflows %u ccbreaks %u corrupt %u",
+				    st.overflows, dec.m_ccBreaks, dec.m_corrupt);
+			}
 		}
 		/* in a freeze and with enough pictures queued the data waits */
 		bool room = dev.inflight() < MAX_INFLIGHT;
