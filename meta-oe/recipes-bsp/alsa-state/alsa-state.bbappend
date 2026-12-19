@@ -30,8 +30,13 @@ EXTRA_ALSA:AML905D = "aml905d"
 EXTRA_ALSA:AML8726 = "aml8726"
 EXTRA_ALSA:dreamone = "meson64"
 EXTRA_ALSA:dreamtwo = "meson64"
-EXTRA_ALSA:wetek = "wetek"
 EXTRA_ALSA:amlgx = "amlgx"
+# The WeTek Play2 has the same mainline AIU card: the Master volume of
+# dreamhdmi, which dreamaudiod creates before Enigma2 starts. The override
+# was "wetek" before, which no machine sets, so the Play2 got the plain hw:0
+# file and Enigma2 no volume control.
+EXTRA_ALSA:wetek-gxbb = "amlgx"
+PR:append:wetek-gxbb = ".1"
 EXTRA_ALSA:gtmedia-combo = "gtxcombo"
 
 require alsa-state-${EXTRA_ALSA}.inc
