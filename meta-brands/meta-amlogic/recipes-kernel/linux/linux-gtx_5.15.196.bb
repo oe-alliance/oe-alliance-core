@@ -11,7 +11,8 @@ SRC_URI = "git://github.com/oe-alliance-kernels/linux-amlogic.git;protocol=https
 SRCREV = "${AUTOREV}"
 PKGV = "${PV}+git${GITPKGV}"
 PR = "r2"
-PR:gtcombo = "r3"
+PR:gtcombo = "r4"
+PR:gtxcombo = "r3"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
@@ -21,11 +22,15 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
 SRC_URI += "file://0003-media-meson-ir-take-the-interval-from-the-decoder.patch \
     file://0024-media-ir-nec-decoder-read-disturbed-frames.patch"
 
+# All boxes: DVBSky USB tuners (the T680CI of the GTX Combo) get more room for the
+# bulk stream, and closing PiP no longer recurses in the video keeper until the stack
+# overflows (found on amlx3sd, the same code on GT Combo and GTX Combo).
+SRC_URI += "file://0002-media-dvbsky-give-the-bulk-stream-more-room.patch \
+    file://0004-media-video_sink-stop-the-keeper-free-recursion.patch"
+
 # Generic SD images (amlx3sd S905X3, amlx4sd S905X4): board files of the boxes and of
 # CoreELEC (SM1, SC2) plus board detection.
 SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
-    file://0002-media-dvbsky-give-the-bulk-stream-more-room.patch \
-    file://0004-media-video_sink-stop-the-keeper-free-recursion.patch \
     file://0005-bluetooth-btmtksdio-bring-up-the-mt7668.patch \
     file://0006-tee-optee-disable-the-logger-only-when-it-was-enabled.patch \
     file://0007-amlx3sd-octagon-spirit-board.patch \
