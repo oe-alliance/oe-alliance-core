@@ -27,5 +27,8 @@ KERNEL_MODULE_AUTOLOAD += "amsmc"
 MACHINE_EXTRA_RRECOMMENDS += "gtx-unisoc bluez5 kernel-module-hci-uart enigma2-plugin-extensions-btdevicesmanager"
 MACHINE_EXTRA_RRECOMMENDS += "gtx-mali-fbdev gtx-mosaic gtx-player-video enigma2-plugin-extensions-quadpip"
 MACHINE_EXTRA_RRECOMMENDS += "gtx-vtuner satipclient gstreamer1.0-plugin-dvbmediasink enigma2-plugin-systemplugins-serviceapp"
+# The kernel builds autofs as a module, and the autofs init script only loads it: without
+# it network shares (cifs, nfs with autofs) were enabled but never mounted.
+MACHINE_EXTRA_RRECOMMENDS += "kernel-module-autofs4"
 # oea-wifi-driver searches the layers; both machines use the defconfig from the kernel Git.
 INTREE_WIFI:append:gtmedia-combo = " mt7601u mt76x0u rt2800usb rtl8192cu rtl8xxxu"
