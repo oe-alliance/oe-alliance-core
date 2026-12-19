@@ -1,0 +1,47 @@
+SUMMARY = "Broadcom SDIO WLAN/BT firmware and board NVRAM for GX boxes"
+DESCRIPTION = "brcmfmac firmware and NVRAM under the board names of the device trees \
+(brcmfmac picks <chip>-sdio.<compatible>.* first) and the Bluetooth patch file, \
+as LibreELEC ships them."
+require conf/license/license-close.inc
+COMPATIBLE_MACHINE = "^amlgx$"
+
+# github.com/LibreELEC/brcmfmac_sdio-firmware (packages/linux-firmware/brcmfmac_sdio-firmware)
+SRC_URI = "git://github.com/LibreELEC/brcmfmac_sdio-firmware.git;protocol=https;branch=master"
+SRCREV = "cd0502653db3739843b0a41a560b66dcf245567b"
+PV = "0+git"
+PR = "r1"
+S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
+
+inherit allarch
+
+# Mecool KIII Pro (S912) and the KII Pro with Broadcom: BCM4335 on SDIO, its Bluetooth on
+# uart_A. The NVRAM equals the one of the vendor Android of the KIII Pro
+# (/system/etc/wifi/4335/nvram_bcm4335.txt) but for the country code.
+# The Bluetooth of the KIII Pro reports BCM4335A0 (ROM 002.001.006): btbcm loads
+# BCM4335A0.hcd, which LibreELEC added for the KII/KIII Pro (BCM4335B0 JF-LTE MurataXJ,
+# build 0343). Without it the controller scans nothing and changes its address at every
+# start. BCM4335C0.hcd (AP6335) stays for other modules.
+BRCM_BOARDS = "videostrong,gxm-kiii-pro videostrong,gxl-kii-pro"
+
+do_configure[noexec] = "1"
+do_compile[noexec] = "1"
+
+do_install() {
+    install -d ${D}${nonarch_base_libdir}/firmware/brcm
+    cd ${D}${nonarch_base_libdir}/firmware/brcm
+    first=
+    for board in ${BRCM_BOARDS}; do
+        for ext in bin txt; do
+            if [ -z "$first" ]; then
+                install -m 0644 ${S}/brcmfmac4335-sdio.$ext brcmfmac4335-sdio.$board.$ext
+            else
+                ln -s brcmfmac4335-sdio.$first.$ext brcmfmac4335-sdio.$board.$ext
+            fi
+        done
+        first=${first:-$board}
+    done
+    install -m 0644 ${S}/BCM4335A0.hcd BCM4335A0.hcd
+    install -m 0644 ${S}/BCM4335C0.hcd BCM4335C0.hcd
+}
+
+FILES:${PN} = "${nonarch_base_libdir}/firmware/brcm"
