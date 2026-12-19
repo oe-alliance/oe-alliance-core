@@ -31,6 +31,7 @@ EXTRA_ALSA:AML8726 = "aml8726"
 EXTRA_ALSA:dreamone = "meson64"
 EXTRA_ALSA:dreamtwo = "meson64"
 EXTRA_ALSA:wetek = "wetek"
+EXTRA_ALSA:amlgx = "amlgx"
 EXTRA_ALSA:gtmedia-combo = "gtxcombo"
 
 require alsa-state-${EXTRA_ALSA}.inc

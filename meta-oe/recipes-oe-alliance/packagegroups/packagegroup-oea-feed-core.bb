@@ -261,8 +261,9 @@ RDEPENDS:${PN} = "\
     "
 
 WIREGUARD_MODULE = "${@bb.utils.contains_any("MACHINE", "gtcombo gtxcombo osmini4k osmio4k osmio4kplus u5pvr", "", "wireguard-module", d)}"
-# WeTek GXBB already provides WireGuard through its mainline kernel.
+# WeTek GXBB and the generic GXL SD image already provide WireGuard through their mainline kernel.
 WIREGUARD_MODULE:wetek-gxbb = ""
+WIREGUARD_MODULE:amlgx = ""
 # Amlogic linux-gtx driver stack (SM1, SC2): WireGuard is built into the kernel tree.
 WIREGUARD_MODULE:gtmedia-combo = ""
 

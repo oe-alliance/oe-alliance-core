@@ -261,6 +261,11 @@ do_install:append() {
         ln -sf /usr/share/enigma2/ustym4kprosingle.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/ustym4kprosingle.png
         install -m 0644 ${S}/BoxBranding/boxes/ustym4kprotwin.png ${D}/usr/share/enigma2/ustym4kprotwin.png
         ln -sf /usr/share/enigma2/ustym4kprotwin.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/ustym4kprotwin.png
+    # amlgxlsd: the picture of the X3 SD image stands in until BoxBranding/boxes/amlgxlsd.png
+    # is in the branding repository; then this branch can go.
+    elif [ ${MACHINEBUILD} = "amlgxlsd" ]; then
+        install -m 0644 ${S}/BoxBranding/boxes/amlx3sd.png ${D}/usr/share/enigma2/amlgxlsd.png
+        ln -sf /usr/share/enigma2/amlgxlsd.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/amlgxlsd.png
     else
         install -m 0644 ${S}/BoxBranding/boxes/${MACHINEBUILD}.png ${D}/usr/share/enigma2/${MACHINEBUILD}.png
         ln -sf /usr/share/enigma2/${MACHINEBUILD}.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/${MACHINEBUILD}.png

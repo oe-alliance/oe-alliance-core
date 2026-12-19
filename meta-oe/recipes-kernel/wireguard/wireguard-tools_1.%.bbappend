@@ -9,5 +9,7 @@ RRECOMMENDS:${PN} += "${@bb.utils.contains_any("MACHINE", "gtcombo gtxcombo osmi
 RRECOMMENDS:${PN}:remove:gtmedia-combo = "wireguard-module"
 RRECOMMENDS:${PN}:append:gtmedia-combo = " kernel-module-wireguard"
 
-# Use the existing kernel module instead of the legacy backport on WeTek GXBB.
+# Use the existing kernel module instead of the legacy backport on the mainline kernels
+# (WeTek GXBB, generic GXL SD image).
 RRECOMMENDS:${PN}:remove:wetek-gxbb = "wireguard-module"
+RRECOMMENDS:${PN}:remove:amlgx = "wireguard-module"
