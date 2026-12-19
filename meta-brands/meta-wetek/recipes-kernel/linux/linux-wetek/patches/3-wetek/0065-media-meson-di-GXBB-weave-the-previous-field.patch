@@ -1,0 +1,36 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 11:00:00 +0000
+Subject: [PATCH] media: meson-di: GXBB: weave the previous field
+
+The GXBB/GXL post stage wove the current field with the following one
+and took the motion of the following field. Moving areas then showed
+blocks of the wrong field, most visible in fast motion; with
+interpolation only (no weave) they were gone.
+
+The vendor driver pairs that motion with the previous field in its
+normal mode (buf1 = previous field, motion read from the following
+one). Weave the previous field as well: on the Mutant Legend (GXL) fast
+motion is then clean at 576i and 1080i, still pictures stay sharp.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/media/platform/amlogic/meson-di/meson-di-hw.c
++++ b/drivers/media/platform/amlogic/meson-di/meson-di-hw.c
+@@ -1220,8 +1220,13 @@
+ 	ret = ret ?: meson_di_hw_canvas(di, MESON_DI_CVS_IF0, p->cur->nr, ns,
+ 					fh, 0);
+ 	if (!ret && normal) {
+-		/* the other field comes from the following field */
+-		ret = meson_di_hw_canvas(di, MESON_DI_CVS_IF1, p->next->nr, ns,
++		/*
++		 * The other field comes from the previous field and the motion
++		 * from the following one, as in the normal mode of the vendor
++		 * driver. Woven with the following field, moving areas showed
++		 * blocks of the wrong field.
++		 */
++		ret = meson_di_hw_canvas(di, MESON_DI_CVS_IF1, p->prev->nr, ns,
+ 					 fh, 0);
+ 		ret = ret ?: meson_di_hw_canvas(di, MESON_DI_CVS_MTNRD,
+ 						p->next->mtn, ctx->mtn_stride,

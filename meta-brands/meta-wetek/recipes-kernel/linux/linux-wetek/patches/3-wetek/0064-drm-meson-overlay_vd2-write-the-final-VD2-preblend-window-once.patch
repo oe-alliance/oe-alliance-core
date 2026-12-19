@@ -1,0 +1,67 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 09:00:00 +0000
+Subject: [PATCH] drm/meson: overlay_vd2: write the final VD2 preblend window once
+
+With overlay_vd2 the vsync interrupt first wrote the upstream VD2 window
+(vertically from the middle of the picture down) and meson_crtc_enable_vd2()
+then overwrote it with a fixed 4096x2304 window. The interrupt runs a few
+lines into the next frame, when the preblend has already started it: for
+those microseconds the preblend took no VD2 pixels, they stayed in the
+VD2 FIFO, and the rest of the picture moved sideways by a different amount
+every frame. The oversized window tore the picture as well.
+
+Give VD2 the whole preblend picture as its window, like the vendor kernel
+does, in the per-frame values, so that the interrupt writes the final
+window once and meson_crtc_enable_vd2() leaves it alone.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/gpu/drm/meson/meson_crtc.c
++++ b/drivers/gpu/drm/meson/meson_crtc.c
+@@ -353,14 +353,11 @@
+ static void meson_crtc_enable_vd2(struct meson_drm *priv)
+ {
+ 	/*
+-	 * VD2 takes the VD1 window of the preblend; the scaled preblend output
+-	 * reaches the postblend through the VD1 postblend switch.
++	 * The scaled preblend output reaches the postblend through the VD1
++	 * postblend switch. The VD2 preblend window comes with the other
++	 * per-frame registers (meson_overlay.c): written a second time here,
++	 * it changed under a preblend that had already started the frame.
+ 	 */
+-	writel_relaxed(FIELD_PREP(GENMASK(11, 0), 4095),
+-		       priv->io_base + _REG(VPP_BLEND_VD2_H_START_END));
+-	writel_relaxed(FIELD_PREP(GENMASK(11, 0), 2303),
+-		       priv->io_base + _REG(VPP_BLEND_VD2_V_START_END));
+-
+ 	writel_bits_relaxed(VPP_VD1_PREBLEND | VPP_VD2_PREBLEND |
+ 			    VPP_PREBLEND_ENABLE | VPP_VD2_ALPHA_MASK |
+ 			    VPP_VD1_POSTBLEND | VPP_COLOR_MNG_ENABLE,
+--- a/drivers/gpu/drm/meson/meson_overlay.c
++++ b/drivers/gpu/drm/meson/meson_overlay.c
+@@ -507,6 +507,23 @@
+ 				VD2_V_START((vd_end_lines + 1) >> 1) |
+ 				VD2_V_END(vd_end_lines);
+ 
++	/*
++	 * With overlay_vd2 the picture goes through VD2 and the preblend:
++	 * the VD2 window is the whole preblend picture, like the vendor kernel
++	 * sets it. The vsync interrupt writes these registers once the frame
++	 * is already running in the preblend, so they must hold their final
++	 * values: an interim window held VD2 pixels back for a moment and
++	 * shifted the rest of the picture sideways.
++	 */
++	if (priv->viu.vd2_overlay) {
++		priv->viu.vpp_blend_vd2_h_start_end =
++				VD_H_START(0) |
++				VD_H_END(priv->viu.vpp_preblend_h_size - 1);
++		priv->viu.vpp_blend_vd2_v_start_end =
++				VD2_V_START(0) |
++				VD2_V_END(priv->viu.vpp_pic_in_height - 1);
++	}
++
+ 	priv->viu.vpp_vsc_region12_startp = 0;
+ 	priv->viu.vpp_vsc_region34_startp =
+ 				VD_REGION13_END(vsc_endp - vsc_startp) |
