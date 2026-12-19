@@ -9,7 +9,7 @@ COMPATIBLE_MACHINE = "^amlgx$"
 SRC_URI = "git://github.com/LibreELEC/brcmfmac_sdio-firmware.git;protocol=https;branch=master"
 SRCREV = "cd0502653db3739843b0a41a560b66dcf245567b"
 PV = "0+git"
-PR = "r1"
+PR = "r2"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 inherit allarch
@@ -22,6 +22,11 @@ inherit allarch
 # build 0343). Without it the controller scans nothing and changes its address at every
 # start. BCM4335C0.hcd (AP6335) stays for other modules.
 BRCM_BOARDS = "videostrong,gxm-kiii-pro videostrong,gxl-kii-pro"
+# The KII Pro with the S905 (GXBB) carries an AP6255: BCM43455 on SDIO, its Bluetooth
+# (BCM4345C0) on uart_A. LibreELEC added brcmfmac43455-sdio.bin/.txt as the AP6255 firmware.
+# Installed under the board names only, so linux-firmware-bcm43455 (own brcmfmac43455-sdio.*)
+# can still be installed beside it.
+BRCM_BOARDS_43455 = "videostrong,kii-pro"
 
 do_configure[noexec] = "1"
 do_compile[noexec] = "1"
@@ -40,8 +45,20 @@ do_install() {
         done
         first=${first:-$board}
     done
+    first=
+    for board in ${BRCM_BOARDS_43455}; do
+        for ext in bin txt; do
+            if [ -z "$first" ]; then
+                install -m 0644 ${S}/brcmfmac43455-sdio.$ext brcmfmac43455-sdio.$board.$ext
+            else
+                ln -s brcmfmac43455-sdio.$first.$ext brcmfmac43455-sdio.$board.$ext
+            fi
+        done
+        first=${first:-$board}
+    done
     install -m 0644 ${S}/BCM4335A0.hcd BCM4335A0.hcd
     install -m 0644 ${S}/BCM4335C0.hcd BCM4335C0.hcd
+    install -m 0644 ${S}/BCM4345C0.hcd BCM4345C0.hcd
 }
 
 FILES:${PN} = "${nonarch_base_libdir}/firmware/brcm"

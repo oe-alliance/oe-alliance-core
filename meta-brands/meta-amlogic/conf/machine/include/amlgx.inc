@@ -66,9 +66,9 @@ MACHINE_EXTRA_RRECOMMENDS += "rtl8189fs"
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-ath10k-sdio linux-firmware-ath10k-qca9377"
 # Its Bluetooth (hci_qca, ROME on the UART): rampatch and NVM of linux-firmware
 MACHINE_EXTRA_RRECOMMENDS += "linux-firmware-qca-qca61x4-serial"
-# Broadcom BCM4335 (SDIO 02d0:4335), e.g. Mecool KIII Pro: mainline brcmfmac, which loads its
-# vendor module itself; firmware, board NVRAM and the Bluetooth patch (BCM4335C0, hci_uart
-# with btbcm) from LibreELEC.
+# Broadcom BCM4335 (SDIO 02d0:4335), e.g. Mecool KIII Pro, and BCM43455 (AP6255), KII Pro with
+# the S905: mainline brcmfmac, which loads its vendor module itself; firmware, board NVRAM and
+# the Bluetooth patch (BCM4335A0/C0, BCM4345C0, hci_uart with btbcm) from LibreELEC.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-brcmfmac kernel-module-brcmfmac-wcc \
     kernel-module-brcmfmac-cyw kernel-module-brcmfmac-bca amlgx-brcmfmac-firmware"
 # Built-in tuner of the Mecool KII Pro and KIII Pro (meson-demux "videostrong,avl6862-r848"):
