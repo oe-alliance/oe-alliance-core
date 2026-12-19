@@ -8,7 +8,7 @@ LIC_FILES_CHKSUM = "file://COPYING;md5=6bc538ed5bd9a7fc9398086aedcd7e46"
 inherit kernel kernel-fixups
 
 COMPATIBLE_MACHINE = "^wetek-gxbb$"
-PR = "r2"
+PR = "r3"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -84,6 +84,7 @@ SRC_URI += "file://patches/3-wetek/0001-arm64-dts-meson-gxbb-wetek-add-mmc-alias
            file://patches/3-wetek/0064-drm-meson-overlay_vd2-write-the-final-VD2-preblend-window-once.patch \
            file://patches/3-wetek/0065-media-meson-di-GXBB-weave-the-previous-field.patch \
            file://patches/3-wetek/0066-media-meson-di-GXBB-keep-NR2-off.patch \
+           file://patches/3-wetek/0067-media-dw2102-SU3000-with-an-M88DS3103B-Geniatech-HD-Star-v3.0.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"

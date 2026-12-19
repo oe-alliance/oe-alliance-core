@@ -10,9 +10,9 @@ GTMEDIA_KERNEL_BRANCH ?= "${PV}"
 SRC_URI = "git://github.com/oe-alliance-kernels/linux-amlogic.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH}"
 SRCREV = "${AUTOREV}"
 PKGV = "${PV}+git${GITPKGV}"
-PR = "r2"
-PR:gtcombo = "r4"
-PR:gtxcombo = "r3"
+PR = "r3"
+PR:gtcombo = "r5"
+PR:gtxcombo = "r4"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
@@ -27,6 +27,9 @@ SRC_URI += "file://0003-media-meson-ir-take-the-interval-from-the-decoder.patch 
 # overflows (found on amlx3sd, the same code on GT Combo and GTX Combo).
 SRC_URI += "file://0002-media-dvbsky-give-the-bulk-stream-more-room.patch \
     file://0004-media-video_sink-stop-the-keeper-free-recursion.patch"
+
+# All boxes: the Geniatech HD Star v3.0 (SU3000 USB) with an M88DS3103B
+SRC_URI += "file://0026-media-dw2102-SU3000-with-an-M88DS3103B-Geniatech-HD-Star-v3.0.patch"
 
 # Generic SD images (amlx3sd S905X3, amlx4sd S905X4): board files of the boxes and of
 # CoreELEC (SM1, SC2) plus board detection.

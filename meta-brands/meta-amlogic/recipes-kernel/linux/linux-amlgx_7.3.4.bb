@@ -112,6 +112,7 @@ SRC_URI += "file://patches/4-amlgx/0001-drm-meson-e2osd-box-model-for-boards-wit
             file://patches/4-amlgx/0021-media-tuners-add-the-Rafael-Micro-R912-tuner.patch \
             file://patches/4-amlgx/0022-media-meson-demux-attach-the-NIM-of-the-Videostrong-KII-Pro-S905.patch \
             file://patches/4-amlgx/0023-arm64-dts-meson-gxbb-kii-pro-add-the-NIM-the-SD-card-and-the-LED.patch \
+            file://patches/4-amlgx/0024-media-dw2102-SU3000-with-an-M88DS3103B-Geniatech-HD-Star-v3.0.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"
