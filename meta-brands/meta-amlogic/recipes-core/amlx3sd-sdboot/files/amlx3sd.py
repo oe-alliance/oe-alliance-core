@@ -12,14 +12,14 @@ Runs from the initramfs of the SD kernel. The SD card holds:
 The internal eMMC (Android) is never written: every eMMC block device is set
 read-only before anything else happens.
 """
-from ctypes import CDLL, POINTER, c_char_p, c_int, c_long, c_ulong, get_errno
+from ctypes import CDLL, POINTER, addressof, c_char_p, c_int, c_long, c_ulong, create_string_buffer, get_errno
 from datetime import datetime, timezone
 from fcntl import ioctl
 from glob import glob
 from hashlib import sha1, sha256
 from csv import reader as csvReader
 from json import dump, load, loads
-from os import O_NONBLOCK, O_RDONLY, close, environ, fsync, listdir, makedirs, open as osOpen, read, readlink, remove, rename, scandir, sync, uname
+from os import O_NONBLOCK, O_RDONLY, close, environ, fsync, listdir, makedirs, open as osOpen, read, readlink, remove, rename, scandir, symlink, sync, uname
 from os.path import basename, dirname, exists, isfile, islink, join, realpath
 import re
 from select import select
@@ -61,6 +61,14 @@ BACKUP_FOLDER = "amlx3sd-backups"
 PART_SIZE = 1024 ** 3  # FAT32 cannot hold files of 4 GiB, split the gzip stream.
 CHUNK = 4 * 1024 ** 2
 BLKROSET = 0x125d
+BLKPG, BLKPG_ADD_PARTITION = 0x1269, 1
+# Amlogic partition table (MPT) of the eMMC: start of the reserved partition, 36 MiB in. The
+# vendor kernels name the eMMC partitions after it, mainline kernels do not read it.
+MPT_OFFSET = 0x2400000
+MPT_ENTRY = Struct("<16sQQI4x")  # name, size, offset, mask flags
+# Partition names that get no /dev/<name> link: the system uses these paths itself
+# (udev of the image puts rtc and vtuner links into the directory /dev/misc).
+MPT_NO_LINK = ("misc",)
 BLKFLSBUF = 0x1261
 BOOT_LOG = "amlx3sd-bootlog.txt"  # kernel log of the last slot start, on the data partition (init.sh)
 BLKGETSIZE64 = 0x80081272
@@ -157,7 +165,10 @@ def blkid(device, tag):
 
 
 def sectors(name):
-	return int(textFile(join(BLOCK, name, "size"), "0"))
+	path = join(BLOCK, name)
+	if not exists(path) and islink(device(name)):  # eMMC partition named after the MPT (mainline)
+		path = join(BLOCK, basename(realpath(device(name))))
+	return int(textFile(join(path, "size"), "0"))
 
 
 def partitionOf(disk, number):
@@ -598,6 +609,88 @@ def rebootTo(target):
 
 # ---------------------------------------------------------------- eMMC backup (read only)
 
+def mptPartitions(disk):
+	"""Partitions of the Amlogic partition table of the eMMC (read only), [] without one."""
+	try:
+		with open(device(disk), "rb") as source:
+			source.seek(MPT_OFFSET)
+			data = source.read(24 + 32 * MPT_ENTRY.size)
+	except OSError as error:
+		log(f"MPT: {error}")
+		return []
+	if len(data) < 64 or data[:4] != b"MPT\0":
+		return []
+	count, checksum = unpack("<iI", data[16:24])
+	if not 0 < count <= 32 or len(data) < 24 + count * MPT_ENTRY.size:
+		return []
+	# Version 01.00.00: the vendor U-Boot adds up the words of the first entry, once per
+	# partition; later versions add up the words of all entries.
+	first = sum(unpack("<10I", data[24:64])) * count & 0xffffffff
+	every = sum(unpack(f"<{count * 10}I", data[24:24 + count * MPT_ENTRY.size])) & 0xffffffff
+	if checksum not in (first, every):
+		log("MPT: checksum does not match")
+		return []
+	total = sectors(disk)
+	parts = []
+	for index in range(count):
+		name, size, offset, _ = MPT_ENTRY.unpack_from(data, 24 + index * MPT_ENTRY.size)
+		name = name.split(b"\0")[0].decode("ascii", "replace")
+		start = offset // 512
+		length = min(size // 512, total - start)
+		if re.fullmatch(r"[A-Za-z0-9_]+", name) and length > 0 and not offset % 512:
+			parts.append({"name": name, "start": start, "sectors": length, "number": index + 1})
+	return parts
+
+
+def addMptPartitions(disk):
+	"""Mainline kernels: give the partitions of the MPT to the kernel and name them /dev/<name>, as
+	the vendor kernels do. BLKPG only tells the kernel; nothing is written to the eMMC. The new
+	partitions become read-only like the rest of the eMMC."""
+	parts = mptPartitions(disk)
+	if not parts:
+		return []
+	added, linked = False, []
+	fd = osOpen(device(disk), O_RDONLY)
+	try:
+		for part in parts:
+			node = f"{disk}p{part['number']}"
+			sysfs = join(BLOCK, node)
+			if exists(sysfs):
+				# Partitions of another table (an MBR) under the same numbers: left alone.
+				if (int(textFile(join(sysfs, "start"), "-1")), int(textFile(join(sysfs, "size"), "-1"))) != (part["start"], part["sectors"]):
+					log(f"MPT: {node} differs from {part['name']}, left out")
+					continue
+			else:
+				partition = create_string_buffer(pack("<qqi64s64s4x", part["start"] * 512, part["sectors"] * 512, part["number"], b"", b""))
+				try:
+					ioctl(fd, BLKPG, pack("<iii4xQ", BLKPG_ADD_PARTITION, 0, len(partition), addressof(partition)))
+					added = True
+				except OSError as error:
+					log(f"MPT: {part['name']}: {error}")
+					continue
+			for _ in range(50):
+				if exists(device(node)):
+					break
+				sleep(0.02)
+			link = device(part["name"])
+			if not exists(device(node)):
+				log(f"MPT: no {device(node)}")
+				continue
+			if part["name"] in MPT_NO_LINK:
+				linked.append(part)  # known to the layout, never opened by name
+				continue
+			if not islink(link) and not exists(link):
+				symlink(node, link)
+			if realpath(link) == device(node):
+				linked.append(part)
+	finally:
+		close(fd)
+	if added:
+		log("MPT:", " ".join(f"{x['name']}={disk}p{x['number']}" for x in linked))
+		protectEmmc()
+	return linked
+
+
 def emmcDetails():
 	disk = emmcDisk()
 	if not disk:
@@ -607,6 +700,9 @@ def emmcDetails():
 	for path in glob(join(base, "*")):
 		if isfile(join(path, "partition")):
 			parts.append({"name": basename(path), "start": int(textFile(join(path, "start"))), "sectors": int(textFile(join(path, "size")))})
+	# A mainline kernel knows no names (and as a rule no partitions) of the eMMC: those of the MPT.
+	if all(re.fullmatch(rf"{disk}p\d+", x["name"]) for x in parts):
+		parts = [{key: x[key] for key in ("name", "start", "sectors")} for x in addMptPartitions(disk)] or parts
 	parts.sort(key=lambda x: x["start"])
 	cid = textFile(join(base, "device/cid")).lower()
 	areas = {"user": disk, "boot0": disk + "boot0", "boot1": disk + "boot1"}
@@ -817,26 +913,56 @@ def createBackupPartition(progress, layout):
 	return name
 
 
+def ext4Sectors(name):
+	"""Size of the ext4 file system on a partition in 512 byte sectors, None without one."""
+	try:
+		with open(device(name), "rb") as source:
+			source.seek(1024)
+			superblock = source.read(1024)
+	except OSError:
+		return None
+	if len(superblock) < 1024 or unpack("<H", superblock[0x38:0x3a])[0] != 0xef53:
+		return None
+	blocks = unpack("<I", superblock[0x04:0x08])[0]
+	if unpack("<I", superblock[0x60:0x64])[0] & 0x80:  # INCOMPAT_64BIT
+		blocks |= unpack("<I", superblock[0x150:0x154])[0] << 32
+	return blocks * (1024 << unpack("<I", superblock[0x18:0x1c])[0]) // 512
+
+
+def growFileSystem(data):
+	"""Let the file system fill its partition. Also on every later start, as an earlier one may
+	have grown only the partition."""
+	size = ext4Sectors(data)
+	if size is None or sectors(data) - size < 2048:
+		return
+	log(f"growing the file system on {data} to {sectors(data) // 2048} MiB")
+	# The clock is not set here (1970). e2fsck then keeps the time of the last check, and resize2fs
+	# refuses a file system mounted after it ("Please run 'e2fsck -f' first"), as on a card that
+	# was mounted once before its first start. After a clean check, force it.
+	if run(["e2fsck", "-fy", device(data)], check=False).returncode >= 4:
+		raise OSError(f"e2fsck could not repair {data}")
+	run(["resize2fs", "-f", device(data)], check=True)
+
+
 def growDataPartition(layout, bootRoot):
 	marker = join(bootRoot, CARD, "grow-data")
-	if not isfile(marker) or partitionOf(layout.disk, 4):
-		return
-	try:
-		limit = int(textFile(marker) or "8192") * 2048
-	except ValueError:
-		limit = 8192 * 2048
 	data = layout.data
-	start = int(textFile(join(BLOCK, data, "start")))
-	end = min(sectors(layout.disk), 0xffffffff)
-	size = end - start if limit <= 0 else min(end - start, limit)
-	size = size // 2048 * 2048
-	if size > sectors(data):
-		log(f"growing {data} to {size // 2048} MiB")
-		run(["sfdisk", "--no-reread", "--no-tell-kernel", "-N", "3", device(layout.disk)], input=f"start={start}, size={size}, type=83\n", text=True, check=True)
-		run(["partx", "--update", "--nr", "3", device(layout.disk)], check=True)
-		run(["e2fsck", "-fy", device(data)], check=False)
-		run(["resize2fs", device(data)], check=True)
-	remove(marker)
+	if isfile(marker) and not partitionOf(layout.disk, 4):
+		try:
+			limit = int(textFile(marker) or "8192") * 2048
+		except ValueError:
+			limit = 8192 * 2048
+		start = int(textFile(join(BLOCK, data, "start")))
+		end = min(sectors(layout.disk), 0xffffffff)
+		size = end - start if limit <= 0 else min(end - start, limit)
+		size = size // 2048 * 2048
+		if size > sectors(data):
+			log(f"growing {data} to {size // 2048} MiB")
+			run(["sfdisk", "--no-reread", "--no-tell-kernel", "-N", "3", device(layout.disk)], input=f"start={start}, size={size}, type=83\n", text=True, check=True)
+			run(["partx", "--update", "--nr", "3", device(layout.disk)], check=True)
+		remove(marker)
+		sync()
+	growFileSystem(data)
 	sync()
 
 
@@ -1325,33 +1451,52 @@ def readProps(path):
 	return values
 
 
+def androidProps(source, propFiles):
+	"""build.prop of an Android file system (device, [(offset, size)]), mounted read-only: {key: value}."""
+	mountPoint = join(RUN, "vendor")
+	with ReadOnlyLoop(*source) as loop:
+		kind = blkid(loop, "TYPE")
+		if kind not in ("ext4", "erofs"):
+			log(f"Android model: file system {kind or 'unknown'} of {source[0]} not supported")
+			return {}
+		mount(loop, mountPoint, kind, extra="noload" if kind == "ext4" else "")
+		try:
+			for name in propFiles:
+				props = readProps(join(mountPoint, name))
+				if props:
+					return props
+		finally:
+			umount(mountPoint)
+	return {}
+
+
 def androidModel(bootRoot):
 	"""Brand, model and device of the box's Android: {key: value}, {} when unknown."""
 	path = join(bootRoot, CARD, ANDROID_INFO)
 	_, cid, _, _, _ = emmcDetails()
 	saved = readProps(path)
-	if saved.get("cid") == cid:
+	if saved.get("cid") == cid and any(key in saved for key in ANDROID_KEYS):
 		return saved
+	sources = []
 	source = vendorSource()
-	if not source:
+	if source:
+		sources.append((source, ["build.prop"]))
+	if exists(device("system")):
+		# Android 6 and 7 (GXL) have no vendor partition, Android 8 no model in it: build.prop
+		# of the system partition, at its root or in system/ (system as root).
+		sources.append(((device("system"), [(0, sectors("system") * 512)]), ["build.prop", "system/build.prop"]))
+	if not sources:
 		log("Android model: no vendor partition found")
 		return {}
-	mountPoint = join(RUN, "vendor")
-	with ReadOnlyLoop(*source) as loop:
-		kind = blkid(loop, "TYPE")
-		if kind not in ("ext4", "erofs"):
-			log(f"Android model: vendor file system {kind or 'unknown'} not supported")
-			return {}
-		mount(loop, mountPoint, kind, extra="noload" if kind == "ext4" else "")
-		try:
-			props = readProps(join(mountPoint, "build.prop"))
-		finally:
-			umount(mountPoint)
 	result = {}
-	for key in ANDROID_KEYS:
-		value = props.get(f"ro.product.vendor.{key}") or props.get(f"ro.product.{key}")
-		if value:
-			result[key] = value.encode("ascii", "replace").decode("ascii").replace("\n", " ")
+	for source, propFiles in sources:
+		props = androidProps(source, propFiles)
+		for key in ANDROID_KEYS:
+			value = props.get(f"ro.product.vendor.{key}") or props.get(f"ro.product.{key}")
+			if value:
+				result[key] = value.encode("ascii", "replace").decode("ascii").replace("\n", " ")
+		if result:
+			break
 	result["cid"] = cid
 	makedirs(dirname(path), exist_ok=True)
 	writeText(path, "".join(f"{key}={value}\n" for key, value in result.items()))

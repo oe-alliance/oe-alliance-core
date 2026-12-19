@@ -1,7 +1,8 @@
 SUMMARY = "Boot menu and recovery screens for the generic Amlogic SD images"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=1ebbd3e34237af26da5dc08a4e440464"
-COMPATIBLE_MACHINE = "^amlsd$"
+# SD images on the vendor kernel (amlsd) and on the mainline kernel (amlgx)
+COMPATIBLE_MACHINE = "^(amlsd|amlgx)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 DEPENDS = "gettext-native"
 

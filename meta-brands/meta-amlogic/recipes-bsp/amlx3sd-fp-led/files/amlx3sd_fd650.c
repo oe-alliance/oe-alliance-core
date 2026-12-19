@@ -32,7 +32,12 @@
 #include <linux/proc_fs.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <linux/version.h>
 #include <linux/workqueue.h>
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 17, 0)
+#define PDE_DATA(inode) pde_data(inode)
+#endif
 
 #define DIGITS		4
 #define CMD_SYSTEM	0x48	/* second byte: intensity << 4 | display on */
@@ -324,7 +329,9 @@ static const struct file_operations lcd_fops = {
 	.open = lcd_open,
 	.release = lcd_release,
 	.write = lcd_write,
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
 	.llseek = no_llseek,
+#endif
 };
 
 struct fd650_control {
@@ -455,7 +462,12 @@ fail:
 	return ret;
 }
 
+/* the platform remove callback returns nothing since 6.11 */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
+static void fd650_remove(struct platform_device *pdev)
+#else
 static int fd650_remove(struct platform_device *pdev)
+#endif
 {
 	struct fd650 *p = platform_get_drvdata(pdev);
 
@@ -471,7 +483,9 @@ static int fd650_remove(struct platform_device *pdev)
 	mutex_unlock(&p->lock);
 	memset(controls, 0, sizeof(controls));
 	fd650_put(p);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
 	return 0;
+#endif
 }
 
 /* Power off: blank the panel. */

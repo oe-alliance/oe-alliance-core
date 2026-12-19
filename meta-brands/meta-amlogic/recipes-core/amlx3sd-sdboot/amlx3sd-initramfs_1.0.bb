@@ -1,9 +1,10 @@
 SUMMARY = "Boot menu, slot start and recovery of the generic SD images (amlx3sd, amlx4sd)"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
-COMPATIBLE_MACHINE = "^amlsd$"
+# SD images on the vendor kernel (amlsd) and on the mainline kernel (amlgx)
+COMPATIBLE_MACHINE = "^(amlsd|amlgx)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r22"
+PR = "r26"
 
 SRC_URI = "file://init.sh file://amlx3sd.py file://amlx3sd-bootlog.py file://amlx3sd-network.sh"
 S = "${UNPACKDIR}"
@@ -25,3 +26,5 @@ FILES:${PN} = "/init ${libdir}/amlx3sd ${base_sbindir}/amlx3sd-network"
 RDEPENDS:${PN} = "busybox python3-core python3-modules \
     util-linux-blkid util-linux-sfdisk util-linux-partx e2fsprogs-e2fsck e2fsprogs-resize2fs dosfstools \
     kmod ir-keytable amlx3sd-recovery-ui gtx-hdmimode"
+# Mainline kernel: meson-drm drives HDMI, there is no vendor HDMI driver to set up.
+RDEPENDS:${PN}:remove:amlgx = "gtx-hdmimode"
