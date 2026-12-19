@@ -381,6 +381,20 @@ public:
 			return;
 		}
 		m_masterElem = element("Master");
+		/* Enigma2 looks for the softvol Master of asound.conf once, when it
+		 * starts, and has no volume without it. softvol adds the control on
+		 * the first open of its PCM, which no player may have done since
+		 * boot, and only a saved asound.state of the same card brings it
+		 * back: open it once here, before Enigma2 starts. */
+		if (snd_ctl_elem_read(m_ctl, m_masterElem) < 0) {
+			snd_pcm_t *pcm;
+			if (snd_pcm_open(&pcm, "dreamhdmi", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0) {
+				snd_pcm_close(pcm);
+				LOG("volume control Master added");
+			} else {
+				LOG("no volume control Master");
+			}
+		}
 		m_iecElem = element("IEC958 Playback Default");
 		snd_ctl_elem_value_set_interface(m_iecElem, SND_CTL_ELEM_IFACE_PCM);
 		if (snd_ctl_elem_read(m_ctl, m_iecElem) < 0) {
