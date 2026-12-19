@@ -1,0 +1,93 @@
+From db654809890b35cfa91b7d79b8c34593454a9b0f Mon Sep 17 00:00:00 2001
+From: Tillmann Severin <tillmann.severin@mailbox.org>
+Date: Sat, 5 Dec 2026 13:50:32 +0100
+Subject: [PATCH 50/59] clk: hisilicon: hi3798mv200: add the video decoder
+ gates
+
+The video decoder has a gate for its macroblock decoder and one for the
+DSP beside it in PERI_CRG30, and the bit plane decoder and the address
+translator in front of the decoder each have their own in PERI_CRG34 and
+PERI_CRG207.  The start code detector runs from the decoder clock.
+
+Add the four gates.  The CRG's internal clocks are numbered after the
+public ones, so move them up to make room for this and later additions.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+---
+ drivers/clk/hisilicon/crg-hi3798mv200.c | 37 +++++++++++++++----------
+ include/dt-bindings/clock/histb-clock.h |  4 +++
+ 2 files changed, 27 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/clk/hisilicon/crg-hi3798mv200.c b/drivers/clk/hisilicon/crg-hi3798mv200.c
+index 4351a03e2753..cf972df338d9 100644
+--- a/drivers/clk/hisilicon/crg-hi3798mv200.c
++++ b/drivers/clk/hisilicon/crg-hi3798mv200.c
+@@ -31,20 +31,20 @@
+ #include "reset.h"
+ 
+ /* hi3798MV200 core CRG */
+-#define HI3798MV200_INNER_CLK_OFFSET		64
+-#define HI3798MV200_FIXED_12M			65
+-#define HI3798MV200_FIXED_24M			66
+-#define HI3798MV200_FIXED_25M			67
+-#define HI3798MV200_FIXED_48M			68
+-#define HI3798MV200_FIXED_50M			69
+-#define HI3798MV200_FIXED_60M			70
+-#define HI3798MV200_FIXED_75M			71
+-#define HI3798MV200_FIXED_100M			72
+-#define HI3798MV200_FIXED_150M			73
+-#define HI3798MV200_FIXED_200M			74
+-#define HI3798MV200_FIXED_250M			75
+-#define HI3798MV200_MMC_MUX			76
+-#define HI3798MV200_SDIO0_MUX			77
++#define HI3798MV200_INNER_CLK_OFFSET		96
++#define HI3798MV200_FIXED_12M			97
++#define HI3798MV200_FIXED_24M			98
++#define HI3798MV200_FIXED_25M			99
++#define HI3798MV200_FIXED_48M			100
++#define HI3798MV200_FIXED_50M			101
++#define HI3798MV200_FIXED_60M			102
++#define HI3798MV200_FIXED_75M			103
++#define HI3798MV200_FIXED_100M			104
++#define HI3798MV200_FIXED_150M			105
++#define HI3798MV200_FIXED_200M			106
++#define HI3798MV200_FIXED_250M			107
++#define HI3798MV200_MMC_MUX			108
++#define HI3798MV200_SDIO0_MUX			109
+ 
+ #define HI3798MV200_CRG_NR_CLKS			128
+ 
+@@ -133,6 +133,15 @@ static const struct hisi_gate_clock hi3798mv200_gate_clks[] = {
+ 		CLK_SET_RATE_PARENT, 0xfc, 10, 0, },
+ 	{ HISTB_DEMUX_TSOUT0_CLK, "clk_dmx_tsout0", NULL,
+ 		CLK_SET_RATE_PARENT, 0xfc, 12, 0, },
++	/* Video decoder */
++	{ HISTB_VDH_CLK, "clk_vdh", NULL,
++		CLK_SET_RATE_PARENT, 0x78, 0, 0, },
++	{ HISTB_VDH_DSP_CLK, "clk_vdh_dsp", NULL,
++		CLK_SET_RATE_PARENT, 0x78, 1, 0, },
++	{ HISTB_BPD_CLK, "clk_bpd", NULL,
++		CLK_SET_RATE_PARENT, 0x88, 0, 0, },
++	{ HISTB_VDH_SMMU_CLK, "clk_vdh_smmu", NULL,
++		CLK_SET_RATE_PARENT, 0x33c, 0, 0, },
+ 	/* SDIO */
+ 	{ HISTB_SDIO0_BIU_CLK, "clk_sdio0_biu", "200m",
+ 		CLK_SET_RATE_PARENT, 0x9c, 0, 0, },
+diff --git a/include/dt-bindings/clock/histb-clock.h b/include/dt-bindings/clock/histb-clock.h
+index 7a81b761eac9..ac2071cd9e51 100644
+--- a/include/dt-bindings/clock/histb-clock.h
++++ b/include/dt-bindings/clock/histb-clock.h
+@@ -68,6 +68,10 @@
+ #define HISTB_DEMUX_TSI3_CLK		58
+ #define HISTB_DEMUX_TS0_CLK		59
+ #define HISTB_DEMUX_TSOUT0_CLK		60
++#define HISTB_VDH_CLK			61
++#define HISTB_VDH_DSP_CLK		62
++#define HISTB_BPD_CLK			63
++#define HISTB_VDH_SMMU_CLK		64
+ 
+ /* clocks provided by mcu CRG */
+ #define HISTB_MCE_CLK			1
+-- 
+2.56.1
+

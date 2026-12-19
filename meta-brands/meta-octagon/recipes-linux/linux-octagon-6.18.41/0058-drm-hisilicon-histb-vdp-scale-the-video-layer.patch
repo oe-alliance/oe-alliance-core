@@ -1,0 +1,408 @@
+From b8519926cd02726341cb9782155d36deb157c252 Mon Sep 17 00:00:00 2001
+From: Tillmann Severin <tillmann.severin@mailbox.org>
+Date: Sun, 6 Dec 2026 11:44:27 +0100
+Subject: [PATCH 58/59] drm/hisilicon: histb-vdp: scale the video layer
+
+The video layer has a polyphase scaler in front of it, so let the
+overlay plane take a source of a different size than its window, up to
+16 times larger or 4 times smaller.
+
+The scaler fetches its filter coefficients from memory.  Generate a few
+sets of Catmull-Rom filters at probe time, one per class of downscaling
+factor, each widened to act as the anti-aliasing low pass, and point the
+scaler at the set that fits the current ratio.  A phase's coefficients
+add up to 64, while a single coefficient must stay below 64; a phase
+that falls on a sample therefore lends the remainder to the next one.
+
+4:2:0 sources always run the vertical chroma filter, starting an eighth
+of a line up and taking the filter for half the luma height.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+---
+ .../gpu/drm/hisilicon/histb/histb_vdp_drv.c   | 230 ++++++++++++++++--
+ .../gpu/drm/hisilicon/histb/histb_vdp_reg.h   |  53 ++++
+ 2 files changed, 257 insertions(+), 26 deletions(-)
+
+diff --git a/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c b/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c
+index 2bdeb3520637..2e1050736406 100644
+--- a/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c
++++ b/drivers/gpu/drm/hisilicon/histb/histb_vdp_drv.c
+@@ -56,6 +56,8 @@ struct histb_vdp {
+ 	struct drm_display_mode mode;
+ 	unsigned int osd_width;
+ 	unsigned int osd_height;
++	u8 *zme_coef;
++	dma_addr_t zme_coef_dma;
+ };
+ 
+ static inline struct histb_vdp *drm_to_vdp(struct drm_device *drm)
+@@ -375,6 +377,140 @@ static bool histb_vdp_vid_cb_first(u32 format)
+ 	return format == DRM_FORMAT_NV12 || format == DRM_FORMAT_NV16;
+ }
+ 
++/*
++ * The scaler's filters are generated here rather than taken from a table.
++ * Each one is a Catmull-Rom cubic, stretched by the downscaling factor so
++ * that it also acts as the low pass filter that keeps the picture from
++ * aliasing, cut off at as many samples as the filter has taps and scaled
++ * to the sum the hardware expects.
++ *
++ * There is one set of the four filters for each of a few classes of
++ * downscaling factor, the first for one to one and every enlargement.
++ * Each set takes a kilobyte: the horizontal luma and chroma filters in the
++ * first half, the vertical ones in the second, each on its own 256 byte
++ * boundary.
++ */
++static const unsigned int histb_vdp_zme_scales[] = { 2, 3, 4, 6 };	/* halves */
++
++#define HISTB_VDP_ZME_CLASS_SIZE	1024
++#define HISTB_VDP_ZME_HL		0
++#define HISTB_VDP_ZME_HC		256
++#define HISTB_VDP_ZME_VL		512
++#define HISTB_VDP_ZME_VC		768
++#define HISTB_VDP_ZME_SIZE \
++	(ARRAY_SIZE(histb_vdp_zme_scales) * HISTB_VDP_ZME_CLASS_SIZE)
++
++struct histb_vdp_zme_filter {
++	unsigned int offset;
++	unsigned int slots;
++	unsigned int taps;
++	/* Where the phase 0 sample sits, in 32nds of a slot. */
++	int base;
++};
++
++static const struct histb_vdp_zme_filter histb_vdp_zme_filters[] = {
++	{ HISTB_VDP_ZME_HL, 8, 6, 3 * 32 },
++	{ HISTB_VDP_ZME_HC, 4, 4, 1 * 32 },
++	{ HISTB_VDP_ZME_VL, 6, 5, 2 * 32 + 16 },
++	{ HISTB_VDP_ZME_VC, 4, 4, 1 * 32 },
++};
++
++/* The Catmull-Rom kernel, both the argument and the result in 16.16. */
++static s32 histb_vdp_zme_kernel(s32 x)
++{
++	s64 x2, x3;
++
++	x = abs(x);
++	if (x >= 2 << 16)
++		return 0;
++
++	x2 = (s64)x * x >> 16;
++	x3 = x2 * x >> 16;
++	if (x < 1 << 16)
++		return (3 * x3 - 5 * x2) / 2 + (1 << 16);
++	return (5 * x2 - x3) / 2 - 4 * (s64)x + (2 << 16);
++}
++
++static void histb_vdp_zme_pack(u8 *buf, unsigned int index, s32 value)
++{
++	unsigned int word = index / VDP_V0_ZME_COEFS_PER_WORD;
++	unsigned int bit = index % VDP_V0_ZME_COEFS_PER_WORD *
++			   VDP_V0_ZME_COEF_BITS;
++	__le32 *p = (__le32 *)(buf + word * VDP_V0_ZME_WORD_BYTES) + bit / 32;
++	u32 v = value & GENMASK(VDP_V0_ZME_COEF_BITS - 1, 0);
++
++	bit %= 32;
++	*p = cpu_to_le32(le32_to_cpu(*p) | v << bit);
++	if (bit + VDP_V0_ZME_COEF_BITS > 32)
++		p[1] = cpu_to_le32(le32_to_cpu(p[1]) | v >> (32 - bit));
++}
++
++static void histb_vdp_zme_fill(u8 *buf, const struct histb_vdp_zme_filter *f,
++			       unsigned int scale)
++{
++	s32 w[8];
++	unsigned int r, k;
++
++	for (r = 0; r < VDP_V0_ZME_PHASES; r++) {
++		int pos = f->base + r;
++		s32 sum = 0, total = 0;
++
++		for (k = 0; k < f->slots; k++) {
++			int d = k * 32 - pos;
++
++			w[k] = 0;
++			if (abs(d) < f->taps * 16)
++				w[k] = histb_vdp_zme_kernel(d * 2048 * 2 /
++							    (int)scale);
++			sum += w[k];
++		}
++
++		for (k = 0; k < f->slots; k++) {
++			w[k] = DIV_ROUND_CLOSEST(w[k] * VDP_V0_ZME_COEF_SUM,
++						 sum);
++			total += w[k];
++		}
++		k = (pos + 16) / 32;
++		w[k] += VDP_V0_ZME_COEF_SUM - total;
++		if (w[k] > VDP_V0_ZME_COEF_MAX) {
++			unsigned int n = pos >= k * 32 ? k + 1 : k - 1;
++
++			w[n] += w[k] - VDP_V0_ZME_COEF_MAX;
++			w[k] = VDP_V0_ZME_COEF_MAX;
++		}
++
++		for (k = 0; k < f->slots; k++)
++			histb_vdp_zme_pack(buf + f->offset,
++					   r * f->slots + k, w[k]);
++	}
++}
++
++static void histb_vdp_zme_init(struct histb_vdp *vdp)
++{
++	unsigned int c, i;
++
++	memset(vdp->zme_coef, 0, HISTB_VDP_ZME_SIZE);
++	for (c = 0; c < ARRAY_SIZE(histb_vdp_zme_scales); c++)
++		for (i = 0; i < ARRAY_SIZE(histb_vdp_zme_filters); i++)
++			histb_vdp_zme_fill(vdp->zme_coef +
++					   c * HISTB_VDP_ZME_CLASS_SIZE,
++					   &histb_vdp_zme_filters[i],
++					   histb_vdp_zme_scales[c]);
++}
++
++/* The bus address of the filter set for scaling @in samples to @out. */
++static u32 histb_vdp_zme_class(struct histb_vdp *vdp, unsigned int in,
++			       unsigned int out)
++{
++	unsigned int c;
++
++	for (c = 0; c < ARRAY_SIZE(histb_vdp_zme_scales) - 1; c++)
++		if (in * 2 <= out * histb_vdp_zme_scales[c])
++			break;
++
++	return vdp->zme_coef_dma + c * HISTB_VDP_ZME_CLASS_SIZE;
++}
++
+ static int histb_vdp_overlay_atomic_check(struct drm_plane *plane,
+ 					  struct drm_atomic_state *state)
+ {
+@@ -392,13 +528,12 @@ static int histb_vdp_overlay_atomic_check(struct drm_plane *plane,
+ 		return -EINVAL;
+ 
+ 	/*
+-	 * The layer has a scaler, but driving it needs filter coefficients
+-	 * fetched from memory that nothing here fills in, so only refuse
+-	 * rather than silently show a smeared picture.
++	 * The scaler enlarges without limit worth speaking of, but shrinking
++	 * costs fetch bandwidth, and the filters only stretch so far.
+ 	 */
+ 	ret = drm_atomic_helper_check_plane_state(new_state, crtc_state,
+-						  DRM_PLANE_NO_SCALING,
+-						  DRM_PLANE_NO_SCALING,
++						  DRM_PLANE_NO_SCALING / 16,
++						  DRM_PLANE_NO_SCALING * 4,
+ 						  true, true);
+ 	if (ret)
+ 		return ret;
+@@ -432,9 +567,10 @@ static void histb_vdp_overlay_atomic_update(struct drm_plane *plane,
+ 	struct drm_framebuffer *fb = new_state->fb;
+ 	struct drm_crtc_state *crtc_state;
+ 	const struct drm_display_mode *mode;
+-	unsigned int src_w, src_h, x1, y1, x2, y2;
++	unsigned int src_w, src_h, dst_w, dst_h, x1, y1, x2, y2;
++	u32 ctrl, hsp, vsp, vratio, voffset;
++	dma_addr_t h_coef, vc_coef;
+ 	bool subsampled;
+-	u32 ctrl, vsp;
+ 
+ 	if (!fb || !new_state->crtc || !new_state->visible)
+ 		return;
+@@ -450,6 +586,8 @@ static void histb_vdp_overlay_atomic_update(struct drm_plane *plane,
+ 	y1 = new_state->dst.y1;
+ 	x2 = new_state->dst.x2 - 1;
+ 	y2 = new_state->dst.y2 - 1;
++	dst_w = drm_rect_width(&new_state->dst);
++	dst_h = drm_rect_height(&new_state->dst);
+ 	subsampled = fb->format->vsub == 2;
+ 
+ 	/*
+@@ -490,31 +628,65 @@ static void histb_vdp_overlay_atomic_update(struct drm_plane *plane,
+ 
+ 	writel(FIELD_PREP(VDP_XY_X, src_w - 1) |
+ 	       FIELD_PREP(VDP_XY_Y, src_h - 1), vdp->regs + VDP_V0_IRESO);
+-	writel(FIELD_PREP(VDP_XY_X, src_w - 1) |
+-	       FIELD_PREP(VDP_XY_Y, src_h - 1), vdp->regs + VDP_V0_ORESO);
++	writel(FIELD_PREP(VDP_XY_X, dst_w - 1) |
++	       FIELD_PREP(VDP_XY_Y, dst_h - 1), vdp->regs + VDP_V0_ORESO);
+ 
+ 	/*
+-	 * The scaler is left at one to one, but 4:2:0 still has to run its
+-	 * vertical chroma half of it: the hardware expects the chroma lines
+-	 * to be doubled there rather than by the interpolation filter, and
+-	 * with it off the chroma fetch stalls.
++	 * A direction that is not scaled keeps the scaler out of the way.
++	 * 4:2:0 still has to run the vertical chroma half of it even then:
++	 * the hardware expects the chroma lines to be doubled there, and with
++	 * it off the chroma fetch stalls.  Its chroma lines sit between two
++	 * luma lines, so that filter starts a little way up, and it scales
++	 * from half as many lines, so it takes the filter for that.
+ 	 */
+-	vsp = 0;
+-	if (subsampled) {
+-		writel(VDP_V0_HRATIO_ONE | VDP_V0_HSP_HFIR_ORDER,
+-		       vdp->regs + VDP_V0_HSP);
+-		vsp = FIELD_PREP(VDP_V0_VSP_ZME_IN_FMT, VDP_V0_PROC_FMT_420) |
+-		      VDP_V0_VSP_VCHFIR_EN | VDP_V0_VSP_VCHMSC_EN;
++	hsp = VDP_V0_HSP_HFIR_ORDER;
++	if (src_w != dst_w) {
++		hsp |= FIELD_PREP(VDP_V0_HSP_HRATIO,
++				  div_u64((u64)src_w << 20, dst_w));
++		hsp |= VDP_V0_HSP_HLMSC_EN | VDP_V0_HSP_HLFIR_EN |
++		       VDP_V0_HSP_HCHMSC_EN | VDP_V0_HSP_HCHFIR_EN;
+ 	} else {
+-		writel(VDP_V0_HRATIO_ONE, vdp->regs + VDP_V0_HSP);
++		hsp |= VDP_V0_HRATIO_ONE;
+ 	}
+-	writel(vsp, vdp->regs + VDP_V0_VSP);
+-	writel(VDP_V0_VRATIO_ONE, vdp->regs + VDP_V0_VSR);
+ 
+-	/*
+-	 * Crop nothing, and since nothing is scaled the picture coming out of
+-	 * the layer is exactly the size of the window.
+-	 */
++	vsp = FIELD_PREP(VDP_V0_VSP_ZME_OUT_FMT, VDP_V0_PROC_FMT_422);
++	if (src_h != dst_h) {
++		vratio = (src_h << 12) / dst_h;
++		vsp |= VDP_V0_VSP_VLMSC_EN | VDP_V0_VSP_VLFIR_EN |
++		       VDP_V0_VSP_VCHMSC_EN | VDP_V0_VSP_VCHFIR_EN;
++	} else {
++		vratio = VDP_V0_VRATIO_ONE;
++	}
++
++	voffset = 0;
++	vc_coef = histb_vdp_zme_class(vdp, src_h, dst_h);
++	if (subsampled) {
++		vsp |= FIELD_PREP(VDP_V0_VSP_ZME_IN_FMT, VDP_V0_PROC_FMT_420) |
++		       VDP_V0_VSP_VCHFIR_EN | VDP_V0_VSP_VCHMSC_EN;
++		voffset = FIELD_PREP(VDP_V0_VOFFSET_CHROMA,
++				     (u16)VDP_V0_ZME_CHROMA_420_OFFSET);
++		vc_coef = histb_vdp_zme_class(vdp, src_h / 2, dst_h);
++	}
++
++	writel(hsp, vdp->regs + VDP_V0_HSP);
++	writel(0, vdp->regs + VDP_V0_HLOFFSET);
++	writel(0, vdp->regs + VDP_V0_HCOFFSET);
++	writel(vsp, vdp->regs + VDP_V0_VSP);
++	writel(FIELD_PREP(VDP_V0_VSR_VRATIO, vratio), vdp->regs + VDP_V0_VSR);
++	writel(voffset, vdp->regs + VDP_V0_VOFFSET);
++	writel(0, vdp->regs + VDP_V0_VBOFFSET);
++
++	h_coef = histb_vdp_zme_class(vdp, src_w, dst_w);
++	writel(h_coef + HISTB_VDP_ZME_HL, vdp->regs + VDP_V0_HLCOEFAD);
++	writel(h_coef + HISTB_VDP_ZME_HC, vdp->regs + VDP_V0_HCCOEFAD);
++	writel(histb_vdp_zme_class(vdp, src_h, dst_h) + HISTB_VDP_ZME_VL,
++	       vdp->regs + VDP_V0_VLCOEFAD);
++	writel(vc_coef + HISTB_VDP_ZME_VC, vdp->regs + VDP_V0_VCCOEFAD);
++	writel(VDP_V0_PARAUP_HLCOEF | VDP_V0_PARAUP_HCCOEF |
++	       VDP_V0_PARAUP_VLCOEF | VDP_V0_PARAUP_VCCOEF,
++	       vdp->regs + VDP_V0_PARAUP);
++
++	/* Crop nothing; the scaled picture is exactly the window. */
+ 	writel(FIELD_PREP(VDP_V0_CPOS_XFPOS, 0) |
+ 	       FIELD_PREP(VDP_V0_CPOS_XLPOS, src_w - 1),
+ 	       vdp->regs + VDP_V0_CPOS);
+@@ -801,6 +973,12 @@ static int histb_vdp_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	vdp->zme_coef = dmam_alloc_coherent(dev, HISTB_VDP_ZME_SIZE,
++					    &vdp->zme_coef_dma, GFP_KERNEL);
++	if (!vdp->zme_coef)
++		return -ENOMEM;
++	histb_vdp_zme_init(vdp);
++
+ 	/* Mask every source until a vblank is actually asked for. */
+ 	writel(0, vdp->regs + VDP_VOINTMSK);
+ 	writel(~0u, vdp->regs + VDP_VOMSKINTSTA);
+diff --git a/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h b/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h
+index 6e6961606bef..72909b943056 100644
+--- a/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h
++++ b/drivers/gpu/drm/hisilicon/histb/histb_vdp_reg.h
+@@ -91,9 +91,18 @@
+ #define VDP_V0_IRESO			0x0828
+ #define VDP_V0_ORESO			0x082c
+ #define VDP_V0_SRORESO			0x083c
++#define VDP_V0_PARAUP			0x0840
++#define VDP_V0_PARAUP_HLCOEF		BIT(0)
++#define VDP_V0_PARAUP_HCCOEF		BIT(1)
++#define VDP_V0_PARAUP_VLCOEF		BIT(2)
++#define VDP_V0_PARAUP_VCCOEF		BIT(3)
+ #define VDP_V0_CPOS			0x0844
+ #define VDP_V0_CPOS_XFPOS		GENMASK(11, 0)
+ #define VDP_V0_CPOS_XLPOS		GENMASK(23, 12)
++#define VDP_V0_HLCOEFAD			0x0850
++#define VDP_V0_HCCOEFAD			0x0854
++#define VDP_V0_VLCOEFAD			0x0858
++#define VDP_V0_VCCOEFAD			0x085c
+ #define VDP_V0_DFPOS			0x0860
+ #define VDP_V0_DLPOS			0x0864
+ #define VDP_V0_VFPOS			0x0868
+@@ -103,13 +112,25 @@
+ #define VDP_V0_HSP			0x08c0
+ #define VDP_V0_HSP_HRATIO		GENMASK(23, 0)
+ #define VDP_V0_HSP_HFIR_ORDER		BIT(24)
++#define VDP_V0_HSP_HCHFIR_EN		BIT(25)
++#define VDP_V0_HSP_HLFIR_EN		BIT(26)
++#define VDP_V0_HSP_HCHMSC_EN		BIT(30)
++#define VDP_V0_HSP_HLMSC_EN		BIT(31)
++#define VDP_V0_HLOFFSET			0x08c4
++#define VDP_V0_HCOFFSET			0x08c8
+ #define VDP_V0_VSP			0x08d8
+ #define VDP_V0_VSP_ZME_IN_FMT		GENMASK(20, 19)
+ #define VDP_V0_VSP_ZME_OUT_FMT		GENMASK(22, 21)
+ #define VDP_V0_VSP_VCHFIR_EN		BIT(23)
++#define VDP_V0_VSP_VLFIR_EN		BIT(24)
+ #define VDP_V0_VSP_VCHMSC_EN		BIT(30)
++#define VDP_V0_VSP_VLMSC_EN		BIT(31)
+ #define VDP_V0_VSR			0x08dc
+ #define VDP_V0_VSR_VRATIO		GENMASK(15, 0)
++#define VDP_V0_VOFFSET			0x08e0
++#define VDP_V0_VOFFSET_CHROMA		GENMASK(15, 0)
++#define VDP_V0_VOFFSET_LUMA		GENMASK(31, 16)
++#define VDP_V0_VBOFFSET			0x08e4
+ #define VDP_V0_SMMU_BYPASS0		0x09a0
+ #define VDP_V0_MULTI_MODE		0x0e30
+ 
+@@ -148,6 +169,38 @@
+ #define VDP_V0_HRATIO_ONE		(1 << 20)
+ #define VDP_V0_VRATIO_ONE		(1 << 12)
+ 
++/*
++ * The scaler filters are polyphase FIRs whose coefficients are fetched from
++ * memory, one table per direction and plane.  A table has 18 rows of
++ * coefficients, the phases from a sample point to halfway to the next one
++ * in 32nds plus an unused row, packed twelve 10 bit two's complement values
++ * at a time into 128 bit words from the least significant bit up.  The
++ * coefficients of a phase add up to 64, but a single coefficient must stay
++ * below 64, so a phase that only takes one sample leaks a little into the
++ * next one.
++ *
++ * Horizontally the luma filter has eight slots of which only the middle six
++ * are used, and the chroma filter has four, the sample at phase 0 being in
++ * slot 3 and slot 1 respectively.  Vertically the luma filter has six slots
++ * with the first one unused, and takes the phases from halfway to the
++ * previous sample, so its sample lands on slot 3 in the last phase.  The
++ * vertical chroma filter is laid out like the horizontal one.
++ */
++#define VDP_V0_ZME_ROWS			18
++#define VDP_V0_ZME_PHASES		17
++#define VDP_V0_ZME_COEF_SUM		64
++#define VDP_V0_ZME_COEF_MAX		63
++#define VDP_V0_ZME_COEF_BITS		10
++#define VDP_V0_ZME_COEFS_PER_WORD	12
++#define VDP_V0_ZME_WORD_BYTES		16
++
++/*
++ * The vertical chroma filter of a 4:2:0 picture starts an eighth of a line
++ * up, in the units of the vertical ratio, for the chroma samples sit between
++ * two luma lines rather than on one.
++ */
++#define VDP_V0_ZME_CHROMA_420_OFFSET	(-(VDP_V0_VRATIO_ONE / 8))
++
+ /* The video port the first video layer feeds into. */
+ #define VDP_VP0_UPD			0x6004
+ #define VDP_VP0_UPD_REGUP		BIT(0)
+-- 
+2.56.1
+
