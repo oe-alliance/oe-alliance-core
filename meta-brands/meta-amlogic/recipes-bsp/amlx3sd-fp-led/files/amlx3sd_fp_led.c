@@ -462,3 +462,8 @@ module_platform_driver(fp_led_driver);
 
 MODULE_DESCRIPTION("amlx3sd front panel RGB LED (PWM or GPIO) for Enigma2 (/proc/stb/fp/led_*)");
 MODULE_LICENSE("GPL");
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0) && LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0)
+/* Amlogic's 5.15 kernel exports kern_path() in the Android GKI VFS namespace. */
+MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
+#endif
