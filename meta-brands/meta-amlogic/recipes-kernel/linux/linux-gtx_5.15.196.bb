@@ -53,7 +53,8 @@ SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
     file://0021-media-sc2-demux-take-the-data-written-to-the-dvr-device.patch \
     file://0022-amlx4sd-s905y5-boards-hs86-pro-16.patch \
     file://0023-amlx4sd-s7d-boards-x88-pro-x5m.patch \
-    file://0025-amlx3sd-beacon-uca-bi60r-board.patch"
+    file://0025-amlx3sd-beacon-uca-bi60r-board.patch \
+    file://0027-amlx3sd-mutant-inferno-se-board.patch"
 
 DEPENDS += "flex-native openssl-native"
 
