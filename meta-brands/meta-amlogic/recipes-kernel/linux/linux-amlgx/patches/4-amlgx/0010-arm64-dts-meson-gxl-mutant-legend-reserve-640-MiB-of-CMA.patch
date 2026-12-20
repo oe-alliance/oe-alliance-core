@@ -1,0 +1,45 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 18:20:00 +0000
+Subject: [PATCH] arm64: dts: meson-gxl: mutant-legend: reserve 640 MiB of CMA
+
+The 384 MiB of CMA that every GX board gets are not enough for 2160p
+video in Kodi: the decoder takes its pictures from CMA, and a 10-bit
+picture takes a compressed reference as well as its NV12 double write.
+Peaks of CMA in use on a Mutant Legend, Kodi through v4l2-request with
+a 1080p GUI (about 50 MiB of it):
+
+  HEVC Main 10, 3840x2160                    496 MiB
+  VP9 profile 2, 3840x2160 at 60 Hz          479 MiB
+  VP9 profile 0, 3840x2160 at 60 Hz          455 MiB
+  HEVC Main 10, 3840x1606                    392 MiB
+  VP9 profile 0, 3840x2160, NV12 references  299 MiB
+  VP9 profile 0, 1920x1080                   131 MiB
+
+384 MiB are less than all of the 2160p peaks but the one of VP9 with
+NV12 references. A 2160p GUI takes some 70 MiB more for its three
+scanout buffers. The Legend
+has 2 GiB: reserve 640 MiB, which leaves room against fragmentation.
+Movable pages still use the pool while the decoder does not.
+
+Upstream-Status: Inappropriate [oe-specific]
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/arch/arm64/boot/dts/amlogic/meson-gxl-s905x-mutant-legend.dts
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl-s905x-mutant-legend.dts
+@@ -37,4 +37,15 @@
+ 		/* until Enigma2 sets its own */
+ 		default-color = <0x0000ff>;
+ 	};
++
++	/*
++	 * 2160p HEVC and VP9 with 10-bit references take up to 500 MiB of
++	 * CMA in Kodi with a 1080p GUI, a 2160p GUI some 70 MiB more: the box
++	 * has 2 GiB, reserve 640 MiB.
++	 */
++	reserved-memory {
++		linux,cma {
++			size = <0x0 0x28000000>;
++		};
++	};
+ };

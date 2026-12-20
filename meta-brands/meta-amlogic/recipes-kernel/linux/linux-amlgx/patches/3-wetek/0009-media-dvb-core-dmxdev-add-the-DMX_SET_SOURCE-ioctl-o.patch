@@ -1,0 +1,82 @@
+From 9aacdae2b513a2dcd85aa8c061532f0fa86d2db7 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sat, 5 Dec 2026 21:34:51 +0000
+Subject: [PATCH 09/10] media: dvb-core: dmxdev: add the DMX_SET_SOURCE ioctl
+ of Enigma2
+
+Enigma2 routes a frontend or dvr0 to a demux with DMX_SET_SOURCE before
+it starts filters, and the OpenEmbedded linux-libc-headers still carry
+the ioctl, mainline removed it together with enum dmx_source.
+
+Let a demux driver select its input through a new set_source callback
+of struct dmxdev and handle the ioctl with the number the receiver
+userspace uses: _IOW('o', 49, int), 0..3 for frontend 0..3 and 16..19
+for dvr0..3. Without the callback the ioctl fails with -ENOTTY as
+before. The define stays private to dmxdev.c so that it cannot clash
+with driver copies of enum dmx_source.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/media/dvb-core/dmxdev.c | 17 +++++++++++++++++
+ include/media/dmxdev.h          |  5 +++++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/drivers/media/dvb-core/dmxdev.c b/drivers/media/dvb-core/dmxdev.c
+index 0a6c4f2..ca1786e 100644
+--- a/drivers/media/dvb-core/dmxdev.c
++++ b/drivers/media/dvb-core/dmxdev.c
+@@ -1191,6 +1191,14 @@ dvb_demux_read(struct file *file, char __user *buf, size_t count,
+ 	return ret;
+ }
+ 
++/*
++ * Enigma2 selects the input of a demux with DMX_SET_SOURCE, which mainline
++ * removed together with enum dmx_source. Keep the ioctl number of the
++ * receiver userspace (OpenEmbedded linux-libc-headers): a pointer to a
++ * 32-bit source, 0..3 = frontend 0..3, 16..19 = dvr0..3.
++ */
++#define DMX_SET_SOURCE_LEGACY	_IOW('o', 49, int)
++
+ static int dvb_demux_do_ioctl(struct file *file,
+ 			      unsigned int cmd, void *parg)
+ {
+@@ -1203,6 +1211,15 @@ static int dvb_demux_do_ioctl(struct file *file,
+ 		return -ERESTARTSYS;
+ 
+ 	switch (cmd) {
++	case DMX_SET_SOURCE_LEGACY:
++		if (dmxdev->exit)
++			ret = -ENODEV;
++		else if (!dmxdev->set_source)
++			ret = -ENOTTY;
++		else
++			ret = dmxdev->set_source(dmxdev, *(unsigned int *)parg);
++		break;
++
+ 	case DMX_START:
+ 		if (mutex_lock_interruptible(&dmxdevfilter->mutex)) {
+ 			mutex_unlock(&dmxdev->mutex);
+diff --git a/include/media/dmxdev.h b/include/media/dmxdev.h
+index 9e1be44..c7163de 100644
+--- a/include/media/dmxdev.h
++++ b/include/media/dmxdev.h
+@@ -169,6 +169,10 @@ struct dmxdev_filter {
+  *			the dvr device node.
+  * @filter:		pointer to &struct dmxdev_filter.
+  * @demux:		pointer to &struct dmx_demux.
++ * @set_source:		optional, selects the input of the demux for the
++ *			DMX_SET_SOURCE ioctl of Enigma2: 0..3 for frontend 0..3,
++ *			16..19 for dvr0..3. Set by the driver before
++ *			dvb_dmxdev_init(), called with @mutex held.
+  * @filternum:		number of filters.
+  * @capabilities:	demux capabilities as defined by &enum dmx_demux_caps.
+  * @may_do_mmap:	flag used to indicate if the device may do mmap.
+@@ -185,6 +189,7 @@ struct dmxdev {
+ 
+ 	struct dmxdev_filter *filter;
+ 	struct dmx_demux *demux;
++	int (*set_source)(struct dmxdev *dmxdev, unsigned int source);
+ 
+ 	int filternum;
+ 	int capabilities;

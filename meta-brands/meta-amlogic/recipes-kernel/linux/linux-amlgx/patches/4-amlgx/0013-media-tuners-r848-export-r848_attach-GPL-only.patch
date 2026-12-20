@@ -1,0 +1,31 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 21:45:00 +0000
+Subject: [PATCH] media: tuners: r848: export r848_attach GPL-only
+
+meson-demux takes the R848 through dvb_attach(), that is symbol_get(),
+which only finds GPL-only exports. With EXPORT_SYMBOL the Mecool KII Pro
+fails to attach its tuner:
+
+  failing symbol_get of non-GPLONLY symbol r848_attach.
+  DVB: Unable to find symbol r848_attach()
+
+The module is GPL; export r848_attach as the other demod and tuner
+drivers that meson-demux attaches do.
+
+Upstream-Status: Inappropriate [oe-specific]
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/media/tuners/r848.c
++++ b/drivers/media/tuners/r848.c
+@@ -4324,7 +4324,7 @@
+ 	fe->tuner_priv = priv;
+ 	return fe;
+ }
+-EXPORT_SYMBOL(r848_attach);
++EXPORT_SYMBOL_GPL(r848_attach);
+ 
+ MODULE_DESCRIPTION("Rafael R848 silicon tuner driver");
+ MODULE_AUTHOR("Luis Alves <ljalvs@gmail.com>");
+-- 
+2.43.0

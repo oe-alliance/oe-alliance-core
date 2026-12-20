@@ -45,6 +45,16 @@ MACHINE_FEATURES = "alsa ext2 serial usbhost vfat HDMI fb mmc skins1080 ${E2EGL_
     retrogaming kodi22 hbbtv2 wifiusbmodule"
 
 MACHINE_EXTRA_RDEPENDS += "amlx3sd-multiboot amlx3sd-rc-keymap amlx3sd-dvb amlx3sd-fp-led amlx3sd-ir-wakeup amlx3sd-bluetooth amlx3sd-mt7668-wifi"
+# Realtek RTL8723DS (SDIO WLAN), e.g. Beacon UCA-BI60R: udev loads the module only where the
+# card is. Its Bluetooth is in amlx4sd-rtl8822cs-bt. The recipe name for the same reason as
+# rtl88x2cs in amlx4sd.conf.
+MACHINE_EXTRA_RRECOMMENDS += "rt8723ds"
+# Realtek RTL8189FS/RTL8189FTV (SDIO WLAN, no Bluetooth), e.g. Mutant Legend (S905X):
+# udev loads the module only where the card is. The recipe name as for rt8723ds.
+MACHINE_EXTRA_RRECOMMENDS += "rtl8189fs"
+# Qualcomm QCA9377 (SDIO 0271:0701, ath10k_sdio), as on amlgxlsd (Mecool KII Pro): udev
+# loads the module only where the card is; the firmware is in linux-firmware.
+MACHINE_EXTRA_RRECOMMENDS += "kernel-module-ath10k-sdio linux-firmware-ath10k-qca9377"
 # Video decoder: the box's signed firmware goes through the BL32 (OP-TEE), see
 # amlx3sd-vdec-tee. Without it no picture and no boot logo (Mecool KM1).
 MACHINE_EXTRA_RDEPENDS += "amlx3sd-vdec-tee"

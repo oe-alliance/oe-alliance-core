@@ -1,0 +1,176 @@
+From d1431b5decd230a07b3f3eafbcef3efab2bba4a8 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 19 Dec 2026 21:04:28 +0000
+Subject: [PATCH 23/23] arm64: dts: meson-gxbb-kii-pro: add the NIM, the SD
+ card and the LED
+
+- meson-demux as on the WeTek Play 2 with the KII Pro NIM (AVL6862 +
+  R912): 8-bit parallel TS into TS0, NIM power GPIOY_11 (on when low),
+  demod reset GPIOY_13, I2C B.
+- TS0 pins: the dvb_p_ts0/dvb_s_ts0 groups of pinctrl-meson-gxbb point
+  at bit 37 and 17 of mux register 1, so GPIOY stayed GPIO: the demod
+  locked, the demux saw no packet. Use the tsin_a groups as the Play 2
+  and the SEN5 do.
+- SD card at 3.3 V, high speed, 50 MHz: the card voltage switch of the
+  P200 (GPIOAO_5) does not switch the card I/O of the KII Pro, the UHS
+  modes failed the card (-110).
+- The status LED follows the Enigma2 trigger stbfp.
+
+Unlike the original series, the mmc aliases stay (amlgxlsd needs the SD
+card as mmc0), usb_pwr stays on GPIODV_24 (GPIOH_2 is HDMI DDC SCL) and
+I2C A stays off.
+
+Based on patches by taki_tr.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../boot/dts/amlogic/meson-gxbb-kii-pro.dts   | 122 ++++++++++++++++++
+ 1 file changed, 122 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxbb-kii-pro.dts b/arch/arm64/boot/dts/amlogic/meson-gxbb-kii-pro.dts
+index d8295d9..70cb942 100644
+--- a/arch/arm64/boot/dts/amlogic/meson-gxbb-kii-pro.dts
++++ b/arch/arm64/boot/dts/amlogic/meson-gxbb-kii-pro.dts
+@@ -15,6 +15,68 @@
+ 	compatible = "videostrong,kii-pro", "amlogic,meson-gxbb";
+ 	model = "Videostrong KII Pro";
+ 
++	soc {
++		demux: demux {
++			compatible = "amlogic,dmx";
++			interrupts = <GIC_SPI 23 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 5  IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 53 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 19 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 25 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "demux0_irq", "demux1_irq",
++					  "demux2_irq", "dvr0_irq",
++					  "dvr1_irq";
++		};
++	};
++
++	/*
++	 * Built-in NIM (as on the WeTek Play 2): AVL6862 + R912
++	 * (DVB-T/T2/C/S/S2), 8-bit parallel TS into TS0 (tsin_a,
++	 * GPIOY_0..10). Power GPIOY_11 is on when low, reset GPIOY_13 is
++	 * low in reset: meson-demux drives fec-reset 0 (reset) then 1 (run),
++	 * so it is described active high, as on the Play 2.
++	 * I2C B as on the KII Pro with the S905D. I2C A is not enabled: its
++	 * SDA (GPIODV_24) is the USB power switch of the P200 design.
++	 */
++	dvb_demux: dvb-demux {
++		compatible = "amlogic,dvb-demux";
++		reg = <0x0 0xc1105800 0x0 0x2000 0x0 0xc1108c40 0x0 0x100>;
++
++		status = "okay";
++		ts0 = "parallel";
++		ts0_control = <0x0>;
++		ts0_invert = <0x0>;
++		pinctrl-names = "p_ts0", "s_ts0";
++		pinctrl-0 = <&dvb_p_ts0_pins>;
++		pinctrl-1 = <&dvb_s_ts0_pins>;
++		dmx = <&demux>;
++
++		clocks = <&clkc CLKID_DEMUX
++			  &clkc CLKID_ASYNC_FIFO
++			  &clkc CLKID_AHB_ARB0
++			  &clkc CLKID_HIU_IFACE>;
++		clock-names = "demux", "asyncfifo",
++			      "ahbarb0", "uparsertop";
++
++		resets = <&reset RESET_DEMUX>,
++			 <&reset RESET_DEMUX_DES>,
++			 <&reset RESET_DEMUX_RESET_0>,
++			 <&reset RESET_DEMUX_RESET_1>,
++			 <&reset RESET_DEMUX_RESET_2>,
++			 <&reset RESET_PERIPHS_ASYNC_0>,
++			 <&reset RESET_PERIPHS_ASYNC_1>;
++		reset-names = "demux_rst", "des_rst", "demux0_rst",
++			      "demux1_rst", "demux2_rst",
++			      "async0_rst", "async1_rst";
++
++		frontend@0 {
++			compatible = "videostrong,kii-pro-nim";
++			i2c-bus = <&i2c_B>;
++			fec-reset-gpios = <&gpio GPIOY_13 GPIO_ACTIVE_HIGH>;
++			power-ctrl-gpios = <&gpio GPIOY_11 GPIO_ACTIVE_LOW>;
++		};
++	};
++
+ 	spdif_dit: audio-codec-0 {
+ 		#sound-dai-cells = <0>;
+ 		compatible = "linux,spdif-dit";
+@@ -28,6 +90,8 @@
+ 			color = <LED_COLOR_ID_RED>;
+ 			function = LED_FUNCTION_STATUS;
+ 			default-state = "off";
++			/* Enigma2 shows standby and recordings on it (ledtrig-stbfp) */
++			linux,default-trigger = "stbfp";
+ 		};
+ 	};
+ 
+@@ -152,3 +216,61 @@
+ 		clock-names = "lpo";
+ 	};
+ };
++
++/* NIM I2C: demod 0x14, tuner 0x7a behind its repeater */
++&i2c_B {
++	status = "okay";
++	pinctrl-0 = <&i2c_b_pins>;
++	pinctrl-names = "default";
++	clock-frequency = <100000>;
++};
++
++/*
++ * SD card: 3.3 V high speed only. The p20x card voltage switch (GPIOAO_5,
++ * CARD_1.8V/3.3V_CTR of the P200) does not switch the card I/O of the KII
++ * Pro: with the UHS modes Linux failed the card (mmc0: error -110 whilst
++ * initialising SD card) and the system on it was not found. U-Boot reads
++ * it at 50 MHz.
++ */
++&sd_emmc_b {
++	/delete-property/ sd-uhs-sdr12;
++	/delete-property/ sd-uhs-sdr25;
++	/delete-property/ sd-uhs-sdr50;
++	max-frequency = <50000000>;
++	vqmmc-supply = <&vddao_3v3>;
++};
++
++/*
++ * TS0 pins. The dvb_p_ts0/dvb_s_ts0 groups of pinctrl-meson-gxbb point at
++ * bits 37 and 17 of mux register 1, so selecting them leaves GPIOY as
++ * GPIOs: the demod locked but no packet reached the demux. As on the
++ * Play 2 and the SEN5, the states use the tsin_a groups; the mux node of
++ * the dtsi is dropped. tsin_a_fail (GPIOY_11) is the NIM power switch,
++ * not muxed.
++ */
++&pinctrl_periphs {
++	dvb_p_ts0_pins: dvb_p_ts0_pins {
++		/delete-node/ mux;
++
++		tsin_a {
++			groups = "tsin_a_d0",
++				 "tsin_a_dp",
++				 "tsin_a_clk",
++				 "tsin_a_sop",
++				 "tsin_a_d_valid";
++			function = "tsin_a";
++		};
++	};
++
++	dvb_s_ts0_pins: dvb_s_ts0_pins {
++		/delete-node/ mux;
++
++		tsin_a {
++			groups = "tsin_a_d0",
++				 "tsin_a_clk",
++				 "tsin_a_sop",
++				 "tsin_a_d_valid";
++			function = "tsin_a";
++		};
++	};
++};
+-- 
+2.43.0
+

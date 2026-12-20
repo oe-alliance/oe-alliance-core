@@ -28,7 +28,9 @@ rescue() {
 for vt in /sys/class/vtconsole/vtcon*; do
     case "$(cat "$vt/name" 2>/dev/null)" in *"frame buffer"*) echo 0 > "$vt/bind" ;; esac
 done
-(
+# Vendor kernels: start the HDMI output and show the first frame. On the mainline kernel
+# (amlgx) meson-drm drives HDMI and the OSD of /dev/fb0 copies what is drawn by itself.
+[ -x /usr/sbin/gtx-hdmimode ] && (
     until [ -e /run/amlx3sd/frame-ready ]; do sleep .1; done
     pan=/sys/class/graphics/fb0/pan
     until /usr/sbin/gtx-hdmimode --start && read -r page < "$pan" && echo "$page" > "$pan"; do sleep 1; done
@@ -75,6 +77,9 @@ ir_low_latency() {
 # Front display (FD650, e.g. Octagon Spirit / Spirit Pro Max): binds only where the device
 # tree has it. Its shutdown blanks the panel, also on "Power off" in the boot menu.
 modprobe amlx3sd_fd650 2>/dev/null
+# S905X5M / S905A: Android compresses its vendor partition for the decompressor of this SoC,
+# the standard erofs cannot read it. aml-erofs takes the place of erofs (read only).
+grep -qa "amlogic, s7d" /proc/device-tree/compatible && modprobe aml-erofs
 modprobe usb-storage 2>/dev/null
 modprobe sd_mod 2>/dev/null
 

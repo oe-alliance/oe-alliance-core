@@ -1,0 +1,353 @@
+From: atvcaptain <openatv@gmail.com>
+Subject: [PATCH] media: meson-demux: descramble the input of the vtuner devices
+
+A USB or network tuner of Enigma2 writes its transport stream through a
+vtuner device and the memory frontend into dvb_demux. That path passes the
+hardware descrambler and the TS taps, so the control words a softcam sets on
+the CA device of the demux were never applied: scrambled services of USB
+tuners stayed black on GXL boxes without a tuner of their own.
+
+Descramble the packets of the PIDs announced on the CA device in software,
+in place, before dvb_demux filters them, with the keys of their index as the
+TS taps do (aml_csa.c). The vtuner device now hands whole, aligned packets
+to the demux and keeps a started packet for the next write; Enigma2 writes
+the stream in pieces of 4 KiB (22 packets); while it descrambles, the
+vtuner gathers 128 packets first, as the bitslice code always computes 64.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff -urN a/drivers/media/platform/amlogic/meson-demux/aml_csa.h b/drivers/media/platform/amlogic/meson-demux/aml_csa.h
+--- a/drivers/media/platform/amlogic/meson-demux/aml_csa.h
++++ b/drivers/media/platform/amlogic/meson-demux/aml_csa.h
+@@ -25,4 +25,12 @@
+ 			     const struct aml_csa_key *key, u8 **pkts,
+ 			     unsigned int count);
+ 
++struct dvb_demux;
++
++/*
++ * meson-demux: descramble whole TS packets written into a demux (vtuner).
++ * True while the CA device in front of the demux has PIDs.
++ */
++bool aml_dmx_descramble_input(struct dvb_demux *demux, u8 *buf, size_t len);
++
+ #endif
+diff -urN a/drivers/media/platform/amlogic/meson-demux/aml_dmx.c b/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
+@@ -1765,6 +1765,154 @@
+ 	return feed->cb.ts(buf1, len1, buf2, len2, &feed->feed.ts, flags);
+ }
+ 
++/*
++ * Descrambling of the vtuner input
++ *
++ * The vtuner devices (USB and network tuners of Enigma2) write their
++ * transport stream through the memory frontend into dvb_demux, past the
++ * hardware descrambler and the TS taps. Packets of the PIDs announced on
++ * the CA device in front of the demux are descrambled here in place with
++ * the keys of their index, before dvb_demux filters them.
++ */
++#define DMX_CSA_IN_PKTS	256
++
++struct aml_dmx_csa_in {
++	struct aml_csa_batch *batch;
++	struct aml_csa_key keys[DSC_COUNT * 2];
++	s8 key[DMX_CSA_IN_PKTS];
++};
++
++static bool vtuner_csa = true;
++module_param(vtuner_csa, bool, 0644);
++MODULE_PARM_DESC(vtuner_csa, "descramble the input of the vtuner devices in software");
++
++static struct aml_dmx *dmx_of_demux(struct dvb_demux *demux)
++{
++	struct aml_dvb *dvb = aml_get_dvb_device();
++	int i;
++
++	for (i = 0; i < DMX_DEV_COUNT; i++)
++		if (&dvb->dmx[i].demux == demux)
++			return &dvb->dmx[i];
++	return NULL;
++}
++
++static struct aml_dmx_csa_in *dmx_csa_in(struct aml_dmx *dmx)
++{
++	struct aml_dmx_csa_in *in = dmx->csa_in;
++
++	if (in)
++		return in;
++	in = kvzalloc(sizeof(*in), GFP_KERNEL);
++	if (!in)
++		return NULL;
++	in->batch = aml_csa_batch_alloc();
++	if (!in->batch) {
++		kvfree(in);
++		return NULL;
++	}
++	dmx->csa_in = in;
++	return in;
++}
++
++static void dmx_csa_in_free(struct aml_dmx *dmx)
++{
++	if (!dmx->csa_in)
++		return;
++	aml_csa_batch_free(dmx->csa_in->batch);
++	kvfree(dmx->csa_in);
++	dmx->csa_in = NULL;
++}
++
++/*
++ * buf holds whole TS packets (len a multiple of 188). Called by meson_vtuner
++ * with demux->mutex held, which serializes the users of dmx->csa_in.
++ * Returns whether the CA device in front of the demux has PIDs: the vtuner
++ * then gathers larger pieces, the bitslice code always computes
++ * AML_CSA_BATCH packets.
++ */
++bool aml_dmx_descramble_input(struct dvb_demux *demux, u8 *buf, size_t len)
++{
++	struct aml_dmx *dmx = dmx_of_demux(demux);
++	unsigned int total = len / 188, base, n, i, cnt;
++	struct aml_dmx_csa_in *in;
++	u8 *pkts[AML_CSA_BATCH];
++	struct aml_dsc *dsc;
++	struct aml_dvb *dvb;
++	unsigned long flags;
++	bool active;
++	u32 keys;
++	int key;
++
++	if (!dmx || !vtuner_csa)
++		return false;
++	dvb = (struct aml_dvb *)dmx->demux.priv;
++
++	/* a clear stream: no PIDs on the CA device */
++	spin_lock_irqsave(&dvb->slock, flags);
++	dsc = dmx_csa_dsc(dmx);
++	active = dsc && dsc->soft_count;
++	spin_unlock_irqrestore(&dvb->slock, flags);
++	if (!active || !total)
++		return active;
++
++	in = dmx_csa_in(dmx);
++	if (!in)
++		return active;
++
++	for (base = 0; base < total; base += n) {
++		n = min_t(unsigned int, total - base, DMX_CSA_IN_PKTS);
++
++		/* pick the keys of the scrambled packets */
++		keys = 0;
++		spin_lock_irqsave(&dvb->slock, flags);
++		dsc = dmx_csa_dsc(dmx);
++		for (i = 0; i < n; i++) {
++			const u8 *p = buf + (base + i) * 188;
++			int pid = ((p[1] & 0x1f) << 8) | p[2];
++			int index, parity = (p[3] >> 6) & 1;
++
++			in->key[i] = -1;
++			if (!dsc || p[0] != 0x47 || !(p[3] & 0x80) ||
++			    !test_bit(pid, dsc->soft_pids))
++				continue;
++			index = aml_dsc_pid_index(dsc, pid);
++			if (index < 0 || !(dsc->csa_set[index] & BIT(parity)))
++				continue;
++
++			in->key[i] = index * 2 + parity;
++			if (!(keys & BIT(in->key[i]))) {
++				in->keys[in->key[i]] = dsc->csa[index][parity];
++				keys |= BIT(in->key[i]);
++			}
++		}
++		spin_unlock_irqrestore(&dvb->slock, flags);
++
++		while (keys) {
++			key = __ffs(keys);
++			keys &= ~BIT(key);
++			cnt = 0;
++			for (i = 0; i < n; i++) {
++				if (in->key[i] != key)
++					continue;
++				pkts[cnt++] = buf + (base + i) * 188;
++				if (cnt == AML_CSA_BATCH) {
++					aml_csa_decrypt_packets(in->batch,
++								&in->keys[key],
++								pkts, cnt);
++					cnt = 0;
++				}
++			}
++			if (cnt)
++				aml_csa_decrypt_packets(in->batch,
++							&in->keys[key], pkts,
++							cnt);
++		}
++	}
++	return active;
++}
++EXPORT_SYMBOL(aml_dmx_descramble_input);
++
+ static int dmx_tap_open(struct aml_dmx *dmx, struct dvb_demux_feed *feed)
+ {
+ 	struct dmx_demux *sw = &dmx->tap_demux.dmx;
+@@ -1922,6 +2070,8 @@
+ 
+ void aml_dmx_taps_release(struct aml_dmx *dmx)
+ {
++	dmx_csa_in_free(dmx);
++
+ 	if (!dmx->tap_demux.feed)
+ 		return;
+ 
+diff -urN a/drivers/media/platform/amlogic/meson-demux/aml_dvb.h b/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.h
+@@ -260,6 +260,9 @@
+ 	/* TS tap packets of CA PIDs, descrambled in software */
+ 	struct aml_dmx_csa *csa;
+ 	struct delayed_work csa_work;
++
++	/* vtuner input of CA PIDs, descrambled in software */
++	struct aml_dmx_csa_in *csa_in;
+ };
+ 
+ struct aml_dvr_block {
+diff -urN a/drivers/media/platform/amlogic/meson-demux/aml_vtuner.c b/drivers/media/platform/amlogic/meson-demux/aml_vtuner.c
+--- a/drivers/media/platform/amlogic/meson-demux/aml_vtuner.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_vtuner.c
+@@ -30,6 +30,8 @@
+ #include <media/dvb_frontend.h>
+ #include <media/dvb_stc.h>
+ 
++#include "aml_csa.h"
++
+ extern struct dvb_adapter *aml_get_dvb_adapter(void);
+ 
+ #define MSG_SET_TONE		8
+@@ -47,6 +49,7 @@
+ #define PID_ALL		0x2000
+ #define WRITE_CHUNK	(188 * 128)
+ #define TS_SIZE		188
++#define VT_BUFFER	(WRITE_CHUNK + 2 * TS_SIZE)
+ 
+ /* the control ioctls in the numbering of the OE-Alliance aarch64 boxes */
+ enum {
+@@ -108,7 +111,10 @@
+ 	int frontend_id;
+ 	struct vtuner_message request, answer;
+ 	struct vt_route route[ROUTE_MAX];
++	/* the stream not yet given to the demuxes, whole packets gathered */
+ 	u8 *buffer;
++	size_t fill;
++	bool scrambled;
+ 	/* arrival rate for the PCR times, bytes per second */
+ 	u64 rate_bytes;
+ 	ktime_t rate_start;
+@@ -830,12 +836,28 @@
+ 	s->rate_bytes = 0;
+ }
+ 
++/*
++ * Bytes in front of the first packet start in buf. Enigma2 writes the stream
++ * in pieces of any size; the packets stay aligned, unless bytes got lost.
++ */
++static size_t vt_sync(const u8 *buf, size_t len)
++{
++	size_t i;
++
++	for (i = 0; i < len; i++)
++		if (buf[i] == 0x47 &&
++		    (i + TS_SIZE >= len || buf[i + TS_SIZE] == 0x47))
++			return i;
++	return len;
++}
++
+ static ssize_t control_write(struct file *file, const char __user *data,
+ 			     size_t count, loff_t *offset)
+ {
+ 	struct vt_slot *s = file->private_data;
+ 	ktime_t now = ktime_get();
+-	size_t done = 0, len;
++	size_t done = 0, len, skip, whole;
++	bool scrambled;
+ 	unsigned int i;
+ 	int ret = 0;
+ 
+@@ -845,11 +867,30 @@
+ 		return -ERESTARTSYS;
+ 	vt_rate(s, count, now);
+ 	while (done < count) {
+-		len = min_t(size_t, WRITE_CHUNK, count - done);
+-		if (copy_from_user(s->buffer, data + done, len)) {
++		len = min_t(size_t, VT_BUFFER - s->fill, count - done);
++		if (copy_from_user(s->buffer + s->fill, data + done, len)) {
+ 			ret = -EFAULT;
+ 			break;
+ 		}
++		done += len;
++		s->fill += len;
++
++		skip = vt_sync(s->buffer, s->fill);
++		if (skip) {
++			s->fill -= skip;
++			memmove(s->buffer, s->buffer + skip, s->fill);
++		}
++		/*
++		 * Whole packets only, for the descrambler: a started packet
++		 * waits for the next write. While it descrambles, gather
++		 * WRITE_CHUNK first (20 ms of a HD service): Enigma2 writes
++		 * 4 KiB, 22 packets, the bitslice code computes 64.
++		 */
++		if (s->scrambled && s->fill < WRITE_CHUNK)
++			continue;
++		whole = s->fill - s->fill % TS_SIZE;
++
++		scrambled = false;
+ 		mutex_lock(&s->routes);
+ 		for (i = 0; i < ROUTE_MAX; i++) {
+ 			struct vt_route *r = &s->route[i];
+@@ -860,13 +901,20 @@
+ 			mutex_lock(&r->demux->mutex);
+ 			pcr = READ_ONCE(r->pcr_pid);
+ 			if (pcr >= 0)
+-				vt_pcr_scan(s, s->buffer, len,
+-					    count - done - len, pcr, now);
+-			dvb_dmx_swfilter(r->demux, s->buffer, len);
++				vt_pcr_scan(s, s->buffer, whole,
++					    count - done + s->fill - whole,
++					    pcr, now);
++			/* CA PIDs with the keys of the softcam (caN) */
++			if (aml_dmx_descramble_input(r->demux, s->buffer,
++						     whole))
++				scrambled = true;
++			dvb_dmx_swfilter(r->demux, s->buffer, whole);
+ 			mutex_unlock(&r->demux->mutex);
+ 		}
+ 		mutex_unlock(&s->routes);
+-		done += len;
++		s->scrambled = scrambled;
++		s->fill -= whole;
++		memmove(s->buffer, s->buffer + whole, s->fill);
+ 		cond_resched();
+ 	}
+ 	mutex_unlock(&s->writer);
+@@ -888,6 +936,8 @@
+ 		s->name[0] = '\0';
+ 		s->rate = 0;
+ 		s->rate_start = 0;
++		s->fill = 0;
++		s->scrambled = false;
+ 		WRITE_ONCE(s->pid_dirty, true);
+ 		file->private_data = s;
+ 	}
+@@ -974,7 +1024,7 @@
+ 		for (j = 0; j < ROUTE_MAX; j++)
+ 			s->route[j].pcr_pid = -1;
+ 		s->frontend_id = -1;
+-		s->buffer = kmalloc(WRITE_CHUNK, GFP_KERNEL);
++		s->buffer = kmalloc(VT_BUFFER, GFP_KERNEL);
+ 		if (!s->buffer) {
+ 			ret = -ENOMEM;
+ 			goto unwind;

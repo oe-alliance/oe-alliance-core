@@ -31,11 +31,17 @@ rmdir "$dir"
 # Only when android.txt belongs to this box's eMMC; otherwise the image's own values.
 # The display type of the image only where the device tree has the front display
 # (FD650 of the Octagon Spirit boards); other boxes have none Enigma2 can drive.
+# Where the device tree says the remote control cannot wake the box from deep
+# standby (oe-alliance,no-remote-wakeup, the Mutant Legend), enigma2-deepstandby
+# keeps the box running instead and starts Enigma2 again for the power key or a
+# timer; Enigma2 tells a timer by the wakeup window (timer wakeup mode 1).
 info=/usr/lib/enigma.info
 brand="@DISPLAYBRAND@"
 model="@DISPLAYMODEL@"
 display="@DISPLAYTYPE@"
+timerwakeup="@TIMERWAKEUPMODE@"
 [ -d /proc/device-tree/frontdisplay ] || display=
+[ -e /proc/device-tree/oe-alliance,no-remote-wakeup ] && timerwakeup=1
 cid=
 for card in /sys/block/mmcblk*/device; do
     [ "$(cat "$card/type" 2>/dev/null)" = MMC ] && cid=$(tr 'A-F' 'a-f' < "$card/cid") && break
@@ -50,8 +56,12 @@ if [ -f "$android" ] && [ -n "$cid" ] && [ "$(value cid)" = "$cid" ]; then
         model=$oemModel
     fi
 fi
-if [ -f "$info" ] && { ! grep -qx "displaybrand='$brand'" "$info" || ! grep -qx "displaymodel='$model'" "$info" || ! grep -qx "displaytype='$display'" "$info"; }; then
-    sed -i -e "s/^displaybrand=.*/displaybrand='$brand'/" -e "s/^displaymodel=.*/displaymodel='$model'/" -e "s/^displaytype=.*/displaytype='$display'/" -e '/^checksum=/d' "$info"
-    printf "checksum=%s\n" "$(md5sum "$info" | cut -d ' ' -f 1)" >> "$info"
+if [ -f "$info" ]; then
+    new=$(mktemp)
+    sed -e "s/^displaybrand=.*/displaybrand='$brand'/" -e "s/^displaymodel=.*/displaymodel='$model'/" -e "s/^displaytype=.*/displaytype='$display'/" \
+        -e "s/^timerwakeupmode=.*/timerwakeupmode=$timerwakeup/" -e '/^checksum=/d' "$info" > "$new"
+    printf "checksum=%s\n" "$(md5sum "$new" | cut -d ' ' -f 1)" >> "$new"
+    cmp -s "$new" "$info" || cat "$new" > "$info"
+    rm -f "$new"
 fi
 exit 0

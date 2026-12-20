@@ -1,0 +1,84 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 19 Dec 2026 09:00:00 +0000
+Subject: [PATCH] arm64: dts: meson-gxm-kiii-pro: add the tuner, the LED and
+ 640 MiB of CMA
+
+The vendor Android device tree (gxm_q20x_3g) of the Mecool KIII Pro wires
+the front LED, the power key and the DVB input as on the Mecool KII Pro:
+
+ - sysled on GPIOAO_9, active low: one two-colour LED, blue when high,
+   red when low. GPIODV_24 of the mainline tree is not it.
+ - dvb: parallel TS on TS input A, dtv_params with the demod reset on
+   GPIODV_13 and the antenna power on GPIODV_14. The vendor Android names
+   the demodulator AVL6862 (net.platform.dtv.module); take the KII Pro
+   frontend of meson-demux, AVL6862 with a Rafael R848 on I2C B.
+
+Reserve 640 MiB of CMA, as on the KII Pro: Kodi needs some 500 MiB for
+2160p HEVC and VP9 with 10-bit references.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/arch/arm64/boot/dts/amlogic/meson-gxm-mecool-kiii-pro.dts	2026-12-19 08:56:01.864236656 +0000
++++ b/arch/arm64/boot/dts/amlogic/meson-gxm-mecool-kiii-pro.dts	2026-12-19 08:56:09.567232981 +0000
+@@ -44,17 +44,53 @@
+ 		};
+ 	};
+ 
+-	leds {
+-		compatible = "gpio-leds";
++	/*
++	 * One two-colour LED on GPIOAO_9 (the "sysled" of the Android device
++	 * tree): high blue, low red, as on the Mecool KII Pro.
++	 */
++	front-led {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		blue-gpios = <&gpio_ao GPIOAO_9 GPIO_ACTIVE_HIGH>;
++		off-color = <0xff0000>;
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++
++	/*
++	 * Built-in DVB-S/S2/T/T2/C tuner: Availink AVL6862 (net.platform.dtv.module
++	 * of the vendor Android) with a Rafael R848, wired as on the Mecool KII
++	 * Pro: I2C B, parallel TS on TS input A, demod reset GPIODV_13; GPIODV_14
++	 * (antenna power) stays off.
++	 */
++	dvb-demux {
++		ts0 = "parallel";
++		ts0_control = <0x0>;
++		ts0_invert = <0x0>;
++		pinctrl-names = "p_ts0";
++		pinctrl-0 = <&dvb_p_ts0_pins>;
+ 
+-		led-blue {
+-			color = <LED_COLOR_ID_BLUE>;
+-			function = LED_FUNCTION_POWER;
+-			gpios = <&gpio GPIODV_24 GPIO_ACTIVE_HIGH>;
+-			default-state = "on";
+-			panic-indicator;
++		frontend {
++			compatible = "videostrong,avl6862-r848";
++			i2c-bus = <&i2c_B>;
++			fec-reset-gpios = <&gpio GPIODV_13 GPIO_ACTIVE_HIGH>;
+ 		};
+ 	};
++
++	/*
++	 * 2160p HEVC and VP9 with 10-bit references take up to 500 MiB of
++	 * CMA in Kodi: reserve 640 MiB as on the Mecool KII Pro.
++	 */
++	reserved-memory {
++		linux,cma {
++			size = <0x0 0x28000000>;
++		};
++	};
++};
++
++&i2c_B {
++	status = "okay";
++	pinctrl-0 = <&i2c_b_pins>;
++	pinctrl-names = "default";
+ };
+ 
+ &ethmac {

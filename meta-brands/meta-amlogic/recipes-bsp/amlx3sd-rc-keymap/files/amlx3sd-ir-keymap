@@ -10,7 +10,9 @@
 # waits longer, an edge is lost. On CPU 0 the video vsync, rdma, CEC and Ethernet
 # interrupts delay it (measured on the KM1, as on GT Combo). The IR interrupt goes to
 # CPU 3. CPU 3 also avoids slow idle states, should a kernel offer them (this one has
-# no cpuidle).
+# no cpuidle). The vendor kernel names the interrupt after the device, mainline (amlgx)
+# after the driver, meson_ir: there all interrupts are on CPU 0 as well, and with live TV
+# a Mecool KII Pro lost 5 of 21 key presses there, none of 25 on CPU 3.
 ir_low_latency() {
 	cpu=3
 	[ "$(cat /sys/devices/system/cpu/cpu$cpu/online 2>/dev/null)" = 1 ] || cpu=0
@@ -18,7 +20,7 @@ ir_low_latency() {
 	name=${controller##*/}
 	irq=
 	while read -r number rest; do
-		case "$rest" in *" $name") irq=${number%:}; break ;; esac
+		case "$rest" in *" $name"|*" meson_ir") irq=${number%:}; break ;; esac
 	done < /proc/interrupts
 	[ -n "$irq" ] && echo "$cpu" > "/proc/irq/$irq/smp_affinity_list"
 	for state in /sys/devices/system/cpu/cpu$cpu/cpuidle/state*; do
@@ -28,7 +30,7 @@ ir_low_latency() {
 	# S905X2 (G12A): schedutil changed the clock of all four cores about 80 times a
 	# second, and with it every second NEC frame lost edges (Mecool KM9 Pro: 18 of 18
 	# frames whole at a fixed clock, 5 of 19 with schedutil). Keep the top clock there.
-	case "$(tr -d '\0' < /proc/device-tree/coreelec-dt-id 2>/dev/null)" in
+	case "$(tr -d '\0' 2>/dev/null < /proc/device-tree/coreelec-dt-id)" in
 	g12a_*)
 		for policy in /sys/devices/system/cpu/cpufreq/policy*; do
 			[ -w "$policy/scaling_governor" ] && echo performance > "$policy/scaling_governor"

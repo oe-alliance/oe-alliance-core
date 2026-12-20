@@ -109,6 +109,10 @@ do_install() {
         install -m 0644 ${S}/boxes/ustym4kpro.png ${D}${datadir}/enigma2/hardware/ustym4kpro_front.png
         install -m 0644 ${S}/boxes/ustym4kprosingle.png ${D}${datadir}/enigma2/hardware/ustym4kprosingle_front.png
         install -m 0644 ${S}/boxes/ustym4kprotwin.png ${D}${datadir}/enigma2/hardware/ustym4kprotwin_front.png
+    # amlgxlsd: the picture of the X3 SD image stands in until boxes/amlgxlsd.png is in the
+    # remotes repository; then this branch can go.
+    elif [ ${MACHINEBUILD} = "amlgxlsd" ]; then
+        install -m 0644 ${S}/boxes/amlx3sd.png ${D}${datadir}/enigma2/hardware/amlgxlsd_front.png
     else
         install -m 0644 ${S}/boxes/${MACHINEBUILD}.png ${D}${datadir}/enigma2/hardware/${MACHINEBUILD}_front.png
     fi

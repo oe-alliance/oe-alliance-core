@@ -37,6 +37,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/namei.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/proc_fs.h>
@@ -44,6 +45,14 @@
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <linux/version.h>
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 17, 0)
+#define PDE_DATA(inode) pde_data(inode)
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
+#define pwm_apply_state pwm_apply_might_sleep
+#endif
 
 #define TICK_MS		20
 #define BLINK_UNIT_MS	31
@@ -280,21 +289,32 @@ static void remove_proc(struct fp_led *led)
 		remove_proc_entry("stb/fp", NULL);
 }
 
+static bool proc_dir_exists(const char *name)
+{
+	struct path path;
+
+	if (kern_path(name, LOOKUP_DIRECTORY, &path))
+		return false;
+	path_put(&path);
+	return true;
+}
+
 static int create_proc(struct fp_led *led)
 {
 	char path[32];
 	long i;
 
-	/* /proc/stb/fp usually exists already (front panel of the STB drivers) */
-	snprintf(path, sizeof(path), "stb/fp/%s", attr_names[0]);
-	if (!proc_create_data(path, 0644, NULL, &attr_ops, (void *)0L)) {
+	/*
+	 * /proc/stb/fp usually exists already (front panel of the STB drivers).
+	 * Look first: an entry below a missing directory fails with a kernel
+	 * warning (__xlate_proc_name), as on the Mecool KII Pro.
+	 */
+	if (!proc_dir_exists("/proc/stb/fp")) {
 		if (!proc_mkdir("stb/fp", NULL))
 			return -ENOENT;
 		led->proc_dir = true;
-		if (!proc_create_data(path, 0644, NULL, &attr_ops, (void *)0L))
-			goto fail;
 	}
-	for (i = 1; i < ATTRS; i++) {
+	for (i = 0; i < ATTRS; i++) {
 		snprintf(path, sizeof(path), "stb/fp/%s", attr_names[i]);
 		if (!proc_create_data(path, 0644, NULL, &attr_ops, (void *)i))
 			goto fail;
@@ -385,7 +405,12 @@ static int fp_led_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/* the platform remove callback returns nothing since 6.11 */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
+static void fp_led_remove(struct platform_device *pdev)
+#else
 static int fp_led_remove(struct platform_device *pdev)
+#endif
 {
 	struct fp_led *led = platform_get_drvdata(pdev);
 	int ch;
@@ -399,7 +424,9 @@ static int fp_led_remove(struct platform_device *pdev)
 		else if (led->gpio[ch])
 			gpiod_set_value_cansleep(led->gpio[ch], 0);
 	}
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
 	return 0;
+#endif
 }
 
 /* Power off: keep the colour Enigma2 chose for deep standby, without blinking. */

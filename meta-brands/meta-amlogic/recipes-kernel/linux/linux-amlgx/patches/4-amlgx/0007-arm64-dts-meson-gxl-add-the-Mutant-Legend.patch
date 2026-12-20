@@ -1,0 +1,88 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 08:00:00 +0000
+Subject: [PATCH] arm64: dts: meson-gxl: add the Mutant Legend
+
+The Mutant Legend (S905X) is the p212 reference board with a four digit
+front display: an HT1628 type panel on GPIOZ_14 (clock), GPIOZ_15 (data)
+and GPIOAO_9 (strobe), as the cyxtech,vfd node of its Android device tree
+gives them. The digits and the symbols (colon, power, LAN, WLAN) sit where
+they are on the HS86 Pro 16, so amlx3sd_fd650 drives it with the same
+settings.
+
+Behind the front sits one two-colour LED on GPIODV_24, the "sysled" of
+the Android device tree: high blue, low red. The boot firmware turns it
+red when the box goes to sleep and blue when it wakes. amlx3sd_fp_led
+drives it as on the Octagon Spirit Pro Max, with blue as the channel and
+red as the colour with the pin off.
+
+The boot firmware does not wake the box with the remote control from
+suspend or power off, only with its timer (tested with the original
+remote, whose power code the firmware knows, and with the IR decoder in
+NEC mode). oe-alliance,no-remote-wakeup tells the image so: for deep
+standby it keeps the box running until the power key or the next timer.
+
+Tested on a Mutant Legend: 12:34 with colon, power, LAN and WLAN through
+/dev/dbox/lcd0; GPIODV_24 high blue, low red (the red LED is taped over
+from the outside).
+
+Upstream-Status: Inappropriate [oe-specific]
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -77,6 +77,7 @@
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905x-libretech-cc.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905x-nexbox-a95x.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905x-p212.dtb
++dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905x-mutant-legend.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905x-vero4k.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxlx-s905l-p271.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxm-gt1-ultimate.dtb
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxl-s905x-mutant-legend.dts b/arch/arm64/boot/dts/amlogic/meson-gxl-s905x-mutant-legend.dts
+new file mode 100644
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl-s905x-mutant-legend.dts
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Mutant Legend (S905X): the p212 reference board with a four digit front
++ * display and a two-colour front LED.
++ */
++
++#include "meson-gxl-s905x-p212.dts"
++
++/ {
++	compatible = "mutant,legend", "amlogic,p212", "amlogic,s905x",
++		     "amlogic,meson-gxl";
++	model = "Mutant Legend";
++	/* the boot firmware wakes the box by its timer only, not by the remote */
++	oe-alliance,no-remote-wakeup;
++
++	/* HT1628 type: four digits, colon, power, LAN and WLAN (two bars) */
++	front-display {
++		compatible = "oe-alliance,amlx3sd-ht1628";
++		clk-gpios = <&gpio GPIOZ_14 GPIO_ACTIVE_HIGH>;
++		dio-gpios = <&gpio GPIOZ_15 GPIO_ACTIVE_HIGH>;
++		stb-gpios = <&gpio_ao GPIOAO_9 GPIO_ACTIVE_HIGH>;
++		colon-bits = <0x10>;
++		power-bits = <0x04>;
++		lan-bits = <0x08>;
++		wifi-bits = <0x60>;
++	};
++
++	/*
++	 * One two-colour LED: GPIODV_24 (the "sysled" of the Android device
++	 * tree) high blue, low red. The boot firmware sets it red for suspend
++	 * and blue on resume.
++	 */
++	front-led {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		blue-gpios = <&gpio GPIODV_24 GPIO_ACTIVE_HIGH>;
++		off-color = <0xff0000>;
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++};
+-- 
+2.43.0

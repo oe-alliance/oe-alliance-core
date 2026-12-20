@@ -10,17 +10,30 @@ GTMEDIA_KERNEL_BRANCH ?= "${PV}"
 SRC_URI = "git://github.com/oe-alliance-kernels/linux-amlogic.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH}"
 SRCREV = "${AUTOREV}"
 PKGV = "${PV}+git${GITPKGV}"
-PR = "r1"
-PR:gtcombo = "r2"
+PR = "r3"
+PR:gtcombo = "r5"
+PR:gtxcombo = "r4"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
+
+FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
+
+# IR remote control, all boxes: measure the edges in the decoder instead of the
+# interrupt handler and accept NEC frames with shortened or split pulses.
+SRC_URI += "file://0003-media-meson-ir-take-the-interval-from-the-decoder.patch \
+    file://0024-media-ir-nec-decoder-read-disturbed-frames.patch"
+
+# All boxes: DVBSky USB tuners (the T680CI of the GTX Combo) get more room for the
+# bulk stream, and closing PiP no longer recurses in the video keeper until the stack
+# overflows (found on amlx3sd, the same code on GT Combo and GTX Combo).
+SRC_URI += "file://0002-media-dvbsky-give-the-bulk-stream-more-room.patch \
+    file://0004-media-video_sink-stop-the-keeper-free-recursion.patch"
+
+# All boxes: the Geniatech HD Star v3.0 (SU3000 USB) with an M88DS3103B
+SRC_URI += "file://0026-media-dw2102-SU3000-with-an-M88DS3103B-Geniatech-HD-Star-v3.0.patch"
 
 # Generic SD images (amlx3sd S905X3, amlx4sd S905X4): board files of the boxes and of
 # CoreELEC (SM1, SC2) plus board detection.
-FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
 SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
-    file://0002-media-dvbsky-give-the-bulk-stream-more-room.patch \
-    file://0003-media-meson-ir-take-the-interval-from-the-decoder.patch \
-    file://0004-media-video_sink-stop-the-keeper-free-recursion.patch \
     file://0005-bluetooth-btmtksdio-bring-up-the-mt7668.patch \
     file://0006-tee-optee-disable-the-logger-only-when-it-was-enabled.patch \
     file://0007-amlx3sd-octagon-spirit-board.patch \
@@ -38,7 +51,10 @@ SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
     file://0019-media-tsync-start-the-live-tv-clock-after-a-media-player.patch \
     file://0020-media-hdmitx21-add-the-audio-source-selection.patch \
     file://0021-media-sc2-demux-take-the-data-written-to-the-dvr-device.patch \
-    file://0022-amlx4sd-s905y5-boards-hs86-pro-16.patch"
+    file://0022-amlx4sd-s905y5-boards-hs86-pro-16.patch \
+    file://0023-amlx4sd-s7d-boards-x88-pro-x5m.patch \
+    file://0025-amlx3sd-beacon-uca-bi60r-board.patch \
+    file://0027-amlx3sd-mutant-inferno-se-board.patch"
 
 DEPENDS += "flex-native openssl-native"
 

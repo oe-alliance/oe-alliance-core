@@ -5,6 +5,7 @@ require conf/license/license-gplv2.inc
 # the private ffmpeg is LGPL-2.1+
 LICENSE = "GPL-2.0-or-later AND LGPL-2.1-or-later"
 LIC_FILES_CHKSUM += "file://${FFMPEG_DIR}/COPYING.LGPLv2.1;md5=eed22b3456132611e3d4aa7a7ec64dac"
+PR = "r1"
 
 COMPATIBLE_MACHINE = "^wetekplay2$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
@@ -16,6 +17,9 @@ RDEPENDS:${PN} = "kernel-module-meson-dreamvideo"
 # (Xvid, DivX, Sorenson Spark), for which the amvdec driver has no codec
 # amvdec needs microcode beyond linux-firmware for H.264, MPEG-2, VC-1 and AVS
 RRECOMMENDS:${PN} = "kernel-module-meson-amvdec wetek-vdec-firmware"
+# interlaced pictures: the hardware deinterlacer (meson-di), two progressive
+# pictures per frame; without it the kernel shows them field by field (bob)
+RRECOMMENDS:${PN} += "kernel-module-meson-di"
 
 # The ffmpeg of OE-Alliance has no V4L2 request API hwaccel. The service links
 # a small static ffmpeg of its own from the branch LibreELEC uses for Amlogic

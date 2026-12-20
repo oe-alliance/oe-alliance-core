@@ -1,0 +1,245 @@
+From: meta-wetek <noreply@oe-alliance.org>
+Subject: [PATCH] media: rc: ir-nec-decoder: read disturbed frames
+
+One pulse that the receiver delivers too short, or with a gap in it, made
+the decoder drop the whole frame. The key was lost, and when it was held,
+its repeat codes were ignored as well: the remote seemed to hang.
+
+Keep a pulse until the space behind it has arrived. A space below 0.3 ms
+is a gap in the pulse. Tell 0 and 1 by the length of pulse and space
+together, which stays right when the pulse is cut short. A frame with
+bits out of the old limits counts only when its command check byte
+agrees. Everything that was accepted before still is.
+
+The same decoder as in linux-gtx (patch 0024 there), on Linux 7.3 the
+reset of the decoders is ev.overflow. Measured with linux-gtx on an X88
+Pro X5M (S905A): 130 key presses recorded from /dev/lirc0, about five
+lost before, two of them read now, no wrong key.
+---
+ drivers/media/rc/ir-nec-decoder.c | 138 ++++++++++++++++++--------------------
+ drivers/media/rc/rc-core-priv.h   |   1 +
+ 2 files changed, 68 insertions(+), 71 deletions(-)
+
+diff --git a/drivers/media/rc/ir-nec-decoder.c b/drivers/media/rc/ir-nec-decoder.c
+index 37b9943..1ad2f0f 100644
+--- a/drivers/media/rc/ir-nec-decoder.c
++++ b/drivers/media/rc/ir-nec-decoder.c
+@@ -20,13 +20,21 @@
+ #define	NEC_TRAILER_SPACE	(10 * NEC_UNIT) /* even longer in reality */
+ #define NECX_REPEAT_BITS	1
+ 
++/*
++ * A receiver cuts pulses short, or a pulse has a gap, when the signal is
++ * disturbed. The sum of a pulse and the space behind it stays right.
++ */
++#define NEC_GAP			300	/* us, a shorter space is a gap in a pulse */
++#define NEC_PULSE_MIN		100	/* us */
++#define NEC_PULSE_MAX		900	/* us */
++#define NEC_BIT_1_PERIOD	(3  * NEC_UNIT)	/* from here on: 0 has 2, 1 has 4 */
++#define NEC_BIT_MAX_PERIOD	(5  * NEC_UNIT + 35)
++#define NEC_REPAIRED		0x100U	/* in count: some bit was out of spec */
++
+ enum nec_state {
+ 	STATE_INACTIVE,
+-	STATE_HEADER_SPACE,
+-	STATE_BIT_PULSE,
+-	STATE_BIT_SPACE,
+-	STATE_TRAILER_PULSE,
+-	STATE_TRAILER_SPACE,
++	STATE_BITS,
++	STATE_TRAILER,
+ };
+ 
+ /**
+@@ -34,116 +42,103 @@ enum nec_state {
+  * @dev:	the struct rc_dev descriptor of the device
+  * @ev:		the struct ir_raw_event descriptor of the pulse/space
+  *
+- * This function returns -EINVAL if the pulse violates the state machine
++ * A pulse is kept until the space behind it has arrived, then both are looked
++ * at together. This function returns -EINVAL if they violate the state machine
+  */
+ static int ir_nec_decode(struct rc_dev *dev, struct ir_raw_event ev)
+ {
+ 	struct nec_dec *data = &dev->raw->nec;
+-	u32 scancode;
++	u32 scancode, pulse, period;
+ 	enum rc_proto rc_proto;
+ 	u8 address, not_address, command, not_command;
+ 
+ 	if (!is_timing_event(ev)) {
+-		if (ev.overflow)
++		if (ev.overflow) {
+ 			data->state = STATE_INACTIVE;
++			data->pulse = 0;
++		}
+ 		return 0;
+ 	}
+ 
+ 	dev_dbg(&dev->dev, "NEC decode started at state %d (%uus %s)\n",
+ 		data->state, ev.duration, TO_STR(ev.pulse));
+ 
+-	switch (data->state) {
+-
+-	case STATE_INACTIVE:
+-		if (!ev.pulse)
+-			break;
+-
+-		if (eq_margin(ev.duration, NEC_HEADER_PULSE, NEC_UNIT * 2)) {
+-			data->is_nec_x = false;
+-			data->necx_repeat = false;
+-		} else if (eq_margin(ev.duration, NECX_HEADER_PULSE, NEC_UNIT / 2))
+-			data->is_nec_x = true;
+-		else
+-			break;
+-
+-		data->count = 0;
+-		data->state = STATE_HEADER_SPACE;
++	if (ev.pulse || (data->pulse && ev.duration < NEC_GAP)) {
++		data->pulse = min_t(u32, data->pulse + ev.duration, U16_MAX);
+ 		return 0;
++	}
+ 
+-	case STATE_HEADER_SPACE:
+-		if (ev.pulse)
+-			break;
+-
+-		if (eq_margin(ev.duration, NEC_HEADER_SPACE, NEC_UNIT)) {
+-			data->state = STATE_BIT_PULSE;
+-			return 0;
+-		} else if (eq_margin(ev.duration, NEC_REPEAT_SPACE, NEC_UNIT / 2)) {
+-			data->state = STATE_TRAILER_PULSE;
+-			return 0;
+-		}
++	pulse = data->pulse;
++	data->pulse = 0;
+ 
+-		break;
++	/* A header starts a new frame, also in the middle of a broken one. */
++	if (eq_margin(pulse, NEC_HEADER_PULSE, NEC_UNIT * 2)) {
++		data->is_nec_x = false;
++		data->necx_repeat = false;
++		data->state = STATE_INACTIVE;
++	} else if (data->state == STATE_INACTIVE) {
++		if (!eq_margin(pulse, NECX_HEADER_PULSE, NEC_UNIT / 2))
++			goto fail;
++		data->is_nec_x = true;
++	} else if (pulse < NEC_PULSE_MIN || pulse > NEC_PULSE_MAX) {
++		goto fail;
++	}
+ 
+-	case STATE_BIT_PULSE:
+-		if (!ev.pulse)
+-			break;
++	switch (data->state) {
+ 
+-		if (!eq_margin(ev.duration, NEC_BIT_PULSE, NEC_UNIT / 2))
++	case STATE_INACTIVE:
++		data->count = 0;
++		if (eq_margin(ev.duration, NEC_HEADER_SPACE, NEC_UNIT))
++			data->state = STATE_BITS;
++		else if (eq_margin(ev.duration, NEC_REPEAT_SPACE, NEC_UNIT / 2))
++			data->state = STATE_TRAILER;
++		else
+ 			break;
+-
+-		data->state = STATE_BIT_SPACE;
+ 		return 0;
+ 
+-	case STATE_BIT_SPACE:
+-		if (ev.pulse)
+-			break;
+-
++	case STATE_BITS:
+ 		if (data->necx_repeat && data->count == NECX_REPEAT_BITS &&
+ 		    geq_margin(ev.duration, NEC_TRAILER_SPACE, NEC_UNIT / 2)) {
+ 			dev_dbg(&dev->dev, "Repeat last key\n");
+ 			rc_repeat(dev);
+ 			data->state = STATE_INACTIVE;
+ 			return 0;
+-		} else if (data->count > NECX_REPEAT_BITS)
++		} else if ((data->count & ~NEC_REPAIRED) > NECX_REPEAT_BITS)
+ 			data->necx_repeat = false;
+ 
++		period = pulse + ev.duration;
++		if (period < NEC_UNIT || period > NEC_BIT_MAX_PERIOD)
++			break;
++
+ 		data->bits <<= 1;
+-		if (eq_margin(ev.duration, NEC_BIT_1_SPACE, NEC_UNIT / 2))
++		if (period >= NEC_BIT_1_PERIOD)
+ 			data->bits |= 1;
+-		else if (!eq_margin(ev.duration, NEC_BIT_0_SPACE, NEC_UNIT / 2))
+-			break;
++		if (!eq_margin(pulse, NEC_BIT_PULSE, NEC_UNIT / 2) ||
++		    !eq_margin(ev.duration, data->bits & 1 ? NEC_BIT_1_SPACE :
++			       NEC_BIT_0_SPACE, NEC_UNIT / 2))
++			data->count |= NEC_REPAIRED;
+ 		data->count++;
+ 
+-		if (data->count == NEC_NBITS)
+-			data->state = STATE_TRAILER_PULSE;
+-		else
+-			data->state = STATE_BIT_PULSE;
+-
+-		return 0;
+-
+-	case STATE_TRAILER_PULSE:
+-		if (!ev.pulse)
+-			break;
++		if ((data->count & ~NEC_REPAIRED) == NEC_NBITS)
++			data->state = STATE_TRAILER;
+ 
+-		if (!eq_margin(ev.duration, NEC_TRAILER_PULSE, NEC_UNIT / 2))
+-			break;
+-
+-		data->state = STATE_TRAILER_SPACE;
+ 		return 0;
+ 
+-	case STATE_TRAILER_SPACE:
+-		if (ev.pulse)
+-			break;
+-
++	case STATE_TRAILER:
+ 		if (!geq_margin(ev.duration, NEC_TRAILER_SPACE, NEC_UNIT / 2))
+ 			break;
+ 
+-		if (data->count == NEC_NBITS) {
++		if (data->count) {
+ 			address     = bitrev8((data->bits >> 24) & 0xff);
+ 			not_address = bitrev8((data->bits >> 16) & 0xff);
+ 			command	    = bitrev8((data->bits >>  8) & 0xff);
+ 			not_command = bitrev8((data->bits >>  0) & 0xff);
+ 
++			/* Trust repaired bits only when the check byte agrees. */
++			if ((data->count & NEC_REPAIRED) &&
++			    (command ^ not_command) != 0xff)
++				break;
++
+ 			scancode = ir_nec_bytes_to_scancode(address,
+ 							    not_address,
+ 							    command,
+@@ -162,8 +157,9 @@ static int ir_nec_decode(struct rc_dev *dev, struct ir_raw_event ev)
+ 		return 0;
+ 	}
+ 
+-	dev_dbg(&dev->dev, "NEC decode failed at count %d state %d (%uus %s)\n",
+-		data->count, data->state, ev.duration, TO_STR(ev.pulse));
++fail:
++	dev_dbg(&dev->dev, "NEC decode failed at count %d state %d (%uus after %uus)\n",
++		data->count & ~NEC_REPAIRED, data->state, ev.duration, pulse);
+ 	data->state = STATE_INACTIVE;
+ 	return -EINVAL;
+ }
+diff --git a/drivers/media/rc/rc-core-priv.h b/drivers/media/rc/rc-core-priv.h
+index 4967d87..4e1668a 100644
+--- a/drivers/media/rc/rc-core-priv.h
++++ b/drivers/media/rc/rc-core-priv.h
+@@ -71,6 +71,7 @@ struct ir_raw_event_ctrl {
+ 		u32 bits;
+ 		bool is_nec_x;
+ 		bool necx_repeat;
++		u16 pulse;
+ 	} nec;
+ #endif
+ #if IS_ENABLED(CONFIG_IR_RC5_DECODER)

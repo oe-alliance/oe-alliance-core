@@ -1,0 +1,94 @@
+From 73cc84e3c3f7342bbc5ab9c214a15aca8a58f21d Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 13:07:21 +0000
+Subject: [PATCH] drm/meson: overlay: halve 2160p lines for the GXBB scaler
+
+The line buffers of the VPP scaler on GXBB (S905) hold 2048 pixels.
+With a 3840 pixel wide video line the VPP puts out nothing at all,
+the OSD goes black as well. The decoder and the presentation keep
+running, so only the picture is lost.
+
+As the vendor kernel does, let the VD1 fetch average horizontal pixel
+pairs (luma and chroma) when the visible line is wider than 2048 on
+GXBB, and set up the formatter, the scaler step, the line length and
+the preblend width for half the width. The horizontal scaler then
+brings the picture back to the output width.
+---
+ drivers/gpu/drm/meson/meson_overlay.c | 26 +++++++++++++++++++++-----
+ 1 file changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_overlay.c b/drivers/gpu/drm/meson/meson_overlay.c
+index 5733d4c..2ec0d69 100644
+--- a/drivers/gpu/drm/meson/meson_overlay.c
++++ b/drivers/gpu/drm/meson/meson_overlay.c
+@@ -31,6 +31,8 @@
+ #define VD_BYTES_PER_PIXEL(val)		FIELD_PREP(GENMASK(15, 14), val)
+ #define VD_CHRO_RPT_LASTL_CTRL		BIT(6)
+ #define VD_LITTLE_ENDIAN		BIT(4)
++#define VD_CHROMA_HZ_AVG		BIT(3)
++#define VD_LUMA_HZ_AVG			BIT(2)
+ #define VD_SEPARATE_EN			BIT(1)
+ #define VD_ENABLE			BIT(0)
+ 
+@@ -253,6 +255,7 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 	int afbc_top_src, afbc_bottom_src;
+ 	int afbc_top, afbc_bottom;
+ 	int temp, start, end;
++	unsigned int hskip, line_w;
+ 
+ 	crtc_height = f->crtc_h;
+ 	crtc_width = f->crtc_w;
+@@ -365,7 +368,6 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 	temp = hd_start_lines + (temp_width * ratio_x >> 18);
+ 	hd_end_lines = (temp <= (w_in - 1)) ? temp : (w_in - 1);
+ 
+-	priv->viu.vpp_line_in_length = hd_end_lines - hd_start_lines + 1;
+ 	hsc_startp = max_t(int, start, max_t(int, 0, video_left));
+ 	hsc_endp = min_t(int, end, min_t(int, crtc_width - 1,
+ 					 video_left + video_width - 1));
+@@ -386,6 +388,20 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 
+ 	DRM_DEBUG("afbc left %d right %d\n", afbc_left, afbc_right);
+ 
++	/*
++	 * The line buffers of the GXBB scaler hold 2048 pixels. A wider
++	 * line (2160p) makes the VPP put out nothing at all, not even the
++	 * OSD. As in the vendor kernel, the VD1 fetch then averages pixel
++	 * pairs and the scaler works on half the width.
++	 */
++	line_w = hd_end_lines - hd_start_lines + 1;
++	hskip = !priv->viu.vd1_afbc && line_w > 2048 &&
++		meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXBB);
++	if (hskip) {
++		priv->viu.vd1_if0_gen_reg |= VD_LUMA_HZ_AVG | VD_CHROMA_HZ_AVG;
++		ratio_x = (ratio_x + 1) >> 1;
++	}
++
+ 	priv->viu.vpp_vsc_start_phase_step = ratio_y << 6;
+ 
+ 	priv->viu.vpp_vsc_ini_phase = vphase << 8;
+@@ -398,8 +414,8 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 				      VD_X_END(hd_end_lines >> 1);
+ 
+ 	priv->viu.viu_vd1_fmt_w =
+-			VD_H_WIDTH(hd_end_lines - hd_start_lines + 1) |
+-			VD_V_WIDTH(hd_end_lines/2 - hd_start_lines/2 + 1);
++			VD_H_WIDTH(line_w >> hskip) |
++			VD_V_WIDTH((hd_end_lines/2 - hd_start_lines/2 + 1) >> hskip);
+ 
+ 	priv->viu.vd1_afbc_vd_cfmt_w =
+ 			AFBC_VD_H_WIDTH(afbc_right - afbc_left) |
+@@ -453,8 +469,8 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 	priv->viu.vpp_hsc_region3_phase_slope = 0;
+ 	priv->viu.vpp_hsc_phase_ctrl = (1 << 21) | (4 << 16);
+ 
+-	priv->viu.vpp_line_in_length = hd_end_lines - hd_start_lines + 1;
+-	priv->viu.vpp_preblend_h_size = hd_end_lines - hd_start_lines + 1;
++	priv->viu.vpp_line_in_length = line_w >> hskip;
++	priv->viu.vpp_preblend_h_size = line_w >> hskip;
+ 
+ 	priv->viu.vpp_postblend_vd1_v_start_end = VD_V_START(vsc_startp) |
+ 						  VD_V_END(vsc_endp);
+-- 
+2.43.0
+

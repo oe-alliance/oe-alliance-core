@@ -5,7 +5,7 @@ require conf/license/license-gplv2.inc
 COMPATIBLE_MACHINE = "^gtmedia-combo$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
-PR = "r4"
+PR = "r5"
 
 DEPENDS = "alsa-lib faad2 ffmpeg virtual/kernel"
 

@@ -1,5 +1,5 @@
 video=
-vd2=0
+vd2=1
 osd=e2
 cma=1024M
 extraargs=

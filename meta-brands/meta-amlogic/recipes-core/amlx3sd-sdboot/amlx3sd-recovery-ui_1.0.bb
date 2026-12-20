@@ -1,7 +1,8 @@
 SUMMARY = "Boot menu and recovery screens for the generic Amlogic SD images"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=1ebbd3e34237af26da5dc08a4e440464"
-COMPATIBLE_MACHINE = "^amlsd$"
+# SD images on the vendor kernel (amlsd) and on the mainline kernel (amlgx)
+COMPATIBLE_MACHINE = "^(amlsd|amlgx)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 DEPENDS = "gettext-native"
 
@@ -10,7 +11,7 @@ SRC_URI = "gitsm://github.com/oe-alliance/OpenRecoveryManager.git;protocol=https
     file://amlx3sd-ui.c"
 SRCREV = "fa5c8b14f5fff3e409ffa768b2763db3c6688197"
 PV = "1.0+git"
-PR = "r1"
+PR = "r2"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 B = "${S}"
 

@@ -1,0 +1,41 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 19 Dec 2026 11:00:00 +0100
+Subject: [PATCH] media: meson-di: GXBB: keep NR2 off
+
+The GXBB/GXL/GXM pre stage ran the NR2 noise reduction on SD pictures,
+as the vendor driver does. On a Mecool KIII Pro (S912) it left trails
+behind moving objects at 576i (RTL SD). With NR2 off the trails are
+gone; a capture clip cycling NR2 on, NR2 off, NR2 and DNR off and
+interpolation only showed clean edges without NR2, DNR made no visible
+difference. Keep NR2 off, the noise meter (bit 17) stays on.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/media/platform/amlogic/meson-di/meson-di-hw.c
++++ b/drivers/media/platform/amlogic/meson-di/meson-di-hw.c
+@@ -1061,7 +1061,6 @@
+ 			       unsigned int height)
+ {
+ 	unsigned int fh = height / 2;
+-	bool sd = width < 1280 && height < 720;
+ 
+ 	di_write(di, DNR_HVSIZE, width << 16 | fh);
+ 	di_write(di, DNR_STAT_X_START_END, 24 << 16 | (width - 25));
+@@ -1073,8 +1072,13 @@
+ 	di_update(di, DI_NR_CTRL0, BIT(26), 0);
+ 	di_update(di, NR2_CUE_MODE, GENMASK(3, 0), 5);
+ 	di_write(di, NR2_FRM_SIZE, fh << 16 | width);
+-	/* GXBB runs NR2 on SD only; bit 17 enables the noise meter */
+-	di_update(di, NR2_SW_EN, BIT(4) | BIT(17), (sd ? BIT(4) : 0) | BIT(17));
++	/*
++	 * The vendor driver runs NR2 on SD only. Here it left trails behind
++	 * moving objects at 576i (Mecool KIII Pro, a capture clip compared
++	 * with NR2 on and off), so it stays off; bit 17 enables the noise
++	 * meter.
++	 */
++	di_update(di, NR2_SW_EN, BIT(4) | BIT(17), BIT(17));
+ 
+ 	di_write(di, DI_PRE_SIZE, (width - 1) | (fh - 1) << 16);
+ }

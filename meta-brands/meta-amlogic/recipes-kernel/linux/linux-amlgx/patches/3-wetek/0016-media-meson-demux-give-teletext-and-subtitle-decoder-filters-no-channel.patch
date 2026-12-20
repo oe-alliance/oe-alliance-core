@@ -1,0 +1,84 @@
+From 2fabbc2990a90b803981d25c7c68fb8525c0030a Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 09:12:26 +0000
+Subject: [PATCH] media: meson-demux: give teletext and subtitle decoder
+ filters no channel
+
+Enigma2 sets a teletext decoder filter (DMX_OUT_DECODER with
+DMX_PES_TELETEXTn) for every service, meant for the VBI teletext of the
+Dreambox decoders. The driver put it on system channel 2, whose PES the
+hardware writes into the subtitle buffer. Only the vendor amstream driver
+drained that buffer. Nothing reads it in mainline, and once it is full the
+demux stops delivering sections: after a zap Enigma2 waited about 20 s for
+the PAT and never got the PMT, so it kept the cached video type (MPEG-2
+for an H.264 service) and showed no picture.
+
+Accept teletext and subtitle decoder filters without a hardware channel.
+Applications that want the PES read it through DMX_OUT_TAP as before.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../platform/amlogic/meson-demux/aml_dmx.c    | 32 +++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_dmx.c b/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
+index f6c9a0d..c7c3606 100644
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dmx.c
+@@ -1424,6 +1424,33 @@ static bool dmx_tap_feed(struct dvb_demux_feed *feed)
+ 	       (feed->ts_type & ~TS_PAYLOAD_ONLY) == (TS_PACKET | TS_DEMUX);
+ }
+ 
++/*
++ * Teletext and subtitle decoder filters. Enigma2 sets one for every service
++ * (VBI teletext on the Dreambox decoders). The hardware writes their PES into
++ * the subtitle buffer of channel 2, which only the vendor amstream driver
++ * drained. Nothing reads it here, and once it is full the demux stops
++ * delivering sections. Such filters get no hardware channel.
++ */
++static bool dmx_sub_feed(struct dvb_demux_feed *feed)
++{
++	if (feed->type != DMX_TYPE_TS || !(feed->ts_type & TS_DECODER))
++		return false;
++
++	switch (feed->pes_type) {
++	case DMX_PES_TELETEXT0:
++	case DMX_PES_TELETEXT1:
++	case DMX_PES_TELETEXT2:
++	case DMX_PES_TELETEXT3:
++	case DMX_PES_SUBTITLE0:
++	case DMX_PES_SUBTITLE1:
++	case DMX_PES_SUBTITLE2:
++	case DMX_PES_SUBTITLE3:
++		return true;
++	default:
++		return false;
++	}
++}
++
+ static bool dmx_pcr_feed(struct dvb_demux_feed *feed)
+ {
+ 	return feed->type == DMX_TYPE_TS && feed->pes_type == DMX_PES_PCR0 &&
+@@ -5440,6 +5467,9 @@ int aml_dmx_hw_start_feed(struct dvb_demux_feed *dvbdmxfeed)
+ 		return 0;
+ 	}
+ 
++	if (dmx_sub_feed(dvbdmxfeed))
++		return 0;
++
+ 	if (pcr) {
+ 		divider = aml_dvb_pcr_divider();
+ 		if (divider < 0 || dmx_pcr_tap_open(dmx, dvbdmxfeed->pid)) {
+@@ -5506,6 +5536,8 @@ int aml_dmx_hw_stop_feed(struct dvb_demux_feed *dvbdmxfeed)
+ 		dvbdmxfeed->priv = NULL;
+ 		return 0;
+ 	}
++	if (dmx_sub_feed(dvbdmxfeed))
++		return 0;
+ 
+ 	spin_lock_irqsave(&dvb->slock, flags);
+ 	if (have_taps && dmx_tap_feed(dvbdmxfeed)) {
+-- 
+2.43.0
+

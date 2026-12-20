@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Wed, 16 Dec 2026 22:00:00 +0000
+Subject: [PATCH] mali: one image for Bifrost and CSF (Valhall) GPUs
+
+The job manager build takes arm,mali-bifrost, the CSF build arm,mali-valhall-csf
+(device trees of CoreELEC). A build without a matching GPU does not stay loaded:
+both would register the platform driver "mali". The reset lines and the power
+override are for Bifrost, the CSF build uses the GPU's own soft reset. Its scheduler
+thread waits for work without counting as a hung task.
+---
+--- a/kernel/drivers/gpu/arm/midgard/mali_kbase_core_linux.c
++++ b/kernel/drivers/gpu/arm/midgard/mali_kbase_core_linux.c
+@@ -6179,7 +6179,11 @@
+ static const struct of_device_id kbase_dt_ids[] = {
+ 						    //{ .compatible = "arm,malit6xx" },
+ 						    //{ .compatible = "arm,mali-midgard" },
++#if MALI_USE_CSF
++						    { .compatible = "arm,mali-valhall-csf" },
++#else
+ 						    { .compatible = "arm,mali-bifrost" },
++#endif
+ 						    //{ .compatible = "arm,mali-valhall" },
+ 						    { /* sentinel */ } };
+ MODULE_DEVICE_TABLE(of, kbase_dt_ids);
+@@ -6203,6 +6207,13 @@
+ static int __init kbase_driver_init(void)
+ {
+ 	int ret;
++	struct device_node *node;
++
++	/* Two builds of this driver can be installed: only the one for this GPU stays. */
++	node = of_find_matching_node(NULL, kbase_dt_ids);
++	if (!node)
++		return -ENODEV;
++	of_node_put(node);
+ 
+ #if (KERNEL_VERSION(5, 3, 0) <= LINUX_VERSION_CODE)
+ 	mutex_init(&kbase_probe_mutex);
+--- a/kernel/drivers/gpu/arm/midgard/platform/meson/mali_kbase_runtime_pm.c
++++ b/kernel/drivers/gpu/arm/midgard/platform/meson/mali_kbase_runtime_pm.c
+@@ -33,9 +33,12 @@
+ #include "mali_kbase_config_platform.h"
+ 
+ 
++#if !MALI_USE_CSF
+ static struct reset_control **resets;
+ static int nr_resets;
++#endif
+ 
++#if !MALI_USE_CSF
+ static int resets_init(struct kbase_device *kbdev)
+ {
+ 	struct device_node *np;
+@@ -100,6 +103,8 @@
+ 	return 0;
+ }
+ 
++#endif /* !MALI_USE_CSF */
++
+ static void enable_gpu_power_control(struct kbase_device *kbdev)
+ {
+ 	unsigned int i;
+@@ -250,7 +255,10 @@
+ 	.power_off_callback = pm_callback_power_off,
+ 	.power_suspend_callback = pm_callback_suspend,
+ 	.power_resume_callback = pm_callback_resume,
++#if !MALI_USE_CSF
++	/* Bifrost only: the CSF GPUs take the soft reset command of the GPU. */
+ 	.soft_reset_callback = pm_callback_soft_reset,
++#endif
+ #ifdef KBASE_PM_RUNTIME
+ 	.power_runtime_init_callback = kbase_device_runtime_init,
+ 	.power_runtime_term_callback = kbase_device_runtime_disable,
+--- a/kernel/drivers/gpu/arm/midgard/csf/mali_kbase_csf_scheduler.c
++++ b/kernel/drivers/gpu/arm/midgard/csf/mali_kbase_csf_scheduler.c
+@@ -6374,7 +6374,8 @@
+ 	while (scheduler->kthread_running) {
+ 		struct kbase_queue *queue;
+ 
+-		wait_for_completion(&scheduler->kthread_signal);
++		if (wait_for_completion_interruptible(&scheduler->kthread_signal))
++			continue;
+ 		reinit_completion(&scheduler->kthread_signal);
+ 
+ 		/* Iterate through queues with pending kicks */

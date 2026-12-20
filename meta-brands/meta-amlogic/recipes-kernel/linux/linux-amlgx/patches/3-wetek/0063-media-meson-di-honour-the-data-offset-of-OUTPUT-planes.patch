@@ -1,0 +1,48 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 08:20:00 +0000
+Subject: [PATCH] media: meson-di: honour the data offset of OUTPUT planes
+
+Hardware decoders export a picture as one dma-buf with the luma and the
+chroma plane at offsets (the chroma after a luma height aligned to 16 or
+32 lines). Imported as NV12M with both planes on that dma-buf, the
+offsets come in as data_offset, which the driver ignored: both planes
+started at the beginning of the buffer.
+
+Add data_offset to the plane addresses and require it in the plane size.
+CAPTURE planes have no data offset.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/media/platform/amlogic/meson-di/meson-di-core.c
++++ b/drivers/media/platform/amlogic/meson-di/meson-di-core.c
+@@ -163,9 +163,11 @@
+ 				 const struct v4l2_pix_format_mplane *pix,
+ 				 dma_addr_t *y, dma_addr_t *uv)
+ {
+-	*y = vb2_dma_contig_plane_dma_addr(vb, 0);
++	/* data_offset: set by the caller on OUTPUT buffers, 0 on CAPTURE */
++	*y = vb2_dma_contig_plane_dma_addr(vb, 0) + vb->planes[0].data_offset;
+ 	if (pix->num_planes == 2)
+-		*uv = vb2_dma_contig_plane_dma_addr(vb, 1);
++		*uv = vb2_dma_contig_plane_dma_addr(vb, 1) +
++		      vb->planes[1].data_offset;
+ 	else
+ 		*uv = *y + pix->plane_fmt[0].bytesperline * pix->height;
+ }
+@@ -366,9 +368,12 @@
+ 	}
+ 
+ 	for (i = 0; i < pix->num_planes; i++) {
+-		if (vb2_plane_size(vb, i) < pix->plane_fmt[i].sizeimage)
++		unsigned int need = vb->planes[i].data_offset +
++				    pix->plane_fmt[i].sizeimage;
++
++		if (vb2_plane_size(vb, i) < need)
+ 			return -EINVAL;
+-		vb2_set_plane_payload(vb, i, pix->plane_fmt[i].sizeimage);
++		vb2_set_plane_payload(vb, i, need);
+ 	}
+ 
+ 	return 0;

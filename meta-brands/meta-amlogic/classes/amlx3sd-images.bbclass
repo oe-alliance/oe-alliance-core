@@ -21,6 +21,17 @@ AMLX3SD_KERNEL_MIB = "64"
 # Slot partition size at first start in MiB, 0 = whole card. The rest stays free for backups.
 AMLX3SD_GROW_MIB ?= "8192"
 AMLX3SD_SLOTS = "1 2 3 4"
+# Serial console of the boot script: ttyS0 on the vendor kernels, ttyAML0 on mainline (amlgx).
+AMLSD_CONSOLE ?= "ttyS0,115200n8"
+# kernel= of the STARTUP records as the kernel names the card in the SD slot; the boot menu
+# sets it to the running card at every start. The mainline GX device trees name the SD card
+# mmc0, the vendor kernels mmc1.
+AMLSD_KERNEL_DEVICE ?= "/dev/mmcblk1p2"
+# Kernel in the boot images: gzip (the vendor U-Boots unpack it) or none (an uncompressed Image,
+# for U-Boots that do not unpack the kernel of an Android boot image).
+AMLSD_KERNEL_COMPRESS ?= "gzip"
+# command line in the header of the boot image
+AMLSD_KERNEL_CMDLINE ?= "fbcon=map:9 amlx3sd.sd=1"
 
 do_amlx3sd_image[depends] += "amlx3sd-initramfs-image:do_image_complete amlx3sd-bootscript:do_deploy virtual/kernel:do_deploy \
     u-boot-tools-native:do_populate_sysroot util-linux-native:do_populate_sysroot mtools-native:do_populate_sysroot \
@@ -32,20 +43,25 @@ do_amlx3sd_image[dirs] = "${WORKDIR}/amlx3sd-image"
 amlx3sd_boot_image() {
     # Android v0 boot image as the vendor BL33 expects it (layout of gtx-recovery's bootimage.py).
     # $4, $5: load addresses of the kernel and the ramdisk.
-    ${PYTHON} - "$1" "$2" "$3" "$4" "$5" <<'PY'
+    ${PYTHON} - "$1" "$2" "$3" "$4" "$5" "${AMLSD_KERNEL_COMPRESS}" "${AMLSD_KERNEL_CMDLINE}" <<'PY'
 from gzip import compress
 from hashlib import sha1
 from struct import pack, pack_into
 from sys import argv
 PAGE = 2048
 image, ramdisk, output = argv[1:4]
-kernelAddr, ramAddr = (int(x, 16) for x in argv[4:])
+kernelAddr, ramAddr = (int(x, 16) for x in argv[4:6])
 kernel = open(image, "rb").read()
 if kernel[56:60] != b"ARM\x64":
     raise SystemExit("Expected an uncompressed arm64 Image")
-kernel = compress(kernel, compresslevel=9, mtime=0)
+if argv[6] == "gzip":
+    kernel = compress(kernel, compresslevel=9, mtime=0)
+elif argv[6] != "none":
+    raise SystemExit(f"AMLSD_KERNEL_COMPRESS: unknown {argv[6]}")
 ram = open(ramdisk, "rb").read()
-cmdline = b"fbcon=map:9 amlx3sd.sd=1"
+cmdline = argv[7].encode()
+if len(cmdline) >= 512:
+    raise SystemExit("AMLSD_KERNEL_CMDLINE: longer than the 512 bytes of the header")
 header = bytearray(PAGE)
 header[:8] = b"ANDROID!"
 header[64:64 + len(cmdline)] = cmdline
@@ -65,7 +81,7 @@ PY
 amlx3sd_startup_files() {
     local dir=$1 uuid=$2 s
     for s in ${AMLX3SD_SLOTS}; do
-        echo "root=UUID=$uuid rootsubdir=linuxrootfs$s kernel=/dev/mmcblk1p2 kernelpolicy=slot1 rootfstype=ext4 rw rootwait" > "$dir/STARTUP_$s"
+        echo "root=UUID=$uuid rootsubdir=linuxrootfs$s kernel=${AMLSD_KERNEL_DEVICE} kernelpolicy=slot1 rootfstype=ext4 rw rootwait" > "$dir/STARTUP_$s"
     done
     cp "$dir/STARTUP_1" "$dir/STARTUP"
     echo "bootcmd=amlx3sd android" > "$dir/STARTUP_ANDROID"
@@ -112,7 +128,7 @@ fakeroot do_amlx3sd_image() {
     kernelStart=$(expr \( 1 + ${AMLX3SD_BOOT_MIB} \) \* 2048)
     kernelCount=$(expr ${AMLX3SD_KERNEL_MIB} \* 2048)
     sed -e "s/@KERNEL_START@/$(printf '%x' $kernelStart)/g" -e "s/@KERNEL_COUNT@/$(printf '%x' $kernelCount)/g" \
-        -e "s/@LOADADDR@/${AMLSD_BOOT_LOADADDR}/g" \
+        -e "s/@LOADADDR@/${AMLSD_BOOT_LOADADDR}/g" -e "s/@CONSOLE@/${AMLSD_CONSOLE}/g" \
         "$files/aml_autoscript.cmd.in" > aml_autoscript.cmd
     mkimage -A arm64 -O linux -T script -C none -n "amlx3sd SD boot" -d aml_autoscript.cmd boot/aml_autoscript
     cp boot/aml_autoscript boot/cfgload

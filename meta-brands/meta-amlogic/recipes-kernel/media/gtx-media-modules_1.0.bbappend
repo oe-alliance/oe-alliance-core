@@ -1,7 +1,11 @@
-# amlx3sd: interim fixes until they are merged into
-# github.com/oe-alliance-kernels/gtx-media-modules (they apply to GT Combo too).
-FILESEXTRAPATHS:prepend:amlsd := "${THISDIR}/gtx-media-modules:"
-SRC_URI:append:amlsd = " file://0001-vh265-reallocate-swap-ucode-buffer.patch"
+# Interim fixes until they are merged into github.com/oe-alliance-kernels/gtx-media-modules.
+FILESEXTRAPATHS:prepend := "${THISDIR}/gtx-media-modules:"
+# All boxes: 8-bit interlaced HEVC below 4K (e.g. on 16E) restarted the box, the swap
+# ucode was copied to NULL. Found on amlx3sd, reported on GT Combo; same code in the
+# 5.15.196 branch of the GTX Combo.
+SRC_URI += "file://0001-vh265-reallocate-swap-ucode-buffer.patch"
+PR:append:gtcombo = ".1"
+PR:append:gtxcombo = ".1"
 
 # Decoder firmware local until amlx3sd-vdec-tee has loaded the box's own through the TEE.
 SRC_URI:append:amlsd = " file://amlx3sd-video-firmware.conf"

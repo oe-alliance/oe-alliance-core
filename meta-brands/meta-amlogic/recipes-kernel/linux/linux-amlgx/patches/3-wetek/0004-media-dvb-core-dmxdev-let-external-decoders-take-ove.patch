@@ -1,0 +1,318 @@
+From 60daa72480bc2561c73bd9e6b80bc2657db2a1f7 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sat, 5 Dec 2026 21:10:32 +0000
+Subject: [PATCH 4/6] media: dvb-core: dmxdev: let external decoders take over
+ decoder filters
+
+Enigma2 starts audio and video by opening PES filters with output
+DMX_OUT_DECODER and pes_type DMX_PES_AUDIOx/DMX_PES_VIDEOx. On SoCs whose
+decoders are not part of the demux (a V4L2 stateless decoder, a userspace
+audio decoder) those filters lead nowhere.
+
+Add a small sink interface: a driver registers a struct dmxdev_av_sink for
+audio or video with dmxdev_av_sink_register(). Decoder filters of that type
+are then opened as TS taps (TS_PACKET | TS_DEMUX, DMX_PES_OTHER) and their
+packets go to the sink's write callback, bracketed by start and stop. The
+sink pointers are RCU protected so a sink module can unregister.
+
+This follows the dmxdev_audio hook used on the GTMedia GTX boxes and
+extends it to video.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+---
+ drivers/media/dvb-core/dmxdev.c | 141 ++++++++++++++++++++++++++++++++
+ include/media/dmxdev.h          |   9 ++
+ include/media/dmxdev_av.h       |  62 ++++++++++++++
+ 3 files changed, 212 insertions(+)
+ create mode 100644 include/media/dmxdev_av.h
+
+diff --git a/drivers/media/dvb-core/dmxdev.c b/drivers/media/dvb-core/dmxdev.c
+index 6a825d9..0d19709 100644
+--- a/drivers/media/dvb-core/dmxdev.c
++++ b/drivers/media/dvb-core/dmxdev.c
+@@ -17,7 +17,9 @@
+ #include <linux/ioctl.h>
+ #include <linux/wait.h>
+ #include <linux/uaccess.h>
++#include <linux/rcupdate.h>
+ #include <media/dmxdev.h>
++#include <media/dmxdev_av.h>
+ #include <media/dvb_vb2.h>
+ 
+ static int debug;
+@@ -31,6 +33,121 @@ MODULE_PARM_DESC(debug, "Turn on/off debugging (default:off).");
+ 			__func__, ##arg);				\
+ } while (0)
+ 
++/* decoders outside the demux driver, see <media/dmxdev_av.h> */
++static const struct dmxdev_av_sink __rcu *dmxdev_av_sinks[DMXDEV_AV_TYPES];
++static DEFINE_MUTEX(dmxdev_av_lock);
++
++int dmxdev_av_sink_register(enum dmxdev_av_type type,
++			    const struct dmxdev_av_sink *sink)
++{
++	int ret = 0;
++
++	if (type >= DMXDEV_AV_TYPES || !sink || !sink->write)
++		return -EINVAL;
++
++	mutex_lock(&dmxdev_av_lock);
++	if (rcu_access_pointer(dmxdev_av_sinks[type]))
++		ret = -EBUSY;
++	else
++		rcu_assign_pointer(dmxdev_av_sinks[type], sink);
++	mutex_unlock(&dmxdev_av_lock);
++
++	return ret;
++}
++EXPORT_SYMBOL(dmxdev_av_sink_register);
++
++/*
++ * Filters that are running keep their TS tap; their packets are dropped
++ * from now on. The caller must not free @sink before this returns.
++ */
++void dmxdev_av_sink_unregister(enum dmxdev_av_type type,
++			       const struct dmxdev_av_sink *sink)
++{
++	if (type >= DMXDEV_AV_TYPES)
++		return;
++
++	mutex_lock(&dmxdev_av_lock);
++	if (rcu_access_pointer(dmxdev_av_sinks[type]) == sink)
++		RCU_INIT_POINTER(dmxdev_av_sinks[type], NULL);
++	mutex_unlock(&dmxdev_av_lock);
++
++	synchronize_rcu();
++}
++EXPORT_SYMBOL(dmxdev_av_sink_unregister);
++
++/* decoder type and index of a PES filter, false if it has no external sink */
++static bool dvb_dmxdev_av_lookup(struct dmxdev_filter *filter,
++				 u8 *type, u8 *index)
++{
++	if (filter->params.pes.output != DMX_OUT_DECODER)
++		return false;
++
++	switch (filter->params.pes.pes_type) {
++	case DMX_PES_AUDIO0:
++		*type = DMXDEV_AV_AUDIO;
++		*index = 0;
++		break;
++	case DMX_PES_AUDIO1:
++		*type = DMXDEV_AV_AUDIO;
++		*index = 1;
++		break;
++	case DMX_PES_AUDIO2:
++		*type = DMXDEV_AV_AUDIO;
++		*index = 2;
++		break;
++	case DMX_PES_AUDIO3:
++		*type = DMXDEV_AV_AUDIO;
++		*index = 3;
++		break;
++	case DMX_PES_VIDEO0:
++		*type = DMXDEV_AV_VIDEO;
++		*index = 0;
++		break;
++	case DMX_PES_VIDEO1:
++		*type = DMXDEV_AV_VIDEO;
++		*index = 1;
++		break;
++	case DMX_PES_VIDEO2:
++		*type = DMXDEV_AV_VIDEO;
++		*index = 2;
++		break;
++	case DMX_PES_VIDEO3:
++		*type = DMXDEV_AV_VIDEO;
++		*index = 3;
++		break;
++	default:
++		return false;
++	}
++
++	return rcu_access_pointer(dmxdev_av_sinks[*type]) != NULL;
++}
++
++static void dvb_dmxdev_av_start(struct dmxdev_filter *filter)
++{
++	const struct dmxdev_av_sink *sink;
++
++	rcu_read_lock();
++	sink = rcu_dereference(dmxdev_av_sinks[filter->av_type]);
++	if (sink && sink->start)
++		sink->start(sink->priv, filter->av_index);
++	rcu_read_unlock();
++}
++
++static void dvb_dmxdev_av_stop(struct dmxdev_filter *filter)
++{
++	const struct dmxdev_av_sink *sink;
++
++	if (!filter->av_sink)
++		return;
++
++	rcu_read_lock();
++	sink = rcu_dereference(dmxdev_av_sinks[filter->av_type]);
++	if (sink && sink->stop)
++		sink->stop(sink->priv, filter->av_index);
++	rcu_read_unlock();
++	filter->av_sink = false;
++}
++
+ static int dvb_dmxdev_buffer_write(struct dvb_ringbuffer *buf,
+ 				   const u8 *src, size_t len)
+ {
+@@ -436,6 +553,18 @@ static int dvb_dmxdev_ts_callback(const u8 *buffer1, size_t buffer1_len,
+ 
+ 	spin_lock(&dmxdevfilter->dev->lock);
+ 	if (dmxdevfilter->params.pes.output == DMX_OUT_DECODER) {
++		if (dmxdevfilter->av_sink &&
++		    dmxdevfilter->state == DMXDEV_STATE_GO) {
++			const struct dmxdev_av_sink *sink;
++
++			rcu_read_lock();
++			sink = rcu_dereference(dmxdev_av_sinks[dmxdevfilter->av_type]);
++			if (sink)
++				sink->write(sink->priv, dmxdevfilter->av_index,
++					    buffer1, buffer1_len,
++					    buffer2, buffer2_len);
++			rcu_read_unlock();
++		}
+ 		spin_unlock(&dmxdevfilter->dev->lock);
+ 		return 0;
+ 	}
+@@ -575,6 +704,7 @@ static int dvb_dmxdev_filter_stop(struct dmxdev_filter *dmxdevfilter)
+ 			demux->release_ts_feed(demux, feed->ts);
+ 			feed->ts = NULL;
+ 		}
++		dvb_dmxdev_av_stop(dmxdevfilter);
+ 		break;
+ 	default:
+ 		if (dmxdevfilter->state == DMXDEV_STATE_ALLOCATED)
+@@ -640,6 +770,11 @@ static int dvb_dmxdev_start_feed(struct dmxdev *dmxdev,
+ 		ts_type |= TS_PACKET | TS_DEMUX;
+ 	else if (otype == DMX_OUT_TAP)
+ 		ts_type |= TS_PACKET | TS_DEMUX | TS_PAYLOAD_ONLY;
++	else if (filter->av_sink) {
++		/* The external decoder takes complete TS packets from a tap. */
++		ts_type = TS_PACKET | TS_DEMUX;
++		ts_pes = DMX_PES_OTHER;
++	}
+ 
+ 	ret = dmxdev->demux->allocate_ts_feed(dmxdev->demux, &feed->ts,
+ 					      dvb_dmxdev_ts_callback);
+@@ -765,10 +900,16 @@ static int dvb_dmxdev_filter_start(struct dmxdev_filter *filter)
+ 		break;
+ 	}
+ 	case DMXDEV_TYPE_PES:
++		filter->av_sink = dvb_dmxdev_av_lookup(filter, &filter->av_type,
++						       &filter->av_index);
++		if (filter->av_sink)
++			dvb_dmxdev_av_start(filter);
++
+ 		list_for_each_entry(feed, &filter->feed.ts, next) {
+ 			ret = dvb_dmxdev_start_feed(dmxdev, filter, feed);
+ 			if (ret < 0) {
+ 				dvb_dmxdev_filter_stop(filter);
++				dvb_dmxdev_av_stop(filter);
+ 				return ret;
+ 			}
+ 		}
+diff --git a/include/media/dmxdev.h b/include/media/dmxdev.h
+index 63219a6..9e1be44 100644
+--- a/include/media/dmxdev.h
++++ b/include/media/dmxdev.h
+@@ -120,6 +120,10 @@ struct dmxdev_feed {
+  *		Only for section filter.
+  * @secheader:	buffer cache to parse the section header.
+  *		Only for section filter.
++ * @av_sink:	the filter feeds a decoder registered through
++ *		dmxdev_av_sink_register(). Only for PES filters.
++ * @av_type:	&enum dmxdev_av_type of that decoder.
++ * @av_index:	decoder index, 0..3.
+  */
+ struct dmxdev_filter {
+ 	union {
+@@ -149,6 +153,11 @@ struct dmxdev_filter {
+ 	struct timer_list timer;
+ 	int todo;
+ 	u8 secheader[3];
++
++	/* only for PES filters feeding an external decoder */
++	bool av_sink;
++	u8 av_type;
++	u8 av_index;
+ };
+ 
+ /**
+diff --git a/include/media/dmxdev_av.h b/include/media/dmxdev_av.h
+new file mode 100644
+index 0000000..d065828
+--- /dev/null
++++ b/include/media/dmxdev_av.h
+@@ -0,0 +1,62 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * dmxdev_av.h - audio/video decoders outside the demux driver
++ *
++ * PES filters with DMX_OUT_DECODER output for DMX_PES_AUDIOx or
++ * DMX_PES_VIDEOx normally feed a decoder inside the demux hardware. SoCs
++ * whose decoders are driven from elsewhere (a V4L2 decoder, a userspace
++ * audio decoder) register a sink here instead. dmxdev then opens such
++ * filters as TS taps and passes the complete transport stream packets to
++ * the sink.
++ */
++
++#ifndef _DMXDEV_AV_H_
++#define _DMXDEV_AV_H_
++
++#include <linux/errno.h>
++#include <linux/types.h>
++
++enum dmxdev_av_type {
++	DMXDEV_AV_AUDIO,
++	DMXDEV_AV_VIDEO,
++	DMXDEV_AV_TYPES,
++};
++
++/**
++ * struct dmxdev_av_sink - consumer of decoder filters
++ * @start: a filter for decoder @index was started
++ * @write: transport stream packets for decoder @index
++ * @stop: the filter for decoder @index was stopped
++ * @priv: passed to the callbacks
++ *
++ * @index is the decoder number, 0..3 as in DMX_PES_AUDIO0..3 and
++ * DMX_PES_VIDEO0..3. All callbacks run in atomic context and must not
++ * sleep. @write may be called with two buffers when the data wraps.
++ */
++struct dmxdev_av_sink {
++	void (*start)(void *priv, int index);
++	void (*write)(void *priv, int index, const u8 *buf1, size_t len1,
++		      const u8 *buf2, size_t len2);
++	void (*stop)(void *priv, int index);
++	void *priv;
++};
++
++#if IS_REACHABLE(CONFIG_DVB_CORE)
++int dmxdev_av_sink_register(enum dmxdev_av_type type,
++			    const struct dmxdev_av_sink *sink);
++void dmxdev_av_sink_unregister(enum dmxdev_av_type type,
++			       const struct dmxdev_av_sink *sink);
++#else
++static inline int dmxdev_av_sink_register(enum dmxdev_av_type type,
++					  const struct dmxdev_av_sink *sink)
++{
++	return -ENODEV;
++}
++
++static inline void dmxdev_av_sink_unregister(enum dmxdev_av_type type,
++					     const struct dmxdev_av_sink *sink)
++{
++}
++#endif
++
++#endif /* _DMXDEV_AV_H_ */
+-- 
+2.43.0
+

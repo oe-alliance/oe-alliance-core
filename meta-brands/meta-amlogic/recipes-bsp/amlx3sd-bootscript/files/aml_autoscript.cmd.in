@@ -6,12 +6,14 @@
 # Some vendor U-Boots (Octagon Spirit) load cfgload, a copy of this script, from SD
 # and USB at every start. A plain reboot (reboot_mode "normal": Android's own, or
 # "Android" in the boot menu) then stays in Android.
+# test -n and test -z always fail on some of these U-Boots (2015.01, measured on the WeTek
+# Play 2): empty values are compared as "x${var}" = "x".
 if test "${reboot_mode}" = "normal"; then
     echo "AMLX3SD: normal reboot, starting Android"
 else
-    if test -z "${dtb_mem_addr}"; then setenv dtb_mem_addr 0x01000000; fi
-    setenv amlx3_args "console=ttyS0,115200n8 fbcon=map:9 vout=1080p60hz,dis rdinit=/init"
-    if test -n "${ethaddr}"; then setenv amlx3_args "${amlx3_args} mac=${ethaddr}"; fi
+    if test "x${dtb_mem_addr}" = "x"; then setenv dtb_mem_addr 0x01000000; fi
+    setenv amlx3_args "console=@CONSOLE@ fbcon=map:9 vout=1080p60hz,dis rdinit=/init"
+    if test "x${ethaddr}" != "x"; then setenv amlx3_args "${amlx3_args} mac=${ethaddr}"; fi
     setenv amlx3_saved "${bootargs}"
     setenv amlx3_nodtb
     for amlx3_if in mmc usb; do

@@ -1,9 +1,10 @@
 SUMMARY = "U-Boot script and notes for the generic S905X3 SD card"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
-COMPATIBLE_MACHINE = "^amlsd$"
+# SD images on the vendor kernel (amlsd) and on the mainline kernel (amlgx)
+COMPATIBLE_MACHINE = "^(amlsd|amlgx)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r4"
+PR = "r7"
 inherit deploy nopackages
 
 SRC_URI = "file://aml_autoscript.cmd.in file://README.txt"

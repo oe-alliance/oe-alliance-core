@@ -8,7 +8,7 @@ LIC_FILES_CHKSUM = "file://COPYING;md5=6bc538ed5bd9a7fc9398086aedcd7e46"
 inherit kernel kernel-fixups
 
 COMPATIBLE_MACHINE = "^wetek-gxbb$"
-PR = "r1"
+PR = "r3"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -75,6 +75,16 @@ SRC_URI += "file://patches/3-wetek/0001-arm64-dts-meson-gxbb-wetek-add-mmc-alias
            file://patches/3-wetek/0055-arm64-dts-meson-gxbb-wetek-run-the-Bluetooth-UART-at-2-Mbaud.patch \
            file://patches/3-wetek/0056-drm-meson-dreamvideo-bob-interlaced-pictures-on-a-progressive-mode.patch \
            file://patches/3-wetek/0057-drm-meson-e2osd-hand-out-the-scanout-buffer-as-a-dma-buf.patch \
+           file://patches/3-wetek/0058-media-rc-ir-nec-decoder-read-disturbed-frames.patch \
+           file://patches/3-wetek/0059-media-meson-di-GXBB-read-the-continuity-buffer-from-the-first-field.patch \
+           file://patches/3-wetek/0060-clk-meson-gxbb-keep-the-VPU-interrupt-clock-on.patch \
+           file://patches/3-wetek/0061-drm-meson-overlay_vd2-do-not-shift-the-VD2-formatter-writes.patch \
+           file://patches/3-wetek/0062-drm-meson-dreamvideo-take-packed-YUYV-pictures.patch \
+           file://patches/3-wetek/0063-media-meson-di-honour-the-data-offset-of-OUTPUT-planes.patch \
+           file://patches/3-wetek/0064-drm-meson-overlay_vd2-write-the-final-VD2-preblend-window-once.patch \
+           file://patches/3-wetek/0065-media-meson-di-GXBB-weave-the-previous-field.patch \
+           file://patches/3-wetek/0066-media-meson-di-GXBB-keep-NR2-off.patch \
+           file://patches/3-wetek/0067-media-dw2102-SU3000-with-an-M88DS3103B-Geniatech-HD-Star-v3.0.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"
