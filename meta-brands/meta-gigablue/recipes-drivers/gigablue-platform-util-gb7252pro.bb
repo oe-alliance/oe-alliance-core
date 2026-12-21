@@ -4,7 +4,7 @@ SRCDATE = "20261020.r0"
 
 KV = "4.1.20"
 
-PR = "r1"
+PR = "r2"
 
 # V3D owns the Nexus libraries copied to /usr/lib by the platform init script.
 # Keep them while the boot-critical platform is installed, even when the last

@@ -7,6 +7,7 @@ require conf/license/license-close.inc
 RDEPENDS:${PN} += "gptfdisk"
 
 PR = "${SRCDATE}.${SRCDATE_PR}"
+VUPLUS_EARLY_INIT ?= "S05proxy"
 
 SRC_URI = " \
     https://source.mynonpublic.com/vuplus/release/platform-util/platform-util-${MACHINE}-${PV}-${SRCDATE}.${SRCDATE_PR}.tar.gz \
@@ -18,8 +19,14 @@ S = "${UNPACKDIR}/platform-util-${MACHINE}"
 do_install() {
     install -d ${D}${bindir}
     install -m 0755 ${S}/* ${D}${bindir}
-    install -d ${D}/etc/init.d
-    install -m 0755 ${UNPACKDIR}/${INITSCRIPT_NAME}.sysvinit ${D}/etc/init.d/${INITSCRIPT_NAME}
+    install -d ${D}${sysconfdir}/init.d ${D}${sysconfdir}/rcS.d
+    sed -e 's/@KERNEL@/${VUPLUS_KERNEL}/g' \
+        -e 's/@CHIP@/${VUPLUS_CHIP}/g' \
+        -e 's/@EARLY@/${VUPLUS_EARLY_INIT}/g' \
+        -e 's/@MACHINE@/${MACHINE}/g' \
+        ${UNPACKDIR}/${INITSCRIPT_NAME}.sysvinit > ${D}${sysconfdir}/init.d/${INITSCRIPT_NAME}
+    chmod 0755 ${D}${sysconfdir}/init.d/${INITSCRIPT_NAME}
+    ln -s ../init.d/${INITSCRIPT_NAME} ${D}${sysconfdir}/rcS.d/${VUPLUS_EARLY_INIT}
 }
 
 do_package_qa() {

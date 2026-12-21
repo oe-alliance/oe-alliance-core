@@ -1,5 +1,10 @@
 require vuplus-platform-util.inc
 
+VUPLUS_KERNEL = "4.1.45-1.17"
+VUPLUS_CHIP = "7278"
+# The Duo 4K needs the eMMC devices and its firmware helper before the proxy.
+VUPLUS_EARLY_INIT = "S38vuproxy"
+
 COMPATIBLE_MACHINE = "^(vuduo4k)$"
 
 RDEPENDS:${PN} += "mmc-utils"
@@ -7,7 +12,7 @@ RDEPENDS:${PN} += "mmc-utils"
 PV = "18.1"
 SRCDATE = "20191218"
 SRCDATE_PR = "r0"
-PR:append = ".2"
+PR:append = ".3"
 
 SRC_URI += "file://bp3flash.py"
 

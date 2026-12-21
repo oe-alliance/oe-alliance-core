@@ -5,7 +5,7 @@ PACKAGE_ARCH = "${MACHINEBUILD}"
 require conf/license/license-close.inc
 
 PV = "${KV}+${SRCDATE}"
-PR = "r7"
+PR = "r8"
 
 # V3D owns the Nexus libraries copied to /usr/lib by the platform init script.
 # Keep the matching provider for Quad/UE 4K and X3 4K when optional EGL
@@ -25,8 +25,6 @@ S = "${UNPACKDIR}"
 do_install() {
     install -d ${D}/home/root/platform
     install -m 0755 ${UNPACKDIR}/platform/* ${D}/home/root/platform
-    install -d ${D}/etc/init.d
-    install -m 0755 ${UNPACKDIR}/${INITSCRIPT_NAME}.sysvinit ${D}/etc/init.d/${INITSCRIPT_NAME}
 }
 
 do_package_qa() {
@@ -40,5 +38,7 @@ inherit update-rc.d
 
 INITSCRIPT_PARAMS = "start 65 S . stop 90 0 ."
 INITSCRIPT_NAME = "gigablue-platform-util"
+
+require gigablue-platform-init.inc
 
 INSANE_SKIP:${PN} += "already-stripped"

@@ -1,0 +1,85 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:             gbplattform
+# Required-Start:       $volatile
+# Required-Stop:      $volatile
+# Default-Start:        S
+# Default-Stop:        0 6
+# Short-Description:  Start nxServer
+### END INIT INFO
+
+DRV_PATH=/lib/modules/4.1.20-1.9/extra
+
+start_platform() {
+  export B_REFSW_BOXMODE=@BOXMODE@
+  if [ ! -d /sys/module/nexus ]; then
+    insmod "$DRV_PATH/nexus.ko" || return 1
+  fi
+
+  # The IPC socket appears well after the processes start.
+  if ! pidof nxserver >/dev/null; then
+    /usr/bin/nxserver &
+  fi
+  if ! pidof dvb_init >/dev/null; then
+    /usr/bin/dvb_init "$DRV_PATH/dvb.ko" &
+  fi
+}
+
+# S05 can overlap driver initialization with device discovery. Leave first
+# boot, platform updates and the framebuffer wait to the regular S65 entry.
+if [ "${0##*/}" = S05nexus ]; then
+  [ "$1" = start ] && [ ! -d /home/root/platform ] || exit 0
+  [ -x /usr/bin/nxserver ] && [ -x /usr/bin/dvb_init ] || exit 0
+  [ -f "$DRV_PATH/nexus.ko" ] && [ -f "$DRV_PATH/dvb.ko" ] || exit 0
+  grep -q ' /dev devtmpfs ' /proc/mounts || exit 0
+  [ -L /tmp ] && grep -q ' /var/volatile tmpfs ' /proc/mounts || exit 0
+  mkdir -p -m 1777 /var/volatile/tmp /dev/shm || exit 0
+  [ -d /tmp ] && start_platform
+  exit 0
+fi
+
+if [ -e /sys/class/net/sys0 ]; then
+  ifconfig sys0 up
+fi
+
+if [ -d /home/root/platform ]; then
+  echo -n "Updating gigablue-platform-util..."
+  mkdir -p "$DRV_PATH"
+  mkdir -p /usr/share/platform/
+  chmod +x /home/root/platform/*
+  cp -rf /home/root/platform/* /usr/share/platform/
+  cp -rf /usr/share/platform/*.ko "$DRV_PATH/"
+  cp -rf /usr/share/platform/*.so /usr/lib/
+  ln -sf /usr/share/platform/config /usr/bin/config
+  ln -sf /usr/share/platform/dvb_init /usr/bin/dvb_init
+  ln -sf /usr/share/platform/nxserver /usr/bin/nxserver
+  rm -rf /home/root/platform/
+  sync
+  echo -n "gigablue-platform-util updated!"
+fi
+
+case "$1" in
+  start)
+    echo -n "Starting gigablue-platform-util..."
+
+    start_platform || exit 1
+
+    while [ ! -c /dev/fb0 ]; do
+      usleep 50000
+    done
+
+    echo -n "gigablue-platform-util is started"
+    ;;
+  stop)
+    ;;
+  restart)
+    "$0" stop
+    sleep 1
+    "$0" start
+    ;;
+  *)
+    echo "Usage: /etc/init.d/gigablue-platform-util {start|stop|restart}"
+    exit 1
+esac
+
+exit 0

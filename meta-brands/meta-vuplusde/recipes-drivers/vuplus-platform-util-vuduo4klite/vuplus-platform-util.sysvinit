@@ -8,6 +8,36 @@
 # Short-Description:  Start nxServer
 ### END INIT INFO
 
+DRV_PATH=/lib/modules/4.1.20-1.9/extra
+
+start_platform() {
+  export B_REFSW_BOXMODE=5
+  if [ ! -d /sys/module/nexus ]; then
+    insmod "$DRV_PATH/nexus.ko" || return 1
+  fi
+
+  # The IPC socket appears well after the processes start.
+  if ! pidof nxserver >/dev/null; then
+    /usr/bin/nxserver &
+  fi
+  if ! pidof dvb_init >/dev/null; then
+    /usr/bin/dvb_init "$DRV_PATH/dvb.ko" &
+  fi
+}
+
+# S05 can overlap driver initialization with device discovery. Leave first
+# boot, platform updates and the framebuffer wait to the regular S65 entry.
+if [ "${0##*/}" = S05nexus ]; then
+  [ "$1" = start ] && [ ! -d /home/root/platform ] || exit 0
+  [ -x /usr/bin/nxserver ] && [ -x /usr/bin/dvb_init ] || exit 0
+  [ -f "$DRV_PATH/nexus.ko" ] && [ -f "$DRV_PATH/dvb.ko" ] || exit 0
+  grep -q ' /dev devtmpfs ' /proc/mounts || exit 0
+  [ -L /tmp ] && grep -q ' /var/volatile tmpfs ' /proc/mounts || exit 0
+  mkdir -p -m 1777 /var/volatile/tmp /dev/shm || exit 0
+  [ -d /tmp ] && start_platform
+  exit 0
+fi
+
 if [ -e /sys/class/net/sys0 ]; then
   ifconfig sys0 up
 fi
@@ -30,21 +60,12 @@ fi
 
 case "$1" in
   start)
-    # first boot?
-    [ -f /etc/dropbear/dropbear_rsa_host_key ]
     echo -n "Starting vuplus-platform-util..."
 
-    DRV_PATH=/lib/modules/4.1.20-1.9/extra
-    export B_REFSW_BOXMODE=5
-
-    if [ ! -e /tmp/nxserver_ipc ]; then
-      insmod $DRV_PATH/nexus.ko
-      /usr/bin/nxserver &
-      /usr/bin/dvb_init $DRV_PATH/dvb.ko &
-    fi
+    start_platform || exit 1
 
     while [ ! -c /dev/fb0 ]; do
-      usleep 1000
+      usleep 50000
     done
 
     echo -n "vuplus-platform-util is started"
