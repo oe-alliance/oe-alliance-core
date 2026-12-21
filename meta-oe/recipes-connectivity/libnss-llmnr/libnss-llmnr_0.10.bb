@@ -1,5 +1,5 @@
 SUMMARY = "Name Service Switch module for Link-local Multicast Name Resolution (LLMNR)"
-HOMEPAGE = "https://github.com/jmaggard10/nss-llmnr"
+HOMEPAGE = "https://github.com/oe-mirrors/nss-llmnr"
 SECTION = "libs"
 
 LICENSE = "LGPL-2.1-or-later"
@@ -11,16 +11,13 @@ SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
 
-SRC_URI = "git://github.com/jmaggard10/nss-llmnr.git;protocol=https;branch=master"
-
-S = "${WORKDIR}/git"
+SRC_URI = "git://github.com/oe-mirrors/nss-llmnr.git;protocol=https;branch=master"
 
 EXTRA_OECONF = "--libdir=${base_libdir} --disable-lynx"
 
 # suppress warning, but don't bother with autonamer
 LEAD_SONAME = "libnss_llmnr.so"
 DEBIANNAME:${PN} = "libnss-llmnr"
-
 
 do_configure:prepend() {
 	sed -e 's/SUBDIRS=src doc/SUBDIRS\=src/' -i ${S}/Makefile.am
