@@ -16,12 +16,26 @@ filters are opened and closed in quick succession, as on zapping with a reader o
    lets go of the mutex for NEXUS_Recpump_Close and takes it again afterwards.
 
 Both fit into the existing code: the first replaces a printk, the second values that the driver
-computes twice. The file size stays the same. One relocation is turned into R_ARM_NONE (the
-printk), one moves along with its call (NEXUS_Recpump_Close).
+computes twice. One relocation is turned into R_ARM_NONE (the printk), one moves along with its
+call (NEXUS_Recpump_Close).
 
-The script does not depend on a particular build: it finds the functions through the symbol table
-and compares every instruction it replaces. If anything does not look as expected it stops with
-exit status 2 and leaves the file untouched. An already patched file is left alone (exit 0).
+The video PES filter has a recpump of its own, guarded by a mutex of its own, with the same
+faults; it hangs on zapping or on shutdown when a reader keeps the video PID busy (FCC):
+
+3. The function that stops it holds the mutex while NEXUS_Recpump_Close waits for a running
+   video_recpump_dataready, and that callback waits for the mutex. The patch takes the recpump
+   out of its place while holding the mutex, lets go of the mutex and closes the recpump
+   afterwards. Five relocations move along with their calls.
+
+4. video_recpump_dataready returns without letting go of the mutex when there is no recpump,
+   the filter is stopped, or no data can be read. The patch sends these four cases through the
+   release at the end of the function.
+
+The file size stays the same. The script does not depend on a particular build: it finds the
+functions through the symbol table (the video stop function, which has no symbol, through its
+calls) and compares every instruction it replaces. If anything does not look as expected it stops
+with exit status 2 and leaves the file untouched. Parts that are patched already are left alone;
+a file with all of them is not written (exit 0).
 
 Usage: patch_dvb_recpump.py [--check] [-o OUT] <path/to/dvb-bcmXXXX.ko>
 Exit status: 0 patched / nothing to do, 2 unrecognised build (file untouched), 1 usage.
@@ -32,10 +46,13 @@ import sys
 
 R_ARM_NONE = 0
 R_ARM_CALL = 28
+R_ARM_JUMP24 = 29
 BL = 0xebfffffe                 # bl to an import, the relocation fills in the target
+B = 0xeafffffe                  # b to an import
 READY, READY_AT = "bcm7335_recpump_dataready", 0x18
 STOP, STOP_AT = "bcm7335_recpump_stop", 0x17c
 GET_AT, RELEASE_AT = 0x8c, 0x214        # where bcm7335_recpump_stop takes and releases the mutex
+VREADY = "video_recpump_dataready"
 ANY = None
 
 READY_OLD = [
@@ -83,6 +100,41 @@ STOP_OLD = [
     ANY,                        # strgt r3, [r2, #mine]
     0xe0842005,                 # add r2, r4, r5
 ]
+
+# the video stop function; H, M and F: ldr/str of the recpump, the mutex and the flag
+VSTOP_OLD = [
+    0xe92d4038,                 # push {r3, r4, r5, lr}
+    0xe59f404c,                 # ldr r4, =video
+    ANY,                        # ldr r3, [r4, #H]
+    0xe3530000,                 # cmp r3, #0
+    0x08bd8038,                 # popeq {r3, r4, r5, pc}
+    ANY,                        # ldr r0, [r4, #M]
+    0xe3a05000,                 # mov r5, #0
+    BL,                         # bl NEXUS_BKNI_AcquireMutex
+    ANY,                        # ldr r0, [r4, #H]
+    ANY,                        # str r5, [r4, #F]
+    BL,                         # bl NEXUS_Recpump_Stop
+    ANY,                        # ldr r0, [r4, #H]
+    BL,                         # bl NEXUS_Recpump_RemoveAllPidChannels
+    ANY,                        # ldr r0, [r4, #H]
+    BL,                         # bl NEXUS_Recpump_Close
+    0xe59f3018,                 # ldr r3, =pid
+    ANY,                        # str r5, [r4, #H]
+    0xe3e02000,                 # mvn r2, #0
+    ANY,                        # ldr r0, [r4, #M]
+    0xe5832000,                 # str r2, [r3]
+    0xe8bd4038,                 # pop {r3, r4, r5, lr}
+    B,                          # b NEXUS_BKNI_ReleaseMutex
+]
+VSTOP_CALLS = ((7, "NEXUS_BKNI_AcquireMutex", R_ARM_CALL), (10, "NEXUS_Recpump_Stop", R_ARM_CALL),
+               (12, "NEXUS_Recpump_RemoveAllPidChannels", R_ARM_CALL), (14, "NEXUS_Recpump_Close", R_ARM_CALL),
+               (21, "NEXUS_BKNI_ReleaseMutex", R_ARM_JUMP24))
+# where each of these calls goes, and of which kind it is then
+VSTOP_NEW_CALLS = {"NEXUS_BKNI_AcquireMutex": (6, R_ARM_CALL), "NEXUS_Recpump_Stop": (12, R_ARM_CALL),
+                   "NEXUS_Recpump_RemoveAllPidChannels": (14, R_ARM_CALL), "NEXUS_BKNI_ReleaseMutex": (19, R_ARM_CALL),
+                   "NEXUS_Recpump_Close": (21, R_ARM_JUMP24)}
+VREADY_OUT = (8, 11, 16, 19)    # the branches that skip the release
+VREADY_RELEASE = 47             # ldr r0, [r4, #M] ; bl NEXUS_BKNI_ReleaseMutex
 
 
 class Refuse(Exception):
@@ -132,15 +184,24 @@ class Elf:
     def words(self, addr, count):
         return [u32(self.d, self.text_off + addr + 4 * x) for x in range(count)]
 
-    def call(self, addr):
-        """Name of the import that the instruction at addr calls, None if there is no relocation."""
+    def rel(self, addr):
+        """(symbol name, type, file offset of the entry) of the relocation at addr, None if none."""
         entries = self.rel_at.get(addr)
         if not entries:
             return None
-        info = u32(self.d, entries[0] + 4)
-        if len(entries) != 1 or info & 0xff != R_ARM_CALL:
+        if len(entries) != 1:
             raise Refuse("unexpected relocation at 0x%x" % addr)
-        return self.syms[info >> 8][0]
+        info = u32(self.d, entries[0] + 4)
+        return self.syms[info >> 8][0], info & 0xff, entries[0]
+
+    def call(self, addr):
+        """Name of the import that the instruction at addr calls, None if there is no relocation."""
+        r = self.rel(addr)
+        if not r:
+            return None
+        if r[1] != R_ARM_CALL:
+            raise Refuse("unexpected relocation at 0x%x" % addr)
+        return r[0]
 
 
 def target(addr, bl):
@@ -155,6 +216,14 @@ def branch(addr, to):
 
 def based_on_r8(w):
     return w & ~0xf0000 | 0x80000
+
+
+def with_rd(w, rd):
+    return w & ~0xf000 | rd << 12
+
+
+def same(have, want):
+    return all(y is ANY or x == y for x, y in zip(have, want))
 
 
 def new_stop(e, at, old):
@@ -200,20 +269,15 @@ def new_stop(e, at, old):
     ]
 
 
-def same(have, want):
-    return all(y is ANY or x == y for x, y in zip(have, want))
-
-
-def patch(data):
-    """The patched file, None if it is patched already."""
-    e = Elf(data)
+def patch_ts(e, out):
+    """Faults 1 and 2 into out; False if they are patched already."""
     ready = e.func(READY, 416) + READY_AT
     stop = e.func(STOP, 572) + STOP_AT
     have_ready, have_stop = e.words(ready, len(READY_OLD)), e.words(stop, len(STOP_OLD))
     if have_ready == READY_NEW and have_stop[:6] == [0xe7940008, 0xe1a0b000, 0xe1a05008, BL, 0xe3a03000, 0xe7843008]:
         if e.call(stop + 8 * 4) != "NEXUS_Recpump_Close":
             raise Refuse("%s: patched, but without its relocation" % STOP)
-        return None
+        return False
     if not same(have_ready, READY_OLD):
         raise Refuse("%s: unexpected code" % READY)
     if not same(have_stop, STOP_OLD):
@@ -227,13 +291,108 @@ def patch(data):
     inside += [x for x in range(stop, stop + 4 * len(STOP_OLD), 4) if x in e.rel_at]
     if len(inside) != 3:
         raise Refuse("more relocations than expected")
-    out = bytearray(data)
     for at, words in ((ready, READY_NEW), (stop, new_stop(e, stop, have_stop))):
         struct.pack_into("<%dI" % len(words), out, e.text_off + at, *words)
     printk = e.rel_at[ready + 7 * 4][0]
-    struct.pack_into("<I", out, printk + 4, u32(data, printk + 4) & ~0xff | R_ARM_NONE)
+    struct.pack_into("<I", out, printk + 4, u32(e.d, printk + 4) & ~0xff | R_ARM_NONE)
     struct.pack_into("<I", out, e.rel_at[stop + 5 * 4][0], stop + 8 * 4)
-    return bytes(out)
+    return True
+
+
+def find_vstop(e):
+    """Start of the video stop function: its NEXUS_Recpump_Close, then the release of the mutex."""
+    found = []
+    for addr in list(e.rel_at):
+        r = e.rel(addr)
+        if not r or r[0] != "NEXUS_Recpump_Close":
+            continue
+        start, release = (addr - 14 * 4, 21) if r[1] == R_ARM_CALL else (addr - 21 * 4, 19)
+        after = e.rel(start + release * 4)
+        if after and after[0] == "NEXUS_BKNI_ReleaseMutex":
+            found.append(start)
+    if len(found) != 1:
+        raise Refuse("the video recpump stop function was not found (%d candidates)" % len(found))
+    return found[0]
+
+
+def new_vstop(old):
+    load_h, load_m, store_f, store_h = old[2], old[5], old[9], old[16]
+    if old[8] != with_rd(load_h, 0) or old[11] != old[8] or old[13] != old[8] or old[18] != load_m:
+        raise Refuse("video stop: unexpected access to the recpump or the mutex")
+    if (store_f ^ load_h) & 0xffff0000 != 0x00100000 or store_f >> 12 & 0xf != 5 or store_h != with_rd(load_h, 5) & ~0x00100000:
+        raise Refuse("video stop: unexpected store of the flag or the recpump")
+    return [
+        0xe92d4038,             # push {r3, r4, r5, lr}
+        0xe59f404c,             # ldr r4, =video
+        load_h,                 # ldr r3, [r4, #H]
+        0xe3530000,             # cmp r3, #0
+        0x08bd8038,             # popeq {r3, r4, r5, pc}
+        load_m,                 # ldr r0, [r4, #M]
+        BL,                     # bl NEXUS_BKNI_AcquireMutex
+        with_rd(load_h, 0),     # ldr r0, [r4, #H]
+        0xe3a03000,             # mov r3, #0
+        0xe58d0000,             # str r0, [sp]: popped into r0 at the end
+        with_rd(store_f, 3),    # str r3, [r4, #F]
+        with_rd(store_h, 3),    # str r3, [r4, #H]: the callback finds no recpump any more
+        BL,                     # bl NEXUS_Recpump_Stop
+        0xe59d0000,             # ldr r0, [sp]
+        BL,                     # bl NEXUS_Recpump_RemoveAllPidChannels
+        0xe59f3018,             # ldr r3, =pid
+        0xe3e02000,             # mvn r2, #0
+        0xe5832000,             # str r2, [r3]
+        load_m,                 # ldr r0, [r4, #M]
+        BL,                     # bl NEXUS_BKNI_ReleaseMutex
+        0xe8bd4031,             # pop {r0, r4, r5, lr}
+        B,                      # b NEXUS_Recpump_Close, without the mutex
+    ]
+
+
+def patch_video(e, out):
+    """Faults 3 and 4 into out; False if they are patched already."""
+    stop = find_vstop(e)
+    ready = e.func(VREADY, 208)
+    have_stop, have_ready = e.words(stop, len(VSTOP_OLD)), e.words(ready, 52)
+    if have_stop[9] == 0xe58d0000 and have_stop[20] == 0xe8bd4031:
+        if any((e.rel(stop + 4 * at) or ("", 0))[:2] != (name, ty) for name, (at, ty) in VSTOP_NEW_CALLS.items()):
+            raise Refuse("video stop: patched, but without its relocations")
+        if have_ready[8] & 0xffffff != 0x25:
+            raise Refuse("%s: not patched, but the video stop function is" % VREADY)
+        return False
+    if not same(have_stop, VSTOP_OLD):
+        raise Refuse("video stop: unexpected code")
+    for at, name, ty in VSTOP_CALLS:
+        r = e.rel(stop + 4 * at)
+        if not r or r[:2] != (name, ty):
+            raise Refuse("video stop: no call of %s at +0x%x" % (name, 4 * at))
+    if len([x for x in range(stop, stop + 4 * len(VSTOP_OLD), 4) if x in e.rel_at]) != len(VSTOP_CALLS):
+        raise Refuse("video stop: more relocations than expected")
+    new = new_vstop(have_stop)
+    if have_ready[4] != have_stop[5] or have_ready[6] != with_rd(have_stop[2], 0):
+        raise Refuse("%s: not the mutex and the recpump of the video stop function" % VREADY)
+    if have_ready[VREADY_RELEASE] != have_stop[5] or (e.rel(ready + 4 * (VREADY_RELEASE + 1)) or ("",))[0] != "NEXUS_BKNI_ReleaseMutex":
+        raise Refuse("%s: the release is not where it is expected" % VREADY)
+    out_ready = []
+    for at in VREADY_OUT:
+        w = have_ready[at]
+        if w >> 24 not in (0x0a, 0x1a) or at + 2 + (w & 0xffffff) != VREADY_RELEASE + 2:
+            raise Refuse("%s: unexpected branch at +0x%x" % (VREADY, 4 * at))
+        out_ready.append(w - 2)
+    struct.pack_into("<%dI" % len(new), out, e.text_off + stop, *new)
+    for at, w in zip(VREADY_OUT, out_ready):
+        struct.pack_into("<I", out, e.text_off + ready + 4 * at, w)
+    for at, name, _ty in VSTOP_CALLS:
+        entry = e.rel(stop + 4 * at)[2]
+        new_at, new_ty = VSTOP_NEW_CALLS[name]
+        struct.pack_into("<II", out, entry, stop + 4 * new_at, u32(e.d, entry + 4) & ~0xff | new_ty)
+    return True
+
+
+def patch(data):
+    """The patched file, None if it is patched already."""
+    e = Elf(data)
+    out = bytearray(data)
+    done = [patch_ts(e, out), patch_video(e, out)]     # a refusal of either leaves the file untouched
+    return bytes(out) if any(done) else None
 
 
 def main():
