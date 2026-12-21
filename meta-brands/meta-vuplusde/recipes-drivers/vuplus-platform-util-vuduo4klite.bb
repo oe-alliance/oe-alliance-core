@@ -1,6 +1,6 @@
 require vuplus-platform-util.inc
 
-SRCDATE = "20261026"
+SRCDATE = "20261218"
 
 KV = "4.1.20"
 
@@ -32,5 +32,5 @@ do_install:append() {
 
 FILES:${PN} += "${sysconfdir}/rcS.d/S05nexus"
 
-SRC_URI[md5sum] = "b7e5d2421ef06ddcf15203e41f529d30"
-SRC_URI[sha256sum] = "24f34ab13d4c21a87e6191861d13a39264d4fd079e1ab1369d6bb004ec3aaf77"
+SRC_URI[md5sum] = "ae40b074aac06e39783a0083340aa462"
+SRC_URI[sha256sum] = "792a0307df9529f2a5c6849047d761ec30115e116586af0ce4fb1c24903a8688"
