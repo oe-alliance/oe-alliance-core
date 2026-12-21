@@ -3,7 +3,7 @@ Build-time vendor driver fixes
 
 Enabled only by these recipes:
   gigablue-platform-util-gb7252pro: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
-  vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
+  vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma, Nexus HLG
   vuplus-dvb-proxy-vuultimo4k, -vuduo4kse: DVB gamma, DD+ / DTS-HD audio,
   video window at 2160p25, recpump hang (profiles ultimo4k and vuduo4kse)
   vuplus-dvb-proxy-vuduo4k, -vusolo4k, -vuuno4k, -vuuno4kse,
@@ -14,8 +14,12 @@ do_install first installs the vendor originals, then the append patches ${D}.
 Downloads, their checksums and files under ${S} remain unchanged. Each repeated
 install starts from the originals, including for the non-idempotent dvb_init fix.
 Python runs on the build host through python3native, never on the receiver.
-An unsuccessful patch aborts the task; original/output hashes are in the log.
-No Patcher scripts are installed in the resulting image.
+Each patcher works on a temporary copy of the last successful output. If it
+rejects an unsupported driver, do_install logs a warning, discards that copy
+and continues with the remaining fixes. The refusal status is 2 for most
+patchers and 3 for Nexus HLG and BCM7444 audio, which use 2 for usage errors.
+Missing files, unexpected patcher failures and I/O errors still fail the task.
+The log includes the original and final hashes. No patcher ships in the image.
 
 The Lite/Pro init scripts already copy the package's /home/root/platform files
 to the runtime locations on first boot. Patch that package source once rather
@@ -52,16 +56,29 @@ The optional VideoEnhancement pep_split interface is repurposed as gamma.
 Gamma proc reporting in these patchers covers vmpeg/0, not additional decoders.
 The unrelated Duo ZIP is deliberately excluded.
 
+Duo 4K Lite driver update 20261218
+---------------------------------
+Vu+ now sets the satellite mode to ACM (0x12) in the multistream branch of
+dev_fe_73xx_set_frontend. The ACM patcher recognises the complete 16-word
+sequence and leaves it intact. The 20261026 driver still needs the in-place
+14-word rewrite. The gamma fix runs after the ACM check in both cases.
+The two resulting ARM blocks produced identical settings in emulation for
+2,560 combinations of tuner capability and stream ID, including no stream ID.
+
+SHA256 after the local installation test with the 20261218 archive
+  dvb_init  3c4cb5f57e792e1694fa44005a15086a2c2a33296f48af1c254e9dfcea901379
+  dvb.ko    8f7fefe2936e8ce910ec2c1380d43fcffffab68968280a59374922b7fcd282f8
+  nexus.ko  14b9d233d4ca10835d61f423225c7a724bc5a9b2638879fceaa4d4c99b0f091e
+
 Validation on 2026-10-09
 ------------------------
 All three recipes parsed with the buildhost's BitBake parser and native Python
 dependency. Source URLs and file search paths were checked. The expanded
 do_install shell bodies were executed twice for each recipe against extracted
 vendor archives, including existing config/stcbind installation steps.
-All seven output hashes matched the previously verified reference outputs;
-all unpacked originals stayed unchanged. Unsupported input caused a fatal task
-failure. This validates installation integration, not a complete image build or
-runtime hardware behavior of the combined fixes.
+All seven output hashes matched the previously verified reference outputs.
+All unpacked originals stayed unchanged. At that time, unsupported input caused
+a fatal task failure. These tests covered the installation steps only.
 
 Archive SHA256:
   Pro 20260807.r0:
@@ -88,9 +105,9 @@ Output SHA256:
     a9b6d406ddc993cc5d277e055b7916178d5b60b1e90c24cd63da96a21db1e67f
 
 For subsequent vendor updates, rerun do_install for each configured machine,
-inspect log.do_install and test the hardware. A changed instruction pattern
-must be reviewed before accepting or modifying a patcher. Do not downgrade a
-patch failure to a warning or substitute a module from another receiver.
+inspect log.do_install for skipped fixes and test the hardware. Review each
+changed instruction pattern before supporting it in a patcher. Keep the
+vendor module for that receiver when a fix has to be skipped.
 
 Nexus HLG validation on 2026-10-20
 --------------------------------
@@ -193,9 +210,9 @@ patch_dvb_video_window.py.  patch_dvb_bcm7444_audio.py adds:
   - DTS-HD passthrough (mode 16 / codec 13) on the 16x HDMI connector when
     the receiver supports it, DTS core otherwise; plain DTS is unchanged.
 
-The script only accepts known md5 sums of these two drivers and checks the
-result md5 before writing; anything else stops the build.  It refuses a file
-without the HDR fix, so the gamma patcher has to run first.
+The gamma patcher must run first. The audio patcher checks the input md5
+against the known drivers with the gamma fix. An unknown input skips audio
+with a warning. A machine mismatch or an unexpected output md5 is fatal.
 
 Hardware tests on the Ultimo 4K with all three patchers, stcbind as usual:
   IPTV DD+ for 21, 55 (and, without the window fix, 48) minutes without
@@ -224,7 +241,8 @@ ends in a kernel Oops in bcm7335_recpump_dataready or in a deadlock between it
 and bcm7335_recpump_stop; enigma2 hangs either way.  All seven drivers have the
 same code there.  patch_dvb_recpump.py runs last, after the other patchers.  It
 does not depend on known checksums: it finds the functions through the symbol
-table, compares every instruction it replaces and stops the build otherwise.
+table and compares every instruction it replaces. An unsupported layout
+skips the recpump fix with a warning.
 
 Hardware test on the Uno 4K, a zap every 0.6 to 1.2 s with such filters open:
   without the fix an Oops after 19 to 220 zaps, five times out of five

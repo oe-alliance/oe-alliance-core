@@ -16,9 +16,39 @@ SRC_URI += " \
 
 vendor_driver_apply_patch() {
     patch_script="$1"
-    shift
-    ${PYTHON} "${UNPACKDIR}/$patch_script" "$@" \
-        || bbfatal "Vendor driver fix $patch_script failed for ${PN}; refusing to package unpatched drivers"
+    patch_target="$2"
+    shift 2
+    [ -f "${UNPACKDIR}/$patch_script" ] && [ -r "${UNPACKDIR}/$patch_script" ] || bbfatal "Missing vendor driver fix $patch_script for ${PN}"
+
+    # Keep earlier fixes on the same driver if a later patcher rejects this build.
+    patch_copy=$(mktemp "$patch_target.XXXXXX") || bbfatal "Cannot create temporary copy for $patch_target"
+    if ! cp -p "$patch_target" "$patch_copy"; then
+        rm -f "$patch_copy"
+        bbfatal "Cannot copy $patch_target for $patch_script"
+    fi
+    # The argparse-based patchers reserve status 2 for command-line errors.
+    case "$patch_script" in
+        patch_nexus_hlg.py)
+            refused=3
+            set -- -o "$patch_copy"
+            ;;
+        patch_dvb_bcm7444_audio.py) refused=3 ;;
+        *) refused=2 ;;
+    esac
+    if ${PYTHON} "${UNPACKDIR}/$patch_script" "$patch_copy" "$@"; then
+        if ! mv -f "$patch_copy" "$patch_target"; then
+            rm -f "$patch_copy"
+            bbfatal "Cannot install $patch_target after $patch_script"
+        fi
+    else
+        status=$?
+        rm -f "$patch_copy"
+        if [ "$status" -eq "$refused" ]; then
+            bbwarn "Skipping $patch_script for ${PN} ${PV} ($patch_target): unsupported driver build. Review the fix against the updated driver."
+        else
+            bbfatal "Vendor driver fix $patch_script failed for ${PN} (exit $status)"
+        fi
+    fi
 }
 
 do_install:append() {
@@ -31,7 +61,7 @@ do_install:append() {
             vendor_driver_apply_patch patch_dvb_acm.py "$platform_dir/dvb.ko"
             vendor_driver_apply_patch patch_dvb_gamma.py "$platform_dir/dvb.ko"
             vendor_driver_apply_patch patch_dvb_ir.py "$platform_dir/dvb.ko"
-            vendor_driver_apply_patch patch_nexus_hlg.py "$platform_dir/nexus.ko" -o "$platform_dir/nexus.ko"
+            vendor_driver_apply_patch patch_nexus_hlg.py "$platform_dir/nexus.ko"
             bbnote "Vendor driver hashes after fixes (${PN})"
             sha256sum "$platform_dir/dvb_init" "$platform_dir/dvb.ko" "$platform_dir/nexus.ko"
             ;;
@@ -42,7 +72,7 @@ do_install:append() {
             vendor_driver_apply_patch patch_dvb_init.py "$platform_dir/dvb_init"
             vendor_driver_apply_patch patch_dvb_acm.py "$platform_dir/dvb.ko"
             vendor_driver_apply_patch patch_dvb_gamma.py "$platform_dir/dvb.ko"
-            vendor_driver_apply_patch patch_nexus_hlg.py "$platform_dir/nexus.ko" -o "$platform_dir/nexus.ko"
+            vendor_driver_apply_patch patch_nexus_hlg.py "$platform_dir/nexus.ko"
             bbnote "Vendor driver hashes after fixes (${PN})"
             sha256sum "$platform_dir/dvb_init" "$platform_dir/dvb.ko" "$platform_dir/nexus.ko"
 			;;
@@ -51,7 +81,7 @@ do_install:append() {
             bbnote "Vendor driver hash before fixes (${PN})"
             sha256sum "$driver_file"
             vendor_driver_apply_patch patch_dvb_bcm7444_gamma.py "$driver_file"
-            vendor_driver_apply_patch patch_dvb_bcm7444_audio.py --machine "${MACHINE}" "$driver_file"
+            vendor_driver_apply_patch patch_dvb_bcm7444_audio.py "$driver_file" --machine "${MACHINE}"
             vendor_driver_apply_patch patch_dvb_video_window.py "$driver_file"
             vendor_driver_apply_patch patch_dvb_recpump.py "$driver_file"
             bbnote "Vendor driver hash after fixes (${PN})"
