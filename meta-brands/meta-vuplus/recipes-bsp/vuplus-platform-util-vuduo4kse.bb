@@ -1,5 +1,8 @@
 require vuplus-platform-util.inc
 
+VUPLUS_KERNEL = "4.1.45-1.17"
+VUPLUS_CHIP = "7444"
+
 COMPATIBLE_MACHINE = "^(vuduo4kse)$"
 
 RDEPENDS:${PN} += "mmc-utils"
@@ -7,7 +10,7 @@ RDEPENDS:${PN} += "mmc-utils"
 PV = "17.1"
 SRCDATE = "20250528"
 SRCDATE_PR = "r0"
-PR:append = ".0"
+PR:append = ".1"
 
 S = "${UNPACKDIR}/platform-util-vuduo4kse"
 

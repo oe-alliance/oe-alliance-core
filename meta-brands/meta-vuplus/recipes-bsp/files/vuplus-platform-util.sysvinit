@@ -1,0 +1,96 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          platform-util
+# Required-Start:    kmod bootmisc
+# Required-Stop:
+# Should-Start:      checkroot
+# Should-Stop:
+# Default-Start:     S
+# Default-Stop:
+# Short-Description: Start the Vu+ DVB proxy and framebuffer.
+### END INIT INFO
+
+DRV_PATH=/lib/modules/@KERNEL@/extra
+DVB_MODULE="$DRV_PATH/dvb-bcm@CHIP@.ko"
+MODEL=@MACHINE@
+EARLY=false
+
+# Keep S65 as the normal entry and wait for the display only there.
+if [ "${0##*/}" = "@EARLY@" ]; then
+    [ "$1" = start ] || exit 0
+    [ -x /usr/bin/dvb_server ] && [ -x /usr/bin/init_client ] || exit 0
+    [ -f "$DVB_MODULE" ] && [ -f "$DRV_PATH/brcmfb.ko" ] || exit 0
+    for module in procmk bcm_event dvb_base; do
+        [ -f "$DRV_PATH/$module.ko" ] || exit 0
+    done
+    if [ "$MODEL" = vuultimo4k ]; then
+        [ -f "$DRV_PATH/wakeup_drv.ko" ] || exit 0
+    fi
+    if [ "$MODEL" = vuduo4k ]; then
+        [ -x /usr/bin/bp3flash.py ] && [ -b /dev/mmcblk0 ] || exit 0
+    fi
+    grep -q ' /dev devtmpfs ' /proc/mounts || exit 0
+    [ -L /tmp ] && grep -q ' /var/volatile tmpfs ' /proc/mounts || exit 0
+    mkdir -p -m 1777 /var/volatile/tmp /dev/shm || exit 0
+    [ -d /tmp ] || exit 0
+    EARLY=true
+fi
+
+start_proxy() {
+    # Do not repeat the Duo 4K firmware step if S65 retries a failed module load.
+    if [ "$MODEL" = vuduo4k ] && [ ! -e /dev/brcm0 ] && [ ! -e /var/volatile/vu-bp3.done ]; then
+        bp3flash.py 2>/dev/null
+        if [ "$EARLY" = true ]; then
+            : > /var/volatile/vu-bp3.done
+        fi
+    fi
+    for module in procmk bcm_event dvb_base; do
+        if [ ! -d "/sys/module/$module" ]; then
+            if ! insmod "$DRV_PATH/$module.ko" && [ "$EARLY" = true ]; then
+                return 1
+            fi
+        fi
+    done
+
+    start-stop-daemon --start --quiet --exec /usr/bin/dvb_server -- &
+    if [ ! -e /dev/brcm0 ]; then
+        mknod -m a=rw /dev/brcm0 c 30 0 || return 1
+    fi
+    set -- "$DVB_MODULE" "$DRV_PATH/brcmfb.ko"
+    if [ "$MODEL" = vuultimo4k ]; then
+        set -- "$@" "$DRV_PATH/wakeup_drv.ko"
+    fi
+    start-stop-daemon --start --quiet --exec /usr/bin/init_client "$@" -- &
+}
+
+if [ -e /sys/class/net/sys0 ]; then
+    ifconfig sys0 up
+fi
+
+case "$1" in
+  start)
+    if [ "$EARLY" = true ]; then
+        [ -e /dev/brcm0 ] || start_proxy
+        exit 0
+    fi
+    # Either process can fail after brcm0 has been created. start-stop-daemon
+    # checks the executable so the surviving process keeps running.
+    if [ ! -e /dev/brcm0 ]; then
+        start_proxy || exit 1
+    elif [ ! -c /dev/fb0 ] && ! { pidof dvb_server >/dev/null && pidof init_client >/dev/null; }; then
+        start_proxy || exit 1
+    fi
+
+    while [ ! -c /dev/fb0 ]; do
+        usleep 100000
+    done
+    ;;
+  stop|restart)
+    ;;
+  *)
+    echo "Usage: /etc/init.d/vuplus-platform-util {start|stop|restart}"
+    exit 1
+    ;;
+esac
+
+exit 0

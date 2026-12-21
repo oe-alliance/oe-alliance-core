@@ -1,5 +1,9 @@
 require vuplus-platform-util.inc
 
+VUPLUS_KERNEL = "3.14.28-1.12"
+VUPLUS_CHIP = "7444"
+PR:append = ".1"
+
 COMPATIBLE_MACHINE = "^(vuultimo4k)$"
 
 PV = "17.1"
