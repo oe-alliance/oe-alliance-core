@@ -28,11 +28,6 @@ do_populate_sysroot() {
 
 FILES:${PN} = "/home/root/platform /etc/init.d"
 
-inherit update-rc.d
-
-INITSCRIPT_PARAMS = "start 65 S . stop 90 0 ."
-INITSCRIPT_NAME = "gigablue-platform-util"
-
 require gigablue-platform-init.inc
 
 INSANE_SKIP:${PN} += "already-stripped"
