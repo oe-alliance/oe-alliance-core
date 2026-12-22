@@ -42,17 +42,19 @@ if [ -e /sys/class/net/sys0 ]; then
   ifconfig sys0 up
 fi
 
-if [ -d /home/root/platform ]; then
+# An empty or partially unpacked update must not replace a working platform.
+if [ "$1" = start ] && [ -f /home/root/platform/nexus.ko ] && [ -f /home/root/platform/dvb.ko ] &&
+   [ -f /home/root/platform/nxserver ] && [ -f /home/root/platform/dvb_init ]; then
   echo -n "Updating gigablue-platform-util..."
-  mkdir -p "$DRV_PATH"
-  mkdir -p /usr/share/platform/
-  chmod +x /home/root/platform/*
-  cp -rf /home/root/platform/* /usr/share/platform/
-  cp -rf /usr/share/platform/*.ko "$DRV_PATH/"
-  cp -rf /usr/share/platform/*.so /usr/lib/
-  ln -sf /usr/share/platform/config /usr/bin/config
-  ln -sf /usr/share/platform/dvb_init /usr/bin/dvb_init
-  ln -sf /usr/share/platform/nxserver /usr/bin/nxserver
+  # Keep the staged update for the next boot if installation fails.
+  mkdir -p "$DRV_PATH" /usr/share/platform || exit 1
+  chmod +x /home/root/platform/* || exit 1
+  cp -rf /home/root/platform/* /usr/share/platform/ || exit 1
+  cp -rf /usr/share/platform/*.ko "$DRV_PATH/" || exit 1
+  cp -rf /usr/share/platform/*.so /usr/lib/ || exit 1
+  ln -sf /usr/share/platform/config /usr/bin/config || exit 1
+  ln -sf /usr/share/platform/dvb_init /usr/bin/dvb_init || exit 1
+  ln -sf /usr/share/platform/nxserver /usr/bin/nxserver || exit 1
   rm -rf /home/root/platform/
   sync
   echo -n "gigablue-platform-util updated!"
@@ -62,20 +64,17 @@ case "$1" in
   start)
     echo -n "Starting gigablue-platform-util..."
 
-    start_platform || exit 1
-
-    while [ ! -c /dev/fb0 ]; do
-      usleep 50000
-    done
+    . /usr/share/platform-framebuffer.sh
+    start_with_framebuffer start_platform || exit 1
 
     echo -n "gigablue-platform-util is started"
     ;;
   stop)
     ;;
   restart)
-    "$0" stop
+    "$0" stop || exit 1
     sleep 1
-    "$0" start
+    exec "$0" start
     ;;
   *)
     echo "Usage: /etc/init.d/gigablue-platform-util {start|stop|restart}"

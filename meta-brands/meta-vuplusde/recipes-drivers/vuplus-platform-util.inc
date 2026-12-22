@@ -30,9 +30,7 @@ do_populate_sysroot() {
 
 FILES:${PN} = "/home/root/platform /etc/init.d"
 
-inherit update-rc.d
-
-INITSCRIPT_PARAMS = "start 65 S . stop 90 0 ."
 INITSCRIPT_NAME = "vuplus-platform-util"
+require recipes-bsp/platform-startup/platform-startup.inc
 
 INSANE_SKIP:${PN} += "already-stripped"

@@ -40,9 +40,7 @@ start_proxy() {
     # Do not repeat the Duo 4K firmware step if S65 retries a failed module load.
     if [ "$MODEL" = vuduo4k ] && [ ! -e /dev/brcm0 ] && [ ! -e /var/volatile/vu-bp3.done ]; then
         bp3flash.py 2>/dev/null
-        if [ "$EARLY" = true ]; then
-            : > /var/volatile/vu-bp3.done
-        fi
+        : > /var/volatile/vu-bp3.done
     fi
     for module in procmk bcm_event dvb_base; do
         if [ ! -d "/sys/module/$module" ]; then
@@ -63,6 +61,16 @@ start_proxy() {
     start-stop-daemon --start --quiet --exec /usr/bin/init_client "$@" -- &
 }
 
+ensure_proxy() {
+    # Either process can fail after brcm0 has been created. start-stop-daemon
+    # checks the executable so the surviving process keeps running.
+    if [ -e /dev/brcm0 ]; then
+        [ -c /dev/fb0 ] && return 0
+        pidof dvb_server >/dev/null && pidof init_client >/dev/null && return 0
+    fi
+    start_proxy
+}
+
 if [ -e /sys/class/net/sys0 ]; then
     ifconfig sys0 up
 fi
@@ -73,17 +81,8 @@ case "$1" in
         [ -e /dev/brcm0 ] || start_proxy
         exit 0
     fi
-    # Either process can fail after brcm0 has been created. start-stop-daemon
-    # checks the executable so the surviving process keeps running.
-    if [ ! -e /dev/brcm0 ]; then
-        start_proxy || exit 1
-    elif [ ! -c /dev/fb0 ] && ! { pidof dvb_server >/dev/null && pidof init_client >/dev/null; }; then
-        start_proxy || exit 1
-    fi
-
-    while [ ! -c /dev/fb0 ]; do
-        usleep 100000
-    done
+    . /usr/share/platform-framebuffer.sh
+    start_with_framebuffer ensure_proxy || exit 1
     ;;
   stop|restart)
     ;;
