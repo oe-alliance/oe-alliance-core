@@ -10,13 +10,14 @@ SRC_URI:append:amlx4sd = " file://0001-one-image-for-bifrost-and-csf.patch;patch
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
-PR = "r1"
+PR = "r2"
 PR:append:amlx4sd = ".1"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}/kernel/drivers/gpu/arm"
 
 # SM1 uses the Bifrost job manager. The board clock is managed by the
-# Amlogic platform code in this driver.
-EXTRA_OEMAKE += "CONFIG_MALI_DEVFREQ=n CONFIG_MALI_CSF_SUPPORT=n KCFLAGS=-DCONFIG_MALI_LOW_MEM=0"
+# Amlogic platform code in this driver. Its DVFS also provides cur_freq and
+# the utilization in /sys/class/mpgpu.
+EXTRA_OEMAKE += "CONFIG_MALI_DEVFREQ=n CONFIG_MALI_MIDGARD_DVFS=y CONFIG_MALI_CSF_SUPPORT=n KCFLAGS=-DCONFIG_MALI_LOW_MEM=0"
 KERNEL_MODULE_AUTOLOAD += "mali_kbase"
 
 do_install:append() {
