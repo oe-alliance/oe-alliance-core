@@ -13,3 +13,12 @@ RDEPENDS:${PN}:append:openvix = " ${@bb.utils.contains("MACHINE_FEATURES", "e2eg
 # limit (--enable-egl-canvas-scaling, see configure.ac) - only for EGL machines
 # that do NOT have E2EGL_WQHD_FEATURE, i.e. that cannot take a 1440p canvas as is.
 EXTRA_OECONF:append:openvix = " ${@bb.utils.contains('MACHINE_FEATURES', 'e2egl', '' if d.getVar('E2EGL_WQHD_FEATURE') else '--enable-egl-canvas-scaling', '', d)}"
+
+
+# The built in 5002 (ffmpeg) player module, lib/service/ext3 -> ${libdir}/enigma2/libenigma2_ext3player.so.
+# configure only builds it when pkg-config finds libavformat, libavcodec, libavutil, libswresample and libswscale in
+# the sysroot; oe-alliance-core's enigma2.bb pulls ffmpeg in for openatv/openspa and alsamixer machines only.
+DEPENDS:append:openvix = " ffmpeg"
+RDEPENDS:${PN}:append:openvix = " ffmpeg"
+FILES:${PN}:append:openvix = " ${libdir}/enigma2/libenigma2_ext3player.so"
+INSANE_SKIP:${PN}:append:openvix = " dev-so"
