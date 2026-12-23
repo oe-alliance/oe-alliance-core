@@ -43,6 +43,8 @@
  * The FD655 has a fifth grid (0x66) for the colon and symbols. On a panel that uses
  * it, "colon-bits", "power-bits" ... name their bits there, e.g. colon-bits = <0x10>
  * on the Mutant XtreamZ; the colon is then no longer the dot of the second digit.
+ * "symbols-last": the panel has its digits on the first four grids (0x66 ... 0x6c)
+ * and the symbols on the last one (0x6e), as on the Axas A1 HD 4K.
  *
  * The panel is blanked at power off.
  */
@@ -73,6 +75,7 @@
 #define CMD_SYSTEM	0x48	/* second byte: intensity << 4 | display on */
 #define CMD_DIGIT0	0x68	/* digits at 0x68, 0x6a, 0x6c, 0x6e */
 #define CMD_GRID4	0x66	/* FD655: a fifth grid, the colon and symbols */
+#define CMD_LAST	0x6e	/* the symbols with "symbols-last", digits from 0x66 */
 #define SEG_DOT		0x80
 #define HT_MODE		0x03	/* seven digits of ten segments */
 #define HT_WRITE	0x44	/* write to a fixed address */
@@ -126,6 +129,7 @@ struct fd650 {
 	struct ram_pos seg[DIGITS][7];	/* HT1628: segments a..g of each digit */
 	u8 segbit[8];			/* FD650: bit of the segments a..g and the dot */
 	bool grid4;			/* FD655: the symbols on the fifth grid */
+	bool symbols_last;		/* ... behind the digits, not in front of them */
 	bool lan, wifi;
 	bool switched[SYMBOL_FILES];	/* the symbol_* files */
 	struct notifier_block net_nb;
@@ -307,6 +311,8 @@ static int fd650_layout(struct device *dev, struct fd650 *p)
 		p->grid4 = true;
 	}
 
+	p->symbols_last = of_property_read_bool(dev->of_node, "symbols-last");
+
 	for (i = 0; i < 8; i++)
 		p->segbit[i] = i;
 	if (of_property_read_u32_array(dev->of_node, "segment-bits", bits, 8))
@@ -380,10 +386,12 @@ static void fd650_update(struct fd650 *p, const u8 *digits)
 		/* the colon on the fifth grid instead of this dot */
 		if (i == COLON_DIGIT && p->symbol[SYM_COLON].bits)
 			segments &= ~SEG_DOT;
-		fd650_cmd(p, CMD_DIGIT0 + 2 * i, fd650_segments(p, segments));
+		fd650_cmd(p, (p->symbols_last ? CMD_GRID4 : CMD_DIGIT0) + 2 * i,
+			  fd650_segments(p, segments));
 	}
 	if (p->grid4)
-		fd650_cmd(p, CMD_GRID4, fd650_grid4(p, digits));
+		fd650_cmd(p, p->symbols_last ? CMD_LAST : CMD_GRID4,
+			  fd650_grid4(p, digits));
 }
 
 static void fd650_format(const u8 *input, size_t count, u8 *digits)

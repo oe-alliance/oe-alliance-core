@@ -4,11 +4,12 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec
 COMPATIBLE_MACHINE = "^allwinnersd$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 # r1: the power keys of the keymap in use go to the RTC for the wakeup, not only taught ones
-PR = "r1"
+# r2: the Axas A1 HD 4K
+PR = "r2"
 
 # One keymap per box profile (ALLWINNERSD_PROFILES), named after it.
 SRC_URI = "file://allwinnersd-ir-keymap file://81-allwinnersd-remote.rules \
-    file://infinity-dark.toml file://mutant-xtreamz.toml"
+    file://infinity-dark.toml file://mutant-xtreamz.toml file://axas-a1.toml"
 S = "${UNPACKDIR}"
 
 do_install() {

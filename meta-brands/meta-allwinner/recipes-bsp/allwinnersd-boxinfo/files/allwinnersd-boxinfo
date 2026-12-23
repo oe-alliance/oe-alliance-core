@@ -25,7 +25,7 @@ not carry them. They are copied once from the box's own Android into /lib/firmwa
 them. Without them the generic NVRAM of allwinnersd-brcm-firmware stays in use. A Unisoc
 UWE5622 gets its firmware and Bluetooth calibration in /lib/firmware/uwe5622 and its WLAN
 calibration in /lib/firmware, where its drivers open them; allwinnersd-uwe5622 starts it
-afterwards.
+afterwards. The same for the firmware of an iComm SSV6006C (allwinnersd-ssv6x5x).
 """
 
 import re
@@ -59,8 +59,13 @@ MODULES = {
 UNISOC = {
 	"mutant,xtreamz": "wifi_2355b001_1ant.ini",
 }
+# An iComm SSV6006C (allwinnersd-ssv6x5x, which starts after this): its firmware.
+ICOMM = {
+	"axas,a1-hd-4k": "ssv6x5x-sw.bin",
+}
 UNISOC_FILES = ("wcnmodem.bin", "bt_configure_pskey.ini", "bt_configure_rf.ini")
-MODULE_DIRS = ("vendor/modules", "modules", "vendor/etc/firmware", "etc/firmware", "vendor/etc", "etc")
+MODULE_DIRS = ("vendor/modules", "modules", "vendor/etc/firmware", "etc/firmware", "vendor/etc", "etc",
+               "vendor/etc/firmware/ssv6x5x", "etc/firmware/ssv6x5x")
 FIRMWARE = "/lib/firmware/updates/brcm"
 FIRMWARE_UNISOC = "/lib/firmware/uwe5622"
 MAX_FILE = 4 << 20
@@ -369,6 +374,8 @@ def missingModuleFiles():
 	elif board in UNISOC:
 		targets = {name: f"{FIRMWARE_UNISOC}/{name}" for name in UNISOC_FILES}
 		targets[UNISOC[board]] = f"/lib/firmware/{UNISOC[board]}"
+	elif board in ICOMM:
+		targets = {ICOMM[board]: f"/lib/firmware/{ICOMM[board]}"}
 	else:
 		return {}
 	return {name: target for name, target in targets.items() if not isfile(target)}

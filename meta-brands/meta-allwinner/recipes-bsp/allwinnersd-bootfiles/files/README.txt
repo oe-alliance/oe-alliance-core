@@ -1,8 +1,10 @@
 Allwinner SD image - Enigma2 from SD card, Android stays in the eMMC
 ==================================================================
 @MACHINE@: Android TV boxes with the Allwinner @SOC@.
-One image for all boxes: a box profile holds the boot loader of the box (its DRAM
-and power settings) and names the device tree of the box.
+Every box has an SD card image of its own, *-<box profile>-sdcard.img: the boot loader
+in it holds the DRAM and power settings of that box and names its device tree. Never use
+the card of another box: a wrong memory voltage can damage it. All else is the same, also
+the *_multiboot.zip for the slots.
 
 Box profiles
 ------------
@@ -10,7 +12,8 @@ Box profiles
 
 Start
 -----
-1. Write the *-sdcard.img to a micro SD card (balenaEtcher, Rufus, dd).
+1. Write the *-<box profile>-sdcard.img of your box to a micro SD card (balenaEtcher,
+   Rufus, dd).
 2. Insert the card, then plug in the power. The boot ROM of the box starts the SD
    card before the internal eMMC. The front LED lights up as soon as the boot loader
    of the card runs.

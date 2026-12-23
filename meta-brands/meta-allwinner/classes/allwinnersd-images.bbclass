@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Generic Allwinner SD card (allwinnersd): one SD card image for the Allwinner H6 boxes
-# (H616/H618 later) with boot menu and four slots, plus the ofgwrite/OE-Alliance multiboot
-# ZIP. The box profile chooses the boot loader (DRAM and PMIC setup of the box) and the
-# device tree; Android stays in the eMMC and is never written to.
+# Generic Allwinner SD card (allwinnersd): the SD card with boot menu and four slots, plus the
+# ofgwrite/OE-Alliance multiboot ZIP. The boot loader holds the DRAM and PMIC setup of one box
+# and names its device tree, so every box profile gets an SD card image of its own, with the
+# profile in the file name: <image>-<profile>-sdcard.img.zip. All else on the card, and the
+# multiboot ZIP, is the same for every box. Android stays in the eMMC and is never written to.
 #
 # SD layout (MBR, 512-byte sectors):
-#   8 KiB                 u-boot-sunxi-with-spl.bin of the default profile: the boot ROM
+#   8 KiB                 u-boot-sunxi-with-spl.bin of the box profile: the boot ROM
 #                         loads the SPL from there (SPL, TF-A BL31, crust, U-Boot; up to 4 MiB)
 #   p1  FAT32 AWSDBOOT    4 MiB .. 260 MiB  boot.scr, device_trees/, profiles/, STARTUP*,
 #                                           bootconfig.txt, rc_keymap.toml (remote control
@@ -146,8 +147,8 @@ fakeroot do_allwinnersd_image() {
     mcopy -spi boot.fat boot/* ::/
     fsck.fat -n boot.fat
 
-    # Disk: boot loader of the default profile at 8 KiB, in front of the partitions.
-    disk="$name-sdcard.img"
+    # Disk: the partitions, the same for every box.
+    disk="$name.img"
     dataSectors=$(expr $(stat -c %s data.ext4) / 512)
     truncate -s $(expr \( $dataStart + $dataSectors \) \* 512) "$disk"
     sfdisk "$disk" <<END
@@ -159,24 +160,37 @@ start=$bootStart, size=$(expr ${ALLWINNERSD_BOOT_MIB} \* 2048), type=c, bootable
 start=$kernelStart, size=$kernelCount, type=da
 start=$dataStart, size=$dataSectors, type=83
 END
-    spl="$uboot/${ALLWINNERSD_DEFAULT_PROFILE}/u-boot-sunxi-with-spl.bin"
-    test $(stat -c %s "$spl") -le $(expr \( $bootStart - 16 \) \* 512)
-    dd if="$spl" of="$disk" bs=1024 seek=8 conv=notrunc status=none
     dd if=boot.fat of="$disk" bs=1M seek=$(expr $bootStart / 2048) conv=notrunc,sparse status=none
     dd if=kernel.bin of="$disk" bs=1M seek=$(expr $kernelStart / 2048) conv=notrunc,sparse status=none
     dd if=data.ext4 of="$disk" bs=1M seek=$(expr $dataStart / 2048) conv=notrunc,sparse status=none
     sfdisk --verify "$disk"
     test "$(sfdisk --disk-id "$disk")" = "$(printf '0x%08x' ${ALLWINNERSD_DISK_ID})"
-    zip -q -6 "release/$disk.zip" "$disk"
+
+    # The boot loader of a box profile at 8 KiB, in front of the partitions, makes it the card
+    # of that box; first clear the one of the profile before.
+    test -n "${ALLWINNERSD_PROFILES}"
+    for profile in ${ALLWINNERSD_PROFILES}; do
+        spl="$uboot/$profile/u-boot-sunxi-with-spl.bin"
+        test $(stat -c %s "$spl") -le $(expr \( $bootStart - 16 \) \* 512)
+        mv "$disk" "$name-$profile-sdcard.img"
+        disk="$name-$profile-sdcard.img"
+        dd if=/dev/zero of="$disk" bs=512 seek=16 count=$(expr $bootStart - 16) conv=notrunc status=none
+        dd if="$spl" of="$disk" bs=1024 seek=8 conv=notrunc status=none
+        zip -q -6 "release/$disk.zip" "$disk"
+    done
     install -m 0644 release/*.zip "$output/"
 }
 addtask allwinnersd_image after do_image_tar before do_image_complete
 
 allwinnersd_image_finalize() {
     cd "${IMGDEPLOYDIR}"
-    for file in "${IMAGE_NAME}_multiboot.zip" "${IMAGE_NAME}-sdcard.img.zip"; do
+    files="${IMAGE_NAME}_multiboot.zip"
+    for profile in ${ALLWINNERSD_PROFILES}; do
+        files="$files ${IMAGE_NAME}-$profile-sdcard.img.zip"
+    done
+    for file in $files; do
         unzip -tq "$file"
     done
-    sha256sum "${IMAGE_NAME}_multiboot.zip" "${IMAGE_NAME}-sdcard.img.zip" > "${IMAGE_NAME}.sha256"
+    sha256sum $files > "${IMAGE_NAME}.sha256"
 }
 IMAGE_POSTPROCESS_COMMAND:append = " allwinnersd_image_finalize"

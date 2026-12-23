@@ -1,0 +1,519 @@
+From 0a4d1cd3a608020c83f780598e7f721f2c630593 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 16:14:51 +0000
+Subject: [PATCH] arm64: dts: allwinner: h616: add the Axas A1 HD 4K
+
+H616 family (IK316, chip type 5d00) TV box with 2 GB DDR3, AXP1530
+(the AXP313A) on r_i2c, AC200 EPHY (RMII), iComm SSV6006C WLAN and an
+FD655 four digit front display with symbols. Pins and voltages from
+the Android device tree of the box: card detect on PF6, the supply of
+the second USB port on PH8, the display on PH6/PH7. The digits and
+symbols of the display were tried out on the box.
+
+The chip has its own CPU table: the common one takes chip type 5d00
+for bin 0 and would run it at 1.05 V where its Android gives 1.10 V.
+---
+ arch/arm64/boot/dts/allwinner/Makefile        |   1 +
+ .../dts/allwinner/sun50i-h616-axas-a1.dts     | 478 ++++++++++++++++++
+ 2 files changed, 479 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/allwinner/sun50i-h616-axas-a1.dts
+
+diff --git a/arch/arm64/boot/dts/allwinner/Makefile b/arch/arm64/boot/dts/allwinner/Makefile
+index 61e844639..b31939801 100644
+--- a/arch/arm64/boot/dts/allwinner/Makefile
++++ b/arch/arm64/boot/dts/allwinner/Makefile
+@@ -52,6 +52,7 @@ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-tanix-tx6.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-tanix-tx6-mini.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h313-tanix-tx1.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h313-x96q.dtb
++dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-axas-a1.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-bigtreetech-cb1-manta.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-bigtreetech-pi.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-mutant-xtreamz.dtb
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h616-axas-a1.dts b/arch/arm64/boot/dts/allwinner/sun50i-h616-axas-a1.dts
+new file mode 100644
+index 000000000..8112c80c3
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h616-axas-a1.dts
+@@ -0,0 +1,478 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Axas A1 HD 4K: Allwinner IK316 (H616 family, chip type 5d00) TV box.
++ * 2 GiB DDR3, 16 GB eMMC, microSD, AXP1530 PMIC (the AXP313A) on R_I2C,
++ * 100 Mbit/s LAN on the AC200 EPHY, SSV6006C WLAN (SDIO, mmc1), FD655
++ * four digit front display with symbols, IR receiver, S/PDIF, HDMI.
++ *
++ * The values come from the Android device tree of the box: DCDC1
++ * VDD-GPU/SYS, DCDC2 VDD-CPU, DCDC3 VCC-DRAM (1.5 V, DDR3), ALDO1 1.8 V,
++ * DLDO1 3.3 V.
++ */
++
++/dts-v1/;
++
++#include "sun50i-h616.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++
++/ {
++	model = "Axas A1 HD 4K";
++	compatible = "axas,a1-hd-4k", "allwinner,sun50i-h616";
++	/* ro.product.model of the box's Android (allwinnersd-boxinfo) */
++	oe-alliance,android-model = "A1HD";
++
++	aliases {
++		ethernet0 = &emac1;
++		ethernet1 = &sdio_wifi;
++		serial0 = &uart0;
++		/* SD card first: mmcblk0 is the card the image runs from */
++		mmc0 = &mmc0;
++		mmc1 = &mmc1;
++		mmc2 = &mmc2;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	connector {
++		compatible = "hdmi-connector";
++		type = "a";
++
++		port {
++			hdmi_con_in: endpoint {
++				remote-endpoint = <&hdmi_out_con>;
++			};
++		};
++	};
++
++	/*
++	 * This chip needs more voltage than bin 0 of the common table, which
++	 * its chip type 5d00 selects (1.05 V at 1.2 GHz, up to 1.416 GHz).
++	 * The table its Android runs it with.
++	 */
++	cpu_opp_table: opp-table-cpu {
++		compatible = "allwinner,sun50i-h616-operating-points";
++		nvmem-cells = <&cpu_speed_grade>;
++		opp-shared;
++
++		opp-480000000 {
++			opp-hz = /bits/ 64 <480000000>;
++			opp-microvolt = <900000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x3f>;
++		};
++
++		opp-600000000 {
++			opp-hz = /bits/ 64 <600000000>;
++			opp-microvolt = <900000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x3f>;
++		};
++
++		opp-792000000 {
++			opp-hz = /bits/ 64 <792000000>;
++			opp-microvolt = <940000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x3f>;
++		};
++
++		opp-1008000000 {
++			opp-hz = /bits/ 64 <1008000000>;
++			opp-microvolt = <1020000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x3f>;
++		};
++
++		opp-1200000000 {
++			opp-hz = /bits/ 64 <1200000000>;
++			opp-microvolt = <1100000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x3f>;
++		};
++
++		opp-1296000000 {
++			opp-hz = /bits/ 64 <1296000000>;
++			opp-microvolt = <1120000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x3f>;
++		};
++	};
++
++	/*
++	 * Four digit display with symbols, FD655 on two GPIOs (Android
++	 * "fd655_para"). Its digits sit on the first four grids and the
++	 * symbols on the last one, tried out on the box.
++	 */
++	front-display {
++		compatible = "oe-alliance,amlx3sd-fd650";
++		clk-gpios = <&pio 7 6 GPIO_ACTIVE_HIGH>; /* PH6 */
++		dio-gpios = <&pio 7 7 GPIO_ACTIVE_HIGH>; /* PH7 */
++		symbols-last;
++		lan-bits = <0x01>;
++		wifi-bits = <0x02>;
++		play-bits = <0x04>;
++		pause-bits = <0x08>;
++		colon-bits = <0x10>;
++		timer-bits = <0x20>;	/* clock */
++		pvr-bits = <0x40>;	/* USB */
++	};
++
++	reg_vcc5v: vcc5v {
++		/* board wide 5V supply directly from the DC input */
++		compatible = "regulator-fixed";
++		regulator-name = "vcc-5v";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		regulator-always-on;
++	};
++
++	/*
++	 * The video engine bypasses the IOMMU (see &iommu), so its buffers
++	 * are contiguous: about 16 MiB a 10-bit 4K picture, and FFmpeg holds
++	 * some 20 of them. The engine takes 32-bit addresses: below 4 GiB.
++	 * Reusable: the kernel lends the area to movable pages meanwhile.
++	 */
++	reserved-memory {
++		linux,cma {
++			compatible = "shared-dma-pool";
++			reusable;
++			size = <0x0 0x20000000>;
++			alloc-ranges = <0x0 0x50000000 0x0 0x70000000>;
++			linux,cma-default;
++		};
++	};
++
++	reg_vcc3v3: vcc3v3 {
++		/* discrete 3.3V regulator */
++		compatible = "regulator-fixed";
++		regulator-name = "vcc-3v3";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		regulator-always-on;
++	};
++
++	/* Android "usb_drv_vbus_gpio" of the second USB controller */
++	reg_usb1_vbus: usb1-vbus {
++		compatible = "regulator-fixed";
++		regulator-name = "usb1-vbus";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		vin-supply = <&reg_vcc5v>;
++		enable-active-high;
++		gpio = <&pio 7 8 GPIO_ACTIVE_HIGH>; /* PH8 */
++	};
++
++	sound-spdif {
++		compatible = "simple-audio-card";
++		simple-audio-card,name = "sun50i-h616-spdif";
++
++		simple-audio-card,cpu {
++			sound-dai = <&spdif>;
++		};
++
++		simple-audio-card,codec {
++			sound-dai = <&spdif_out>;
++		};
++	};
++
++	spdif_out: spdif-out {
++		#sound-dai-cells = <0>;
++		compatible = "linux,spdif-dit";
++	};
++
++	/* Android "wlan": wlan_regon PG18, the 32 kHz clock on PG10 */
++	wifi_pwrseq: pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		clocks = <&rtc CLK_OSC32K_FANOUT>;
++		clock-names = "ext_clock";
++		pinctrl-0 = <&x32clk_fanout_pin>;
++		pinctrl-names = "default";
++		reset-gpios = <&pio 6 18 GPIO_ACTIVE_LOW>; /* PG18 */
++		post-power-on-delay-ms = <200>;
++	};
++};
++
++&ac200 {
++	ac-ldoin-supply = <&reg_vcc3v3>;
++	ephy-vcc-supply = <&reg_vcc3v3>;
++	rtc-vcc-supply = <&reg_vcc3v3>;
++	tv-vcc-supply = <&reg_vcc3v3>;
++	status = "okay";
++};
++
++&ac200_ephy_ctl {
++	phy-mode = "rmii";
++	x-powers,phy-address = <1>;
++	status = "okay";
++};
++
++&ac200_pwm_clk {
++	status = "okay";
++};
++
++&ac300_ephy_package {
++	vcc-supply = <&reg_vcc3v3>;
++};
++
++&ahub {
++	status = "okay";
++};
++
++&codec {
++	allwinner,audio-routing = "Line Out", "LINEOUT";
++	status = "okay";
++};
++
++&cpu0 {
++	cpu-supply = <&reg_dcdc2>;
++	operating-points-v2 = <&cpu_opp_table>;
++};
++
++&cpu1 {
++	operating-points-v2 = <&cpu_opp_table>;
++};
++
++&cpu2 {
++	operating-points-v2 = <&cpu_opp_table>;
++};
++
++&cpu3 {
++	operating-points-v2 = <&cpu_opp_table>;
++};
++
++&de {
++	status = "okay";
++};
++
++&ehci0 {
++	status = "okay";
++};
++
++&ehci1 {
++	status = "okay";
++};
++
++&ehci2 {
++	status = "okay";
++};
++
++&ehci3 {
++	status = "okay";
++};
++
++/* Android: rmii, tx-delay 7, rx-delay 31 (steps of 100 ps) */
++&emac1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&rmii_pins>;
++	phy-mode = "rmii";
++	phy-handle = <&rmii_phy>;
++	phy-supply = <&reg_vcc3v3>;
++	allwinner,rx-delay-ps = <3100>;
++	allwinner,tx-delay-ps = <700>;
++	status = "okay";
++};
++
++&gpu {
++	mali-supply = <&reg_dcdc1>;
++	status = "okay";
++};
++
++&hdmi {
++	hvcc-supply = <&reg_aldo1>;
++	status = "okay";
++};
++
++&hdmi_out {
++	hdmi_out_con: endpoint {
++		remote-endpoint = <&hdmi_con_in>;
++	};
++};
++
++&hdmi_sound {
++	status = "okay";
++};
++
++/* the AC200 */
++&i2c3 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c3_pa_pins>;
++	status = "okay";
++};
++
++/*
++ * The video engine (masters 2 and 3) misses the TLB of the IOMMU on every
++ * second access: 10-bit H.265 in 4K went at 39 pictures a second through
++ * it, at 47 to 50 without it. The deinterlacer (master 1) goes with it: the
++ * H.264 encoder takes its pictures, which must be contiguous then. The
++ * display engine stays behind the IOMMU.
++ */
++&iommu {
++	allwinner,bypass-masters = <0x0e>;
++};
++
++/* Android s_cir0 on PH10 */
++&ir {
++	status = "okay";
++};
++
++&mdio1 {
++	rmii_phy: ethernet-phy@1 {
++		compatible = "ethernet-phy-id0044.1400",
++			     "ethernet-phy-ieee802.3-c22";
++		reg = <1>;
++		clocks = <&ac200_ephy_ctl>;
++		resets = <&ac200_ephy_ctl>;
++		reset-names = "phy";
++	};
++};
++
++&mmc0 {
++	vmmc-supply = <&reg_dldo1>;
++	cd-gpios = <&pio 5 6 GPIO_ACTIVE_LOW>;	/* PF6 */
++	disable-wp;
++	bus-width = <4>;
++	status = "okay";
++};
++
++/*
++ * iComm SSV6006C (SDIO 3030:3030), WLAN only: no mainline driver, but an
++ * out-of-tree one. wlan_hostwake PG15.
++ */
++&mmc1 {
++	vmmc-supply = <&reg_dldo1>;
++	vqmmc-supply = <&reg_aldo1>;
++	mmc-pwrseq = <&wifi_pwrseq>;
++	bus-width = <4>;
++	non-removable;
++	status = "okay";
++
++	sdio_wifi: wifi@1 {
++		reg = <1>;
++	};
++};
++
++&mmc2 {
++	vmmc-supply = <&reg_dldo1>;
++	vqmmc-supply = <&reg_aldo1>;
++	bus-width = <8>;
++	non-removable;
++	cap-mmc-hw-reset;
++	mmc-ddr-1_8v;
++	mmc-hs200-1_8v;
++	status = "okay";
++};
++
++&ohci0 {
++	status = "okay";
++};
++
++&ohci1 {
++	status = "okay";
++};
++
++&ohci2 {
++	status = "okay";
++};
++
++&ohci3 {
++	status = "okay";
++};
++
++&pwm {
++	status = "okay";
++};
++
++&r_i2c {
++	status = "okay";
++
++	axp313: pmic@36 {
++		compatible = "x-powers,axp313a";
++		reg = <0x36>;
++		#interrupt-cells = <1>;
++		interrupt-controller;
++
++		vin1-supply = <&reg_vcc5v>;
++		vin2-supply = <&reg_vcc5v>;
++		vin3-supply = <&reg_vcc5v>;
++
++		regulators {
++			reg_aldo1: aldo1 {
++				regulator-always-on;
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++				regulator-name = "vcc-1v8-pll";
++			};
++
++			reg_dldo1: dldo1 {
++				regulator-always-on;
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++				regulator-name = "vcc-3v3-io-mmc";
++			};
++
++			/* Android: 0.96 V */
++			reg_dcdc1: dcdc1 {
++				regulator-always-on;
++				regulator-min-microvolt = <960000>;
++				regulator-max-microvolt = <990000>;
++				regulator-name = "vdd-gpu-sys";
++			};
++
++			reg_dcdc2: dcdc2 {
++				regulator-always-on;
++				regulator-min-microvolt = <810000>;
++				regulator-max-microvolt = <1120000>;
++				regulator-name = "vdd-cpu";
++			};
++
++			reg_dcdc3: dcdc3 {
++				regulator-always-on;
++				regulator-min-microvolt = <1500000>;
++				regulator-max-microvolt = <1500000>;
++				regulator-name = "vcc-dram";
++			};
++		};
++	};
++};
++
++&pio {
++	vcc-pc-supply = <&reg_aldo1>;
++	vcc-pg-supply = <&reg_dldo1>;
++	vcc-ph-supply = <&reg_dldo1>;
++	vcc-pi-supply = <&reg_dldo1>;
++};
++
++/* S/PDIF out on PH4 */
++&spdif {
++	pinctrl-names = "default";
++	pinctrl-0 = <&spdif_tx_pin>;
++	status = "okay";
++};
++
++&uart0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart0_ph_pins>;
++	status = "okay";
++};
++
++&usbotg {
++	dr_mode = "host";
++	status = "okay";
++};
++
++&usbphy {
++	usb1_vbus-supply = <&reg_usb1_vbus>;
++	status = "okay";
++};
++
++/* behind no IOMMU, see &iommu */
++&{/soc/video-codec@1c0e000} {
++	/delete-property/ iommus;
++};
++
++&deinterlace {
++	/delete-property/ iommus;
++};
+-- 
+2.43.0
+
