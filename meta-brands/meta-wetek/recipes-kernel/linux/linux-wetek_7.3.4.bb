@@ -85,6 +85,7 @@ SRC_URI += "file://patches/3-wetek/0001-arm64-dts-meson-gxbb-wetek-add-mmc-alias
            file://patches/3-wetek/0065-media-meson-di-GXBB-weave-the-previous-field.patch \
            file://patches/3-wetek/0066-media-meson-di-GXBB-keep-NR2-off.patch \
            file://patches/3-wetek/0067-media-dw2102-SU3000-with-an-M88DS3103B-Geniatech-HD-Star-v3.0.patch \
+           file://patches/3-wetek/0068-drm-meson-e2osd-copy-the-shadow-on-FBIO_BLIT-manual-blitting.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"
