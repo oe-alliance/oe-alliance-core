@@ -9,7 +9,7 @@ COMPATIBLE_MACHINE = "^amlgx$"
 SRC_URI = "git://github.com/LibreELEC/brcmfmac_sdio-firmware.git;protocol=https;branch=master"
 SRCREV = "cd0502653db3739843b0a41a560b66dcf245567b"
 PV = "0+git"
-PR = "r2"
+PR = "r3"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 inherit allarch
@@ -27,6 +27,10 @@ BRCM_BOARDS = "videostrong,gxm-kiii-pro videostrong,gxl-kii-pro"
 # Installed under the board names only, so linux-firmware-bcm43455 (own brcmfmac43455-sdio.*)
 # can still be installed beside it.
 BRCM_BOARDS_43455 = "videostrong,kii-pro"
+# GTMedia GTS and beoutQ B9S2X (S905D): AP6212, BCM43430 on SDIO (02d0:a9a6), its Bluetooth
+# on uart_A. LibreELEC's brcmfmac43430-sdio.bin/.txt (AP6212, ccode ALL) and BCM43438A1.hcd,
+# which btbcm asks for as BCM43430A1 (001.002.009). Under the board names only, as the 43455.
+BRCM_BOARDS_43430 = "gtmedia,gts beoutq,b9s2x"
 
 do_configure[noexec] = "1"
 do_compile[noexec] = "1"
@@ -54,6 +58,22 @@ do_install() {
                 ln -s brcmfmac43455-sdio.$first.$ext brcmfmac43455-sdio.$board.$ext
             fi
         done
+        first=${first:-$board}
+    done
+    first=
+    for board in ${BRCM_BOARDS_43430}; do
+        for ext in bin txt; do
+            if [ -z "$first" ]; then
+                install -m 0644 ${S}/brcmfmac43430-sdio.$ext brcmfmac43430-sdio.$board.$ext
+            else
+                ln -s brcmfmac43430-sdio.$first.$ext brcmfmac43430-sdio.$board.$ext
+            fi
+        done
+        if [ -z "$first" ]; then
+            install -m 0644 ${S}/BCM43438A1.hcd BCM43430A1.$board.hcd
+        else
+            ln -s BCM43430A1.$first.hcd BCM43430A1.$board.hcd
+        fi
         first=${first:-$board}
     done
     install -m 0644 ${S}/BCM4335A0.hcd BCM4335A0.hcd

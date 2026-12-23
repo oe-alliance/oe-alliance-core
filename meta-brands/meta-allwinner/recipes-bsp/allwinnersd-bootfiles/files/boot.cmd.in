@@ -1,0 +1,60 @@
+# allwinnersd SD card: boot script (mkimage makes boot.scr from boot.cmd).
+# The U-Boot of the box profile sets allwinnersd_profile and allwinnersd_dtb (preboot).
+# dtb.img in the top folder of this partition overrides the device tree of the profile.
+if test -e ${devtype} ${devnum}:${distro_bootpart} ${prefix}dtb.img; then
+	setenv allwinnersd_fdt ${prefix}dtb.img
+elif test -n "${allwinnersd_dtb}"; then
+	setenv allwinnersd_fdt ${prefix}device_trees/${allwinnersd_dtb}
+else
+	setenv allwinnersd_fdt ${prefix}device_trees/@DEFAULT_DTB@
+fi
+# uEnv.txt (optional, lines name=value): extraargs= goes to the end of the kernel
+# command line, e.g. extraargs=mac_addr=xx:xx:xx:xx:xx:xx video=HDMI-A-1:1280x720@50
+setenv extraargs
+if test -e ${devtype} ${devnum}:${distro_bootpart} ${prefix}uEnv.txt; then
+	load ${devtype} ${devnum}:${distro_bootpart} ${ramdisk_addr_r} ${prefix}uEnv.txt
+	env import -t -r ${ramdisk_addr_r} ${filesize}
+fi
+echo "allwinnersd: profile ${allwinnersd_profile}, device tree ${allwinnersd_fdt}"
+load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${allwinnersd_fdt}
+
+# Kernel partition (2, sectors @KERNEL_START@ + @KERNEL_COUNT@, hex): Android v0 boot image
+# with pages of 2048 bytes: the kernel and the boot menu initramfs. Only the pages in use are
+# read, to allwinnersd_image. The kernel is copied to kernel_addr_r (booti moves it to the
+# next 2 MiB), the initramfs stays where it is. The boot menu starts a slot of partition 3.
+setenv allwinnersd_image 0x52000000
+setenv allwinnersd_ramdisk
+if ${devtype} dev ${devnum} && ${devtype} read ${allwinnersd_image} @KERNEL_START@ 4; then
+	# "ANDR" of the magic "ANDROID!"
+	if itest.l *${allwinnersd_image} == 0x52444e41; then
+		setexpr allwinnersd_at ${allwinnersd_image} + 8
+		setexpr.l allwinnersd_ksize *${allwinnersd_at}
+		setexpr allwinnersd_at ${allwinnersd_image} + 0x10
+		setexpr.l allwinnersd_rsize *${allwinnersd_at}
+		setexpr allwinnersd_kpages ${allwinnersd_ksize} + 0x7ff
+		setexpr allwinnersd_kpages ${allwinnersd_kpages} / 0x800
+		setexpr allwinnersd_rpages ${allwinnersd_rsize} + 0x7ff
+		setexpr allwinnersd_rpages ${allwinnersd_rpages} / 0x800
+		setexpr allwinnersd_blocks ${allwinnersd_kpages} + ${allwinnersd_rpages}
+		setexpr allwinnersd_blocks ${allwinnersd_blocks} + 1
+		setexpr allwinnersd_blocks ${allwinnersd_blocks} * 4
+		if itest ${allwinnersd_blocks} -le @KERNEL_COUNT@ && ${devtype} read ${allwinnersd_image} @KERNEL_START@ ${allwinnersd_blocks}; then
+			setexpr allwinnersd_at ${allwinnersd_image} + 0x800
+			cp.b ${allwinnersd_at} ${kernel_addr_r} ${allwinnersd_ksize}
+			setexpr allwinnersd_ramdisk ${allwinnersd_kpages} * 0x800
+			setexpr allwinnersd_ramdisk ${allwinnersd_ramdisk} + ${allwinnersd_at}
+		else
+			echo "allwinnersd: boot image of ${allwinnersd_blocks} sectors not readable"
+		fi
+	fi
+fi
+if test -n "${allwinnersd_ramdisk}"; then
+	setenv bootargs "console=@CONSOLE@ @CMDLINE@ allwinnersd.profile=${allwinnersd_profile} ${extraargs}"
+	booti ${kernel_addr_r} ${allwinnersd_ramdisk}:${allwinnersd_rsize} ${fdt_addr_r}
+fi
+
+# Cards written before the boot menu: kernel file, root file system on partition 2.
+echo "allwinnersd: no boot image in partition 2, starting ${prefix}Image"
+load ${devtype} ${devnum}:${distro_bootpart} ${kernel_addr_r} ${prefix}Image
+setenv bootargs "root=PARTUUID=@PARTUUID@ rootfstype=ext4 rootwait rw console=@CONSOLE@ @CMDLINE@ allwinnersd.profile=${allwinnersd_profile} ${extraargs}"
+booti ${kernel_addr_r} - ${fdt_addr_r}

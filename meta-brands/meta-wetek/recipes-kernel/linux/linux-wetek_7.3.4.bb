@@ -8,7 +8,9 @@ LIC_FILES_CHKSUM = "file://COPYING;md5=6bc538ed5bd9a7fc9398086aedcd7e46"
 inherit kernel kernel-fixups
 
 COMPATIBLE_MACHINE = "^wetek-gxbb$"
-PR = "r3"
+# r4: the lock of a slow frontend (m88ds3103, DVBSky S960CI) reported when it comes, zaps
+#     about 2 s faster (0071)
+PR = "r4"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -85,6 +87,10 @@ SRC_URI += "file://patches/3-wetek/0001-arm64-dts-meson-gxbb-wetek-add-mmc-alias
            file://patches/3-wetek/0065-media-meson-di-GXBB-weave-the-previous-field.patch \
            file://patches/3-wetek/0066-media-meson-di-GXBB-keep-NR2-off.patch \
            file://patches/3-wetek/0067-media-dw2102-SU3000-with-an-M88DS3103B-Geniatech-HD-Star-v3.0.patch \
+           file://patches/3-wetek/0068-drm-meson-e2osd-copy-the-shadow-on-FBIO_BLIT-manual-blitting.patch \
+           file://patches/3-wetek/0069-media-dvb-core-dmxdev-let-DVR-writes-wait-for-a-paused-decoder.patch \
+           file://patches/3-wetek/0070-media-dvb-usb-v2-dvbsky-queue-more-and-larger-bulk-buffers.patch \
+           file://patches/3-wetek/0071-media-dvb_frontend-report-the-lock-of-a-slow-frontend-when-it-comes.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"

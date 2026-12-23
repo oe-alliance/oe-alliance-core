@@ -1,0 +1,1066 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 12:11:39 +0000
+Subject: [PATCH 3/7] media: dvb-core: decoders outside the demux and a system
+ time clock
+
+The same changes as in the WeTek kernel (meta-wetek 0004, 0005, 0009,
+0023, 0027, 0030, 0045, 0046), taken over as they are:
+
+- dmxdev_av: a decoder outside the demux (dreamvideo, dreamaudio) takes
+  the transport stream of the audio and video decoder filters
+  (DMX_OUT_DECODER) and the PES of players;
+- dvb_stc: one 90 kHz system time clock that audio and video output are
+  timed against; without a PCR (file playback) a decoder starts it from
+  a PTS and it runs at nominal rate, with hold for pause;
+- DMX_SET_SOURCE and the virtual demux inputs (vtuner) of dmxdev.
+
+The Allwinner H6 has no demux in mainline: here the clock is started by
+the players of Enigma2 (servicemp3 with dvbmediasink).
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/media/dvb-core/Makefile  |   2 +-
+ drivers/media/dvb-core/dmxdev.c  | 318 +++++++++++++++++++++++++++-
+ drivers/media/dvb-core/dvb_stc.c | 347 +++++++++++++++++++++++++++++++
+ include/media/dmxdev.h           |  37 ++++
+ include/media/dmxdev_av.h        |  68 ++++++
+ include/media/dvb_stc.h          |  86 ++++++++
+ 6 files changed, 848 insertions(+), 10 deletions(-)
+ create mode 100644 drivers/media/dvb-core/dvb_stc.c
+ create mode 100644 include/media/dmxdev_av.h
+ create mode 100644 include/media/dvb_stc.h
+
+diff --git a/drivers/media/dvb-core/Makefile b/drivers/media/dvb-core/Makefile
+index 1cb3ca6..1265258 100644
+--- a/drivers/media/dvb-core/Makefile
++++ b/drivers/media/dvb-core/Makefile
+@@ -7,7 +7,7 @@ dvb-net-$(CONFIG_DVB_NET) := dvb_net.o
+ dvb-vb2-$(CONFIG_DVB_MMAP) := dvb_vb2.o
+ 
+ dvb-core-objs := dvbdev.o dmxdev.o dvb_demux.o			\
+-		 dvb_ca_en50221.o dvb_frontend.o		\
++		 dvb_ca_en50221.o dvb_frontend.o dvb_stc.o	\
+ 		 $(dvb-net-y) dvb_ringbuffer.o $(dvb-vb2-y)
+ 
+ obj-$(CONFIG_DVB_CORE) += dvb-core.o
+diff --git a/drivers/media/dvb-core/dmxdev.c b/drivers/media/dvb-core/dmxdev.c
+index 6a825d9..da3e7c0 100644
+--- a/drivers/media/dvb-core/dmxdev.c
++++ b/drivers/media/dvb-core/dmxdev.c
+@@ -17,7 +17,10 @@
+ #include <linux/ioctl.h>
+ #include <linux/wait.h>
+ #include <linux/uaccess.h>
++#include <linux/rcupdate.h>
+ #include <media/dmxdev.h>
++#include <media/dmxdev_av.h>
++#include <media/dvb_stc.h>
+ #include <media/dvb_vb2.h>
+ 
+ static int debug;
+@@ -31,6 +34,176 @@ MODULE_PARM_DESC(debug, "Turn on/off debugging (default:off).");
+ 			__func__, ##arg);				\
+ } while (0)
+ 
++/* decoders outside the demux driver, see <media/dmxdev_av.h> */
++static const struct dmxdev_av_sink __rcu *dmxdev_av_sinks[DMXDEV_AV_TYPES];
++static DEFINE_MUTEX(dmxdev_av_lock);
++
++int dmxdev_av_sink_register(enum dmxdev_av_type type,
++			    const struct dmxdev_av_sink *sink)
++{
++	int ret = 0;
++
++	if (type >= DMXDEV_AV_TYPES || !sink || !sink->write)
++		return -EINVAL;
++
++	mutex_lock(&dmxdev_av_lock);
++	if (rcu_access_pointer(dmxdev_av_sinks[type]))
++		ret = -EBUSY;
++	else
++		rcu_assign_pointer(dmxdev_av_sinks[type], sink);
++	mutex_unlock(&dmxdev_av_lock);
++
++	return ret;
++}
++EXPORT_SYMBOL(dmxdev_av_sink_register);
++
++/*
++ * Filters that are running keep their TS tap; their packets are dropped
++ * from now on. The caller must not free @sink before this returns.
++ */
++void dmxdev_av_sink_unregister(enum dmxdev_av_type type,
++			       const struct dmxdev_av_sink *sink)
++{
++	if (type >= DMXDEV_AV_TYPES)
++		return;
++
++	mutex_lock(&dmxdev_av_lock);
++	if (rcu_access_pointer(dmxdev_av_sinks[type]) == sink)
++		RCU_INIT_POINTER(dmxdev_av_sinks[type], NULL);
++	mutex_unlock(&dmxdev_av_lock);
++
++	synchronize_rcu();
++}
++EXPORT_SYMBOL(dmxdev_av_sink_unregister);
++
++/* virtual inputs, see <media/dmxdev.h> */
++static const struct dmxdev_vsource_ops *dmxdev_vsource;
++static DEFINE_MUTEX(dmxdev_vsource_lock);
++
++int dmxdev_vsource_register(const struct dmxdev_vsource_ops *ops)
++{
++	int ret = 0;
++
++	mutex_lock(&dmxdev_vsource_lock);
++	if (dmxdev_vsource)
++		ret = -EBUSY;
++	else
++		dmxdev_vsource = ops;
++	mutex_unlock(&dmxdev_vsource_lock);
++
++	return ret;
++}
++EXPORT_SYMBOL(dmxdev_vsource_register);
++
++/* the provider detaches its demuxes itself before */
++void dmxdev_vsource_unregister(const struct dmxdev_vsource_ops *ops)
++{
++	mutex_lock(&dmxdev_vsource_lock);
++	if (dmxdev_vsource == ops)
++		dmxdev_vsource = NULL;
++	mutex_unlock(&dmxdev_vsource_lock);
++}
++EXPORT_SYMBOL(dmxdev_vsource_unregister);
++
++/* dmxdev->mutex held */
++static void dvb_dmxdev_vsource_detach(struct dmxdev *dmxdev)
++{
++	mutex_lock(&dmxdev_vsource_lock);
++	if (dmxdev->vsource && dmxdev_vsource)
++		dmxdev_vsource->detach(dmxdev);
++	dmxdev->vsource = 0;
++	mutex_unlock(&dmxdev_vsource_lock);
++}
++
++/* dmxdev->mutex held; -ENOENT if @source is no virtual input */
++static int dvb_dmxdev_vsource_attach(struct dmxdev *dmxdev,
++				     unsigned int source)
++{
++	int ret = -ENOENT;
++
++	mutex_lock(&dmxdev_vsource_lock);
++	if (dmxdev_vsource && source <= 15) {
++		ret = dmxdev_vsource->attach(dmxdev, source);
++		dmxdev->vsource = !ret;
++	}
++	mutex_unlock(&dmxdev_vsource_lock);
++
++	return ret;
++}
++
++/* decoder type and index of a PES filter, false if it has no external sink */
++static bool dvb_dmxdev_av_lookup(struct dmxdev_filter *filter,
++				 u8 *type, u8 *index)
++{
++	if (filter->params.pes.output != DMX_OUT_DECODER)
++		return false;
++
++	switch (filter->params.pes.pes_type) {
++	case DMX_PES_AUDIO0:
++		*type = DMXDEV_AV_AUDIO;
++		*index = 0;
++		break;
++	case DMX_PES_AUDIO1:
++		*type = DMXDEV_AV_AUDIO;
++		*index = 1;
++		break;
++	case DMX_PES_AUDIO2:
++		*type = DMXDEV_AV_AUDIO;
++		*index = 2;
++		break;
++	case DMX_PES_AUDIO3:
++		*type = DMXDEV_AV_AUDIO;
++		*index = 3;
++		break;
++	case DMX_PES_VIDEO0:
++		*type = DMXDEV_AV_VIDEO;
++		*index = 0;
++		break;
++	case DMX_PES_VIDEO1:
++		*type = DMXDEV_AV_VIDEO;
++		*index = 1;
++		break;
++	case DMX_PES_VIDEO2:
++		*type = DMXDEV_AV_VIDEO;
++		*index = 2;
++		break;
++	case DMX_PES_VIDEO3:
++		*type = DMXDEV_AV_VIDEO;
++		*index = 3;
++		break;
++	default:
++		return false;
++	}
++
++	return rcu_access_pointer(dmxdev_av_sinks[*type]) != NULL;
++}
++
++static void dvb_dmxdev_av_start(struct dmxdev_filter *filter)
++{
++	const struct dmxdev_av_sink *sink;
++
++	rcu_read_lock();
++	sink = rcu_dereference(dmxdev_av_sinks[filter->av_type]);
++	if (sink && sink->start)
++		sink->start(sink->priv, filter->av_index);
++	rcu_read_unlock();
++}
++
++static void dvb_dmxdev_av_stop(struct dmxdev_filter *filter)
++{
++	const struct dmxdev_av_sink *sink;
++
++	if (!filter->av_sink)
++		return;
++
++	rcu_read_lock();
++	sink = rcu_dereference(dmxdev_av_sinks[filter->av_type]);
++	if (sink && sink->stop)
++		sink->stop(sink->priv, filter->av_index);
++	rcu_read_unlock();
++	filter->av_sink = false;
++}
++
+ static int dvb_dmxdev_buffer_write(struct dvb_ringbuffer *buf,
+ 				   const u8 *src, size_t len)
+ {
+@@ -242,27 +415,97 @@ static int dvb_dvr_release(struct inode *inode, struct file *file)
+ 	return 0;
+ }
+ 
++/* DVR writes go to the demux in chunks, each once the decoders have room */
++#define DVR_WRITE_CHUNK		(188 * 256)
++#define DVR_ROOM_POLL_MS	5
++/* a decoder that takes nothing for this long loses data as before */
++#define DVR_ROOM_MAX_MS		1000
++
++/* caller holds dmxdev->mutex: the decoders fed by this demux take @len */
++static bool dvb_dvr_av_room(struct dmxdev *dmxdev, size_t len)
++{
++	const struct dmxdev_av_sink *sink;
++	bool room = true;
++	int i;
++
++	rcu_read_lock();
++	for (i = 0; i < dmxdev->filternum && room; i++) {
++		struct dmxdev_filter *filter = &dmxdev->filter[i];
++
++		/* av_sink is only set for PES filters */
++		if (filter->state != DMXDEV_STATE_GO ||
++		    filter->type != DMXDEV_TYPE_PES || !filter->av_sink ||
++		    filter->av_type >= DMXDEV_AV_TYPES)
++			continue;
++		sink = rcu_dereference(dmxdev_av_sinks[filter->av_type]);
++		if (sink && sink->room &&
++		    sink->room(sink->priv, filter->av_index) < len)
++			room = false;
++	}
++	rcu_read_unlock();
++
++	return room;
++}
++
+ static ssize_t dvb_dvr_write(struct file *file, const char __user *buf,
+ 			     size_t count, loff_t *ppos)
+ {
+ 	struct dvb_device *dvbdev = file->private_data;
+ 	struct dmxdev *dmxdev = dvbdev->priv;
+-	int ret;
++	unsigned int waited = 0;
++	size_t done = 0;
++	int ret = 0;
+ 
+ 	if (!dmxdev->demux->write)
+ 		return -EOPNOTSUPP;
+ 	if ((file->f_flags & O_ACCMODE) != O_WRONLY)
+ 		return -EINVAL;
+-	if (mutex_lock_interruptible(&dmxdev->mutex))
+-		return -ERESTARTSYS;
+ 
+-	if (dmxdev->exit) {
++	while (done < count) {
++		size_t len = min_t(size_t, count - done, DVR_WRITE_CHUNK);
++
++		if (mutex_lock_interruptible(&dmxdev->mutex)) {
++			ret = -ERESTARTSYS;
++			break;
++		}
++		if (dmxdev->exit) {
++			mutex_unlock(&dmxdev->mutex);
++			ret = -ENODEV;
++			break;
++		}
++		if (waited < DVR_ROOM_MAX_MS && !dvb_dvr_av_room(dmxdev, len)) {
++			mutex_unlock(&dmxdev->mutex);
++			if (file->f_flags & O_NONBLOCK) {
++				ret = -EAGAIN;
++				break;
++			}
++			/* the player stops and pauses its writer by a signal */
++			if (schedule_timeout_interruptible(
++				msecs_to_jiffies(DVR_ROOM_POLL_MS))) {
++				ret = -EINTR;
++				break;
++			}
++			waited += DVR_ROOM_POLL_MS;
++			if (waited >= DVR_ROOM_MAX_MS)
++				pr_warn_ratelimited("dvb_dvr: a decoder takes no data, DVR data is lost\n");
++			continue;
++		}
++		ret = dmxdev->demux->write(dmxdev->demux, buf + done, len);
+ 		mutex_unlock(&dmxdev->mutex);
+-		return -ENODEV;
++		/* dvb_demux took the chunk before it saw the signal */
++		if (ret == -EINTR) {
++			done += len;
++			break;
++		}
++		if (ret < 0)
++			break;
++		done += ret;
++		waited = 0;
++		if (ret < len)
++			break;
+ 	}
+-	ret = dmxdev->demux->write(dmxdev->demux, buf, count);
+-	mutex_unlock(&dmxdev->mutex);
+-	return ret;
++
++	return done ? done : ret;
+ }
+ 
+ static ssize_t dvb_dvr_read(struct file *file, char __user *buf, size_t count,
+@@ -436,6 +679,18 @@ static int dvb_dmxdev_ts_callback(const u8 *buffer1, size_t buffer1_len,
+ 
+ 	spin_lock(&dmxdevfilter->dev->lock);
+ 	if (dmxdevfilter->params.pes.output == DMX_OUT_DECODER) {
++		if (dmxdevfilter->av_sink &&
++		    dmxdevfilter->state == DMXDEV_STATE_GO) {
++			const struct dmxdev_av_sink *sink;
++
++			rcu_read_lock();
++			sink = rcu_dereference(dmxdev_av_sinks[dmxdevfilter->av_type]);
++			if (sink)
++				sink->write(sink->priv, dmxdevfilter->av_index,
++					    buffer1, buffer1_len,
++					    buffer2, buffer2_len);
++			rcu_read_unlock();
++		}
+ 		spin_unlock(&dmxdevfilter->dev->lock);
+ 		return 0;
+ 	}
+@@ -575,6 +830,7 @@ static int dvb_dmxdev_filter_stop(struct dmxdev_filter *dmxdevfilter)
+ 			demux->release_ts_feed(demux, feed->ts);
+ 			feed->ts = NULL;
+ 		}
++		dvb_dmxdev_av_stop(dmxdevfilter);
+ 		break;
+ 	default:
+ 		if (dmxdevfilter->state == DMXDEV_STATE_ALLOCATED)
+@@ -640,6 +896,11 @@ static int dvb_dmxdev_start_feed(struct dmxdev *dmxdev,
+ 		ts_type |= TS_PACKET | TS_DEMUX;
+ 	else if (otype == DMX_OUT_TAP)
+ 		ts_type |= TS_PACKET | TS_DEMUX | TS_PAYLOAD_ONLY;
++	else if (filter->av_sink) {
++		/* The external decoder takes complete TS packets from a tap. */
++		ts_type = TS_PACKET | TS_DEMUX;
++		ts_pes = DMX_PES_OTHER;
++	}
+ 
+ 	ret = dmxdev->demux->allocate_ts_feed(dmxdev->demux, &feed->ts,
+ 					      dvb_dmxdev_ts_callback);
+@@ -765,10 +1026,16 @@ static int dvb_dmxdev_filter_start(struct dmxdev_filter *filter)
+ 		break;
+ 	}
+ 	case DMXDEV_TYPE_PES:
++		filter->av_sink = dvb_dmxdev_av_lookup(filter, &filter->av_type,
++						       &filter->av_index);
++		if (filter->av_sink)
++			dvb_dmxdev_av_start(filter);
++
+ 		list_for_each_entry(feed, &filter->feed.ts, next) {
+ 			ret = dvb_dmxdev_start_feed(dmxdev, filter, feed);
+ 			if (ret < 0) {
+ 				dvb_dmxdev_filter_stop(filter);
++				dvb_dmxdev_av_stop(filter);
+ 				return ret;
+ 			}
+ 		}
+@@ -1049,6 +1316,14 @@ dvb_demux_read(struct file *file, char __user *buf, size_t count,
+ 	return ret;
+ }
+ 
++/*
++ * Enigma2 selects the input of a demux with DMX_SET_SOURCE, which mainline
++ * removed together with enum dmx_source. Keep the ioctl number of the
++ * receiver userspace (OpenEmbedded linux-libc-headers): a pointer to a
++ * 32-bit source, 0..3 = frontend 0..3, 16..19 = dvr0..3.
++ */
++#define DMX_SET_SOURCE_LEGACY	_IOW('o', 49, int)
++
+ static int dvb_demux_do_ioctl(struct file *file,
+ 			      unsigned int cmd, void *parg)
+ {
+@@ -1061,6 +1336,22 @@ static int dvb_demux_do_ioctl(struct file *file,
+ 		return -ERESTARTSYS;
+ 
+ 	switch (cmd) {
++	case DMX_SET_SOURCE_LEGACY:
++		if (dmxdev->exit) {
++			ret = -ENODEV;
++			break;
++		}
++		/* a virtual frontend (vtuner) first, then the driver */
++		dvb_dmxdev_vsource_detach(dmxdev);
++		ret = dvb_dmxdev_vsource_attach(dmxdev, *(unsigned int *)parg);
++		if (ret != -ENOENT)
++			break;
++		if (!dmxdev->set_source)
++			ret = -ENOTTY;
++		else
++			ret = dmxdev->set_source(dmxdev, *(unsigned int *)parg);
++		break;
++
+ 	case DMX_START:
+ 		if (mutex_lock_interruptible(&dmxdevfilter->mutex)) {
+ 			mutex_unlock(&dmxdev->mutex);
+@@ -1119,7 +1410,15 @@ static int dvb_demux_do_ioctl(struct file *file,
+ 
+ 	case DMX_GET_STC:
+ 		if (!dmxdev->demux->get_stc) {
+-			ret = -EINVAL;
++			struct dmx_stc *stc = parg;
++			struct dvb_stc_sample s;
++
++			/* the system time clock of the external decoders */
++			ret = stc->num ? -EINVAL : dvb_stc_read(&s);
++			if (!ret) {
++				stc->stc = s.stc;
++				stc->base = 1;
++			}
+ 			break;
+ 		}
+ 		ret = dmxdev->demux->get_stc(dmxdev->demux,
+@@ -1459,6 +1758,7 @@ void dvb_dmxdev_release(struct dmxdev *dmxdev)
+ {
+ 	mutex_lock(&dmxdev->mutex);
+ 	dmxdev->exit = 1;
++	dvb_dmxdev_vsource_detach(dmxdev);
+ 	mutex_unlock(&dmxdev->mutex);
+ 
+ 	if (dmxdev->dvbdev->users > 1) {
+diff --git a/drivers/media/dvb-core/dvb_stc.c b/drivers/media/dvb-core/dvb_stc.c
+new file mode 100644
+index 0000000..e327bc9
+--- /dev/null
++++ b/drivers/media/dvb-core/dvb_stc.c
+@@ -0,0 +1,347 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++/*
++ * dvb_stc.c - system time clock for decoders outside the demux
++ *
++ * The clock keeps its value as unwrapped stream time in nanoseconds at a
++ * base time, plus a rate correction:
++ *
++ *   stc_ns(t) = base_ns + (t - base_time) * (1 + ppb / 10^9)
++ *
++ * so it advances smoothly between PCRs instead of in display refresh steps.
++ * Each PCR is compared with the clock at the time the demux captured it;
++ * the error drives a critically damped PI loop on the rate. Large errors
++ * and signalled discontinuities make the clock jump and bump the epoch.
++ *
++ * In PCR mode the clock runs pcr_latency_ms behind the PCR. A broadcast
++ * sends an audio frame at the audio bitrate, so its last packet arrives
++ * just before its PTS (the T-STD buffer is small); the decoder, the TS
++ * taps and a DMA period of the PCM output need time on top. Without a
++ * margin each audio frame was due on arrival and the output ran in a
++ * loop of underruns. Video arrives far ahead and only waits longer.
++ *
++ * Internally the clock runs on CLOCK_MONOTONIC_RAW. CLOCK_MONOTONIC follows
++ * the NTP slew, which chrony applies at up to 8 % (83333 ppm by default):
++ * far beyond the +-500 ppm the loop follows, so each slew stepped the clock
++ * and the audio dropped out. Callers pass and get CLOCK_MONOTONIC times.
++ */
++
++#define pr_fmt(fmt) "dvb_stc: " fmt
++
++#include <linux/bitops.h>
++#include <linux/math64.h>
++#include <linux/minmax.h>
++#include <linux/module.h>
++#include <linux/seqlock.h>
++#include <media/dvb_stc.h>
++
++/* PI loop time constants: proportional 8 s, integral 32 s (zeta = 1) */
++#define STC_TP_S		8
++#define STC_TI_S		32
++#define STC_MAX_PPB		500000			/* +-500 ppm */
++#define STC_JUMP_NS		(500 * NSEC_PER_MSEC)
++/* an offset this large for STC_STEP_PCRS PCRs in a row moves the clock at once */
++#define STC_STEP_NS		(50 * NSEC_PER_MSEC)
++#define STC_STEP_PCRS		8
++#define STC_STALE_NS		(2 * NSEC_PER_SEC)
++#define STC_MAX_DT_NS		NSEC_PER_SEC
++
++enum dvb_stc_state {
++	STC_STOPPED,
++	STC_WAIT_PCR,
++	STC_RUNNING,
++};
++
++static struct {
++	seqlock_t lock;
++	enum dvb_stc_state state;
++	bool pcr;		/* PCR mode, owned by the demux */
++	bool hold;
++	ktime_t base_time;
++	u64 base_ns;		/* unwrapped stream time at base_time */
++	s32 ppb;		/* rate correction */
++	s64 integ;		/* integral term of the loop, ppb */
++	s64 integ_ok;		/* integ before the offset of a step */
++	unsigned int off_pcrs;	/* PCRs in a row off by more than STC_STEP_NS */
++	ktime_t last_pcr;
++	u32 epoch;
++} stc = {
++	.lock = __SEQLOCK_UNLOCKED(stc.lock),
++};
++
++static bool stc_debug;
++module_param(stc_debug, bool, 0644);
++MODULE_PARM_DESC(stc_debug, "log every PCR update of the system time clock");
++
++static unsigned int pcr_latency_ms = 100;
++module_param(pcr_latency_ms, uint, 0644);
++MODULE_PARM_DESC(pcr_latency_ms,
++		 "presentation delay behind the PCR in ms (default 100)");
++
++static u64 stc_90k_to_ns(u64 ticks)
++{
++	return div_u64(ticks * 100000, 9);
++}
++
++static u64 stc_ns_to_90k(u64 ns)
++{
++	return div_u64(ns * 9, 100000);
++}
++
++/* d * ppb / 10^9 without overflowing for long intervals */
++static s64 stc_scale(s64 d, s32 ppb)
++{
++	u64 corr = mul_u64_u32_div(abs(d), abs(ppb), NSEC_PER_SEC);
++
++	return ((d < 0) != (ppb < 0)) ? -(s64)corr : (s64)corr;
++}
++
++static u64 stc_ns_at(ktime_t t)
++{
++	s64 d;
++
++	if (stc.hold)
++		return stc.base_ns;
++
++	d = ktime_to_ns(ktime_sub(t, stc.base_time));
++	return stc.base_ns + d + stc_scale(d, stc.ppb);
++}
++
++static void stc_rebase(ktime_t t)
++{
++	stc.base_ns = stc_ns_at(t);
++	stc.base_time = t;
++}
++
++/*
++ * CLOCK_MONOTONIC time to CLOCK_MONOTONIC_RAW. The times callers pass are
++ * close to now, so the current difference of both clocks is exact up to
++ * the slew over that distance (1.6 us per 20 ms at the fastest slew).
++ */
++static ktime_t stc_raw(ktime_t mono)
++{
++	ktime_t raw = ktime_get_raw();
++
++	return ktime_add(mono, ktime_sub(raw, ktime_get()));
++}
++
++int dvb_stc_read_at(ktime_t time, struct dvb_stc_sample *s)
++{
++	ktime_t raw = stc_raw(time);
++	unsigned int seq;
++	int ret;
++
++	do {
++		seq = read_seqbegin(&stc.lock);
++		if (stc.state != STC_RUNNING) {
++			ret = -ENODATA;
++			continue;
++		}
++
++		ret = 0;
++		s->stc = stc_ns_to_90k(stc_ns_at(raw)) & DVB_STC_MASK;
++		s->time = time;
++		s->epoch = stc.epoch;
++		s->ppb = stc.ppb;
++		s->flags = 0;
++		if (stc.pcr) {
++			s->flags |= DVB_STC_PCR;
++			if (ktime_to_ns(ktime_sub(raw, stc.last_pcr)) >
++			    STC_STALE_NS)
++				s->flags |= DVB_STC_STALE;
++		}
++		if (stc.hold)
++			s->flags |= DVB_STC_HOLD;
++	} while (read_seqretry(&stc.lock, seq));
++
++	return ret;
++}
++EXPORT_SYMBOL(dvb_stc_read_at);
++
++int dvb_stc_read(struct dvb_stc_sample *s)
++{
++	return dvb_stc_read_at(ktime_get(), s);
++}
++EXPORT_SYMBOL(dvb_stc_read);
++
++/* The demux started the PCR filter of the primary programme. */
++void dvb_stc_pcr_start(void)
++{
++	unsigned long flags;
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	stc.pcr = true;
++	stc.hold = false;
++	stc.state = STC_WAIT_PCR;
++	stc.off_pcrs = 0;
++	stc.epoch++;
++	write_sequnlock_irqrestore(&stc.lock, flags);
++}
++EXPORT_SYMBOL(dvb_stc_pcr_start);
++
++/**
++ * dvb_stc_pcr_update - feed one PCR of the primary programme
++ * @pcr:		PCR base, 90 kHz, 33 bits
++ * @time:		CLOCK_MONOTONIC time the demux captured it
++ * @discontinuity:	discontinuity indicator of the packet
++ *
++ * May be called from interrupt context.
++ */
++void dvb_stc_pcr_update(u64 pcr, ktime_t time, bool discontinuity)
++{
++	unsigned long flags;
++	s64 err_ns = 0;
++	bool step = false;
++	bool jump;
++
++	pcr = (pcr - (u64)min(READ_ONCE(pcr_latency_ms), 1000U) * 90) &
++	      DVB_STC_MASK;
++	time = stc_raw(time);
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	if (!stc.pcr)
++		goto out;
++
++	if (stc.state != STC_RUNNING) {
++		jump = true;
++	} else {
++		u64 now = stc_ns_to_90k(stc_ns_at(time));
++		s64 err = sign_extend64((pcr - now) & DVB_STC_MASK, 32);
++
++		err_ns = err < 0 ? -(s64)stc_90k_to_ns(-err) :
++				   (s64)stc_90k_to_ns(err);
++		jump = discontinuity || abs(err_ns) > STC_JUMP_NS;
++
++		/*
++		 * The loop follows the drift of the local clock. A lasting
++		 * offset (260 ms, seen shortly after a service started) would
++		 * take it minutes at STC_MAX_PPB, while the decoders drop
++		 * everything as late.
++		 */
++		if (abs(err_ns) <= STC_STEP_NS) {
++			stc.off_pcrs = 0;
++		} else if (!jump) {
++			if (!stc.off_pcrs++)
++				stc.integ_ok = stc.integ;
++			if (stc.off_pcrs >= STC_STEP_PCRS) {
++				/* the offset wound up the integral term */
++				stc.integ = stc.integ_ok;
++				jump = true;
++				step = true;
++			}
++		}
++	}
++
++	if (jump) {
++		/* keep the frequency estimate, it belongs to the local clock */
++		stc.base_time = time;
++		stc.base_ns = stc_90k_to_ns(pcr);
++		stc.ppb = stc.integ;
++		if (stc.state == STC_RUNNING)
++			pr_debug("jump by %lld ms\n", div_s64(err_ns, NSEC_PER_MSEC));
++		stc.state = STC_RUNNING;
++		stc.off_pcrs = 0;
++		stc.epoch++;
++	} else {
++		s64 dt = ktime_to_ns(ktime_sub(time, stc.last_pcr));
++
++		dt = clamp_t(s64, dt, 0, STC_MAX_DT_NS);
++		stc.integ += div_s64(err_ns * div_s64(dt, NSEC_PER_USEC),
++				     STC_TP_S * STC_TI_S * USEC_PER_SEC);
++		stc.integ = clamp_t(s64, stc.integ, -STC_MAX_PPB, STC_MAX_PPB);
++
++		stc_rebase(time);
++		stc.ppb = clamp_t(s64, div_s64(err_ns, STC_TP_S) + stc.integ,
++				  -STC_MAX_PPB, STC_MAX_PPB);
++	}
++	stc.last_pcr = time;
++
++	if (stc_debug)
++		pr_info("pcr %09llx err %lld us ppb %d%s\n", pcr,
++			div_s64(err_ns, NSEC_PER_USEC), stc.ppb,
++			jump ? " jump" : "");
++out:
++	write_sequnlock_irqrestore(&stc.lock, flags);
++
++	if (step)
++		pr_info("offset of %lld ms, the clock steps\n",
++			div_s64(err_ns, NSEC_PER_MSEC));
++}
++EXPORT_SYMBOL(dvb_stc_pcr_update);
++
++/* The PCR filter of the primary programme was stopped. */
++void dvb_stc_pcr_stop(void)
++{
++	unsigned long flags;
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	if (stc.pcr) {
++		stc.pcr = false;
++		stc.state = STC_STOPPED;
++		stc.epoch++;
++	}
++	write_sequnlock_irqrestore(&stc.lock, flags);
++}
++EXPORT_SYMBOL(dvb_stc_pcr_stop);
++
++/**
++ * dvb_stc_set - start or move the free-running clock
++ * @pts: clock value for now, 90 kHz
++ *
++ * For playback without a PCR. Returns -EBUSY while a PCR drives the clock.
++ */
++int dvb_stc_set(u64 pts)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	if (stc.pcr) {
++		ret = -EBUSY;
++	} else {
++		stc.base_time = ktime_get_raw();
++		stc.base_ns = stc_90k_to_ns(pts & DVB_STC_MASK);
++		stc.ppb = 0;
++		stc.state = STC_RUNNING;
++		stc.epoch++;
++	}
++	write_sequnlock_irqrestore(&stc.lock, flags);
++
++	return ret;
++}
++EXPORT_SYMBOL(dvb_stc_set);
++
++/* Freeze or continue the free-running clock (pause). Ignored for PCR. */
++void dvb_stc_hold(bool hold)
++{
++	unsigned long flags;
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	if (!stc.pcr && stc.hold != hold) {
++		ktime_t now = ktime_get_raw();
++
++		if (hold) {
++			stc_rebase(now);
++			stc.hold = true;
++		} else {
++			stc.base_time = now;
++			stc.hold = false;
++		}
++	}
++	write_sequnlock_irqrestore(&stc.lock, flags);
++}
++EXPORT_SYMBOL(dvb_stc_hold);
++
++/* Stop the free-running clock. */
++void dvb_stc_stop(void)
++{
++	unsigned long flags;
++
++	write_seqlock_irqsave(&stc.lock, flags);
++	if (!stc.pcr && stc.state != STC_STOPPED) {
++		stc.state = STC_STOPPED;
++		stc.hold = false;
++		stc.epoch++;
++	}
++	write_sequnlock_irqrestore(&stc.lock, flags);
++}
++EXPORT_SYMBOL(dvb_stc_stop);
+diff --git a/include/media/dmxdev.h b/include/media/dmxdev.h
+index 63219a6..b23c503 100644
+--- a/include/media/dmxdev.h
++++ b/include/media/dmxdev.h
+@@ -120,6 +120,10 @@ struct dmxdev_feed {
+  *		Only for section filter.
+  * @secheader:	buffer cache to parse the section header.
+  *		Only for section filter.
++ * @av_sink:	the filter feeds a decoder registered through
++ *		dmxdev_av_sink_register(). Only for PES filters.
++ * @av_type:	&enum dmxdev_av_type of that decoder.
++ * @av_index:	decoder index, 0..3.
+  */
+ struct dmxdev_filter {
+ 	union {
+@@ -149,6 +153,11 @@ struct dmxdev_filter {
+ 	struct timer_list timer;
+ 	int todo;
+ 	u8 secheader[3];
++
++	/* only for PES filters feeding an external decoder */
++	bool av_sink;
++	u8 av_type;
++	u8 av_index;
+ };
+ 
+ /**
+@@ -160,6 +169,12 @@ struct dmxdev_filter {
+  *			the dvr device node.
+  * @filter:		pointer to &struct dmxdev_filter.
+  * @demux:		pointer to &struct dmx_demux.
++ * @set_source:		optional, selects the input of the demux for the
++ *			DMX_SET_SOURCE ioctl of Enigma2: 0..3 for frontend 0..3,
++ *			16..19 for dvr0..3. Set by the driver before
++ *			dvb_dmxdev_init(), called with @mutex held.
++ * @vsource:		the demux is fed by a virtual input, see
++ *			&struct dmxdev_vsource_ops.
+  * @filternum:		number of filters.
+  * @capabilities:	demux capabilities as defined by &enum dmx_demux_caps.
+  * @may_do_mmap:	flag used to indicate if the device may do mmap.
+@@ -176,12 +191,14 @@ struct dmxdev {
+ 
+ 	struct dmxdev_filter *filter;
+ 	struct dmx_demux *demux;
++	int (*set_source)(struct dmxdev *dmxdev, unsigned int source);
+ 
+ 	int filternum;
+ 	int capabilities;
+ 
+ 	unsigned int may_do_mmap:1;
+ 	unsigned int exit:1;
++	unsigned int vsource:1;
+ #define DMXDEV_CAP_DUPLEX 1
+ 	struct dmx_frontend *dvr_orig_fe;
+ 
+@@ -210,4 +227,24 @@ int dvb_dmxdev_init(struct dmxdev *dmxdev, struct dvb_adapter *adap);
+  */
+ void dvb_dmxdev_release(struct dmxdev *dmxdev);
+ 
++/**
++ * struct dmxdev_vsource_ops - virtual demux inputs (vtuner)
++ *
++ * @attach: DMX_SET_SOURCE asked for frontend @source (0..). Return 0 if
++ *	    the source is a virtual frontend and the demux now takes its
++ *	    stream from memory, -ENOENT to leave the source to the demux
++ *	    driver, or another error.
++ * @detach: the demux goes back to its driver: an other source, or the
++ *	    demux device is released.
++ *
++ * Both are called with &dmxdev->mutex held.
++ */
++struct dmxdev_vsource_ops {
++	int (*attach)(struct dmxdev *dmxdev, unsigned int source);
++	void (*detach)(struct dmxdev *dmxdev);
++};
++
++int dmxdev_vsource_register(const struct dmxdev_vsource_ops *ops);
++void dmxdev_vsource_unregister(const struct dmxdev_vsource_ops *ops);
++
+ #endif /* _DMXDEV_H_ */
+diff --git a/include/media/dmxdev_av.h b/include/media/dmxdev_av.h
+new file mode 100644
+index 0000000..e5383d9
+--- /dev/null
++++ b/include/media/dmxdev_av.h
+@@ -0,0 +1,68 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * dmxdev_av.h - audio/video decoders outside the demux driver
++ *
++ * PES filters with DMX_OUT_DECODER output for DMX_PES_AUDIOx or
++ * DMX_PES_VIDEOx normally feed a decoder inside the demux hardware. SoCs
++ * whose decoders are driven from elsewhere (a V4L2 decoder, a userspace
++ * audio decoder) register a sink here instead. dmxdev then opens such
++ * filters as TS taps and passes the complete transport stream packets to
++ * the sink.
++ */
++
++#ifndef _DMXDEV_AV_H_
++#define _DMXDEV_AV_H_
++
++#include <linux/errno.h>
++#include <linux/types.h>
++
++enum dmxdev_av_type {
++	DMXDEV_AV_AUDIO,
++	DMXDEV_AV_VIDEO,
++	DMXDEV_AV_TYPES,
++};
++
++/**
++ * struct dmxdev_av_sink - consumer of decoder filters
++ * @start: a filter for decoder @index was started
++ * @write: transport stream packets for decoder @index
++ * @stop: the filter for decoder @index was stopped
++ * @room: optional, bytes decoder @index takes now; SIZE_MAX when it does
++ *	not take transport stream data at the moment
++ * @priv: passed to the callbacks
++ *
++ * @index is the decoder number, 0..3 as in DMX_PES_AUDIO0..3 and
++ * DMX_PES_VIDEO0..3. All callbacks run in atomic context and must not
++ * sleep. @write may be called with two buffers when the data wraps.
++ *
++ * Writes to the DVR device wait for @room: a player writes a file faster
++ * than it plays, the decoders hold it back instead of losing data.
++ */
++struct dmxdev_av_sink {
++	void (*start)(void *priv, int index);
++	void (*write)(void *priv, int index, const u8 *buf1, size_t len1,
++		      const u8 *buf2, size_t len2);
++	void (*stop)(void *priv, int index);
++	size_t (*room)(void *priv, int index);
++	void *priv;
++};
++
++#if IS_REACHABLE(CONFIG_DVB_CORE)
++int dmxdev_av_sink_register(enum dmxdev_av_type type,
++			    const struct dmxdev_av_sink *sink);
++void dmxdev_av_sink_unregister(enum dmxdev_av_type type,
++			       const struct dmxdev_av_sink *sink);
++#else
++static inline int dmxdev_av_sink_register(enum dmxdev_av_type type,
++					  const struct dmxdev_av_sink *sink)
++{
++	return -ENODEV;
++}
++
++static inline void dmxdev_av_sink_unregister(enum dmxdev_av_type type,
++					     const struct dmxdev_av_sink *sink)
++{
++}
++#endif
++
++#endif /* _DMXDEV_AV_H_ */
+diff --git a/include/media/dvb_stc.h b/include/media/dvb_stc.h
+new file mode 100644
+index 0000000..36b1c56
+--- /dev/null
++++ b/include/media/dvb_stc.h
+@@ -0,0 +1,86 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * dvb_stc.h - system time clock for decoders outside the demux
++ *
++ * One 90 kHz clock that audio and video output are both timed against, so
++ * that they stay in sync with each other (lip sync) and with the broadcast.
++ *
++ * The clock is a function of CLOCK_MONOTONIC with an offset and a rate
++ * correction. In PCR mode a demux driver feeds it the PCR values of the
++ * primary programme (DMX_PES_PCR0) and a PI loop locks it to the encoder
++ * clock. Without a PCR (file playback) a decoder starts it from a PTS and
++ * it runs at nominal rate, with hold for pause.
++ */
++
++#ifndef _DVB_STC_H_
++#define _DVB_STC_H_
++
++#include <linux/bits.h>
++#include <linux/errno.h>
++#include <linux/ktime.h>
++#include <linux/types.h>
++
++#define DVB_STC_MASK		((1ULL << 33) - 1)
++
++/* struct dvb_stc_sample flags */
++#define DVB_STC_PCR		BIT(0)	/* locked to a PCR */
++#define DVB_STC_HOLD		BIT(1)	/* frozen by dvb_stc_hold() */
++#define DVB_STC_STALE		BIT(2)	/* PCR mode, no PCR for a while */
++
++/**
++ * struct dvb_stc_sample - one reading of the clock
++ * @stc:	clock value, 90 kHz, 33 bits like a PTS
++ * @time:	CLOCK_MONOTONIC time the value belongs to
++ * @epoch:	changes whenever the clock jumps or restarts; consumers
++ *		that queued data against an older epoch should resync
++ * @flags:	DVB_STC_* flags
++ * @ppb:	current rate correction in parts per billion
++ */
++struct dvb_stc_sample {
++	u64 stc;
++	ktime_t time;
++	u32 epoch;
++	u32 flags;
++	s32 ppb;
++};
++
++#if IS_REACHABLE(CONFIG_DVB_CORE)
++/* consumers */
++int dvb_stc_read(struct dvb_stc_sample *s);
++int dvb_stc_read_at(ktime_t time, struct dvb_stc_sample *s);
++
++/* demux drivers: PCR of the primary programme */
++void dvb_stc_pcr_start(void);
++void dvb_stc_pcr_update(u64 pcr, ktime_t time, bool discontinuity);
++void dvb_stc_pcr_stop(void);
++
++/* decoders: free-running clock when there is no PCR */
++int dvb_stc_set(u64 pts);
++void dvb_stc_hold(bool hold);
++void dvb_stc_stop(void);
++#else
++static inline int dvb_stc_read(struct dvb_stc_sample *s)
++{
++	return -ENODATA;
++}
++
++static inline int dvb_stc_read_at(ktime_t time, struct dvb_stc_sample *s)
++{
++	return -ENODATA;
++}
++
++static inline void dvb_stc_pcr_start(void) {}
++static inline void dvb_stc_pcr_update(u64 pcr, ktime_t time,
++				      bool discontinuity) {}
++static inline void dvb_stc_pcr_stop(void) {}
++
++static inline int dvb_stc_set(u64 pts)
++{
++	return -ENODEV;
++}
++
++static inline void dvb_stc_hold(bool hold) {}
++static inline void dvb_stc_stop(void) {}
++#endif
++
++#endif /* _DVB_STC_H_ */
+-- 
+2.43.0
+

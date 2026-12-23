@@ -1,0 +1,99 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          allwinnersd-uwe5622
+# Required-Start:    allwinnersd-boxinfo
+# Default-Start:     S
+# Short-Description: Unisoc UWE5622 WLAN and Bluetooth
+### END INIT INFO
+#
+# The UWE5622 on SDIO (0000:0000) loads its firmware when its driver loads. That waits
+# for allwinnersd-boxinfo (S41), which copies the firmware and the calibration of the
+# module from the box's own Android on the first start; networking (rc5) and bluetoothd
+# come after this. Bluetooth runs over SDIO: unblocking its rfkill switch powers the
+# core and configures it (PSKEY), btattach hands /dev/ttyBT0 to the kernel (H4).
+
+PIDFILE=/run/allwinnersd-uwe5622-btattach.pid
+# uwe5622_bsp_sdio opens these itself (not through the firmware loader, so not updates/)
+FIRMWARE="/lib/firmware/uwe5622/wcnmodem.bin /lib/firmware/wcnmodem.bin"
+
+log() {
+	logger -t allwinnersd-uwe5622 "$*"
+	echo "allwinnersd-uwe5622: $*" > /dev/kmsg
+}
+
+present() {
+	for function in /sys/bus/sdio/devices/*; do
+		[ -e "$function/vendor" ] || continue
+		[ "$(cat "$function/vendor")" = 0x0000 ] && [ "$(cat "$function/device")" = 0x0000 ] && return 0
+	done
+	return 1
+}
+
+firmware() {
+	for file in $FIRMWARE; do
+		[ -s "$file" ] && return 0
+	done
+	return 1
+}
+
+# The Bluetooth address from the MAC of eth0 (made from the SoC ID), its last byte + 1:
+# otherwise every box takes the one of bt_configure_pskey.ini.
+bdaddr() {
+	mac=$(cat /sys/class/net/eth0/address 2>/dev/null)
+	case "$mac" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+	*) return ;;
+	esac
+	printf '%s:%02x' "${mac%:*}" $(( (0x${mac##*:} + 1) & 0xff ))
+}
+
+# the rfkill switch of sprdbt_tty ("bluetooth"; hci0 has its own)
+btSwitch() {
+	for switch in /sys/class/rfkill/rfkill*; do
+		[ "$(cat "$switch/type" 2>/dev/null)" = bluetooth ] || continue
+		[ "$(cat "$switch/name")" = bluetooth ] && echo "$switch" && return
+	done
+}
+
+bluetooth() {
+	n=0
+	while [ ! -e /dev/ttyBT0 ] && [ $n -lt 50 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+	switch=$(btSwitch)
+	if [ ! -e /dev/ttyBT0 ] || [ -z "$switch" ]; then
+		log "no /dev/ttyBT0"
+		return
+	fi
+	# powers the core and sends PSKEY/RF: the write returns when that is done
+	if ! echo 0 > "$switch/soft"; then
+		log "Bluetooth does not start"
+		return
+	fi
+	start-stop-daemon -S -b -m -p $PIDFILE -x /usr/bin/btattach -- -B /dev/ttyBT0 -P h4
+}
+
+case "$1" in
+start)
+	present || exit 0
+	if ! firmware; then
+		log "no firmware (wcnmodem.bin): WLAN and Bluetooth stay off"
+		exit 0
+	fi
+	modprobe uwe5622_bsp_sdio && modprobe sprdwl_ng
+	addr=$(bdaddr)
+	modprobe hci_uart
+	modprobe sprdbt_tty ${addr:+bdaddr=$addr} && bluetooth
+	;;
+stop)
+	start-stop-daemon -K -q -p $PIDFILE -x /usr/bin/btattach
+	rm -f $PIDFILE
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac
+
+exit 0

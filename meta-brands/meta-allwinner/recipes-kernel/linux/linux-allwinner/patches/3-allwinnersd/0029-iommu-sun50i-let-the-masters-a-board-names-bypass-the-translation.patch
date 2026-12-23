@@ -1,0 +1,67 @@
+From 17e43a43bef502ab725e231bec351af0988938da Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 13:19:23 +0000
+Subject: [PATCH 29/30] iommu: sun50i: let the masters a board names bypass the
+ translation
+
+The IOMMU has a single page table for all its masters, so a master the
+device tree leaves out of it still goes through the table of the others
+and stalls. With allwinner,bypass-masters, a bit mask of master numbers,
+a board lets such masters bypass the translation.
+
+The video engine of the H616 misses the TLB of the IOMMU on every second
+access (its performance counters: 50 and 53 % hits for masters 2 and 3,
+96 % for the display engine) and decoded 10-bit H.265 in 4K at 39
+pictures a second through it, 25 ms a picture whatever its clock. Past
+the IOMMU it takes 19 to 21 ms, 47 to 50 pictures a second.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/iommu/sun50i-iommu.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
+index 1c081af82..2c81d5140 100644
+--- a/drivers/iommu/sun50i-iommu.c
++++ b/drivers/iommu/sun50i-iommu.c
+@@ -110,6 +110,9 @@ struct sun50i_iommu {
+ 
+ 	struct iommu_domain *domain;
+ 	struct kmem_cache *pt_pool;
++
++	/* Masters that bypass the translation (allwinner,bypass-masters) */
++	u32 bypass;
+ };
+ 
+ struct sun50i_iommu_domain {
+@@ -466,7 +469,7 @@ static int sun50i_iommu_enable(struct sun50i_iommu *iommu)
+ 		    IOMMU_TLB_PREFETCH_MASTER_ENABLE(3) |
+ 		    IOMMU_TLB_PREFETCH_MASTER_ENABLE(4) |
+ 		    IOMMU_TLB_PREFETCH_MASTER_ENABLE(5));
+-	iommu_write(iommu, IOMMU_BYPASS_REG, 0);
++	iommu_write(iommu, IOMMU_BYPASS_REG, iommu->bypass);
+ 	iommu_write(iommu, IOMMU_INT_ENABLE_REG, IOMMU_INT_MASK);
+ 	iommu_write(iommu, IOMMU_DM_AUT_CTRL_REG(SUN50I_IOMMU_ACI_NONE),
+ 		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 0) |
+@@ -1049,6 +1052,18 @@ static int sun50i_iommu_probe(struct platform_device *pdev)
+ 		goto err_free_cache;
+ 	}
+ 
++	/*
++	 * The IOMMU has a single page table for all its masters, so a master
++	 * the device tree leaves out of it still goes through the table of
++	 * the others and stalls. A board can let such masters bypass the
++	 * translation, as a bit mask of master numbers. The video engine of
++	 * the H616 misses its TLB on every second access and decodes 10-bit
++	 * H.265 in 4K at 39 pictures a second through the IOMMU, at 50
++	 * without it.
++	 */
++	of_property_read_u32(pdev->dev.of_node, "allwinner,bypass-masters",
++			     &iommu->bypass);
++
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0) {
+ 		ret = irq;
+-- 
+2.43.0
+

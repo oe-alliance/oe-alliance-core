@@ -1,0 +1,490 @@
+From 495d2bc371066bf885a928338148b1739bbfce41 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 13:28:11 +0000
+Subject: [PATCH] drm/sun4i: show AFBC pictures of Cedrus on the in-kernel
+ video layer
+
+10-bit H.265 in 4K at 50 pictures a second needs AFBC on the H616: linear
+NV12 takes the engine 19 to 21 ms a picture past the IOMMU, at the limit;
+LibreELEC and Android decode to AFBC as well. The FBD of the first VI
+channel reads it, as for the DRM plane, which sun8i_ext_video has no
+state of.
+
+sun8i_ext_video takes DRM_FORMAT_YUV420_8BIT and _10BIT, the formats that
+exist as AFBC only: one buffer at addr[0], whole pictures. The FBD crops
+and feeds the channel, the layer itself stays off, no coarse scaling and
+no skipped lines. Its unit carries the address, so it goes to the
+hardware with every picture.
+
+dreamvideo takes them with the new frame flag DREAMVIDEO_FRAME_AFBC; the
+whole buffer must be contiguous for the DMA of the mixer, the body follows
+the header at offsets the header gives. AFBC pictures are never shown by
+field. DREAMVIDEO_GRAB passes the flag on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_dreamvideo.c |  34 +++++--
+ drivers/gpu/drm/sun4i/sun50i_afbc.c      |  64 ++++++++++++
+ drivers/gpu/drm/sun4i/sun50i_afbc.h      |   4 +
+ drivers/gpu/drm/sun4i/sun8i_ext_video.c  | 119 +++++++++++++++++++----
+ drivers/gpu/drm/sun4i/sun8i_ext_video.h  |   5 +-
+ include/uapi/linux/dvb/dreamvideo.h      |  12 ++-
+ 6 files changed, 210 insertions(+), 28 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+index 405ca5d84..f7c71433d 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
++++ b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+@@ -519,8 +519,9 @@ static u32 dv_field(struct dreamvideo *dev, const struct dv_frame *f,
+ 	bool top_first = f->flags & DREAMVIDEO_FRAME_TOP_FIRST;
+ 	u32 dur = f->duration;
+ 
++	/* AFBC holds 16 lines per block: no single field */
+ 	if (!bob || !(f->flags & DREAMVIDEO_FRAME_INTERLACED) ||
+-	    mode->interlace)
++	    (f->flags & DREAMVIDEO_FRAME_AFBC) || mode->interlace)
+ 		return SUN8I_EXT_FIELD_NONE;
+ 	if (!dur && dev->info_valid && dev->info.frame_rate)
+ 		dur = 90000000 / dev->info.frame_rate;
+@@ -656,8 +657,9 @@ static int dv_frame_import(struct dreamvideo *dev, struct dv_frame *f,
+ 			   const struct dreamvideo_frame *q)
+ {
+ 	struct device *dma = sun8i_ext_video_dma_device(dev->ev);
+-	/* YUYV: one packed plane */
+-	unsigned int planes = q->fourcc == DRM_FORMAT_YUYV ? 1 : 2;
++	bool afbc = q->flags & DREAMVIDEO_FRAME_AFBC;
++	/* YUYV: one packed plane; AFBC: one buffer of header and body */
++	unsigned int planes = q->fourcc == DRM_FORMAT_YUYV || afbc ? 1 : 2;
+ 	size_t size[2];
+ 	dma_addr_t addr;
+ 	unsigned int i;
+@@ -667,6 +669,10 @@ static int dv_frame_import(struct dreamvideo *dev, struct dv_frame *f,
+ 		return -ENODEV;
+ 	size[0] = (size_t)q->pitch[0] * q->height;
+ 	size[1] = (size_t)q->pitch[1] * (q->height / 2);
++	/* AFBC: at least the header, a 16 byte entry per 16x16 block */
++	if (afbc)
++		size[0] = (size_t)DIV_ROUND_UP(q->width, 16) *
++			  DIV_ROUND_UP(q->height, 16) * 16;
+ 
+ 	for (i = 0; i < planes; i++) {
+ 		if (i == 1 && q->fd[1] < 0) {
+@@ -694,6 +700,15 @@ static int dv_frame_import(struct dreamvideo *dev, struct dv_frame *f,
+ 			return PTR_ERR(f->sgt[i]);
+ 		}
+ 		f->nbufs++;
++		/*
++		 * AFBC: the body follows the header at offsets the header
++		 * gives, anywhere in the buffer: all of it contiguous
++		 */
++		if (afbc) {
++			if (f->buf[i]->size < q->offset[i] + size[i])
++				return -EINVAL;
++			size[i] = f->buf[i]->size - q->offset[i];
++		}
+ 		ret = dv_contig_addr(f->sgt[i], q->offset[i] + size[i], &addr);
+ 		if (ret)
+ 			return ret;
+@@ -716,13 +731,19 @@ static int dreamvideo_queue(struct dreamvideo *dev,
+ 
+ 	if (copy_from_user(&q, uarg, sizeof(q)))
+ 		return -EFAULT;
+-	if (q.fourcc != DRM_FORMAT_NV12 && q.fourcc != DRM_FORMAT_NV21 &&
+-	    q.fourcc != DRM_FORMAT_P010 && q.fourcc != DRM_FORMAT_YUYV)
++	if (q.flags & DREAMVIDEO_FRAME_AFBC) {
++		if (q.fourcc != DRM_FORMAT_YUV420_8BIT &&
++		    q.fourcc != DRM_FORMAT_YUV420_10BIT)
++			return -EINVAL;
++	} else if (q.fourcc != DRM_FORMAT_NV12 && q.fourcc != DRM_FORMAT_NV21 &&
++		   q.fourcc != DRM_FORMAT_P010 && q.fourcc != DRM_FORMAT_YUYV) {
+ 		return -EINVAL;
++	}
+ 	if (!q.width || !q.height || (q.width | q.height) & 1)
+ 		return -EINVAL;
+ 	info = drm_format_info(q.fourcc);
+-	for (i = 0; i < info->num_planes; i++)
++	for (i = 0; i < info->num_planes &&
++		    !(q.flags & DREAMVIDEO_FRAME_AFBC); i++)
+ 		if (q.pitch[i] < drm_format_info_min_pitch(info, i,
+ 				drm_format_info_plane_width(info, q.width, i)))
+ 			return -EINVAL;
+@@ -1415,6 +1436,7 @@ static long dreamvideo_grab(struct dreamvideo *dev,
+ 	if (f) {
+ 		q.pts = f->pts;
+ 		q.fourcc = f->ext.format;
++		q.flags = f->flags & DREAMVIDEO_FRAME_AFBC;
+ 		q.width = f->ext.width;
+ 		q.height = f->ext.height;
+ 		for (i = 0; i < 2; i++) {
+diff --git a/drivers/gpu/drm/sun4i/sun50i_afbc.c b/drivers/gpu/drm/sun4i/sun50i_afbc.c
+index 2101e9828..ab3b04f51 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_afbc.c
++++ b/drivers/gpu/drm/sun4i/sun50i_afbc.c
+@@ -297,6 +297,70 @@ void sun50i_afbc_atomic_update(struct sun8i_layer *layer,
+ 	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_CTL, val);
+ }
+ 
++/*
++ * For sun8i_ext_video, which has no DRM plane state: a YUV picture of
++ * Cedrus, AFBC with 16x16 blocks, sparse and split. @width and @height
++ * are the size of the buffer, which sets the number of blocks; the crop is
++ * the visible part. The address goes in by sun50i_afbc_ext_set_addr().
++ */
++int sun50i_afbc_ext_setup(struct sun8i_layer *layer, u32 format,
++			  u32 width, u32 height, u32 crop_x, u32 crop_y,
++			  u32 crop_w, u32 crop_h)
++{
++	const struct sun50i_afbc_format *fmt = sun50i_afbc_get_format(format);
++	u32 val;
++
++	if (!layer->afbc_rdma || !fmt || fmt->rgb)
++		return -EINVAL;
++
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_FMT_SEQ,
++			 SUN50I_FBD_FMT_SEQ_CANONICAL);
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_SIZE,
++			 SUN50I_FBD_SIZE_HEIGHT(crop_h) |
++			 SUN50I_FBD_SIZE_WIDTH(crop_w));
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_BLK_SIZE,
++			 SUN50I_FBD_BLK_SIZE_HEIGHT(DIV_ROUND_UP(height, 16)) |
++			 SUN50I_FBD_BLK_SIZE_WIDTH(DIV_ROUND_UP(width, 16)));
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_SRC_CROP, 0);
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_LAY_CROP,
++			 SUN50I_FBD_LAY_CROP_TOP(crop_y) |
++			 SUN50I_FBD_LAY_CROP_LEFT(crop_x));
++
++	val = SUN50I_FBD_FMT_SBS1(fmt->sbs1) |
++	      SUN50I_FBD_FMT_SBS0(fmt->sbs0) |
++	      SUN50I_FBD_FMT_IN_FMT(fmt->hw_format);
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_FMT, val);
++
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_OVL_SIZE,
++			 SUN50I_FBD_OVL_SIZE_HEIGHT(crop_h) |
++			 SUN50I_FBD_OVL_SIZE_WIDTH(crop_w));
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_OVL_COOR, 0);
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_OVL_BG_COLOR,
++			 SUN8I_MIXER_BLEND_COLOR_BLACK);
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_DEFAULT_COLOR0,
++			 SUN50I_FBD_DEFAULT_COLOR0_ALPHA(fmt->alpha) |
++			 SUN50I_FBD_DEFAULT_COLOR0_YR(fmt->yr));
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_DEFAULT_COLOR1,
++			 SUN50I_FBD_DEFAULT_COLOR1_UG(fmt->ug) |
++			 SUN50I_FBD_DEFAULT_COLOR1_VB(fmt->vb));
++
++	/* YUV has no alpha: the layer is opaque */
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_CTL,
++			 SUN50I_FBD_CTL_GLB_ALPHA(0xffU) |
++			 SUN50I_FBD_CTL_CLK_GATE | SUN50I_FBD_CTL_FBD_EN |
++			 SUN50I_FBD_CTL_ALPHA_MODE_LAYER);
++
++	return 0;
++}
++
++void sun50i_afbc_ext_set_addr(struct sun8i_layer *layer, dma_addr_t addr)
++{
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_LADDR,
++			 lower_32_bits(addr));
++	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_HADDR,
++			 upper_32_bits(addr));
++}
++
+ void sun50i_afbc_disable(struct sun8i_layer *layer)
+ {
+ 	if (layer->afbc_rdma)
+diff --git a/drivers/gpu/drm/sun4i/sun50i_afbc.h b/drivers/gpu/drm/sun4i/sun50i_afbc.h
+index dfd139994..9ec943557 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_afbc.h
++++ b/drivers/gpu/drm/sun4i/sun50i_afbc.h
+@@ -85,5 +85,9 @@ int sun50i_afbc_init(struct sun8i_layer *layer, struct sun8i_rdma *rdma,
+ void sun50i_afbc_atomic_update(struct sun8i_layer *layer,
+ 			       struct drm_plane *plane);
+ void sun50i_afbc_disable(struct sun8i_layer *layer);
++int sun50i_afbc_ext_setup(struct sun8i_layer *layer, u32 format,
++			  u32 width, u32 height, u32 crop_x, u32 crop_y,
++			  u32 crop_w, u32 crop_h);
++void sun50i_afbc_ext_set_addr(struct sun8i_layer *layer, dma_addr_t addr);
+ 
+ #endif
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ext_video.c b/drivers/gpu/drm/sun4i/sun8i_ext_video.c
+index 84ecba39b..bb89e62c6 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ext_video.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ext_video.c
+@@ -49,9 +49,23 @@ MODULE_PARM_DESC(video_skip_lines, "read every other line of a video picture shr
+ #define EXT_MAX_WIDTH	4096
+ #define EXT_MAX_HEIGHT	2304
+ 
++/*
++ * The DRM formats that exist as AFBC only: what Cedrus writes for H.265 and
++ * VP9 with 16x16 blocks, sparse and split. The AFBC decoder (FBD) of the
++ * layer reads them instead of the layer itself.
++ */
++static bool sun8i_ext_is_afbc(u32 format)
++{
++	return format == DRM_FORMAT_YUV420_8BIT ||
++	       format == DRM_FORMAT_YUV420_10BIT;
++}
++
+ /* the geometry a picture is set up for; the addresses may change freely */
+ struct sun8i_ext_geom {
+ 	u32 format;
++	/* AFBC: the buffer size and the top left of the visible part */
++	u32 width;
++	u32 src_x, src_y;
+ 	u32 src_w, src_h;
+ 	u32 dst_x, dst_y, dst_w, dst_h;
+ 	u32 pitch[2];
+@@ -163,11 +177,14 @@ static void sun8i_ext_video_apply(struct sun8i_ext_video *ev, bool all)
+ {
+ 	struct sun8i_mixer *mixer = ev->mixer;
+ 	struct sun8i_layer *layer = ev->layer;
++	/* an AFBC picture has its address in the unit of the FBD */
++	bool afbc = ev->geom_valid && sun8i_ext_is_afbc(ev->geom.format);
+ 
+ 	if (mixer->cfg->de_type == SUN8I_MIXER_DE33) {
+ 		struct sun8i_rdma_unit *const units[] = {
+-			layer->layer_rdma, layer->scaler_rdma, layer->csc_rdma,
+-			layer->afbc_rdma, mixer->blender_rdma,
++			layer->layer_rdma, layer->afbc_rdma,
++			layer->scaler_rdma, layer->csc_rdma,
++			mixer->blender_rdma,
+ 		};
+ 
+ 		/*
+@@ -184,7 +201,7 @@ static void sun8i_ext_video_apply(struct sun8i_ext_video *ev, bool all)
+ 			sun8i_rdma_wait_atomic(mixer->rdma, EXT_RCQ_WAIT_US);
+ 		if (sun8i_rdma_try_apply(mixer->rdma, units,
+ 					 mixer->ext_apply_all ?
+-					 ARRAY_SIZE(units) : 1) == -EBUSY) {
++					 ARRAY_SIZE(units) : afbc ? 2 : 1) == -EBUSY) {
+ 			mixer->ext_apply_pending = true;
+ 			return;
+ 		}
+@@ -194,10 +211,11 @@ static void sun8i_ext_video_apply(struct sun8i_ext_video *ev, bool all)
+ 	}
+ 
+ 	sun8i_rdma_apply_unit(mixer->rdma, layer->layer_rdma);
++	if (all || afbc)
++		sun8i_rdma_apply_unit(mixer->rdma, layer->afbc_rdma);
+ 	if (all) {
+ 		sun8i_rdma_apply_unit(mixer->rdma, layer->scaler_rdma);
+ 		sun8i_rdma_apply_unit(mixer->rdma, layer->csc_rdma);
+-		sun8i_rdma_apply_unit(mixer->rdma, layer->afbc_rdma);
+ 		sun8i_rdma_apply_unit(mixer->rdma, mixer->blender_rdma);
+ 	}
+ 	writel(SUN8I_MIXER_GLOBAL_DBUFF_ENABLE,
+@@ -215,18 +233,28 @@ static void sun8i_ext_video_setup(struct sun8i_ext_video *ev,
+ 	u32 hn = 0, hm = 0, vn = 0, vm = 0;
+ 	struct sun8i_csc_adjust adj, *padj = NULL;
+ 	u32 hw_fmt, val, insize, scanline;
++	bool afbc = sun8i_ext_is_afbc(g->format);
+ 	unsigned int fps;
+ 	u64 ability;
+ 
+-	sun8i_mixer_drm_format_to_hw(g->format, &hw_fmt);
+-	val = hw_fmt << SUN8I_MIXER_CHAN_VI_LAYER_ATTR_FBFMT_OFFSET |
+-	      SUN8I_MIXER_CHAN_VI_LAYER_ATTR_EN;
+-	if (layer->cfg->de_type >= SUN8I_MIXER_DE3)
+-		val |= SUN50I_MIXER_CHAN_VI_LAYER_ATTR_ALPHA(0xff) |
+-		       SUN50I_MIXER_CHAN_VI_LAYER_ATTR_ALPHA_MODE_LAYER;
+-	sun8i_rdma_write(layer->layer_rdma,
+-			 SUN8I_MIXER_CHAN_VI_LAYER_ATTR(layer->overlay), val);
+-	sun50i_afbc_disable(layer);
++	if (afbc) {
++		/* the FBD feeds the channel, the layer itself stays off */
++		sun8i_rdma_write(layer->layer_rdma,
++				 SUN8I_MIXER_CHAN_VI_LAYER_ATTR(layer->overlay), 0);
++		sun50i_afbc_ext_setup(layer, g->format, g->width, g->height,
++				      g->src_x, g->src_y, src_w, src_h);
++	} else {
++		sun8i_mixer_drm_format_to_hw(g->format, &hw_fmt);
++		val = hw_fmt << SUN8I_MIXER_CHAN_VI_LAYER_ATTR_FBFMT_OFFSET |
++		      SUN8I_MIXER_CHAN_VI_LAYER_ATTR_EN;
++		if (layer->cfg->de_type >= SUN8I_MIXER_DE3)
++			val |= SUN50I_MIXER_CHAN_VI_LAYER_ATTR_ALPHA(0xff) |
++			       SUN50I_MIXER_CHAN_VI_LAYER_ATTR_ALPHA_MODE_LAYER;
++		sun8i_rdma_write(layer->layer_rdma,
++				 SUN8I_MIXER_CHAN_VI_LAYER_ATTR(layer->overlay),
++				 val);
++		sun50i_afbc_disable(layer);
++	}
+ 
+ 	insize = SUN8I_MIXER_SIZE(src_w, src_h);
+ 	sun8i_rdma_write(layer->layer_rdma,
+@@ -239,7 +267,7 @@ static void sun8i_ext_video_setup(struct sun8i_ext_video *ev,
+ 	/*
+ 	 * Coarse scaling as in sun8i_vi_layer: the scaler takes so many
+ 	 * lines and pixels per output line only; the BSP assumes 80 %
+-	 * efficiency of the VI scaler.
++	 * efficiency of the VI scaler. Not behind the FBD, as there.
+ 	 */
+ 	fps = DIV_ROUND_UP(ev->mode.refresh_mhz, 1000) /
+ 	      (ev->mode.interlace ? 2 : 1);
+@@ -249,20 +277,20 @@ static void sun8i_ext_video_setup(struct sun8i_ext_video *ev,
+ 				    max(src_w, g->dst_w));
+ 	else
+ 		ability = U32_MAX;
+-	if (ability < src_h * 100 / g->dst_h) {
++	if (!afbc && ability < src_h * 100 / g->dst_h) {
+ 		vm = src_h;
+ 		vn = (u32)ability * g->dst_h / 100;
+ 		src_h = vn;
+ 	}
+ 	scanline = layer->cfg->scanline_yuv[layer->channel];
+-	if (src_w > scanline) {
++	if (!afbc && src_w > scanline) {
+ 		hm = src_w;
+ 		hn = scanline;
+ 		src_w = hn;
+ 	}
+ 	sun8i_vi_scaler_setup(layer, src_w, src_h, g->dst_w, g->dst_h,
+ 			      (src_w << 16) / g->dst_w,
+-			      (src_h << 16) / g->dst_h, 0, 0, info, false);
++			      (src_h << 16) / g->dst_h, 0, 0, info, afbc);
+ 	sun8i_vi_scaler_enable(layer, true);
+ 
+ 	sun8i_rdma_write(layer->layer_rdma, SUN8I_MIXER_CHAN_VI_HDS_Y,
+@@ -339,6 +367,49 @@ static void sun8i_ext_video_program(struct sun8i_ext_video *ev)
+ 		return;
+ 	}
+ 
++	if (sun8i_ext_is_afbc(fr->format)) {
++		/*
++		 * AFBC: the FBD crops, from the start of the buffer; no
++		 * fields and no skipped lines, the blocks hold 16 lines
++		 */
++		sx &= ~1;
++		sw &= ~1;
++		sy &= ~1;
++		sh &= ~1;
++		g.format = fr->format;
++		g.width = fr->width;
++		g.src_x = sx;
++		g.src_y = sy;
++		g.src_w = sw;
++		g.src_h = sh;
++		g.dst_x = dx;
++		g.dst_y = dy;
++		g.dst_w = dw;
++		g.dst_h = dh;
++		g.height = fr->height;
++		g.mode_seq = ev->mode.seq;
++
++		spin_lock_irqsave(&mixer->ext_lock, flags);
++		all = !ev->geom_valid || ev->adjust_dirty ||
++		      memcmp(&g, &ev->geom, sizeof(g)) || !mixer->ext_pipe.on;
++		if (all) {
++			sun8i_ext_video_setup(ev, &g, info);
++			ev->geom = g;
++			ev->geom_valid = true;
++			ev->adjust_dirty = false;
++			mixer->ext_pipe.on = true;
++			mixer->ext_pipe.x = dx;
++			mixer->ext_pipe.y = dy;
++			mixer->ext_pipe.w = dw;
++			mixer->ext_pipe.h = dh;
++			sun8i_mixer_blend(mixer);
++		}
++		sun50i_afbc_ext_set_addr(layer, fr->addr[0]);
++		sun8i_ext_video_apply(ev, all);
++		spin_unlock_irqrestore(&mixer->ext_lock, flags);
++		return;
++	}
++
+ 	/* bob: one field, every other line, scaled to the full height */
+ 	field = fr->field != SUN8I_EXT_FIELD_NONE && !ev->mode.interlace;
+ 	for (i = 0; i < info->num_planes; i++) {
+@@ -426,6 +497,7 @@ static void sun8i_ext_video_off(struct sun8i_ext_video *ev)
+ 	mixer->ext_pipe.on = false;
+ 	sun8i_rdma_write(ev->layer->layer_rdma,
+ 			 SUN8I_MIXER_CHAN_VI_LAYER_ATTR(ev->layer->overlay), 0);
++	sun50i_afbc_disable(ev->layer);
+ 	sun8i_mixer_blend(mixer);
+ 	ev->geom_valid = false;
+ 	sun8i_ext_video_apply(ev, true);
+@@ -574,20 +646,24 @@ EXPORT_SYMBOL_GPL(sun8i_ext_video_get_mode);
+ static bool sun8i_ext_frame_valid(const struct sun8i_ext_frame *f)
+ {
+ 	const struct drm_format_info *info;
++	bool afbc = sun8i_ext_is_afbc(f->format);
+ 	unsigned int i;
+ 
+ 	if (f->format != DRM_FORMAT_NV12 && f->format != DRM_FORMAT_NV21 &&
+-	    f->format != DRM_FORMAT_P010 && f->format != DRM_FORMAT_YUYV)
++	    f->format != DRM_FORMAT_P010 && f->format != DRM_FORMAT_YUYV &&
++	    !afbc)
+ 		return false;
+ 	if (!f->width || !f->height || f->width > EXT_MAX_WIDTH ||
+ 	    f->height > EXT_MAX_HEIGHT || (f->width | f->height) & 1)
+ 		return false;
+ 	info = drm_format_info(f->format);
+-	for (i = 0; i < info->num_planes; i++)
++	for (i = 0; i < info->num_planes && !afbc; i++)
+ 		if (f->pitch[i] < drm_format_info_min_pitch(info, i,
+ 				drm_format_info_plane_width(info, f->width, i)))
+ 			return false;
+-	if (upper_32_bits(f->addr[0]) || upper_32_bits(f->addr[1]))
++	if (upper_32_bits(f->addr[0]) || (!afbc && upper_32_bits(f->addr[1])))
++		return false;
++	if (afbc && f->field != SUN8I_EXT_FIELD_NONE)
+ 		return false;
+ 	if (f->src_w > 0 &&
+ 	    (f->src_x < 0 || f->src_y < 0 || f->src_h <= 0 ||
+@@ -622,6 +698,9 @@ int sun8i_ext_video_show(struct sun8i_ext_video *ev,
+ 	spin_lock_irqsave(&ev->lock, flags);
+ 	if (!ev->mixer || !ev->ops) {
+ 		ret = -ENODEV;
++	} else if (sun8i_ext_is_afbc(frame->format) && !ev->layer->afbc_rdma) {
++		/* this layer has no AFBC decoder */
++		ret = -EINVAL;
+ 	} else {
+ 		ev->frame = *frame;
+ 		ev->shown = true;
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ext_video.h b/drivers/gpu/drm/sun4i/sun8i_ext_video.h
+index d6fc02c7b..1a56e9660 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ext_video.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ext_video.h
+@@ -34,7 +34,10 @@ struct sun8i_ext_video;
+  * struct sun8i_ext_frame - a picture in memory the mixer reads directly
+  * @format: DRM_FORMAT_NV12, DRM_FORMAT_NV21, DRM_FORMAT_P010 (10 bits in the
+  *	upper bits of 16, as Cedrus decodes 10-bit H.265) or DRM_FORMAT_YUYV
+- *	(one plane)
++ *	(one plane); DRM_FORMAT_YUV420_8BIT or DRM_FORMAT_YUV420_10BIT: AFBC
++ *	as Cedrus writes it (16x16 blocks, sparse, split), one buffer at
++ *	@addr[0], no pitch, whole pictures only (no @field), on a layer with
++ *	an AFBC decoder (-EINVAL otherwise)
+  * @width: buffer size in pixels
+  * @height: buffer size in pixels
+  * @addr: DMA address of the luma and the chroma plane, for the device of
+diff --git a/include/uapi/linux/dvb/dreamvideo.h b/include/uapi/linux/dvb/dreamvideo.h
+index 71726c24b..9f0a6f55e 100644
+--- a/include/uapi/linux/dvb/dreamvideo.h
++++ b/include/uapi/linux/dvb/dreamvideo.h
+@@ -32,6 +32,13 @@ struct dreamvideo_state {
+ /* struct dreamvideo_frame flags */
+ #define DREAMVIDEO_FRAME_INTERLACED	(1 << 0)
+ #define DREAMVIDEO_FRAME_TOP_FIRST	(1 << 1)
++/*
++ * AFBC as Cedrus writes it (16x16 blocks, sparse, split): fourcc
++ * DRM_FORMAT_YUV420_8BIT or DRM_FORMAT_YUV420_10BIT, one buffer (fd[0],
++ * offset[0]) of header and body, no pitch. Only where the video layer has
++ * an AFBC decoder (H616); EINVAL elsewhere. Shown whole, never by field.
++ */
++#define DREAMVIDEO_FRAME_AFBC		(1 << 2)
+ 
+ /*
+  * A decoded picture. Each plane is a dma-buf in contiguous memory; with
+@@ -44,7 +51,10 @@ struct dreamvideo_frame {
+ 	__u64 cookie;
+ 	__u64 pts;		/* 90 kHz, or DREAMVIDEO_NO_PTS */
+ 	__u32 duration;		/* 90 kHz, 0 if unknown */
+-	__u32 fourcc;		/* DRM_FORMAT_NV12, _NV21, _P010 or _YUYV */
++	__u32 fourcc;		/* DRM_FORMAT_NV12, _NV21, _P010 or _YUYV;
++				 * _YUV420_8BIT or _10BIT with
++				 * DREAMVIDEO_FRAME_AFBC
++				 */
+ 	__u32 width;		/* buffer size in pixels */
+ 	__u32 height;
+ 	__s32 fd[2];
+-- 
+2.43.0
+

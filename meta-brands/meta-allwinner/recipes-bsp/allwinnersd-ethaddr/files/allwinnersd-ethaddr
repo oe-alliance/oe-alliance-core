@@ -1,0 +1,84 @@
+#!/bin/sh
+#
+# MAC address of eth0 and wlan0 on the allwinnersd SD image. The mainline stmmac driver
+# gives eth0 a random address at every start, and brcmfmac takes the one of the NVRAM
+# file, the same on every box.
+#
+# Order: the kernel command line (mac= or Android's mac_addr= for eth0, wifi_mac= for
+# wlan0; extraargs= in uEnv.txt of the SD boot partition puts them there), the Android
+# U-Boot environment on the eMMC (partition env, read only; some boxes keep the factory
+# addresses there), else an address made from the SoC ID (SID), the same at every start.
+#
+# udev calls this when the interface appears, before anything brings it up. An
+# interface that is up already goes down for the change and comes back up.
+
+iface=${1:-eth0}
+[ -e "/sys/class/net/$iface" ] || exit 0
+case "$iface" in
+eth*) keys="mac mac_addr" ;;
+wlan*) keys="wifi_mac" ;;
+*) exit 0 ;;
+esac
+
+valid() {
+	case "$1" in
+	[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
+		[ "$1" != 00:00:00:00:00:00 ] ;;
+	*) return 1 ;;
+	esac
+}
+
+mac=
+source=
+for key in $keys; do
+	for x in $(cat /proc/cmdline); do
+		case "$x" in
+		"$key="*) valid "${x#$key=}" && mac=${x#$key=} && source="command line" ;;
+		esac
+	done
+	[ -n "$mac" ] && break
+done
+
+# Android U-Boot environment: the env partition of the eMMC, read only. On the Allwinner
+# Android boxes it is the first logical partition (p5) of the eMMC.
+if [ -z "$mac" ]; then
+	for type in /sys/block/mmcblk*/device/type; do
+		[ "$(cat "$type" 2>/dev/null)" = MMC ] || continue
+		disk=${type%/device/type}
+		disk=${disk##*/}
+		[ -b "/dev/${disk}p5" ] || continue
+		for key in $keys; do
+			m=$(dd if="/dev/${disk}p5" bs=4096 count=32 2>/dev/null | tr '\0' '\n' | grep -a "^$key=" | head -n 1 | cut -d= -f2-)
+			if valid "$m"; then
+				mac=$m
+				source="Android environment"
+				break
+			fi
+		done
+		break
+	done
+fi
+
+# From the SoC ID: locally administered, unicast.
+if [ -z "$mac" ]; then
+	for sid in /sys/bus/nvmem/devices/sunxi-sid*/nvmem; do
+		[ -r "$sid" ] || continue
+		h=$( { head -c 16 "$sid"; echo "$iface"; } | md5sum | cut -c1-10)
+		mac=$(echo "02$h" | sed 's/../&:/g; s/:$//')
+		source="SoC ID"
+		break
+	done
+fi
+[ -n "$mac" ] || exit 0
+
+lower=$(echo "$mac" | tr 'A-F' 'a-f')
+[ "$(cat "/sys/class/net/$iface/address")" = "$lower" ] && exit 0
+
+up=
+ip link show dev "$iface" | grep -q '[<,]UP[,>]' && up=1
+[ -n "$up" ] && ip link set dev "$iface" down
+if ip link set dev "$iface" address "$lower"; then
+	echo "allwinnersd-ethaddr: $iface: MAC address from the $source" > /dev/kmsg
+fi
+[ -n "$up" ] && ip link set dev "$iface" up
+exit 0

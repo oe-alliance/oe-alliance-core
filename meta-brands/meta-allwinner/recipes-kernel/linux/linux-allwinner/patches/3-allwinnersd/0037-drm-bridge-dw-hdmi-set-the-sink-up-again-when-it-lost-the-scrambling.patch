@@ -1,0 +1,173 @@
+From 7806491b7b6db634cfca35f52482940309f06812 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 15:55:21 +0000
+Subject: [PATCH 37/39] drm/bridge: dw-hdmi: set the sink up again when it lost
+ the scrambling
+
+A TV resets its SCDC when it wakes up: switched on after the box came
+up, or back from its standby. The box went on scrambling at a clock
+ratio of 1/40 and the TV, set to neither, showed no signal (seen at
+2160p50: SCDC TMDS_Config 0, scrambler on in the source). Switching
+the output off and on again brought the picture back.
+
+While scrambling, the SCDC of the sink is read every 2 s; without the
+scrambling (and the 1/40 ratio above 340 MHz) the transmitter is set up
+again, the TMDS suspended meanwhile as HDMI 2.0 asks. A sink that does
+not answer, in its standby, is asked again later.
+
+A TV woken by CEC after a cold start of the box gave no EDID for a
+moment while it came up: the bridge was set up for 2160p50 without the
+SCDC of the sink, so without scrambling and without the check, and the
+scrambler stayed on from the mode before. So a mode above 340 MHz set
+up without SCDC is looked at as well, and set up again once the EDID of
+the sink tells its SCDC; without SCDC the scrambler goes off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi.c | 74 +++++++++++++++++++++++
+ 1 file changed, 74 insertions(+)
+
+diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+index be41a59bb..9f6f41572 100644
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -22,6 +22,7 @@
+ #include <linux/regmap.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/spinlock.h>
++#include <linux/workqueue.h>
+ 
+ #include <media/cec-notifier.h>
+ 
+@@ -51,6 +52,9 @@
+ /* DW-HDMI Controller >= 0x200a are at least compliant with SCDC version 1 */
+ #define SCDC_MIN_SOURCE_VERSION	0x1
+ 
++/* how often the SCDC of the sink is looked at while scrambling */
++#define DW_HDMI_SCDC_CHECK	(2 * HZ)
++
+ static const u16 csc_coeff_default[3][4] = {
+ 	{ 0x2000, 0x0000, 0x0000, 0x0000 },
+ 	{ 0x0000, 0x2000, 0x0000, 0x0000 },
+@@ -171,6 +175,9 @@ struct dw_hdmi {
+ 	bool disabled;			/* DRM has disabled our bridge */
+ 	bool bridge_is_on;		/* indicates the bridge is on */
+ 	bool rxsense;			/* rxsense state */
++	/* scrambling on: the sink is looked at for having lost it */
++	bool scrambling;
++	struct delayed_work scdc_work;
+ 	u8 phy_mask;			/* desired phy int mask settings */
+ 	u8 mc_clkdis;			/* clock disable register */
+ 
+@@ -2192,6 +2199,7 @@ static void hdmi_av_composer(struct dw_hdmi *hdmi,
+ 	}
+ 
+ 	/* Scrambling Control */
++	hdmi->scrambling = false;
+ 	if (dw_hdmi_support_scdc(hdmi, display)) {
+ 		if (vmode->mtmdsclock > HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ ||
+ 		    hdmi_info->scdc.scrambling.low_rates) {
+@@ -2222,13 +2230,29 @@ static void hdmi_av_composer(struct dw_hdmi *hdmi,
+ 			hdmi_writeb(hdmi, (u8)~HDMI_MC_SWRSTZ_TMDSSWRST_REQ,
+ 				    HDMI_MC_SWRSTZ);
+ 			hdmi_writeb(hdmi, 1, HDMI_FC_SCRAMBLER_CTRL);
++			hdmi->scrambling = true;
+ 		} else {
+ 			hdmi_writeb(hdmi, 0, HDMI_FC_SCRAMBLER_CTRL);
+ 			hdmi_writeb(hdmi, (u8)~HDMI_MC_SWRSTZ_TMDSSWRST_REQ,
+ 				    HDMI_MC_SWRSTZ);
+ 			drm_scdc_set_scrambling(hdmi->curr_conn, 0);
+ 		}
++	} else if (hdmi->version >= 0x200a &&
++		   hdmi_readb(hdmi, HDMI_FC_SCRAMBLER_CTRL)) {
++		/* not left on by a mode before for a sink without SCDC */
++		hdmi_writeb(hdmi, 0, HDMI_FC_SCRAMBLER_CTRL);
++		hdmi_writeb(hdmi, (u8)~HDMI_MC_SWRSTZ_TMDSSWRST_REQ,
++			    HDMI_MC_SWRSTZ);
+ 	}
++	/*
++	 * Scrambling: the sink is looked at for having lost it. A mode above
++	 * 340 MHz set up without the SCDC of the sink (its EDID not read, a TV
++	 * waking up): set up again once the EDID tells it.
++	 */
++	if (hdmi->scrambling ||
++	    vmode->mtmdsclock > HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ)
++		mod_delayed_work(system_dfl_wq, &hdmi->scdc_work,
++				 DW_HDMI_SCDC_CHECK);
+ 
+ 	/* Set up horizontal active pixel width */
+ 	hdmi_writeb(hdmi, hdisplay >> 8, HDMI_FC_INHACTV1);
+@@ -2527,6 +2551,54 @@ static void dw_hdmi_poweroff(struct dw_hdmi *hdmi)
+ 	hdmi->bridge_is_on = false;
+ }
+ 
++/*
++ * A sink resets its SCDC when it wakes up (a TV switched on after the
++ * source came up, a TV back from its standby) and then takes the
++ * scrambled TMDS at 1/40 for noise: no picture. The source has to set
++ * the sink up again, with the transmission suspended meanwhile.
++ *
++ * A TV waking up may also give no EDID for a while: a mode above 340 MHz
++ * set up then has no scrambling, which the sink tells once its EDID is
++ * read again.
++ */
++static void dw_hdmi_scdc_work(struct work_struct *work)
++{
++	struct dw_hdmi *hdmi = container_of(to_delayed_work(work),
++					    struct dw_hdmi, scdc_work);
++	u8 want = SCDC_SCRAMBLING_ENABLE;
++	bool high;
++	u8 config;
++
++	mutex_lock(&hdmi->mutex);
++	high = hdmi->hdmi_data.video_mode.mtmdsclock >
++	       HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ;
++	if (!hdmi->bridge_is_on || hdmi->disabled || !hdmi->curr_conn ||
++	    (!hdmi->scrambling && !high))
++		goto out;
++	if (!hdmi->scrambling) {
++		if (dw_hdmi_support_scdc(hdmi, &hdmi->curr_conn->display_info)) {
++			dev_info_ratelimited(hdmi->dev,
++					     "sink tells its SCDC now, setting it up again\n");
++			dw_hdmi_poweroff(hdmi);
++			dw_hdmi_poweron(hdmi);
++		}
++	} else {
++		if (high)
++			want |= SCDC_TMDS_BIT_CLOCK_RATIO_BY_40;
++		/* a sink in its standby may not answer: again later */
++		if (!drm_scdc_readb(hdmi->ddc, SCDC_TMDS_CONFIG, &config) &&
++		    (config & want) != want) {
++			dev_info_ratelimited(hdmi->dev,
++					     "sink lost the scrambling, setting it up again\n");
++			dw_hdmi_poweroff(hdmi);
++			dw_hdmi_poweron(hdmi);
++		}
++	}
++	mod_delayed_work(system_dfl_wq, &hdmi->scdc_work, DW_HDMI_SCDC_CHECK);
++out:
++	mutex_unlock(&hdmi->mutex);
++}
++
+ static void dw_hdmi_update_power(struct dw_hdmi *hdmi)
+ {
+ 	int force = hdmi->force;
+@@ -3570,6 +3642,7 @@ struct dw_hdmi *dw_hdmi_probe(struct platform_device *pdev,
+ 	hdmi->last_connector_result = connector_status_disconnected;
+ 
+ 	mutex_init(&hdmi->mutex);
++	INIT_DELAYED_WORK(&hdmi->scdc_work, dw_hdmi_scdc_work);
+ 	mutex_init(&hdmi->audio_mutex);
+ 	mutex_init(&hdmi->cec_notifier_mutex);
+ 	spin_lock_init(&hdmi->audio_lock);
+@@ -3809,6 +3882,7 @@ EXPORT_SYMBOL_GPL(dw_hdmi_probe);
+ void dw_hdmi_remove(struct dw_hdmi *hdmi)
+ {
+ 	drm_bridge_remove(&hdmi->bridge);
++	cancel_delayed_work_sync(&hdmi->scdc_work);
+ 
+ 	if (hdmi->audio && !IS_ERR(hdmi->audio))
+ 		platform_device_unregister(hdmi->audio);
+-- 
+2.43.0
+

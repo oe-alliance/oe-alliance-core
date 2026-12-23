@@ -1,0 +1,419 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 00:24:20 +0000
+Subject: [PATCH] arm64: dts: allwinner: h616: add the Mutant XtreamZ
+
+H616 TV box with 4 GB DDR3, AXP1530 (the AXP313A) on r_i2c wired like
+on the Transpeed 8K618-T, AC200 EPHY (RMII), Unisoc UWE5622 WLAN/BT,
+an FD655 four digit front display with symbols (no front LED) and the
+S/PDIF output on PH4. Pins, voltages and EMAC delays from the Android
+device tree of the box. The SD card comes first (mmc0 alias), so the
+image runs from mmcblk0.
+---
+ arch/arm64/boot/dts/allwinner/Makefile        |   1 +
+ .../allwinner/sun50i-h616-mutant-xtreamz.dts  | 384 ++++++++++++++++++
+ 2 files changed, 385 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/allwinner/sun50i-h616-mutant-xtreamz.dts
+
+diff --git a/arch/arm64/boot/dts/allwinner/Makefile b/arch/arm64/boot/dts/allwinner/Makefile
+index e19bebd..61e8446 100644
+--- a/arch/arm64/boot/dts/allwinner/Makefile
++++ b/arch/arm64/boot/dts/allwinner/Makefile
+@@ -54,6 +54,7 @@ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h313-tanix-tx1.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h313-x96q.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-bigtreetech-cb1-manta.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-bigtreetech-pi.dtb
++dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-mutant-xtreamz.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-orangepi-zero2.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-x96-mate.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h618-longanpi-3h.dtb
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h616-mutant-xtreamz.dts b/arch/arm64/boot/dts/allwinner/sun50i-h616-mutant-xtreamz.dts
+new file mode 100644
+index 0000000..b9e144c
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h616-mutant-xtreamz.dts
+@@ -0,0 +1,384 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Mutant XtreamZ: Allwinner H616 TV box. 4 GiB DDR3, 64 GB eMMC, microSD,
++ * AXP1530 PMIC (the AXP313A) on R_I2C, 100 Mbit/s LAN on the AC200 EPHY,
++ * Unisoc UWE5622 WLAN (SDIO, mmc1) and Bluetooth (uart1), FD655 four digit
++ * front display, IR receiver, S/PDIF, HDMI.
++ *
++ * Wired like the Transpeed 8K618-T; the values come from the Android device
++ * tree of the box: DCDC1 VDD-GPU/SYS, DCDC2 VDD-CPU, DCDC3 VCC-DRAM (1.5 V,
++ * DDR3), ALDO1 1.8 V, DLDO1 3.3 V.
++ */
++
++/dts-v1/;
++
++#include "sun50i-h616.dtsi"
++#include "sun50i-h616-cpu-opp.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++
++/ {
++	model = "Mutant XtreamZ";
++	compatible = "mutant,xtreamz", "allwinner,sun50i-h616";
++	/*
++	 * ro.product.model of the box's Android, which names a phone: Enigma2
++	 * shows "model" above as brand and model only when the Android in the
++	 * eMMC is this one (allwinnersd-boxinfo).
++	 */
++	oe-alliance,android-model = "Pixel 2";
++
++	aliases {
++		ethernet0 = &emac1;
++		ethernet1 = &sdio_wifi;
++		serial0 = &uart0;
++		/* SD card first: mmcblk0 is the card the image runs from */
++		mmc0 = &mmc0;
++		mmc1 = &mmc1;
++		mmc2 = &mmc2;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	connector {
++		compatible = "hdmi-connector";
++		type = "a";
++
++		port {
++			hdmi_con_in: endpoint {
++				remote-endpoint = <&hdmi_out_con>;
++			};
++		};
++	};
++
++	/*
++	 * Four digit display, FD655 on two GPIOs: Android "leds" (fd655_dev)
++	 * with leds_clk PI11 and leds_dat PI12. Its segments a..g and the dot
++	 * sit on the bits 3 4 5 0 1 2 6 7 (the font of the Android driver).
++	 * The colon and the symbols are bits of the fifth grid: the colon
++	 * from the Android driver, the symbols tried out on the box.
++	 * There is no front LED: Android's normal_led and standby_led
++	 * (PH7, PH6) light nothing.
++	 */
++	front-display {
++		compatible = "oe-alliance,amlx3sd-fd650";
++		clk-gpios = <&pio 8 11 GPIO_ACTIVE_HIGH>; /* PI11 */
++		dio-gpios = <&pio 8 12 GPIO_ACTIVE_HIGH>; /* PI12 */
++		segment-bits = <3 4 5 0 1 2 6 7>;
++		timer-bits = <0x01>;	/* clock */
++		pvr-bits = <0x02>;	/* USB */
++		play-bits = <0x04>;
++		pause-bits = <0x08>;
++		colon-bits = <0x10>;
++		lan-bits = <0x20>;
++		wifi-bits = <0x40>;
++	};
++
++	reg_vcc5v: vcc5v {
++		/* board wide 5V supply directly from the DC input */
++		compatible = "regulator-fixed";
++		regulator-name = "vcc-5v";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		regulator-always-on;
++	};
++
++	reg_vcc3v3: vcc3v3 {
++		/* discrete 3.3V regulator */
++		compatible = "regulator-fixed";
++		regulator-name = "vcc-3v3";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		regulator-always-on;
++	};
++
++	sound-spdif {
++		compatible = "simple-audio-card";
++		simple-audio-card,name = "sun50i-h616-spdif";
++
++		simple-audio-card,cpu {
++			sound-dai = <&spdif>;
++		};
++
++		simple-audio-card,codec {
++			sound-dai = <&spdif_out>;
++		};
++	};
++
++	spdif_out: spdif-out {
++		#sound-dai-cells = <0>;
++		compatible = "linux,spdif-dit";
++	};
++
++	/* Android "wlan": wlan_regon PG18, the 32 kHz clock on PG10 */
++	wifi_pwrseq: pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		clocks = <&rtc CLK_OSC32K_FANOUT>;
++		clock-names = "ext_clock";
++		pinctrl-0 = <&x32clk_fanout_pin>;
++		pinctrl-names = "default";
++		reset-gpios = <&pio 6 18 GPIO_ACTIVE_LOW>; /* PG18 */
++		post-power-on-delay-ms = <200>;
++	};
++};
++
++&ac200 {
++	ac-ldoin-supply = <&reg_vcc3v3>;
++	ephy-vcc-supply = <&reg_vcc3v3>;
++	rtc-vcc-supply = <&reg_vcc3v3>;
++	tv-vcc-supply = <&reg_vcc3v3>;
++	status = "okay";
++};
++
++&ac200_ephy_ctl {
++	phy-mode = "rmii";
++	x-powers,phy-address = <1>;
++	status = "okay";
++};
++
++&ac200_pwm_clk {
++	status = "okay";
++};
++
++&ac300_ephy_package {
++	vcc-supply = <&reg_vcc3v3>;
++};
++
++&ahub {
++	status = "okay";
++};
++
++&codec {
++	allwinner,audio-routing = "Line Out", "LINEOUT";
++	status = "okay";
++};
++
++&cpu0 {
++	cpu-supply = <&reg_dcdc2>;
++};
++
++&de {
++	status = "okay";
++};
++
++&ehci0 {
++	status = "okay";
++};
++
++&ehci1 {
++	status = "okay";
++};
++
++&ehci2 {
++	status = "okay";
++};
++
++&ehci3 {
++	status = "okay";
++};
++
++/* Android: rmii, tx-delay 7, rx-delay 31 (steps of 100 ps) */
++&emac1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&rmii_pins>;
++	phy-mode = "rmii";
++	phy-handle = <&rmii_phy>;
++	phy-supply = <&reg_vcc3v3>;
++	allwinner,rx-delay-ps = <3100>;
++	allwinner,tx-delay-ps = <700>;
++	status = "okay";
++};
++
++&gpu {
++	mali-supply = <&reg_dcdc1>;
++	status = "okay";
++};
++
++&hdmi {
++	hvcc-supply = <&reg_aldo1>;
++	status = "okay";
++};
++
++&hdmi_out {
++	hdmi_out_con: endpoint {
++		remote-endpoint = <&hdmi_con_in>;
++	};
++};
++
++&hdmi_sound {
++	status = "okay";
++};
++
++/* the AC200 */
++&i2c3 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c3_pa_pins>;
++	status = "okay";
++};
++
++/* Android s_cir0 on PH10 */
++&ir {
++	status = "okay";
++};
++
++&mdio1 {
++	rmii_phy: ethernet-phy@1 {
++		compatible = "ethernet-phy-id0044.1400",
++			     "ethernet-phy-ieee802.3-c22";
++		reg = <1>;
++		clocks = <&ac200_ephy_ctl>;
++		resets = <&ac200_ephy_ctl>;
++		reset-names = "phy";
++	};
++};
++
++&mmc0 {
++	vmmc-supply = <&reg_dldo1>;
++	cd-gpios = <&pio 8 16 GPIO_ACTIVE_LOW>;	/* PI16 */
++	disable-wp;
++	bus-width = <4>;
++	status = "okay";
++};
++
++/*
++ * UWE5622 (Unisoc SC2355): no mainline driver; the SDIO function shows up
++ * for an out-of-tree one. wlan_hostwake PG15.
++ */
++&mmc1 {
++	vmmc-supply = <&reg_dldo1>;
++	vqmmc-supply = <&reg_aldo1>;
++	mmc-pwrseq = <&wifi_pwrseq>;
++	bus-width = <4>;
++	non-removable;
++	status = "okay";
++
++	sdio_wifi: wifi@1 {
++		reg = <1>;
++	};
++};
++
++&mmc2 {
++	vmmc-supply = <&reg_dldo1>;
++	vqmmc-supply = <&reg_aldo1>;
++	bus-width = <8>;
++	non-removable;
++	cap-mmc-hw-reset;
++	mmc-ddr-1_8v;
++	mmc-hs200-1_8v;
++	status = "okay";
++};
++
++&ohci0 {
++	status = "okay";
++};
++
++&ohci1 {
++	status = "okay";
++};
++
++&ohci2 {
++	status = "okay";
++};
++
++&ohci3 {
++	status = "okay";
++};
++
++&pwm {
++	status = "okay";
++};
++
++&r_i2c {
++	status = "okay";
++
++	axp313: pmic@36 {
++		compatible = "x-powers,axp313a";
++		reg = <0x36>;
++		#interrupt-cells = <1>;
++		interrupt-controller;
++
++		vin1-supply = <&reg_vcc5v>;
++		vin2-supply = <&reg_vcc5v>;
++		vin3-supply = <&reg_vcc5v>;
++
++		regulators {
++			reg_aldo1: aldo1 {
++				regulator-always-on;
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++				regulator-name = "vcc-1v8-pll";
++			};
++
++			reg_dldo1: dldo1 {
++				regulator-always-on;
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++				regulator-name = "vcc-3v3-io-mmc";
++			};
++
++			/* Android: 0.94 V */
++			reg_dcdc1: dcdc1 {
++				regulator-always-on;
++				regulator-min-microvolt = <810000>;
++				regulator-max-microvolt = <990000>;
++				regulator-name = "vdd-gpu-sys";
++			};
++
++			reg_dcdc2: dcdc2 {
++				regulator-always-on;
++				regulator-min-microvolt = <810000>;
++				regulator-max-microvolt = <1100000>;
++				regulator-name = "vdd-cpu";
++			};
++
++			reg_dcdc3: dcdc3 {
++				regulator-always-on;
++				regulator-min-microvolt = <1500000>;
++				regulator-max-microvolt = <1500000>;
++				regulator-name = "vcc-dram";
++			};
++		};
++	};
++};
++
++&pio {
++	vcc-pc-supply = <&reg_aldo1>;
++	vcc-pg-supply = <&reg_dldo1>;
++	vcc-ph-supply = <&reg_dldo1>;
++	vcc-pi-supply = <&reg_dldo1>;
++};
++
++/* Android spdif0 on PH2..PH4: S/PDIF out on PH4 */
++&spdif {
++	pinctrl-names = "default";
++	pinctrl-0 = <&spdif_tx_pin>;
++	status = "okay";
++};
++
++&uart0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart0_ph_pins>;
++	status = "okay";
++};
++
++/*
++ * UWE5622 Bluetooth (Android /dev/ttyS1): bt_rst_n PG19, bt_wake PG17,
++ * bt_hostwake PG16.
++ */
++&uart1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart1_pins>, <&uart1_rts_cts_pins>;
++	uart-has-rtscts;
++	status = "okay";
++};
++
++&usbotg {
++	dr_mode = "host";
++	status = "okay";
++};
++
++&usbphy {
++	status = "okay";
++};

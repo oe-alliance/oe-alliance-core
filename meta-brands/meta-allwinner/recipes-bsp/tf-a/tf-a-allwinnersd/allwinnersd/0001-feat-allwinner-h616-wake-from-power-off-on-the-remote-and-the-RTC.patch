@@ -1,0 +1,453 @@
+From 64776d75e9a78a95f13b5f113bd661d8d5d57f20 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 17:01:24 +0000
+Subject: [PATCH] feat(allwinner): h616: wake from power off on the remote and
+ the RTC
+
+The H616 has no management processor (AR100) for crust, and power off
+switched the PMIC off: nothing but the power plug started the board
+again. The BL31 of the vendor keeps the PMIC on instead and waits on
+the CPU for a key of the remote.
+
+So does this: when the general purpose registers 4 to 7 of the RTC hold
+NEC frames or the RTC alarm is enabled, power off turns the other cores
+off, runs the last one from the 24 MHz oscillator and polls the CIR
+receiver and the alarm. A frame that matches one of the registers, or
+the alarm, resets the system through the watchdog. Without a key and
+without an alarm the board powers off as before.
+
+The watchdog runs at 16 s meanwhile and is restarted by the wait: a wait
+that hangs starts the board again instead of leaving it dead. Register 3
+of the RTC tells Linux after the start how far the wait came and what
+woke the board, with the number of frames and FIFO entries received;
+register 2 holds the last frame received.
+
+The frames are those Linux leaves in the RTC: the byte received first
+in the lowest bits (address, its inverse or a second address byte,
+command, inverse command), as for the standby firmware of other set-top
+box SoCs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../sun50i_h616/include/sunxi_wake.h          |  16 +
+ plat/allwinner/sun50i_h616/platform.mk        |   3 +-
+ plat/allwinner/sun50i_h616/sunxi_power.c      |   4 +
+ plat/allwinner/sun50i_h616/sunxi_wake.c       | 350 ++++++++++++++++++
+ 4 files changed, 372 insertions(+), 1 deletion(-)
+ create mode 100644 plat/allwinner/sun50i_h616/include/sunxi_wake.h
+ create mode 100644 plat/allwinner/sun50i_h616/sunxi_wake.c
+
+diff --git a/plat/allwinner/sun50i_h616/include/sunxi_wake.h b/plat/allwinner/sun50i_h616/include/sunxi_wake.h
+new file mode 100644
+index 000000000..7971ad6bc
+--- /dev/null
++++ b/plat/allwinner/sun50i_h616/include/sunxi_wake.h
+@@ -0,0 +1,16 @@
++/*
++ * Copyright (c) 2026, openATV
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef SUNXI_WAKE_H
++#define SUNXI_WAKE_H
++
++/*
++ * Power off with wakeup: waits for a key of the remote or the RTC alarm
++ * and resets the system. Returns when nothing could wake the board.
++ */
++void sunxi_wake_wait(void);
++
++#endif /* SUNXI_WAKE_H */
+diff --git a/plat/allwinner/sun50i_h616/platform.mk b/plat/allwinner/sun50i_h616/platform.mk
+index 6f44e8c26..bf80f4b4a 100644
+--- a/plat/allwinner/sun50i_h616/platform.mk
++++ b/plat/allwinner/sun50i_h616/platform.mk
+@@ -22,4 +22,5 @@ BL31_SOURCES		+=	common/fdt_wrappers.c			\
+ 				drivers/allwinner/axp/axp805.c		\
+ 				drivers/allwinner/sunxi_rsb.c		\
+ 				drivers/mentor/i2c/mi2cv.c		\
+-				${AW_PLAT}/${PLAT}/sunxi_h616_dtb.c
++				${AW_PLAT}/${PLAT}/sunxi_h616_dtb.c	\
++				${AW_PLAT}/${PLAT}/sunxi_wake.c
+diff --git a/plat/allwinner/sun50i_h616/sunxi_power.c b/plat/allwinner/sun50i_h616/sunxi_power.c
+index 8ae16bbce..061cdb59b 100644
+--- a/plat/allwinner/sun50i_h616/sunxi_power.c
++++ b/plat/allwinner/sun50i_h616/sunxi_power.c
+@@ -21,6 +21,7 @@
+ #include <sunxi_def.h>
+ #include <sunxi_mmap.h>
+ #include <sunxi_private.h>
++#include <sunxi_wake.h>
+ 
+ static uint16_t pmic_bus_addr;
+ static uint8_t rsb_rt_addr;
+@@ -244,6 +245,9 @@ void sunxi_power_down(void)
+ {
+ 	int ret;
+ 
++	/* the PMIC stays on while a key of the remote or the RTC can wake */
++	sunxi_wake_wait();
++
+ 	if (pmic == UNKNOWN) {
+ 		return;
+ 	}
+diff --git a/plat/allwinner/sun50i_h616/sunxi_wake.c b/plat/allwinner/sun50i_h616/sunxi_wake.c
+new file mode 100644
+index 000000000..033048a5a
+--- /dev/null
++++ b/plat/allwinner/sun50i_h616/sunxi_wake.c
+@@ -0,0 +1,350 @@
++/*
++ * Copyright (c) 2026, openATV
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ *
++ * Wakeup from power off on the H616. The SoC has no management processor
++ * (AR100) for crust; the BL31 of the vendor keeps the PMIC on instead and
++ * waits on the CPU for a key of the remote. This does the same: the other
++ * cores go off, the last one runs from the 24 MHz oscillator and watches
++ * the CIR receiver and the alarm of the RTC, then the watchdog resets the
++ * system.
++ *
++ * The keys are NEC frames in the general purpose registers 4 to 7 of the
++ * RTC, where Linux (allwinnersd_wakeup) leaves them: the byte received
++ * first in the lowest bits, so address, its inverse or a second address
++ * byte, command, inverse command. They keep their value while the board
++ * has power. Without a key and without an alarm the board powers off.
++ *
++ * Register 3 tells Linux after the start how far the wait came and what
++ * woke the board (WAKE_STAGE_*, with the number of frames and FIFO entries
++ * received), register 2 holds the last frame received. The watchdog is
++ * kept running at 16 s meanwhile: a wait that hangs starts the board again
++ * instead of leaving it dead.
++ */
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#include <arch_helpers.h>
++#include <common/debug.h>
++#include <drivers/delay_timer.h>
++#include <lib/mmio.h>
++
++#include <sunxi_mmap.h>
++#include <sunxi_private.h>
++#include <sunxi_wake.h>
++
++#define RTC_BASE		0x07000000
++#define RTC_ALRM_EN		(RTC_BASE + 0x0028)
++#define RTC_ALRM_IRQ_EN		(RTC_BASE + 0x002c)
++#define RTC_ALRM_IRQ_STA	(RTC_BASE + 0x0030)
++#define RTC_GP_DATA(n)		(RTC_BASE + 0x0100 + 4 * (n))
++#define RTC_FIRST_IR_KEY	4
++#define RTC_IR_KEYS		4
++#define RTC_LAST_FRAME		2
++#define RTC_WAKE_INFO		3
++
++/* register 3: stage in bits 0..7, frames in 8..15, FIFO entries in 16..31 */
++#define WAKE_STAGE_ENTERED	0x01U
++#define WAKE_STAGE_CORES_OFF	0x02U
++#define WAKE_STAGE_CIR_ON	0x03U
++#define WAKE_STAGE_CLOCK_OSC	0x04U
++#define WAKE_STAGE_WAITING	0x05U
++#define WAKE_STAGE_ALARM	0x08U
++#define WAKE_STAGE_KEY		0x09U
++
++/* the IR module clock and its bus gate and reset in the R_CCU */
++#define R_CCU_IR_CLK		(SUNXI_R_PRCM_BASE + 0x01c0)
++#define R_CCU_IR_BGR		(SUNXI_R_PRCM_BASE + 0x01cc)
++
++#define CIR_BASE		0x07040000
++#define CIR_CTL			(CIR_BASE + 0x0000)
++#define CIR_CTL_GEN		BIT(0)
++#define CIR_CTL_RXEN		BIT(1)
++#define CIR_CTL_MODE_CIR	(BIT(4) | BIT(5))
++#define CIR_RXCTL		(CIR_BASE + 0x0010)
++#define CIR_RXCTL_RPPI		BIT(2)
++#define CIR_RXFIFO		(CIR_BASE + 0x0020)
++#define CIR_RXINT		(CIR_BASE + 0x002c)
++#define CIR_RXSTA		(CIR_BASE + 0x0030)
++#define CIR_RXSTA_ROI		BIT(0)
++#define CIR_RXSTA_RPE		BIT(1)
++#define CIR_RXSTA_COUNT(v)	(((v) >> 8) & 0x7f)
++#define CIR_CIR			(CIR_BASE + 0x0034)
++
++/* IR receiver on PH10, function 3 (Android s_cir0) */
++#define PH_CFG1			(SUNXI_PIO_BASE + 7 * 0x24 + 0x04)
++#define PH10_SHIFT		8
++
++#define CCU_PLL_CPUX		(SUNXI_CCU_BASE + 0x0000)
++#define CCU_CPUX_AXI_CFG	(SUNXI_CCU_BASE + 0x0500)
++#define CPUX_SRC_MASK		(0x7 << 24)
++#define CPUX_SRC_OSC24M		(0x0 << 24)
++
++#define WDOG0_CTRL		(SUNXI_R_WDOG_BASE + 0x0010)
++#define WDOG0_CTRL_RESTART	((0xa57U << 1) | BIT(0))
++#define WDOG0_CFG		(SUNXI_R_WDOG_BASE + 0x0014)
++#define WDOG0_CFG_SYSTEM	1U
++#define WDOG0_MODE		(SUNXI_R_WDOG_BASE + 0x0018)
++#define WDOG0_MODE_EN		BIT(0)
++#define WDOG0_MODE_0_5S		(0x0U << 4)
++#define WDOG0_MODE_16S		(0xbU << 4)
++
++/*
++ * The receiver samples at 8 MHz / 64 (8 us), as Linux sets it up; an idle
++ * line of 16 ms ends a packet. A FIFO entry is a level (bit 7, 1: carrier)
++ * and its length minus one in samples.
++ */
++#define CIR_CLK_OSC24M_DIV3	(BIT(31) | (1 << 24) | 2)
++#define CIR_SAMPLE_US		8
++#define CIR_NOISE		1
++#define CIR_IDLE		15
++
++enum nec_state {
++	NEC_IDLE,
++	NEC_LEADER_SPACE,
++	NEC_BIT_PULSE,
++	NEC_BIT_SPACE,
++};
++
++struct nec {
++	enum nec_state state;
++	unsigned int bits;
++	uint32_t frame;
++};
++
++static bool in_range(uint32_t us, uint32_t min, uint32_t max)
++{
++	return (us >= min) && (us <= max);
++}
++
++/* one pulse or space of @us; true with the 32 bits of a frame in @frame */
++static bool nec_feed(struct nec *nec, bool pulse, uint32_t us, uint32_t *frame)
++{
++	switch (nec->state) {
++	case NEC_LEADER_SPACE:
++		/* a repeat code has a space of 2.25 ms: no frame */
++		if (!pulse && in_range(us, 3500U, 5500U)) {
++			nec->state = NEC_BIT_PULSE;
++			nec->bits = 0U;
++			nec->frame = 0U;
++			return false;
++		}
++		break;
++	case NEC_BIT_PULSE:
++		if (pulse && in_range(us, 300U, 900U)) {
++			nec->state = NEC_BIT_SPACE;
++			return false;
++		}
++		break;
++	case NEC_BIT_SPACE:
++		if (pulse) {
++			break;
++		}
++		if (in_range(us, 1300U, 2100U)) {
++			nec->frame |= 1U << nec->bits;
++		} else if (!in_range(us, 300U, 900U)) {
++			break;
++		}
++		if (++nec->bits < 32U) {
++			nec->state = NEC_BIT_PULSE;
++			return false;
++		}
++		nec->state = NEC_IDLE;
++		*frame = nec->frame;
++		return true;
++	default:
++		break;
++	}
++
++	/* anything else: wait for a leader, which may be this pulse */
++	nec->state = (pulse && in_range(us, 7000U, 11000U)) ?
++		NEC_LEADER_SPACE : NEC_IDLE;
++	return false;
++}
++
++static void cir_init(void)
++{
++	mmio_clrsetbits_32(PH_CFG1, 0xfU << PH10_SHIFT, 0x3U << PH10_SHIFT);
++
++	mmio_write_32(R_CCU_IR_CLK, CIR_CLK_OSC24M_DIV3);
++	mmio_write_32(R_CCU_IR_BGR, BIT(16) | BIT(0));
++	udelay(10);
++
++	mmio_write_32(CIR_CTL, CIR_CTL_MODE_CIR);
++	mmio_write_32(CIR_CIR, (CIR_NOISE << 2) | (CIR_IDLE << 8));
++	mmio_write_32(CIR_RXCTL, CIR_RXCTL_RPPI);
++	mmio_write_32(CIR_RXINT, 0U);
++	mmio_write_32(CIR_RXSTA, 0xffU);
++	mmio_write_32(CIR_CTL, CIR_CTL_MODE_CIR | CIR_CTL_GEN | CIR_CTL_RXEN);
++}
++
++/*
++ * The run of one level goes on over FIFO entries until the level changes
++ * or the packet ends (the line idle).
++ */
++struct cir_run {
++	bool pulse;
++	uint32_t us;
++};
++
++static bool cir_level(struct cir_run *run, struct nec *nec, bool pulse,
++		      uint32_t us, uint32_t *frame)
++{
++	bool done = false;
++
++	if (pulse == run->pulse) {
++		run->us += us;
++		return false;
++	}
++	if (run->us != 0U) {
++		done = nec_feed(nec, run->pulse, run->us, frame);
++	}
++	run->pulse = pulse;
++	run->us = us;
++	return done;
++}
++
++/* entries read from the FIFO, for register 3 */
++static uint32_t cir_entries;
++
++/* true with a whole NEC frame in @frame */
++static bool cir_poll(struct cir_run *run, struct nec *nec, uint32_t *frame)
++{
++	uint32_t status = mmio_read_32(CIR_RXSTA);
++	uint32_t count = CIR_RXSTA_COUNT(status);
++	bool done = false;
++
++	mmio_write_32(CIR_RXSTA, status | 0xffU);
++	cir_entries += count;
++
++	while ((count-- != 0U) && !done) {
++		uint32_t data = mmio_read_32(CIR_RXFIFO);
++
++		done = cir_level(run, nec, (data & 0x80U) != 0U,
++				 ((data & 0x7fU) + 1U) * CIR_SAMPLE_US, frame);
++	}
++	if ((status & CIR_RXSTA_ROI) != 0U) {
++		run->us = 0U;
++		nec->state = NEC_IDLE;
++	} else if (!done && ((status & CIR_RXSTA_RPE) != 0U)) {
++		/* the last pulse of the packet, then a long space */
++		done = cir_level(run, nec, false, 0U, frame);
++		run->us = 0U;
++	}
++
++	return done;
++}
++
++static bool is_key(uint32_t frame, const uint32_t *keys, unsigned int n)
++{
++	unsigned int i;
++
++	/* a command must come with its inverse */
++	if ((((frame >> 16) ^ (frame >> 24)) & 0xffU) != 0xffU) {
++		return false;
++	}
++	for (i = 0U; i < n; i++) {
++		if (frame == keys[i]) {
++			return true;
++		}
++	}
++
++	return false;
++}
++
++static uint32_t wake_frames;
++
++static void wake_stage(uint32_t stage)
++{
++	uint32_t entries = (cir_entries > 0xffffU) ? 0xffffU : cir_entries;
++	uint32_t frames = (wake_frames > 0xffU) ? 0xffU : wake_frames;
++
++	mmio_write_32(RTC_GP_DATA(RTC_WAKE_INFO),
++		      (entries << 16) | (frames << 8) | stage);
++}
++
++static void wdog_kick(void)
++{
++	mmio_write_32(WDOG0_CTRL, WDOG0_CTRL_RESTART);
++}
++
++void sunxi_wake_wait(void)
++{
++	uint32_t keys[RTC_IR_KEYS];
++	unsigned int n = 0U, i;
++	struct cir_run run = { false, 0U };
++	struct nec nec = { NEC_IDLE, 0U, 0U };
++	uint32_t frame = 0U, ticks = 0U;
++	bool alarm;
++
++	for (i = 0U; i < RTC_IR_KEYS; i++) {
++		uint32_t key = mmio_read_32(RTC_GP_DATA(RTC_FIRST_IR_KEY + i));
++
++		if (key != 0U) {
++			keys[n++] = key;
++		}
++	}
++	alarm = (mmio_read_32(RTC_ALRM_EN) & BIT(0)) != 0U;
++	if ((n == 0U) && !alarm) {
++		return;
++	}
++
++	NOTICE("PSCI: off, waking on %u keys of the remote%s\n", n,
++	       alarm ? " and on the RTC alarm" : "");
++
++	cir_entries = 0U;
++	wake_frames = 0U;
++	mmio_write_32(RTC_GP_DATA(RTC_LAST_FRAME), 0U);
++	wake_stage(WAKE_STAGE_ENTERED);
++
++	/* a wait that hangs starts the board again */
++	mmio_write_32(WDOG0_CFG, WDOG0_CFG_SYSTEM);
++	mmio_write_32(WDOG0_MODE, WDOG0_MODE_16S | WDOG0_MODE_EN);
++	wdog_kick();
++
++	sunxi_cpu_power_off_others();
++	wake_stage(WAKE_STAGE_CORES_OFF);
++	if (alarm) {
++		mmio_setbits_32(RTC_ALRM_IRQ_EN, BIT(0));
++	}
++	cir_init();
++	wake_stage(WAKE_STAGE_CIR_ON);
++
++	/* the CPU from the oscillator, its PLL off */
++	mmio_clrsetbits_32(CCU_CPUX_AXI_CFG, CPUX_SRC_MASK, CPUX_SRC_OSC24M);
++	udelay(10);
++	mmio_clrbits_32(CCU_PLL_CPUX, BIT(31));
++	wake_stage(WAKE_STAGE_CLOCK_OSC);
++
++	for (;;) {
++		if (alarm && ((mmio_read_32(RTC_ALRM_IRQ_STA) & BIT(0)) != 0U)) {
++			NOTICE("PSCI: the RTC alarm, starting again\n");
++			wake_stage(WAKE_STAGE_ALARM);
++			break;
++		}
++		if (cir_poll(&run, &nec, &frame)) {
++			wake_frames++;
++			mmio_write_32(RTC_GP_DATA(RTC_LAST_FRAME), frame);
++			if (is_key(frame, keys, n)) {
++				NOTICE("PSCI: key 0x%08x, starting again\n", frame);
++				wake_stage(WAKE_STAGE_KEY);
++				break;
++			}
++		}
++		udelay(1000);
++		/* about once a second */
++		if ((++ticks & 0x3ffU) == 0U) {
++			wdog_kick();
++			wake_stage(WAKE_STAGE_WAITING);
++		}
++	}
++
++	/* reset the whole system when the watchdog times out (0.5 s) */
++	mmio_write_32(WDOG0_MODE, WDOG0_MODE_0_5S | WDOG0_MODE_EN);
++	wdog_kick();
++	for (;;) {
++		wfi();
++	}
++}
+-- 
+2.43.0
+

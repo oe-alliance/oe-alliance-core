@@ -10,6 +10,7 @@ RRECOMMENDS:${PN}:remove:gtmedia-combo = "wireguard-module"
 RRECOMMENDS:${PN}:append:gtmedia-combo = " kernel-module-wireguard"
 
 # Use the existing kernel module instead of the legacy backport on the mainline kernels
-# (WeTek GXBB, generic GXL SD image).
+# (WeTek GXBB, generic GXL and Allwinner SD images).
 RRECOMMENDS:${PN}:remove:wetek-gxbb = "wireguard-module"
 RRECOMMENDS:${PN}:remove:amlgx = "wireguard-module"
+RRECOMMENDS:${PN}:remove:allwinnersd = "wireguard-module"

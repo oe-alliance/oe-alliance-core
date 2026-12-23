@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 21 Dec 2026 13:46:52 +0000
+Subject: [PATCH] ASoC: sun4i-i2s: mark the IEC958 block start on both
+ subframes
+
+The DesignWare HDMI transmitter of the H6 takes the block start flag (B)
+of an IEC958 stream from both subframes of a pair. The translation set B
+only where ALSA puts its Z preamble, on the first subframe, and the sink
+then got no audio at all: neither a bitstream (IEC 61937) nor PCM in
+IEC958 subframes. The vendor kernel sets B on both subframes as well.
+
+Set B also on the subframe after the one with the Z preamble, its pair
+partner. That covers two channels and the four pairs of a high bitrate
+stream alike.
+
+Tested on a Maxytec Infinity Dark (H6) with a Denon AV receiver: AC-3 in
+IEC958 subframes through hw:0,0, the receiver shows Dolby Digital and
+plays; with B on the first subframe only it stays silent. The validity
+bit makes no difference.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ sound/soc/sunxi/sun4i-i2s.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/sunxi/sun4i-i2s.c b/sound/soc/sunxi/sun4i-i2s.c
+index 431a6c7..3544a46 100644
+--- a/sound/soc/sunxi/sun4i-i2s.c
++++ b/sound/soc/sunxi/sun4i-i2s.c
+@@ -1245,6 +1245,7 @@ static void sun4i_i2s_hdmi_convert(struct snd_pcm_runtime *runtime,
+ 	__le32 *ptr = (__le32 *)(runtime->dma_area +
+ 				 frames_to_bytes(runtime, offset));
+ 	__le32 *end = ptr + frames * runtime->channels;
++	bool block_start = false;
+ 
+ 	for (; ptr < end; ptr++) {
+ 		u32 sample = le32_to_cpu(*ptr);
+@@ -1253,10 +1254,20 @@ static void sun4i_i2s_hdmi_convert(struct snd_pcm_runtime *runtime,
+ 		/* Move P, C, U and V from bits 31:28 to bits 30:27. */
+ 		hdmi |= (sample & SUN4I_I2S_HDMI_PCUV_MASK) >> 1;
+ 
+-		/* ALSA's Z preamble marks the first frame of an IEC958 block. */
++		/*
++		 * ALSA's Z preamble marks the first subframe of an IEC958
++		 * block, the second subframe of the pair carries a Y. The
++		 * transmitter wants B on both subframes of that pair: with B
++		 * on the first one only, the sink gets no audio at all.
++		 */
+ 		if ((sample & IEC958_SUBFRAME_PREAMBLE_MASK) ==
+-		    SUN4I_I2S_HDMI_PREAMBLE_B)
++		    SUN4I_I2S_HDMI_PREAMBLE_B) {
+ 			hdmi |= BIT(31);
++			block_start = true;
++		} else if (block_start) {
++			hdmi |= BIT(31);
++			block_start = false;
++		}
+ 
+ 		*ptr = cpu_to_le32(hdmi);
+ 	}

@@ -1,0 +1,116 @@
+From f7eadec5f574bd90b1e93ad33d9c9dae5280ce3a Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 21 Dec 2026 18:44:43 +0000
+Subject: [PATCH] media: cedrus: let the H6 encoder take sources up to
+ 4096x2304
+
+The input stage of the H6 encoder scales, so the source does not have to
+fit the largest picture the engine codes. Take NV12 sources up to
+4096x2304 there, such as the 3840x2160 frames of UHD broadcasts, and
+keep 1920x1088 for the engines without a scaler.
+
+Without a picture size, a larger source is made to fit 1920x1088 with
+its shape kept: 3840x2160 is coded as 1920x1080.
+
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../staging/media/sunxi/cedrus/cedrus_enc.c   | 41 +++++++++++++++----
+ 1 file changed, 33 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc.c b/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
+index 912f70e..1bdfd0f 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
+@@ -34,6 +34,9 @@
+ #define CEDRUS_ENC_MIN_HEIGHT		32
+ #define CEDRUS_ENC_MAX_WIDTH		1920
+ #define CEDRUS_ENC_MAX_HEIGHT		1088
++/* The input stage of the H6 takes larger sources and scales them down. */
++#define CEDRUS_ENC_MAX_SRC_WIDTH	4096
++#define CEDRUS_ENC_MAX_SRC_HEIGHT	2304
+ 
+ #define CEDRUS_ENC_NALU_SLICE		1
+ #define CEDRUS_ENC_NALU_SLICE_IDR	5
+@@ -1082,19 +1085,29 @@ static int cedrus_enc_alloc(struct cedrus_enc_ctx *enc)
+ 
+ /* Formats */
+ 
++/* Only engines with a scaler in the input stage take larger sources. */
++static bool cedrus_enc_can_scale(void)
++{
++	return !(READ_ONCE(enc_quirks) & CEDRUS_ENC_QUIRK_VER1);
++}
++
+ static void cedrus_enc_prepare_raw(struct v4l2_pix_format *pix)
+ {
++	bool scale = cedrus_enc_can_scale();
++	u32 max_width = scale ? CEDRUS_ENC_MAX_SRC_WIDTH : CEDRUS_ENC_MAX_WIDTH;
++	u32 max_height = scale ? CEDRUS_ENC_MAX_SRC_HEIGHT :
++				 CEDRUS_ENC_MAX_HEIGHT;
+ 	u32 bytesperline;
+ 
+ 	pix->pixelformat = V4L2_PIX_FMT_NV12;
+ 	pix->width = clamp_t(u32, ALIGN(pix->width, 2), CEDRUS_ENC_MIN_WIDTH,
+-			     CEDRUS_ENC_MAX_WIDTH);
++			     max_width);
+ 	pix->height = clamp_t(u32, ALIGN(pix->height, 2),
+-			      CEDRUS_ENC_MIN_HEIGHT, CEDRUS_ENC_MAX_HEIGHT);
++			      CEDRUS_ENC_MIN_HEIGHT, max_height);
+ 
+ 	bytesperline = ALIGN(pix->width, 16);
+ 	if (pix->bytesperline > bytesperline &&
+-	    pix->bytesperline <= 2 * CEDRUS_ENC_MAX_WIDTH)
++	    pix->bytesperline <= 2 * max_width)
+ 		bytesperline = ALIGN(pix->bytesperline, 16);
+ 	pix->bytesperline = bytesperline;
+ 
+@@ -1112,9 +1125,9 @@ static void cedrus_enc_prepare_raw(struct v4l2_pix_format *pix)
+ 
+ /*
+  * The size of the coded format is the size of the picture. Without a size,
+- * or on the first generation, it is the source rectangle; another size
+- * turns the scaler on, which writes blocks of 8 pixels and shrinks by less
+- * than 8.
++ * or on the first generation, it is the source rectangle, made to fit the
++ * largest picture with its shape kept; another size turns the scaler on,
++ * which writes blocks of 8 pixels and shrinks by less than 8.
+  */
+ static void cedrus_enc_prepare_coded(struct cedrus_ctx *ctx,
+ 				     struct v4l2_pix_format *pix)
+@@ -1125,11 +1138,19 @@ static void cedrus_enc_prepare_coded(struct cedrus_ctx *ctx,
+ 	u32 height = pix->height;
+ 	u32 min;
+ 
+-	if (!width || !height ||
+-	    (READ_ONCE(enc_quirks) & CEDRUS_ENC_QUIRK_VER1) ||
++	if (!width || !height || !cedrus_enc_can_scale() ||
+ 	    (width == crop->width && height == crop->height)) {
+ 		width = crop->width;
+ 		height = crop->height;
++
++		if (width * CEDRUS_ENC_MAX_HEIGHT > height * CEDRUS_ENC_MAX_WIDTH &&
++		    width > CEDRUS_ENC_MAX_WIDTH) {
++			height = ALIGN(height * CEDRUS_ENC_MAX_WIDTH / width, 8);
++			width = CEDRUS_ENC_MAX_WIDTH;
++		} else if (height > CEDRUS_ENC_MAX_HEIGHT) {
++			width = ALIGN(width * CEDRUS_ENC_MAX_HEIGHT / height, 8);
++			height = CEDRUS_ENC_MAX_HEIGHT;
++		}
+ 	} else {
+ 		width = clamp_t(u32, ALIGN(width, 8),
+ 				max_t(u32, CEDRUS_ENC_MIN_WIDTH,
+@@ -1291,6 +1312,10 @@ static int cedrus_enc_enum_framesizes(struct file *file, void *priv,
+ 	fsize->stepwise.step_width = step;
+ 	fsize->stepwise.min_height = CEDRUS_ENC_MIN_HEIGHT;
+ 	fsize->stepwise.max_height = CEDRUS_ENC_MAX_HEIGHT;
++	if (step == 2 && cedrus_enc_can_scale()) {
++		fsize->stepwise.max_width = CEDRUS_ENC_MAX_SRC_WIDTH;
++		fsize->stepwise.max_height = CEDRUS_ENC_MAX_SRC_HEIGHT;
++	}
+ 	fsize->stepwise.step_height = step;
+ 
+ 	return 0;
+-- 
+2.43.0
+

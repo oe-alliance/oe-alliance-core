@@ -1,0 +1,494 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-only
+"""Brand and model of the box in Enigma2's information screens (enigma.info).
+
+The image calls itself "@DISPLAYBRAND@ @DISPLAYMODEL@". The box profile picks the device
+tree, whose "model" names the box it is made for: "Maxytec Infinity Dark" gives the brand
+"Maxytec" and the model "Infinity Dark" (oe-alliance,brand and oe-alliance,model, where the
+first word is not the brand). Its oe-alliance,android-model is ro.product.model of the
+Android of that box.
+
+The Android in the eMMC is read once and kept with the eMMC CID in
+/etc/allwinnersd/android.txt. Only read, ext4 mounted read-only without its journal: a
+whole partition is first made read-only in the block layer (BLKROSET, undone afterwards);
+a logical partition inside Android's super goes through a read-only loop device, whose
+setup sends the eMMC one cache flush (no data).
+- The profile's own box, or no Android to read: the names of the device tree.
+- Another box on this profile (another Android model): brand and model of its Android;
+  Allwinner's reference brand only when the Android names no other.
+- A device tree without android-model: the Android names when they give a brand other
+  than Allwinner, else the device tree.
+
+The WLAN/BT module of a box profile needs its own NVRAM and Bluetooth patch; the image does
+not carry them. They are copied once from the box's own Android into /lib/firmware/updates
+(found before the generic files of /lib/firmware), and WLAN and Bluetooth start again with
+them. Without them the generic NVRAM of allwinnersd-brcm-firmware stays in use. A Unisoc
+UWE5622 gets its firmware and Bluetooth calibration in /lib/firmware/uwe5622 and its WLAN
+calibration in /lib/firmware, where its drivers open them; allwinnersd-uwe5622 starts it
+afterwards.
+"""
+
+import re
+import sys
+from fcntl import ioctl
+from hashlib import md5
+from os import O_RDONLY, chmod, close, fsync, listdir, makedirs, open as osOpen, rename, rmdir
+from os.path import basename, dirname, isdir, isfile, join, realpath
+from struct import pack, unpack
+from subprocess import DEVNULL, run
+from time import sleep
+
+INFO = "/usr/lib/enigma.info"
+CACHE = "/etc/allwinnersd/android.txt"
+DT = "/proc/device-tree"
+MOUNT = "/run/allwinnersd-boxinfo"
+IMAGE_NAMES = ("@DISPLAYBRAND@", "@DISPLAYMODEL@")
+SOC_VENDOR = "allwinner"
+KEYS = ("brand", "manufacturer", "model", "device")
+MIN_SIZE = 64 << 20  # smaller partitions hold no Android file system
+
+# The WLAN/BT module of a box profile (root compatible of its device tree): Android's name of
+# the module (wlan.hardware.info), the brcmfmac file name and the Bluetooth controller name.
+MODULES = {
+	"maxytec,infinity-dark": ("hs2735", "brcmfmac4339-sdio", "BCM4335C0"),
+}
+# A Unisoc UWE5622 (allwinnersd-uwe5622, which starts after this): the WLAN calibration of the
+# box, which sprdwl_ng opens in /lib/firmware itself; the firmware, which uwe5622_bsp_sdio
+# opens in /lib/firmware/uwe5622, and the Bluetooth calibration (firmware loader, also
+# uwe5622/) go there.
+UNISOC = {
+	"mutant,xtreamz": "wifi_2355b001_1ant.ini",
+}
+UNISOC_FILES = ("wcnmodem.bin", "bt_configure_pskey.ini", "bt_configure_rf.ini")
+MODULE_DIRS = ("vendor/modules", "modules", "vendor/etc/firmware", "etc/firmware", "vendor/etc", "etc")
+FIRMWARE = "/lib/firmware/updates/brcm"
+FIRMWARE_UNISOC = "/lib/firmware/uwe5622"
+MAX_FILE = 4 << 20
+
+BLKROSET, BLKROGET = 0x125D, 0x125E
+LOOP_CTL_GET_FREE, LOOP_SET_FD, LOOP_CLR_FD, LOOP_SET_STATUS64 = 0x4C82, 0x4C00, 0x4C01, 0x4C04
+LO_FLAGS_READ_ONLY = 1
+LP_GEOMETRY_MAGIC, LP_HEADER_MAGIC = 0x616C4467, 0x414C5030
+
+
+def log(text):
+	print(f"allwinnersd-boxinfo: {text}", flush=True)
+
+
+def textFile(path):
+	try:
+		with open(path, encoding="utf-8", errors="replace") as source:
+			return source.read()
+	except OSError:
+		return ""
+
+
+def clean(value):
+	"""A name for enigma.info: no quotes, no control characters."""
+	value = re.sub(r"[^A-Za-z0-9 ._+()&@/-]", "", value)
+	return " ".join(value.split())[:48]
+
+
+def same(a, b):
+	return re.sub(r"[^a-z0-9]", "", a.lower()) == re.sub(r"[^a-z0-9]", "", b.lower())
+
+
+def dtStrings(name):
+	try:
+		with open(join(DT, name), "rb") as source:
+			data = source.read()
+	except OSError:
+		return []
+	return [clean(x.decode("utf-8", "replace")) for x in data.split(b"\0") if x.strip()]
+
+
+def deviceTreeNames():
+	"""(brand, model) of the box the device tree is made for, or None."""
+	brand, model = (dtStrings("oe-alliance,brand") or [""])[0], (dtStrings("oe-alliance,model") or [""])[0]
+	if not (brand and model):
+		full = (dtStrings("model") or [""])[0]
+		brand, _, model = full.partition(" ")
+	return (brand, model) if brand and model else None
+
+
+# The Android in the eMMC, read only.
+
+def emmc():
+	"""(disk, CID) of the eMMC, or (None, "")."""
+	for disk in sorted(listdir("/sys/block")):
+		if textFile(f"/sys/block/{disk}/device/type").strip() == "MMC":
+			return disk, textFile(f"/sys/block/{disk}/device/cid").strip().lower()
+	return None, ""
+
+
+def partitions(disk):
+	"""[(node, bytes, name)] of the eMMC partitions; name is "" on the sunxi MBR of Android 7."""
+	result = []
+	names = [part for part in listdir(f"/sys/block/{disk}") if re.fullmatch(rf"{disk}p\d+", part)]
+	for part in sorted(names, key=lambda part: int(part[len(disk) + 1:])):
+		size = int(textFile(f"/sys/block/{disk}/{part}/size") or 0) * 512
+		name = ""
+		for line in textFile(f"/sys/block/{disk}/{part}/uevent").splitlines():
+			if line.startswith("PARTNAME="):
+				name = line[9:].strip()
+		result.append((f"/dev/{part}", size, name))
+	return result
+
+
+def fileSystem(node, offset):
+	try:
+		with open(node, "rb") as source:
+			source.seek(offset + 1024)
+			block = source.read(1024)
+	except OSError:
+		return None
+	if len(block) < 64:
+		return None
+	if unpack("<H", block[56:58])[0] == 0xEF53:
+		return "ext4"
+	if unpack("<I", block[:4])[0] == 0xE0F5E1E2:
+		return "erofs"
+	return None
+
+
+def superExtents(node, names):
+	"""{name: (offset, size)} of single-extent logical partitions in Android's super (slot 0)."""
+	found = {}
+	try:
+		with open(node, "rb") as source:
+			source.seek(4096)
+			geometry = source.read(4096)
+			if unpack("<I", geometry[:4])[0] != LP_GEOMETRY_MAGIC:
+				return found
+			metadataMax = unpack("<I", geometry[40:44])[0]
+			source.seek(4096 + 4096 * 2)
+			header = source.read(metadataMax)
+	except OSError:
+		return found
+	magic, _, _, headerSize = unpack("<IHHI", header[:12])
+	if magic != LP_HEADER_MAGIC:
+		return found
+	(pOffset, pCount, pSize), (eOffset, eCount, eSize) = [unpack("<III", header[80 + 12 * i:92 + 12 * i]) for i in range(2)]
+	body = header[headerSize:]
+	extents = [unpack("<QIQI", body[eOffset + i * eSize:eOffset + i * eSize + 24]) for i in range(eCount)]
+	for i in range(pCount):
+		entry = body[pOffset + i * pSize:pOffset + (i + 1) * pSize]
+		name = entry[:36].split(b"\0")[0].decode(errors="replace")
+		if name not in names:
+			continue
+		_, first, count, _ = unpack("<IIII", entry[36:52])
+		own = extents[first:first + count]
+		# one linear piece of super; partitions split by an A/B update are left out
+		if len(own) == 1 and own[0][1] == 0 and own[0][3] == 0:
+			found[name] = (own[0][2] * 512, own[0][0] * 512)
+	return found
+
+
+class ReadOnlyPartition:
+	"""A whole partition, read-only in the block layer while it is open: no write can reach it."""
+
+	def __init__(self, node):
+		self.node, self.fd, self.wasReadOnly = node, None, True
+
+	def __enter__(self):
+		self.fd = osOpen(self.node, O_RDONLY)
+		self.wasReadOnly = unpack("i", ioctl(self.fd, BLKROGET, pack("i", 0)))[0] != 0
+		if not self.wasReadOnly:
+			ioctl(self.fd, BLKROSET, pack("i", 1))
+		return self.node
+
+	def __exit__(self, *args):
+		if self.fd is not None:
+			if not self.wasReadOnly:
+				ioctl(self.fd, BLKROSET, pack("i", 0))
+			close(self.fd)
+
+
+class ReadOnlyLoop:
+	"""A read-only loop device over a piece (offset, size) of a block device opened read-only."""
+
+	def __init__(self, node, offset, size):
+		self.node, self.offset, self.size = node, offset, size
+		self.loop = self.source = None
+		self.device = None
+
+	def __enter__(self):
+		control = osOpen("/dev/loop-control", O_RDONLY)
+		try:
+			number = ioctl(control, LOOP_CTL_GET_FREE)
+		finally:
+			close(control)
+		self.device = f"/dev/loop{number}"
+		self.source = osOpen(self.node, O_RDONLY)
+		self.loop = osOpen(self.device, O_RDONLY)
+		ioctl(self.loop, LOOP_SET_FD, self.source)
+		try:
+			ioctl(self.loop, LOOP_SET_STATUS64, pack("<QQQQQIIII64s64s32sQQ", 0, 0, 0, self.offset, self.size,
+			                                          0, 0, 0, LO_FLAGS_READ_ONLY, b"", b"", b"", 0, 0))
+		except OSError:
+			ioctl(self.loop, LOOP_CLR_FD, 0)
+			raise
+		return self.device
+
+	def __exit__(self, *args):
+		if self.loop is not None:
+			try:
+				ioctl(self.loop, LOOP_CLR_FD, 0)
+			except OSError as error:
+				log(f"{self.device}: {error}")
+			close(self.loop)
+		if self.source is not None:
+			close(self.source)
+
+
+def readProps(text):
+	values = {}
+	for line in text.splitlines():
+		key, sep, value = line.partition("=")
+		if sep and not key.lstrip().startswith("#"):
+			values[key.strip()] = value.strip()
+	return values
+
+
+def withAndroid(node, offset, size, kind, action):
+	"""action(MOUNT) on the Android file system in (node, offset, size), mounted read-only."""
+	makedirs(MOUNT, exist_ok=True)
+	options = "ro,nodev,nosuid,noexec" + (",noload" if kind == "ext4" else "")
+	with ReadOnlyLoop(node, offset, size) if offset else ReadOnlyPartition(node) as loop:
+		if run(["mount", "-t", kind, "-o", options, loop, MOUNT], stdout=DEVNULL, stderr=DEVNULL).returncode:
+			return None
+		try:
+			return action(MOUNT)
+		finally:
+			run(["umount", MOUNT], stdout=DEVNULL, stderr=DEVNULL)
+
+
+def productInfo(root):
+	"""ro.product values of a mounted Android file system: {key: value}."""
+	result = {}
+	for name in ("build.prop", "system/build.prop"):
+		props = readProps(textFile(join(root, name)))
+		for key in KEYS:
+			value = props.get(f"ro.product.vendor.{key}") or props.get(f"ro.product.{key}")
+			if value and key not in result:
+				result[key] = clean(value)
+		if "model" in result:
+			break
+	return result
+
+
+def androidSources(disk):
+	"""[(node, offset, size, kind)] of the Android file systems in the eMMC, vendor first."""
+	parts = partitions(disk)
+	named = {name: (node, size) for node, size, name in parts if name}
+	sources = []
+	order = ("vendor_a", "vendor_b", "vendor", "system_a", "system_b", "system")
+	for name in order:
+		if name in named:
+			sources.append((named[name][0], 0, named[name][1]))
+	if "super" in named:
+		inside = superExtents(named["super"][0], order)
+		sources += [(named["super"][0], *inside[name]) for name in order if name in inside]
+	if not named:
+		# sunxi MBR (Android 7): no names, every file system in turn
+		sources = [(node, 0, size) for node, size, _ in parts if size >= MIN_SIZE]
+	return [(node, offset, size, kind) for node, offset, size in sources if (kind := fileSystem(node, offset))]
+
+
+def readAndroid(disk):
+	"""Brand, manufacturer, model and device of the Android in the eMMC: {key: value}."""
+	for source in androidSources(disk):
+		try:
+			info = withAndroid(*source, productInfo) or {}
+		except OSError as error:
+			log(f"{source[0]}: {error}")
+			continue
+		if "model" in info:
+			return info
+	return {}
+
+
+def android():
+	disk, cid = emmc()
+	if disk is None:
+		return {}
+	saved = readProps(textFile(CACHE))
+	if saved.get("cid") == cid:
+		return saved
+	info = readAndroid(disk)
+	info["cid"] = cid
+	makedirs(dirname(CACHE), exist_ok=True)
+	with open(f"{CACHE}.new", "w") as target:
+		target.write("".join(f"{key}={value}\n" for key, value in info.items()))
+		target.flush()
+		fsync(target.fileno())
+	rename(f"{CACHE}.new", CACHE)
+	log(f"Android: {' / '.join(info.get(key, '-') for key in ('brand', 'manufacturer', 'model'))}")
+	return info
+
+
+def androidNames(info):
+	model = info.get("model", "")
+	brand = next((info[key] for key in ("brand", "manufacturer") if info.get(key) and info[key].lower() != SOC_VENDOR), "")
+	if brand and model.lower().startswith(brand.lower() + " "):
+		model = model[len(brand) + 1:]
+	return brand, model
+
+
+def boxNames():
+	profile = deviceTreeNames()
+	expected = dtStrings("oe-alliance,android-model")
+	info = android()
+	brand, model = androidNames(info)
+	if profile and expected and model:
+		if any(same(info["model"], name) for name in expected):
+			return profile
+		return brand or IMAGE_NAMES[0], model
+	if brand and model:
+		return brand, model
+	return profile or IMAGE_NAMES
+
+
+# The WLAN/BT module: NVRAM and Bluetooth patch from the box's own Android.
+
+def boardCompatible():
+	try:
+		with open(join(DT, "compatible"), "rb") as source:
+			return source.read().split(b"\0")[0].decode("ascii", "replace")
+	except OSError:
+		return ""
+
+
+def missingModuleFiles():
+	"""{Android file name: target} of the module files not copied yet."""
+	board = boardCompatible()
+	if board in MODULES:
+		module, wlan, bluetooth = MODULES[board]
+		targets = {f"nvram_{module}.txt": f"{FIRMWARE}/{wlan}.{board}.txt",
+		           f"{module}.hcd": f"{FIRMWARE}/{bluetooth}.{board}.hcd"}
+	elif board in UNISOC:
+		targets = {name: f"{FIRMWARE_UNISOC}/{name}" for name in UNISOC_FILES}
+		targets[UNISOC[board]] = f"/lib/firmware/{UNISOC[board]}"
+	else:
+		return {}
+	return {name: target for name, target in targets.items() if not isfile(target)}
+
+
+def copyModuleFiles(root, wanted):
+	"""Copies the wanted files found in a mounted Android file system: [target]."""
+	copied = []
+	for name, target in list(wanted.items()):
+		for folder in MODULE_DIRS:
+			source = join(root, folder, name)
+			if not isfile(source):
+				continue
+			with open(source, "rb") as android:
+				data = android.read(MAX_FILE)
+			if not data:
+				continue
+			makedirs(dirname(target), exist_ok=True)
+			with open(f"{target}.new", "wb") as file:
+				file.write(data)
+				file.flush()
+				fsync(file.fileno())
+			chmod(f"{target}.new", 0o644)
+			rename(f"{target}.new", target)
+			copied.append(target)
+			del wanted[name]
+			break
+	return copied
+
+
+def rebind(device):
+	"""Unbinds and binds a device again, so that its driver loads its firmware anew."""
+	driver = realpath(join(device, "driver"))
+	name = basename(realpath(device))
+	if not isdir(driver):
+		return
+	try:
+		with open(join(driver, "unbind"), "w") as control:
+			control.write(name)
+		sleep(1)
+		with open(join(driver, "bind"), "w") as control:
+			control.write(name)
+	except OSError as error:
+		log(f"{name}: {error}")
+
+
+def restartModule():
+	"""WLAN (its SDIO host, which also powers the module off and on) and Bluetooth start again."""
+	for function in sorted(listdir("/sys/bus/sdio/devices")) if isdir("/sys/bus/sdio/devices") else []:
+		path = realpath(join("/sys/bus/sdio/devices", function))
+		if textFile(join(path, "vendor")).strip() == "0x02d0" and "/mmc_host/" in path:
+			rebind(path.split("/mmc_host/")[0])
+			break
+	serial = "/sys/bus/serial/drivers/hci_uart_bcm"
+	for device in sorted(listdir(serial)) if isdir(serial) else []:
+		if device.startswith("serial"):
+			rebind(join(serial, device))
+
+
+def moduleFiles():
+	wanted = missingModuleFiles()
+	disk = emmc()[0] if wanted else None
+	if disk is None:
+		return
+	copied = []
+	for source in androidSources(disk):
+		try:
+			copied += withAndroid(*source, lambda root: copyModuleFiles(root, wanted)) or []
+		except OSError as error:
+			log(f"{source[0]}: {error}")
+		if not wanted:
+			break
+	if copied:
+		log(f"from Android: {', '.join(basename(path) for path in copied)}")
+		restartModule()
+
+
+def writeInfo(brand, model):
+	text = textFile(INFO)
+	if not text:
+		return
+	lines = [line for line in text.splitlines() if not line.startswith("checksum=")]
+	values = {"displaybrand": brand, "displaymodel": model}
+	for key, value in values.items():
+		entry = f"{key}='{value}'"
+		index = next((i for i, line in enumerate(lines) if line.startswith(f"{key}=")), None)
+		if index is None:
+			lines.append(entry)
+		else:
+			lines[index] = entry
+	content = "".join(f"{line}\n" for line in lines)
+	content += f"checksum={md5(content.encode()).hexdigest()}\n"
+	if content == text:
+		return
+	with open(f"{INFO}.new", "w") as target:
+		target.write(content)
+		target.flush()
+		fsync(target.fileno())
+	chmod(f"{INFO}.new", 0o644)
+	rename(f"{INFO}.new", INFO)
+	log(f"{brand} {model}")
+
+
+def main():
+	if sys.argv[1:2] != ["start"]:
+		return
+	try:
+		writeInfo(*boxNames())
+	except Exception as error:  # never stop the boot for the names
+		log(f"failed: {error!r}")
+	try:
+		moduleFiles()
+	except Exception as error:  # nor for the WLAN/BT module
+		log(f"module files failed: {error!r}")
+	finally:
+		if isdir(MOUNT):
+			try:
+				rmdir(MOUNT)
+			except OSError:
+				pass
+
+
+main()

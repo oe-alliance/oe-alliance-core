@@ -1,0 +1,432 @@
+From 1b3ffcb15debb721aa26a0bc076add8614a8ee93 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 21 Dec 2026 18:00:13 +0000
+Subject: [PATCH 19/20] media: cedrus: let the H6 encoder scale the picture
+
+The input stage of the encoder has a scaler. Set it up as the vendor
+library does on the H6: the ratios of source and picture in blocks of
+8 pixels (8.8 fixed point), a 4-tap cubic filter in 16 phases that
+widens with the horizontal ratio when the picture shrinks, and a 2-tap
+linear one in 32 phases.
+
+The size of the CAPTURE format is now the size of the picture. It
+follows the source unless the client sets another one. The source
+rectangle is the crop of the OUTPUT queue, so a buffer of a decoder
+that pads its pictures to whole macroblocks (1920x1088 for 1080 rows)
+can be taken as it is: the chroma plane follows all rows of the buffer.
+Together with the import of DMA-BUFs this lets a deinterlacer or a
+decoder hand its pictures to the encoder without a copy.
+
+The macroblock count in the stride field of the second parameter
+register is the one of the coded picture, as the vendor library has it.
+
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../staging/media/sunxi/cedrus/cedrus_enc.c   | 235 ++++++++++++++++--
+ .../staging/media/sunxi/cedrus/cedrus_regs.h  |  18 ++
+ 2 files changed, 236 insertions(+), 17 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc.c b/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
+index b448f9d..8cdb872 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
+@@ -14,6 +14,7 @@
+ 
+ #include <linux/dma-mapping.h>
+ #include <linux/iopoll.h>
++#include <linux/math64.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/rational.h>
+ #include <linux/sizes.h>
+@@ -104,10 +105,22 @@ struct cedrus_enc_ctx {
+ 	u32			out_sequence;
+ 	u32			cap_sequence;
+ 
++	/*
++	 * The source rectangle (the crop of the OUTPUT queue). The picture,
++	 * the size of the CAPTURE format, may differ: the scaler of the
++	 * encoder input then makes one from the other.
++	 */
++	struct v4l2_rect	crop;
++
+ 	/* Coded size, from the picture format at stream start */
+ 	unsigned int		width_mbs;
+ 	unsigned int		height_mbs;
+ 
++	/* Scaler, set up at stream start */
++	bool			scale;
++	u32			scale_ratio;
++	u32			scale_coef[64];
++
+ 	/* Engine buffers: two reconstructions, written in turn */
+ 	struct cedrus_enc_buf	mb_info;
+ 	struct cedrus_enc_buf	mv;
+@@ -243,7 +256,7 @@ static void cedrus_enc_put_trailing(struct cedrus_enc_ctx *enc)
+ static void cedrus_enc_put_sps(struct cedrus_enc_ctx *enc)
+ {
+ 	struct cedrus_enc_job *job = &enc->job;
+-	struct v4l2_pix_format *pix = &enc->ctx.src_fmt;
++	struct v4l2_pix_format *pix = &enc->ctx.dst_fmt;
+ 	unsigned int crop_right = enc->width_mbs * 16 - pix->width;
+ 	unsigned int crop_bottom = enc->height_mbs * 16 - pix->height;
+ 
+@@ -546,31 +559,121 @@ static void cedrus_enc_engine_setup(struct cedrus_enc_ctx *enc)
+ 		     VE_MODE_ENC_ISP_ENABLE | VE_MODE_DISABLED);
+ }
+ 
++/* Keys cubic kernel (a = -1/2) in 16.16 fixed point, for x >= 0 */
++static s64 cedrus_enc_cubic(s64 x)
++{
++	s64 x2 = x * x >> 16;
++	s64 x3 = x2 * x >> 16;
++
++	if (x <= 1 << 16)
++		return (3 * x3 - 5 * x2) / 2 + (1 << 16);
++	if (x <= 2 << 16)
++		return (5 * x2 - x3) / 2 - 4 * x + (2 << 16);
++
++	return 0;
++}
++
++/*
++ * The scaler of the encoder input, as the vendor library sets it up on the
++ * H6: the ratios of source and picture in blocks of 8 pixels, 8.8 fixed
++ * point, then a table of 64 words. The first 32 hold 16 phases of a 4-tap
++ * cubic filter that widens with the horizontal ratio when the picture
++ * shrinks, the last 32 hold 32 phases of a 2-tap linear one. Each word
++ * holds two taps of 8.8 fixed point, the first in the low half.
++ */
++static void cedrus_enc_scaler_init(struct cedrus_enc_ctx *enc)
++{
++	struct v4l2_pix_format *pix = &enc->ctx.dst_fmt;
++	unsigned int src_w = DIV_ROUND_UP(enc->crop.width, 8);
++	unsigned int src_h = DIV_ROUND_UP(enc->crop.height, 8);
++	unsigned int dst_w = DIV_ROUND_UP(pix->width, 8);
++	unsigned int dst_h = DIV_ROUND_UP(pix->height, 8);
++	unsigned int i, j, rx, ry;
++
++	enc->scale = !(enc->quirks & CEDRUS_ENC_QUIRK_VER1) &&
++		     (src_w != dst_w || src_h != dst_h);
++	if (!enc->scale)
++		return;
++
++	rx = (src_w * 256 + dst_w / 2) / dst_w;
++	ry = (src_h * 256 + dst_h / 2) / dst_h;
++	enc->scale_ratio = VE_ISP_SCALER_RATIO_X(rx) |
++			   VE_ISP_SCALER_RATIO_Y(ry);
++
++	/* An enlarged picture takes the plain kernel. */
++	rx = max(rx, 256U);
++
++	for (i = 0; i < 16; i++) {
++		/* Distances of the taps from the phase, in 16ths of a pixel */
++		const unsigned int dist[4] = { 16 + i, i, 16 - i, 32 - i };
++		s64 k[4], sum = 0;
++		int c[4], total = 0;
++
++		for (j = 0; j < 4; j++) {
++			k[j] = cedrus_enc_cubic(div_u64((u64)dist[j] << 20, rx));
++			sum += k[j];
++		}
++		for (j = 0; j < 4; j++) {
++			c[j] = div64_s64(k[j] * 512 + sum, 2 * sum);
++			total += c[j];
++		}
++		/* The taps add up to one: the middle ones take the rest. */
++		c[1] += (256 - total) / 2;
++		c[2] += 256 - total - (256 - total) / 2;
++
++		enc->scale_coef[2 * i] = (u16)c[0] | (u32)(u16)c[1] << 16;
++		enc->scale_coef[2 * i + 1] = (u16)c[2] | (u32)(u16)c[3] << 16;
++	}
++
++	for (i = 0; i < 32; i++)
++		enc->scale_coef[32 + i] = (256 - 8 * i) | (8 * i) << 16;
++}
++
+ static void cedrus_enc_isp_setup(struct cedrus_enc_ctx *enc,
+ 				 struct vb2_buffer *src)
+ {
+ 	struct cedrus_dev *dev = enc->ctx.dev;
+ 	struct v4l2_pix_format *pix = &enc->ctx.src_fmt;
++	struct v4l2_pix_format *out = &enc->ctx.dst_fmt;
+ 	dma_addr_t luma = vb2_dma_contig_plane_dma_addr(src, 0);
+-	unsigned int w, h;
++	u32 ctrl = VE_ISP_CTRL_FORMAT_YUV420SP | VE_ISP_CTRL_ROTATION_0 |
++		   VE_ISP_CTRL_COLORSPACE_BT601;
++	unsigned int w, h, ow, oh, i;
+ 
+ 	if (enc->quirks & CEDRUS_ENC_QUIRK_VER1) {
+-		w = enc->width_mbs;
+-		h = enc->height_mbs;
++		w = ow = enc->width_mbs;
++		h = oh = enc->height_mbs;
+ 	} else {
+-		w = DIV_ROUND_UP(pix->width, 8);
+-		h = DIV_ROUND_UP(pix->height, 8);
++		w = DIV_ROUND_UP(enc->crop.width, 8);
++		h = DIV_ROUND_UP(enc->crop.height, 8);
++		ow = DIV_ROUND_UP(out->width, 8);
++		oh = DIV_ROUND_UP(out->height, 8);
+ 	}
+ 
+ 	cedrus_write(dev, VE_ISP_PIC_INFO,
+ 		     VE_ISP_PIC_INFO_WIDTH(w) | VE_ISP_PIC_INFO_HEIGHT(h));
+-	cedrus_write(dev, VE_ISP_SCALER_SIZE,
+-		     VE_ISP_SCALER_SIZE_HEIGHT(h) | VE_ISP_SCALER_SIZE_WIDTH(w));
++
++	if (enc->scale) {
++		cedrus_write(dev, VE_ISP_SCALER_OFFSET_LUMA, 0);
++		cedrus_write(dev, VE_ISP_SCALER_OFFSET_CHROMA, 0);
++		cedrus_write(dev, VE_ISP_SCALER_RATIO, enc->scale_ratio);
++		cedrus_write(dev, VE_ISP_SCALER_COEF_INDEX, 0);
++		for (i = 0; i < ARRAY_SIZE(enc->scale_coef); i++)
++			cedrus_write(dev, VE_ISP_SCALER_COEF_DATA,
++				     enc->scale_coef[i]);
++		ctrl |= VE_ISP_CTRL_SCALER_EN;
++	}
++
+ 	cedrus_write(dev, VE_ISP_PIC_STRIDE0,
+ 		     VE_ISP_PIC_STRIDE0_INPUT_MBS(pix->bytesperline / 16));
+-	cedrus_write(dev, VE_ISP_CTRL, VE_ISP_CTRL_FORMAT_YUV420SP |
+-		     VE_ISP_CTRL_ROTATION_0 | VE_ISP_CTRL_COLORSPACE_BT601);
++	if (!(enc->quirks & CEDRUS_ENC_QUIRK_VER1))
++		cedrus_write(dev, VE_ISP_PIC_STRIDE1,
++			     VE_ISP_PIC_STRIDE1_INPUT_MBS(pix->bytesperline / 16));
++	cedrus_write(dev, VE_ISP_SCALER_SIZE,
++		     VE_ISP_SCALER_SIZE_HEIGHT(oh) | VE_ISP_SCALER_SIZE_WIDTH(ow));
++	cedrus_write(dev, VE_ISP_CTRL, ctrl);
+ 
++	/* The chroma plane follows all rows of the buffer, not of the crop. */
+ 	cedrus_write(dev, VE_ISP_INPUT_LUMA, luma);
+ 	cedrus_write(dev, VE_ISP_INPUT_CHROMA0,
+ 		     luma + pix->bytesperline * pix->height);
+@@ -669,10 +772,13 @@ static void cedrus_enc_configure(struct cedrus_enc_ctx *enc,
+ 		reg |= VE_ENC_AVC_PARA0_ENTROPY_CODING_CABAC;
+ 	cedrus_write(dev, VE_ENC_AVC_PARA0, reg);
+ 
+-	/* The picture parameter set never turns the 8x8 transform on. */
++	/*
++	 * The picture parameter set never turns the 8x8 transform on. The
++	 * vendor library counts the macroblocks of the coded picture here.
++	 */
+ 	reg = VE_ENC_AVC_PARA1_TRANSFORM_8X8_DIS |
+ 	      VE_ENC_AVC_PARA1_QP_CHROMA_OFFSET0(job->chroma_qp_offset) |
+-	      VE_ENC_AVC_PARA1_STRIDE_MBS_DIV_48(DIV_ROUND_UP(enc->ctx.src_fmt.bytesperline / 16, 48)) |
++	      VE_ENC_AVC_PARA1_STRIDE_MBS_DIV_48(DIV_ROUND_UP(enc->width_mbs, 48)) |
+ 	      VE_ENC_AVC_PARA1_RC_MODE_FIXED |
+ 	      VE_ENC_AVC_PARA1_FIXED_QP(job->qp);
+ 
+@@ -886,7 +992,7 @@ static void cedrus_enc_free(struct cedrus_enc_ctx *enc)
+ static int cedrus_enc_alloc(struct cedrus_enc_ctx *enc)
+ {
+ 	struct device *dev = enc->ctx.dev->dev;
+-	struct v4l2_pix_format *pix = &enc->ctx.src_fmt;
++	struct v4l2_pix_format *pix = &enc->ctx.dst_fmt;
+ 	unsigned int w = DIV_ROUND_UP(pix->width, 16);
+ 	unsigned int h = DIV_ROUND_UP(pix->height, 16);
+ 	size_t rec_size, subpix_size;
+@@ -896,6 +1002,7 @@ static int cedrus_enc_alloc(struct cedrus_enc_ctx *enc)
+ 	enc->width_mbs = w;
+ 	enc->height_mbs = h;
+ 	enc->quirks = READ_ONCE(enc_quirks);
++	cedrus_enc_scaler_init(enc);
+ 
+ 	/*
+ 	 * Sizes of the Bootlin driver (V3s), where the older engines that
+@@ -944,6 +1051,15 @@ static int cedrus_enc_alloc(struct cedrus_enc_ctx *enc)
+ 			  &enc->rec[1].dma, enc->rec[0].size,
+ 			  &enc->subpix[0].dma, &enc->subpix[1].dma,
+ 			  enc->subpix[0].size);
++	if (enc->quirks & CEDRUS_ENC_QUIRK_LOG)
++		v4l2_info(&enc->ctx.dev->v4l2_dev,
++			  "enc source %ux%u (buffer %ux%u, %u per row) picture %ux%u scaler %s ratio %#x coef %08x %08x %08x %08x\n",
++			  enc->crop.width, enc->crop.height,
++			  enc->ctx.src_fmt.width, enc->ctx.src_fmt.height,
++			  enc->ctx.src_fmt.bytesperline, pix->width, pix->height,
++			  enc->scale ? "on" : "off", enc->scale_ratio,
++			  enc->scale_coef[0], enc->scale_coef[1],
++			  enc->scale_coef[16], enc->scale_coef[17]);
+ 
+ 	return 0;
+ }
+@@ -978,13 +1094,39 @@ static void cedrus_enc_prepare_raw(struct v4l2_pix_format *pix)
+ 		pix->colorspace = V4L2_COLORSPACE_REC709;
+ }
+ 
++/*
++ * The size of the coded format is the size of the picture. Without a size,
++ * or on the first generation, it is the source rectangle; another size
++ * turns the scaler on, which writes blocks of 8 pixels and shrinks by less
++ * than 8.
++ */
+ static void cedrus_enc_prepare_coded(struct cedrus_ctx *ctx,
+ 				     struct v4l2_pix_format *pix)
+ {
+ 	struct v4l2_pix_format *src = &ctx->src_fmt;
+-	u32 width = ALIGN(src->width, 16);
+-	u32 height = ALIGN(src->height, 16);
+-	u32 min = max_t(u32, ALIGN(width * height * 3 / 4, SZ_4K), SZ_256K);
++	const struct v4l2_rect *crop = &cedrus_enc(ctx)->crop;
++	u32 width = pix->width;
++	u32 height = pix->height;
++	u32 min;
++
++	if (!width || !height ||
++	    (READ_ONCE(enc_quirks) & CEDRUS_ENC_QUIRK_VER1) ||
++	    (width == crop->width && height == crop->height)) {
++		width = crop->width;
++		height = crop->height;
++	} else {
++		width = clamp_t(u32, ALIGN(width, 8),
++				max_t(u32, CEDRUS_ENC_MIN_WIDTH,
++				      ALIGN(DIV_ROUND_UP(crop->width, 7), 8)),
++				CEDRUS_ENC_MAX_WIDTH);
++		height = clamp_t(u32, ALIGN(height, 8),
++				 max_t(u32, CEDRUS_ENC_MIN_HEIGHT,
++				       ALIGN(DIV_ROUND_UP(crop->height, 7), 8)),
++				 CEDRUS_ENC_MAX_HEIGHT);
++	}
++
++	min = max_t(u32, ALIGN(ALIGN(width, 16) * ALIGN(height, 16) * 3 / 4,
++			       SZ_4K), SZ_256K);
+ 
+ 	pix->pixelformat = V4L2_PIX_FMT_H264;
+ 	pix->width = width;
+@@ -1079,9 +1221,17 @@ static int cedrus_enc_s_fmt_vid_out(struct file *file, void *priv,
+ 	cedrus_enc_prepare_raw(&f->fmt.pix);
+ 	ctx->src_fmt = f->fmt.pix;
+ 
++	/* The whole buffer is the source, until a crop says otherwise. */
++	cedrus_enc(ctx)->crop = (struct v4l2_rect) {
++		.width = f->fmt.pix.width,
++		.height = f->fmt.pix.height,
++	};
++
+ 	/* The coded format follows the picture. */
+-	if (!vb2_is_busy(v4l2_m2m_get_dst_vq(m2m_ctx)))
++	if (!vb2_is_busy(v4l2_m2m_get_dst_vq(m2m_ctx))) {
++		ctx->dst_fmt.width = 0;
+ 		cedrus_enc_prepare_coded(ctx, &ctx->dst_fmt);
++	}
+ 
+ 	return 0;
+ }
+@@ -1185,6 +1335,8 @@ static int cedrus_enc_g_selection(struct file *file, void *priv,
+ 
+ 	switch (s->target) {
+ 	case V4L2_SEL_TGT_CROP:
++		s->r = cedrus_enc(ctx)->crop;
++		return 0;
+ 	case V4L2_SEL_TGT_CROP_DEFAULT:
+ 	case V4L2_SEL_TGT_CROP_BOUNDS:
+ 		s->r.left = 0;
+@@ -1197,6 +1349,52 @@ static int cedrus_enc_g_selection(struct file *file, void *priv,
+ 	}
+ }
+ 
++/*
++ * The source rectangle starts at the top left corner of the buffer: a
++ * decoder that pads its pictures to whole macroblocks hands them on as
++ * they are, the crop leaves the padding out.
++ */
++static int cedrus_enc_s_selection(struct file *file, void *priv,
++				  struct v4l2_selection *s)
++{
++	struct cedrus_ctx *ctx = cedrus_file2ctx(file);
++	struct cedrus_enc_ctx *enc = cedrus_enc(ctx);
++	struct v4l2_m2m_ctx *m2m_ctx = ctx->fh.m2m_ctx;
++	struct v4l2_pix_format *dst = &ctx->dst_fmt;
++	bool follow;
++
++	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT ||
++	    s->target != V4L2_SEL_TGT_CROP)
++		return -EINVAL;
++
++	/* The engine buffers are made for the picture at stream start. */
++	if (vb2_is_streaming(v4l2_m2m_get_src_vq(m2m_ctx)))
++		return -EBUSY;
++
++	s->r.left = 0;
++	s->r.top = 0;
++	s->r.width = clamp_t(u32, ALIGN(s->r.width, 2), CEDRUS_ENC_MIN_WIDTH,
++			     ctx->src_fmt.width);
++	s->r.height = clamp_t(u32, ALIGN(s->r.height, 2),
++			      CEDRUS_ENC_MIN_HEIGHT, ctx->src_fmt.height);
++
++	/* A picture of the size of the source follows it. */
++	follow = dst->width == enc->crop.width &&
++		 dst->height == enc->crop.height;
++	enc->crop = s->r;
++	if (follow) {
++		if (vb2_is_busy(v4l2_m2m_get_dst_vq(m2m_ctx))) {
++			dst->width = s->r.width;
++			dst->height = s->r.height;
++		} else {
++			dst->width = 0;
++			cedrus_enc_prepare_coded(ctx, dst);
++		}
++	}
++
++	return 0;
++}
++
+ static int cedrus_enc_encoder_cmd(struct file *file, void *priv,
+ 				  struct v4l2_encoder_cmd *ec)
+ {
+@@ -1252,6 +1450,7 @@ static const struct v4l2_ioctl_ops cedrus_enc_ioctl_ops = {
+ 	.vidioc_g_parm			= cedrus_enc_g_parm,
+ 	.vidioc_s_parm			= cedrus_enc_s_parm,
+ 	.vidioc_g_selection		= cedrus_enc_g_selection,
++	.vidioc_s_selection		= cedrus_enc_s_selection,
+ 
+ 	.vidioc_reqbufs			= v4l2_m2m_ioctl_reqbufs,
+ 	.vidioc_querybuf		= v4l2_m2m_ioctl_querybuf,
+@@ -1596,6 +1795,8 @@ static int cedrus_enc_open(struct file *file)
+ 	ctx->src_fmt.width = 1280;
+ 	ctx->src_fmt.height = 720;
+ 	cedrus_enc_prepare_raw(&ctx->src_fmt);
++	enc->crop.width = ctx->src_fmt.width;
++	enc->crop.height = ctx->src_fmt.height;
+ 	cedrus_enc_prepare_coded(ctx, &ctx->dst_fmt);
+ 
+ 	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(dev->m2m_dev, ctx,
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
+index ddebc66..5e6dc2c 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
+@@ -1056,12 +1056,30 @@
+ #define VE_ISP_CTRL_FORMAT_YUV420SP		(0 << 27)
+ #define VE_ISP_CTRL_FORMAT_YVU420SP		(4 << 27)
+ #define VE_ISP_CTRL_ROTATION_0			(0 << 20)
++#define VE_ISP_CTRL_SCALER_EN			BIT(16)
+ #define VE_ISP_CTRL_COLORSPACE_BT601		(0 << 1)
+ 
++#define VE_ISP_PIC_STRIDE1			(VE_ENGINE_ENC_ISP + 0x14)
++#define VE_ISP_PIC_STRIDE1_INPUT_MBS(v)		SHIFT_AND_MASK_BITS(v, 11, 0)
++
++/* The size of the picture the encoder takes, after the scaler */
+ #define VE_ISP_SCALER_SIZE			(VE_ENGINE_ENC_ISP + 0x2c)
+ #define VE_ISP_SCALER_SIZE_HEIGHT(v)		SHIFT_AND_MASK_BITS(v, 26, 16)
+ #define VE_ISP_SCALER_SIZE_WIDTH(v)		SHIFT_AND_MASK_BITS(v, 10, 0)
+ 
++/* Offsets of the source inside its first macroblock */
++#define VE_ISP_SCALER_OFFSET_LUMA		(VE_ENGINE_ENC_ISP + 0x30)
++#define VE_ISP_SCALER_OFFSET_CHROMA		(VE_ENGINE_ENC_ISP + 0x34)
++
++/* Source size over picture size, 8.8 fixed point on the H6 */
++#define VE_ISP_SCALER_RATIO			(VE_ENGINE_ENC_ISP + 0x38)
++#define VE_ISP_SCALER_RATIO_Y(v)		SHIFT_AND_MASK_BITS(v, 22, 12)
++#define VE_ISP_SCALER_RATIO_X(v)		SHIFT_AND_MASK_BITS(v, 10, 0)
++
++/* The filter table: reset the index, then write 64 words to the data */
++#define VE_ISP_SCALER_COEF_INDEX		(VE_ENGINE_ENC_ISP + 0xe0)
++#define VE_ISP_SCALER_COEF_DATA			(VE_ENGINE_ENC_ISP + 0xe4)
++
+ /* VE_ISP_INPUT_LUMA (0xa78) is defined above. */
+ #define VE_ISP_INPUT_CHROMA0			(VE_ENGINE_ENC_ISP + 0x7c)
+ 
+-- 
+2.43.0
+

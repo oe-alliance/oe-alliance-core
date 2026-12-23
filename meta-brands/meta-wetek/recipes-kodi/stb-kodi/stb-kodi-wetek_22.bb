@@ -33,4 +33,5 @@ do_install:append() {
         ${D}${datadir}/kodi/system/settings/appliance.xml
 }
 
-PR:append = ".wetek1"
+# wetek2: the GUI in 1080p by default (appliance.xml)
+PR:append = ".wetek2"

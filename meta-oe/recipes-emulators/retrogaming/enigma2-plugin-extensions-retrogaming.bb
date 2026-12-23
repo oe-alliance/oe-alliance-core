@@ -15,7 +15,7 @@ S = "${UNPACKDIR}/${BP}/src"
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "V${GITPKGVTAG}"
-PR = "r3"
+PR = "r4"
 PR:append:gtxcombo = ".1"
 
 SRC_URI = "git://github.com/oe-alliance-plugins/RetroGaming.git;protocol=https;branch=main \

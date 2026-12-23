@@ -35,6 +35,9 @@ EXTRA_ALSA:amlgx = "amlgx"
 EXTRA_ALSA:wetek-gxbb = "amlgx"
 PR:append:wetek-gxbb = ".1"
 EXTRA_ALSA:gtmedia-combo = "gtxcombo"
+# Allwinner SD image, sunxi-hdmi card: the Master volume of dreamhdmi as on amlgx.
+EXTRA_ALSA:allwinnersd = "allwinnersd"
+PR:append:allwinnersd = ".2"
 
 require alsa-state-${EXTRA_ALSA}.inc
 

@@ -1,0 +1,106 @@
+From 47034f5289e6bb202ca60f099714b0791c5c3ca7 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 12:15:59 +0000
+Subject: [PATCH] media: cedrus: fill every HEVC frame info entry, engine clock
+ for tests
+
+UHD1 still made the engine read references at addresses near 0 now and
+then (IOMMU master 2, followed by "frame processing timed out!"). The
+frame info entries past the active ones keep what an earlier picture or
+a reset of the engine left there, and a reference list index the player
+could not resolve comes as 0, with no active entry at all. Point every
+entry past the active ones at the destination picture as well.
+
+The parameter ve_rate sets the clock of the engine in Hz between two
+jobs (0: the one of the SoC), to measure whether 10-bit H.265 in 4K at
+50 pictures a second is bound by the clock of the engine or by the
+memory.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../staging/media/sunxi/cedrus/cedrus_dec.c   | 29 +++++++++++++++++++
+ .../staging/media/sunxi/cedrus/cedrus_h265.c  | 14 +++++++++
+ 2 files changed, 43 insertions(+)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
+index 7d356c533..125ed16a3 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
+@@ -13,6 +13,8 @@
+  * Marek Szyprowski, <m.szyprowski@samsung.com>
+  */
+ 
++#include <linux/clk.h>
++#include <linux/moduleparam.h>
+ #include <linux/reset.h>
+ 
+ #include <media/v4l2-device.h>
+@@ -24,6 +26,31 @@
+ #include "cedrus_dec.h"
+ #include "cedrus_hw.h"
+ 
++/*
++ * Clock of the engine in Hz, for measurements (0: the one of the SoC). Set
++ * between two jobs, when the engine is idle; device_run runs in process
++ * context (the job worker of mem2mem), clk_set_rate() may sleep there.
++ */
++static unsigned int cedrus_ve_rate;
++module_param_named(ve_rate, cedrus_ve_rate, uint, 0644);
++MODULE_PARM_DESC(ve_rate, "clock of the video engine in Hz, for tests (0: default of the SoC)");
++
++static void cedrus_apply_ve_rate(struct cedrus_dev *dev)
++{
++	static unsigned int applied;
++	unsigned int rate = READ_ONCE(cedrus_ve_rate);
++
++	if (!rate || rate == applied)
++		return;
++
++	applied = rate;
++	if (clk_set_rate(dev->mod_clk, rate))
++		dev_err(dev->dev, "cannot set the engine clock to %u Hz\n", rate);
++	else
++		dev_info(dev->dev, "engine clock %lu Hz\n",
++			 clk_get_rate(dev->mod_clk));
++}
++
+ void cedrus_device_run(void *priv)
+ {
+ 	struct cedrus_ctx *ctx = priv;
+@@ -135,6 +162,8 @@ void cedrus_device_run(void *priv)
+ 		dev->last_codec = ctx->current_codec;
+ 	}
+ 
++	cedrus_apply_ve_rate(dev);
++
+ 	cedrus_dst_format_set(dev, &ctx->dst_fmt);
+ 
+ 	error = ctx->current_codec->setup(ctx, &run);
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+index 7cd5113fb..ebbf8f476 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+@@ -167,6 +167,20 @@ static void cedrus_h265_frame_info_write_dpb(struct cedrus_ctx *ctx,
+ 						    pic_order_cnt,
+ 						    buf);
+ 	}
++
++	/*
++	 * The entries past the active ones keep what an earlier picture, or
++	 * a reset of the engine, left there. A reference list that points
++	 * at one (an index the player could not resolve comes as 0, with no
++	 * active entry at all) made the engine read references at address
++	 * 0. Point them at the destination picture too.
++	 */
++	for (; i < V4L2_HEVC_DPB_ENTRIES_NUM_MAX; i++) {
++		u32 pic_order_cnt[2] = { 0, 0 };
++
++		cedrus_h265_frame_info_write_single(ctx, i, false,
++						    pic_order_cnt, dst_buf);
++	}
+ }
+ 
+ static void cedrus_h265_ref_pic_list_write(struct cedrus_dev *dev,
+-- 
+2.43.0
+

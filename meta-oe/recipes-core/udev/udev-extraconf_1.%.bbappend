@@ -7,6 +7,7 @@ PR:append:openspa = ".2"
 PACKAGE_ARCH:gtcombo = "${MACHINE_ARCH}"
 PACKAGE_ARCH:amlsd = "${MACHINE_ARCH}"
 PACKAGE_ARCH:amlgx = "${MACHINE_ARCH}"
+PACKAGE_ARCH:allwinnersd = "${MACHINE_ARCH}"
 
 RDEPENDS:${PN}-autonet:append = "${@bb.utils.contains_any('DISTRO_NAME', 'openatv openspa', ' util-linux-flock', '', d)}"
 SRC_URI:append:openatv = " file://network-async.sh"
@@ -65,4 +66,12 @@ do_install:append:amlgx() {
     rules="${D}${sysconfdir}/udev/rules.d/automount.rules"
     sed -i '1i SUBSYSTEM=="block", SUBSYSTEMS=="mmc", ATTRS{type}=="MMC", GOTO="amlx3sd_automount_end"' "$rules"
     echo 'LABEL="amlx3sd_automount_end"' >> "$rules"
+}
+
+# allwinnersd (Allwinner SD image, mainline kernel): the same for the Android eMMC; the image
+# never writes to it.
+do_install:append:allwinnersd() {
+    rules="${D}${sysconfdir}/udev/rules.d/automount.rules"
+    sed -i '1i SUBSYSTEM=="block", SUBSYSTEMS=="mmc", ATTRS{type}=="MMC", GOTO="allwinnersd_automount_end"' "$rules"
+    echo 'LABEL="allwinnersd_automount_end"' >> "$rules"
 }

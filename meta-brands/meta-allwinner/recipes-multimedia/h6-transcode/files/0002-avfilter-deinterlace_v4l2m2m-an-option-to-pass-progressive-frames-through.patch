@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 21 Dec 2026 17:05:02 +0000
+Subject: [PATCH] avfilter/deinterlace_v4l2m2m: an option to pass progressive
+ frames through
+
+deint=interlaced leaves frames that are not marked as interlaced as they
+are, like the deint option of yadif and bwdif. They go on at the doubled
+rate of the output link, so a service that switches between interlaced
+and progressive pictures keeps steady timestamps. The default stays
+deint=all.
+---
+ libavfilter/vf_deinterlace_v4l2m2m.c | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/libavfilter/vf_deinterlace_v4l2m2m.c b/libavfilter/vf_deinterlace_v4l2m2m.c
+index 6f9f63fa5f..381666d8aa 100644
+--- a/libavfilter/vf_deinterlace_v4l2m2m.c
++++ b/libavfilter/vf_deinterlace_v4l2m2m.c
+@@ -110,8 +110,14 @@ typedef struct DeintV4L2M2MContext {
+     const AVClass *class;
+ 
+     DeintV4L2M2MContextShared *shared;
++    int deint;
+ } DeintV4L2M2MContext;
+ 
++enum {
++    DEINT_ALL,
++    DEINT_INTERLACED,
++};
++
+ static inline uint32_t v4l2_pix_fmt_from_drm_format(uint64_t drm_format)
+ {
+     switch(drm_format) {
+@@ -913,6 +919,21 @@ static int deint_v4l2m2m_filter_frame(AVFilterLink *link, AVFrame *in)
+     av_log(priv, AV_LOG_DEBUG, "input pts: %"PRId64" field :%d interlaced: %d\n",
+           in->pts, !!(in->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST), !!(in->flags & AV_FRAME_FLAG_INTERLACED));
+ 
++    /*
++     * A progressive picture goes on as it is, at the doubled rate of the
++     * output: a service may switch between interlaced and progressive.
++     */
++    if (priv->deint == DEINT_INTERLACED &&
++        !(in->flags & AV_FRAME_FLAG_INTERLACED)) {
++        AVFilterLink *outlink = avctx->outputs[0];
++
++        if (in->pts != AV_NOPTS_VALUE)
++            in->pts *= 2;
++        in->duration *= 2;
++        in->time_base = outlink->time_base;
++        return ff_filter_frame(outlink, in);
++    }
++
+     if (ctx->cur_in_frame)
+         av_frame_free(&ctx->cur_in_frame);
+ 
+@@ -1016,7 +1037,13 @@ static void deint_v4l2m2m_uninit(AVFilterContext *avctx)
+     deint_v4l2m2m_destroy_context(ctx);
+ }
+ 
++#define OFFSET(x) offsetof(DeintV4L2M2MContext, x)
++#define FLAGS AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_FILTERING_PARAM
++
+ static const AVOption deinterlace_v4l2m2m_options[] = {
++    { "deint", "which frames to deinterlace", OFFSET(deint), AV_OPT_TYPE_INT, { .i64 = DEINT_ALL }, DEINT_ALL, DEINT_INTERLACED, FLAGS, .unit = "deint" },
++        { "all",        "all frames",                       0, AV_OPT_TYPE_CONST, { .i64 = DEINT_ALL },        0, 0, FLAGS, .unit = "deint" },
++        { "interlaced", "only frames marked as interlaced", 0, AV_OPT_TYPE_CONST, { .i64 = DEINT_INTERLACED }, 0, 0, FLAGS, .unit = "deint" },
+     { NULL },
+ };
+ 
+-- 
+2.43.0
+

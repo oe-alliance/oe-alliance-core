@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 21 Dec 2026 08:40:00 +0000
+Subject: [PATCH] Bluetooth: hci_bcm: wait for the controller after the baud
+ rate change
+
+The BCM4335C0 of the AP6335 on the Maxytec Infinity Dark answers the
+Broadcom update UART baud rate command at the old rate and switches
+afterwards. The host switched right away and sent the following reset
+at the new rate; the controller lost it and did not answer again, so
+both resets timed out and hci0 never came up:
+
+  Bluetooth: hci0: command 0x0c03 tx timeout
+  Bluetooth: hci0: BCM: Reset failed (-110)
+
+This happened at 1500000 and at 750000 bit/s, before and after the
+patch download. Measured on the box: no wait failed every time, 20 ms
+failed, 30 ms worked two times out of three, 50 ms and 100 ms worked
+every time.
+
+Wait 100 ms after the command completes, before the host changes its
+own rate. The setup gets 100 ms longer for each change of the rate.
+---
+ drivers/bluetooth/hci_bcm.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/bluetooth/hci_bcm.c b/drivers/bluetooth/hci_bcm.c
+index 9a103db..bf20499 100644
+--- a/drivers/bluetooth/hci_bcm.c
++++ b/drivers/bluetooth/hci_bcm.c
+@@ -222,6 +222,13 @@ static int bcm_set_baudrate(struct hci_uart *hu, unsigned int speed)
+ 
+ 	kfree_skb(skb);
+ 
++	/* The controller answers at the old rate and switches afterwards. A
++	 * BCM4335C0 (AP6335) drops a command sent at the new rate within about
++	 * 30 ms of the answer and then stays silent, so the reset that follows
++	 * times out. Give it time to switch before the host does.
++	 */
++	msleep(100);
++
+ 	return 0;
+ }
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,1834 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 11:12:33 +0000
+Subject: [PATCH] drm/sun4i: add an fbdev OSD and output control for Enigma2
+
+Enigma2 draws its OSD into /dev/fb0 at the size of its skin, as a rule
+1280x720 or 1920x1080, flips between two pages with FBIOPAN_DISPLAY and
+sets the output mode by name through /proc/stb/video/videomode. Without
+/proc/stb it does not even start its front panel drivers. The fbdev
+emulation of DRM ties the framebuffer to the mode the output had at
+boot and refuses any other OSD size (FBIOPUT_VSCREENINFO fails, Enigma2
+then draws with a stride of 0).
+
+Add the in-kernel DRM client of meson-drm (meson_e2osd) to sun4i-drm
+behind CONFIG_DRM_SUN4I_E2OSD (sun4i_drm.e2osd=0 brings the generic
+emulation back):
+
+- /dev/fb0 is one ARGB8888 buffer of two 1920x1080 pages. Any OSD size
+  up to that is accepted; the primary plane, the first UI layer of the
+  mixer, shows the current page and its UI scaler fits it to the output
+  mode. The mixer blends UI layers with straight alpha, as Enigma2
+  draws. Commits only touch the CRTC of the HDMI output, the HDMI
+  connector and the primary plane.
+- /proc/stb/video/videomode sets the mode by its Enigma2 name, with
+  videomode_choices, videomode_edid and videomode_preferred.
+- /proc/stb/info (model allwinnersd, chipset H6, H616 or H618), the
+  OSD window fb/dst_* and the audio settings Enigma2 writes.
+- While the page on screen is transparent all over, as during a
+  playback, the primary plane is off (sun4i_drm.e2osd_hide_empty): the
+  mixer reads 0.4 GB/s less, which the VP9 decoder of the H6, waiting
+  for the memory, gains 4 % from.
+
+A board without an HDMI output keeps the generic emulation.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/Kconfig       |   15 +
+ drivers/gpu/drm/sun4i/Makefile      |    1 +
+ drivers/gpu/drm/sun4i/sun4i_drv.c   |    4 +-
+ drivers/gpu/drm/sun4i/sun4i_e2osd.c | 1681 +++++++++++++++++++++++++++
+ drivers/gpu/drm/sun4i/sun4i_e2osd.h |   33 +
+ 5 files changed, 1733 insertions(+), 1 deletion(-)
+ create mode 100644 drivers/gpu/drm/sun4i/sun4i_e2osd.c
+ create mode 100644 drivers/gpu/drm/sun4i/sun4i_e2osd.h
+
+diff --git a/drivers/gpu/drm/sun4i/Kconfig b/drivers/gpu/drm/sun4i/Kconfig
+index 588976c..bb4b301 100644
+--- a/drivers/gpu/drm/sun4i/Kconfig
++++ b/drivers/gpu/drm/sun4i/Kconfig
+@@ -72,6 +72,21 @@ config DRM_SUN8I_DW_HDMI
+ 	  have a Display Engine 2.0 contain this controller. If M is
+ 	  selected the module will be called sun8i_dw_hdmi.
+ 
++config DRM_SUN4I_E2OSD
++	bool "Enigma2 OSD and output control"
++	depends on DRM_SUN4I && FB && PROC_FS
++	select FB_SYSMEM_HELPERS_DEFERRED
++	help
++	  Replace the generic fbdev emulation of sun4i-drm with a framebuffer
++	  for the OSD of Enigma2: up to 1920x1080 in two pages, scaled to
++	  any output mode by the UI scaler of the mixer, with the output mode
++	  set by name through /proc/stb/video/videomode. It also creates
++	  /proc/stb with the box information and the audio settings, the
++	  entries Enigma2 needs to start. sun4i_drm.e2osd=0 brings back the
++	  generic fbdev emulation.
++
++	  Say Y only for Enigma2 set-top box images.
++
+ config DRM_SUN8I_MIXER
+ 	tristate "Support for Allwinner Display Engine 2.0 Mixer"
+ 	default DRM_SUN4I
+diff --git a/drivers/gpu/drm/sun4i/Makefile b/drivers/gpu/drm/sun4i/Makefile
+index 3ff1cfc..5aabbcb 100644
+--- a/drivers/gpu/drm/sun4i/Makefile
++++ b/drivers/gpu/drm/sun4i/Makefile
+@@ -4,6 +4,7 @@ sun4i-frontend-y		+= sun4i_frontend.o
+ 
+ sun4i-drm-y			+= sun4i_drv.o
+ sun4i-drm-y			+= sun4i_framebuffer.o
++sun4i-drm-$(CONFIG_DRM_SUN4I_E2OSD)	+= sun4i_e2osd.o
+ 
+ sun4i-drm-hdmi-y		+= sun4i_hdmi_ddc_clk.o
+ sun4i-drm-hdmi-y		+= sun4i_hdmi_enc.o
+diff --git a/drivers/gpu/drm/sun4i/sun4i_drv.c b/drivers/gpu/drm/sun4i/sun4i_drv.c
+index 6668d61..18cc0cb 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_drv.c
++++ b/drivers/gpu/drm/sun4i/sun4i_drv.c
+@@ -27,6 +27,7 @@
+ #include <drm/drm_vblank.h>
+ 
+ #include "sun4i_drv.h"
++#include "sun4i_e2osd.h"
+ #include "sun4i_frontend.h"
+ #include "sun4i_framebuffer.h"
+ #include "sun4i_tcon.h"
+@@ -114,7 +115,8 @@ static int sun4i_drv_bind(struct device *dev)
+ 	if (ret)
+ 		goto finish_poll;
+ 
+-	drm_client_setup(drm, NULL);
++	if (!sun4i_e2osd_enabled() || sun4i_e2osd_init(drm))
++		drm_client_setup(drm, NULL);
+ 
+ 	dev_set_drvdata(dev, drm);
+ 
+diff --git a/drivers/gpu/drm/sun4i/sun4i_e2osd.c b/drivers/gpu/drm/sun4i/sun4i_e2osd.c
+new file mode 100644
+index 0000000..216c188
+--- /dev/null
++++ b/drivers/gpu/drm/sun4i/sun4i_e2osd.c
+@@ -0,0 +1,1681 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Enigma2 OSD and output control for sun4i-drm (Allwinner display engine 2
++ * and 3, H6/H616/H618), taken from the one of meson-drm
++ *
++ * Enigma2 draws its OSD into /dev/fb0 at a size of its own (that of the
++ * skin, as a rule 1280x720 or 1920x1080), flips between two pages with
++ * FBIOPAN_DISPLAY and sets the output mode by name through
++ * /proc/stb/video/videomode, the way the drivers of set-top boxes offer it.
++ * The fbdev emulation of DRM ties the framebuffer to the output mode and
++ * can neither scale nor switch modes. This in-kernel DRM client takes its
++ * place: one buffer holds two OSD pages of the largest OSD size, the
++ * primary plane (the first UI layer of the mixer) shows the current page
++ * and its UI scaler fits it to the mode the output runs, and procfs sets
++ * that mode. The mixer blends the UI layers with straight alpha, as Enigma2
++ * draws. Commits touch only the CRTC, the HDMI connector and the primary
++ * plane; the video layer stays with whoever drives it.
++ *
++ * Enigma2 draws straight into the page on screen and blends every PNG
++ * with the CPU, reading each pixel back. The scanout buffer is mapped
++ * write-combined, where such reads are slow, and each step of a redraw
++ * (clear, then the picture) showed. It draws into a cached shadow copy
++ * instead; deferred I/O copies the pages it wrote to the scanout buffer
++ * when Enigma2 calls FBIO_BLIT at the end of a redraw (manual blitting),
++ * else once per E2OSD_DEFIO_DELAY, with the steps of a redraw in one go.
++ *
++ * While the page on screen is transparent all over (no OSD during a
++ * playback), the primary plane is off: the mixer no longer reads it at
++ * every frame, 0.4 GB/s for a 1080p OSD at 50 Hz. That bandwidth went off
++ * the VP9 decoder (G2) of the H6, which waits for the memory: a 4K picture
++ * took 17.4 instead of 16.8 ms. Each copy notes which pages of the shadow
++ * hold a pixel with alpha.
++ *
++ * It also creates /proc/stb with what belongs to the box and its outputs
++ * rather than to a decoder: info, video/videomode*, the OSD window
++ * fb/dst_* and the audio settings the audio service reads. The decoder
++ * drivers add their entries to it.
++ */
++
++#include <linux/atomic.h>
++#include <linux/bitmap.h>
++#include <linux/ctype.h>
++#include <linux/dma-buf.h>
++#include <linux/fb.h>
++#include <linux/file.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++#include <linux/workqueue.h>
++
++#include <drm/drm_atomic.h>
++#include <drm/drm_atomic_uapi.h>
++#include <drm/drm_blend.h>
++#include <drm/drm_client.h>
++#include <drm/drm_connector.h>
++#include <drm/drm_crtc.h>
++#include <drm/drm_drv.h>
++#include <drm/drm_edid.h>
++#include <drm/drm_encoder.h>
++#include <drm/drm_fourcc.h>
++#include <drm/drm_framebuffer.h>
++#include <drm/drm_gem.h>
++#include <drm/drm_gem_dma_helper.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_modeset_lock.h>
++#include <drm/drm_plane.h>
++#include <drm/drm_prime.h>
++#include <drm/drm_print.h>
++#include <drm/drm_rect.h>
++#include <drm/drm_vblank.h>
++
++#include "sun4i_e2osd.h"
++
++/* exported by DRM, declared in drm_internal.h only */
++bool drm_master_internal_acquire(struct drm_device *dev);
++void drm_master_internal_release(struct drm_device *dev);
++
++static bool e2osd = true;
++module_param(e2osd, bool, 0444);
++MODULE_PARM_DESC(e2osd, "fbdev OSD and /proc/stb for Enigma2 instead of the generic fbdev emulation");
++static bool e2osd_hide_empty = true;
++module_param_named(e2osd_hide_empty, e2osd_hide_empty, bool, 0644);
++MODULE_PARM_DESC(e2osd_hide_empty, "turn the OSD plane off while the page on screen is transparent all over");
++/* dma_buf_put(), for sun4i-drm built as a module */
++MODULE_IMPORT_NS("DMA_BUF");
++
++#define OSD_MAX_W	1920
++#define OSD_MAX_H	1080
++#define OSD_PAGES	2
++/* deferred I/O: from the first write to a page until the copy */
++#define E2OSD_DEFIO_DELAY	(HZ / 50)
++
++/*
++ * FBIO_SET_MANUAL_BLIT and FBIO_BLIT, as the drivers of set-top boxes have
++ * them: Enigma2 turns manual blitting on when it opens fb0 and calls
++ * FBIO_BLIT when a redraw is done. The pages it wrote go to the scanout
++ * buffer then, in one go, rather than every E2OSD_DEFIO_DELAY with what was
++ * drawn so far (a fill showed before what is drawn on it). The timer stays,
++ * at E2OSD_MANUAL_DELAY, for a writer that misses a blit.
++ */
++#define FBIO_SET_MANUAL_BLIT	_IOW('F', 0x21, __u8)
++#define FBIO_BLIT		0x22
++#define E2OSD_MANUAL_DELAY	(HZ / 2)
++#define MODE_NAME_LEN	16
++
++/*
++ * FBIO_E2OSD_GET_DMABUF: the scanout buffer as a dma-buf, for a GPU to
++ * render the OSD pages into (Panfrost). Writes that way bypass
++ * the shadow. When the process that took the dma-buf closes fb0 (it ends,
++ * however), the shadow goes over the whole buffer again: Enigma2 redraws
++ * only what changes, and it sets the same mode again, which fbdev passes
++ * by without set_par.
++ */
++struct fb_e2osd_dmabuf {
++	__s32 fd;
++	__u32 format;	/* DRM fourcc */
++	__u32 width;	/* of the whole buffer, all pages */
++	__u32 height;
++	__u32 pitch;
++	__u32 reserved[3];
++};
++
++#define FBIO_E2OSD_GET_DMABUF	_IOR('F', 0x50, struct fb_e2osd_dmabuf)
++#define SETTING_LEN	24
++
++/*
++ * fb/dst_*: the OSD window of the Enigma2 OSD calibration, in a 720x576
++ * grid whatever the mode; at least half the screen each way
++ */
++#define WIN_W		720
++#define WIN_H		576
++enum { WIN_LEFT, WIN_TOP, WIN_WIDTH, WIN_HEIGHT, WIN_N };
++static const char * const e2osd_win_names[WIN_N] = {
++	"dst_left", "dst_top", "dst_width", "dst_height",
++};
++
++/* the modes Enigma2 picks for content of 24, 50 and 60 Hz with the rates
++ * "auto" and "multi"; it switches videomode to them itself
++ */
++enum { RATE_24, RATE_50, RATE_60, RATE_N };
++static const char * const e2osd_rate_names[RATE_N] = {
++	"videomode_24hz", "videomode_50hz", "videomode_60hz",
++};
++
++/* the output modes by their Enigma2 names, as CEA-861 video codes */
++static const struct {
++	const char *name;
++	u8 vic;
++	bool sd_hd;	/* offered without a sink to ask */
++} e2osd_modes[] = {
++	{ "480i", 6, true },
++	{ "576i", 21, true },
++	{ "480p", 2, true },
++	{ "576p", 17, true },
++	{ "720p24", 60 },
++	{ "720p25", 61 },
++	{ "720p30", 62 },
++	{ "720p50", 19, true },
++	{ "720p", 4, true },
++	{ "1080i50", 20, true },
++	{ "1080i", 5, true },
++	{ "1080p24", 32 },
++	{ "1080p25", 33 },
++	{ "1080p30", 34 },
++	{ "1080p50", 31, true },
++	{ "1080p", 16, true },
++	{ "2160p24", 93 },
++	{ "2160p25", 94 },
++	{ "2160p30", 95 },
++	{ "2160p50", 96 },
++	{ "2160p", 97 },
++	{ "smpte24", 98 },
++	{ "smpte25", 99 },
++	{ "smpte30", 100 },
++	{ "smpte50", 101 },
++	{ "smpte60", 102 },
++};
++
++/* written by Enigma2, read by the audio service */
++struct e2osd_setting {
++	const char *name;
++	const char *choices;
++	char value[SETTING_LEN];
++};
++
++static struct e2osd_setting e2osd_audio[] = {
++	{ "ac3", "downmix passthrough", "downmix" },
++	{ "ac3plus", "use_hdmi_caps force_ac3", "force_ac3" },
++	{ "dtshd", "downmix use_hdmi_caps multichannel hdmi_best", "downmix" },
++	{ "aac_transcode", "off force_ac3", "off" },
++	/* decoded surround as multi-channel PCM over HDMI */
++	{ "multichannel_pcm", "enable disable", "disable" },
++};
++
++/*
++ * Enigma2 offers "HDMI audio source" with this entry. HDMI and the optical
++ * output share the S/PDIF FIFO: pcm lets the audio service go by the HDMI
++ * sink, spdif by the settings alone; bluetooth plays PCM to A2DP.
++ */
++static struct e2osd_setting e2osd_hdmi[] = {
++	{ "audio_source", "pcm spdif bluetooth", "pcm" },
++};
++static DEFINE_MUTEX(e2osd_setting_lock);
++
++struct sun4i_e2osd {
++	struct drm_client_dev client;
++	struct drm_device *drm;
++	/* the CRTC of the HDMI output; its primary plane shows the OSD */
++	struct drm_crtc *crtc;
++	/* all below; taken inside the lock of the fb_info */
++	struct mutex lock;
++	struct drm_client_buffer *buffer;
++	/* the scanout buffer; Enigma2 draws into the shadow, info->screen_buffer */
++	void *vram;
++	struct fb_deferred_io defio;
++	struct fb_info *info;
++	u32 pseudo_palette[16];
++	struct drm_connector *connector;
++	struct drm_display_mode mode;
++	bool mode_valid;
++	char mode_name[MODE_NAME_LEN];
++	/* the OSD page shown, as fbdev sets it */
++	unsigned int xres, yres, yoffset;
++	bool blank;
++	/* the scanout buffer went out as a dma-buf, to this process */
++	bool exported;
++	pid_t exporter;
++	/* this process turned manual blitting on, 0: none */
++	pid_t blitter;
++	/* pages of the shadow with a pixel with alpha; the plane is off */
++	unsigned long *opaque;
++	unsigned int npages;
++	bool empty;
++	struct work_struct empty_work;
++	/* the OSD window, fb/dst_* */
++	u32 win[WIN_N];
++	/* video/videomode_*hz, empty: the current mode */
++	char rate_mode[RATE_N][MODE_NAME_LEN];
++	/* the mode Enigma2 wrote to video/videomode */
++	char base_name[MODE_NAME_LEN];
++	/*
++	 * Refresh rate switching: Enigma2 writes videomode_*hz and then
++	 * videomode for the rates "auto" and "multi", videomode alone for a
++	 * fixed rate. With the rates written, the mode follows the frame rate
++	 * of the video.
++	 */
++	bool rate_written;
++	bool rate_switch;
++	struct proc_dir_entry *stb;
++};
++
++bool sun4i_e2osd_enabled(void)
++{
++	return e2osd;
++}
++
++static bool e2osd_mode_like(const struct drm_display_mode *a,
++			    const struct drm_display_mode *b)
++{
++	return a->hdisplay == b->hdisplay && a->vdisplay == b->vdisplay &&
++	       (a->flags & DRM_MODE_FLAG_INTERLACE) ==
++	       (b->flags & DRM_MODE_FLAG_INTERLACE) &&
++	       drm_mode_vrefresh(a) == drm_mode_vrefresh(b);
++}
++
++/* caller holds mode_config.mutex: whether the sink listed any modes */
++static bool e2osd_sink_modes(struct sun4i_e2osd *osd)
++{
++	return osd->connector &&
++	       osd->connector->status == connector_status_connected &&
++	       !list_empty(&osd->connector->modes);
++}
++
++/* caller holds mode_config.mutex: the sink mode like @m, or NULL */
++static struct drm_display_mode *e2osd_sink_mode(struct sun4i_e2osd *osd,
++						const struct drm_display_mode *m)
++{
++	struct drm_display_mode *s;
++
++	if (!e2osd_sink_modes(osd))
++		return NULL;
++	list_for_each_entry(s, &osd->connector->modes, head)
++		if (e2osd_mode_like(s, m))
++			return s;
++	return NULL;
++}
++
++/* the Enigma2 name of a mode, else WxH with the rate */
++static void e2osd_mode_name(struct sun4i_e2osd *osd,
++			    const struct drm_display_mode *m, char *name)
++{
++	struct drm_device *dev = osd->drm;
++	struct drm_display_mode *cea;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(e2osd_modes); i++) {
++		cea = drm_display_mode_from_cea_vic(dev, e2osd_modes[i].vic);
++		if (!cea)
++			continue;
++		if (e2osd_mode_like(m, cea)) {
++			drm_mode_destroy(dev, cea);
++			strscpy(name, e2osd_modes[i].name, MODE_NAME_LEN);
++			return;
++		}
++		drm_mode_destroy(dev, cea);
++	}
++	snprintf(name, MODE_NAME_LEN, "%dx%d%s%d", m->hdisplay, m->vdisplay,
++		 m->flags & DRM_MODE_FLAG_INTERLACE ? "i" : "p",
++		 drm_mode_vrefresh(m));
++}
++
++/* caller holds osd->lock: find the HDMI connector and ask the sink */
++static void e2osd_probe(struct sun4i_e2osd *osd)
++{
++	struct drm_device *dev = osd->drm;
++	struct drm_connector_list_iter iter;
++	struct drm_connector *connector;
++
++	mutex_lock(&dev->mode_config.mutex);
++	if (!osd->connector) {
++		drm_connector_list_iter_begin(dev, &iter);
++		drm_for_each_connector_iter(connector, &iter) {
++			if (connector->connector_type ==
++			    DRM_MODE_CONNECTOR_HDMIA) {
++				drm_connector_get(connector);
++				osd->connector = connector;
++				break;
++			}
++		}
++		drm_connector_list_iter_end(&iter);
++	}
++	if (osd->connector)
++		osd->connector->funcs->fill_modes(osd->connector,
++						  dev->mode_config.max_width,
++						  dev->mode_config.max_height);
++	mutex_unlock(&dev->mode_config.mutex);
++}
++
++static int e2osd_mode_index(const char *name)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(e2osd_modes); i++)
++		if (!strcmp(name, e2osd_modes[i].name))
++			return i;
++	return -EINVAL;
++}
++
++/* caller holds osd->lock: the mode for a name; one the sink does not list
++ * is set all the same, the way the vendor drivers do
++ */
++static int e2osd_find_mode(struct sun4i_e2osd *osd, const char *name,
++			   struct drm_display_mode *out)
++{
++	struct drm_device *dev = osd->drm;
++	struct drm_display_mode *cea, *s;
++	int i;
++
++	i = e2osd_mode_index(name);
++	if (i < 0)
++		return i;
++	cea = drm_display_mode_from_cea_vic(dev, e2osd_modes[i].vic);
++	if (!cea)
++		return -EINVAL;
++
++	mutex_lock(&dev->mode_config.mutex);
++	s = e2osd_sink_mode(osd, cea);
++	drm_mode_copy(out, s ? s : cea);
++	mutex_unlock(&dev->mode_config.mutex);
++	drm_mode_destroy(dev, cea);
++	/*
++	 * The CEA table leaves the crtc_* timings zero, only the probe fills
++	 * them in. TCON and HDMI PHY run at crtc_clock: with a sink that is
++	 * not there yet (TV in standby at boot) or does not list the mode, the
++	 * output would start at 0 Hz and never send a vblank again.
++	 */
++	drm_mode_set_crtcinfo(out, CRTC_INTERLACE_HALVE_V);
++
++	return 0;
++}
++
++/* caller holds osd->lock: the mode to start with */
++static void e2osd_initial_mode(struct sun4i_e2osd *osd)
++{
++	struct drm_device *dev = osd->drm;
++	struct drm_cmdline_mode *cmdline;
++	struct drm_display_mode *m, *found = NULL;
++
++	mutex_lock(&dev->mode_config.mutex);
++	if (e2osd_sink_modes(osd)) {
++		cmdline = &osd->connector->cmdline_mode;
++		list_for_each_entry(m, &osd->connector->modes, head) {
++			if (cmdline->specified) {
++				if (m->hdisplay == cmdline->xres &&
++				    m->vdisplay == cmdline->yres &&
++				    !!(m->flags & DRM_MODE_FLAG_INTERLACE) ==
++				    cmdline->interlace &&
++				    (!cmdline->refresh_specified ||
++				     drm_mode_vrefresh(m) == cmdline->refresh)) {
++					found = m;
++					break;
++				}
++			} else if (m->type & DRM_MODE_TYPE_PREFERRED) {
++				found = m;
++				break;
++			}
++		}
++		if (!found)
++			found = list_first_entry(&osd->connector->modes,
++						 struct drm_display_mode, head);
++		drm_mode_copy(&osd->mode, found);
++		osd->mode_valid = true;
++	}
++	mutex_unlock(&dev->mode_config.mutex);
++
++	if (!osd->mode_valid && !e2osd_find_mode(osd, "720p50", &osd->mode))
++		osd->mode_valid = true;
++	if (osd->mode_valid)
++		e2osd_mode_name(osd, &osd->mode, osd->mode_name);
++}
++
++/* caller holds osd->lock: the OSD window in pixels of the mode */
++static void e2osd_window(struct sun4i_e2osd *osd, struct drm_rect *r)
++{
++	unsigned int hd = osd->mode.hdisplay, vd = osd->mode.vdisplay;
++	u32 left = min(osd->win[WIN_LEFT], WIN_W / 2);
++	u32 top = min(osd->win[WIN_TOP], WIN_H / 2);
++	u32 width = clamp(osd->win[WIN_WIDTH], WIN_W / 2, WIN_W - left);
++	u32 height = clamp(osd->win[WIN_HEIGHT], WIN_H / 2, WIN_H - top);
++	int x = left * hd / WIN_W, y = top * vd / WIN_H;
++	int w = width * hd / WIN_W, h = height * vd / WIN_H;
++
++	/* an interlaced mode shows the OSD by fields */
++	if (osd->mode.flags & DRM_MODE_FLAG_INTERLACE) {
++		y &= ~1;
++		h &= ~1;
++	}
++	drm_rect_init(r, x, y, w, h);
++}
++
++/*
++ * Caller holds osd->lock: put the output mode and the OSD page on the
++ * screen. Fails with -EBUSY while a userspace DRM master owns the display.
++ */
++/* a pixel with alpha in @len bytes */
++static bool e2osd_opaque(const void *p, size_t len)
++{
++	const u64 *q = p;
++	u64 a = 0;
++	size_t i;
++
++	for (i = 0; i < len / 8; i++)
++		a |= q[i];
++	return a & 0xff000000ff000000ULL;
++}
++
++/* note which pages of the shadow from @off on, @len bytes, hold one */
++static void e2osd_scan(struct sun4i_e2osd *osd, unsigned long off, size_t len)
++{
++	struct fb_info *info = osd->info;
++	unsigned long page, last;
++
++	if (!len || !osd->opaque)
++		return;
++	last = min_t(unsigned long, (off + len - 1) >> PAGE_SHIFT,
++		     osd->npages - 1);
++	for (page = off >> PAGE_SHIFT; page <= last; page++) {
++		unsigned long start = page << PAGE_SHIFT;
++		size_t n = min_t(size_t, PAGE_SIZE, info->screen_size - start);
++
++		if (e2osd_opaque(info->screen_buffer + start, n))
++			set_bit(page, osd->opaque);
++		else
++			clear_bit(page, osd->opaque);
++	}
++}
++
++/*
++ * The page on screen is transparent all over. Not when something else
++ * draws into the scanout buffer past the shadow (dma-buf).
++ */
++static bool e2osd_empty(struct sun4i_e2osd *osd)
++{
++	unsigned long first, last, pitch;
++
++	if (!e2osd_hide_empty || osd->exported || !osd->opaque || !osd->info)
++		return false;
++	pitch = osd->info->fix.line_length;
++	first = (osd->yoffset * pitch) >> PAGE_SHIFT;
++	last = min_t(unsigned long,
++		     ((osd->yoffset + osd->yres) * pitch - 1) >> PAGE_SHIFT,
++		     osd->npages - 1);
++	return find_next_bit(osd->opaque, last + 1, first) > last;
++}
++
++static int e2osd_commit(struct sun4i_e2osd *osd);
++
++/* the OSD appeared or went: the plane follows, outside the deferred I/O */
++static void e2osd_empty_work_fn(struct work_struct *work)
++{
++	struct sun4i_e2osd *osd = container_of(work, struct sun4i_e2osd,
++					       empty_work);
++
++	mutex_lock(&osd->lock);
++	if (e2osd_empty(osd) != osd->empty)
++		e2osd_commit(osd);
++	mutex_unlock(&osd->lock);
++}
++
++/* after a copy; without osd->lock, which waits for the deferred I/O */
++static void e2osd_note(struct sun4i_e2osd *osd)
++{
++	if (e2osd_empty(osd) != READ_ONCE(osd->empty))
++		schedule_work(&osd->empty_work);
++}
++
++static int e2osd_commit(struct sun4i_e2osd *osd)
++{
++	struct drm_device *dev = osd->drm;
++	struct drm_crtc *crtc = osd->crtc;
++	struct drm_connector_list_iter iter;
++	struct drm_modeset_acquire_ctx ctx;
++	struct drm_connector_state *conn_state;
++	struct drm_plane_state *plane_state;
++	struct drm_crtc_state *crtc_state;
++	struct drm_atomic_commit *state;
++	struct drm_connector *connector;
++	struct drm_rect win;
++	int ret;
++
++	if (!osd->mode_valid || !osd->connector || !osd->buffer)
++		return 0;
++	if (!drm_master_internal_acquire(dev))
++		return -EBUSY;
++
++	drm_modeset_acquire_init(&ctx, 0);
++	state = drm_atomic_commit_alloc(dev);
++	if (!state) {
++		ret = -ENOMEM;
++		goto out_ctx;
++	}
++	state->acquire_ctx = &ctx;
++
++retry:
++	crtc_state = drm_atomic_get_crtc_state(state, crtc);
++	if (IS_ERR(crtc_state)) {
++		ret = PTR_ERR(crtc_state);
++		goto backoff;
++	}
++	ret = drm_atomic_set_mode_for_crtc(crtc_state, &osd->mode);
++	if (ret)
++		goto backoff;
++	crtc_state->active = true;
++
++	/* the HDMI output only; others leave the CRTC */
++	drm_connector_list_iter_begin(dev, &iter);
++	drm_for_each_connector_iter(connector, &iter) {
++		conn_state = drm_atomic_get_connector_state(state, connector);
++		if (IS_ERR(conn_state)) {
++			ret = PTR_ERR(conn_state);
++			break;
++		}
++		ret = drm_atomic_set_crtc_for_connector(conn_state,
++				connector == osd->connector ? crtc : NULL);
++		if (ret)
++			break;
++	}
++	drm_connector_list_iter_end(&iter);
++	if (ret)
++		goto backoff;
++
++	plane_state = drm_atomic_get_plane_state(state, crtc->primary);
++	if (IS_ERR(plane_state)) {
++		ret = PTR_ERR(plane_state);
++		goto backoff;
++	}
++	osd->empty = e2osd_empty(osd);
++	if (osd->blank || osd->empty) {
++		ret = drm_atomic_set_crtc_for_plane(plane_state, NULL);
++		if (ret)
++			goto backoff;
++		drm_atomic_set_fb_for_plane(plane_state, NULL);
++	} else {
++		ret = drm_atomic_set_crtc_for_plane(plane_state, crtc);
++		if (ret)
++			goto backoff;
++		drm_atomic_set_fb_for_plane(plane_state, osd->buffer->fb);
++		plane_state->src_x = 0;
++		plane_state->src_y = osd->yoffset << 16;
++		plane_state->src_w = osd->xres << 16;
++		plane_state->src_h = osd->yres << 16;
++		e2osd_window(osd, &win);
++		plane_state->crtc_x = win.x1;
++		plane_state->crtc_y = win.y1;
++		plane_state->crtc_w = drm_rect_width(&win);
++		plane_state->crtc_h = drm_rect_height(&win);
++		plane_state->rotation = DRM_MODE_ROTATE_0;
++		/* Enigma2 draws with straight alpha */
++		plane_state->pixel_blend_mode = DRM_MODE_BLEND_COVERAGE;
++	}
++
++	ret = drm_atomic_commit(state);
++
++backoff:
++	if (ret == -EDEADLK) {
++		drm_atomic_commit_clear(state);
++		drm_modeset_backoff(&ctx);
++		goto retry;
++	}
++	drm_atomic_commit_put(state);
++out_ctx:
++	drm_modeset_drop_locks(&ctx);
++	drm_modeset_acquire_fini(&ctx);
++	drm_master_internal_release(dev);
++
++	return ret;
++}
++
++/* caller holds osd->lock: switch to the mode of a name */
++static int e2osd_set_mode(struct sun4i_e2osd *osd, const char *name)
++{
++	struct drm_display_mode old = osd->mode;
++	bool old_valid = osd->mode_valid;
++	int ret;
++
++	ret = e2osd_find_mode(osd, name, &osd->mode);
++	if (ret)
++		return ret;
++	osd->mode_valid = true;
++	ret = e2osd_commit(osd);
++	if (ret == -EBUSY) {
++		/* set when the DRM master lets go */
++		ret = 0;
++	} else if (ret) {
++		osd->mode = old;
++		osd->mode_valid = old_valid;
++	}
++	if (!ret)
++		strscpy(osd->mode_name, name, MODE_NAME_LEN);
++
++	return ret;
++}
++
++/*
++ * Refresh rate switching. Set-top box drivers switch the output to the
++ * videomode_*hz entry of the frame rate of the video; Enigma2 relies on that
++ * for its rates "auto" and "multi". The video decoder reports the frame
++ * rate, the switch runs in a work item. Without video the mode Enigma2 set
++ * comes back, only after a while so that zapping does not switch twice.
++ */
++#define E2OSD_RATE_RESTORE	(3 * HZ)
++
++static void e2osd_rate_work_fn(struct work_struct *work);
++static DECLARE_DELAYED_WORK(e2osd_rate_work, e2osd_rate_work_fn);
++/* the one OSD client, under e2osd_dev_lock */
++static DEFINE_MUTEX(e2osd_dev_lock);
++static struct sun4i_e2osd *e2osd_dev;
++/* RATE_* of the video, -1 without */
++static atomic_t e2osd_video_rate = ATOMIC_INIT(-1);
++
++/* the rates of the streams, with room for the rounding of the decoder */
++static int e2osd_rate_class(unsigned int frame_rate)
++{
++	static const struct {
++		unsigned int min, max;
++		int rate;
++	} classes[] = {
++		{ 23900, 24100, RATE_24 },	/* 23.976, 24 */
++		{ 24900, 25100, RATE_50 },
++		{ 29900, 30100, RATE_60 },	/* 29.97, 30 */
++		{ 49900, 50100, RATE_50 },
++		{ 59800, 60100, RATE_60 },	/* 59.94, 60 */
++	};
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(classes); i++)
++		if (frame_rate >= classes[i].min && frame_rate <= classes[i].max)
++			return classes[i].rate;
++	return -1;
++}
++
++/* caller holds osd->lock: the mode for the video, Enigma2's without */
++static const char *e2osd_rate_target(struct sun4i_e2osd *osd)
++{
++	int rate = atomic_read(&e2osd_video_rate);
++
++	if (osd->rate_switch && rate >= 0 && osd->rate_mode[rate][0])
++		return osd->rate_mode[rate];
++	return osd->base_name;
++}
++
++static void e2osd_rate_work_fn(struct work_struct *work)
++{
++	struct sun4i_e2osd *osd;
++	const char *name;
++	int ret;
++
++	mutex_lock(&e2osd_dev_lock);
++	osd = e2osd_dev;
++	if (osd) {
++		mutex_lock(&osd->lock);
++		name = e2osd_rate_target(osd);
++		if (name[0] && osd->mode_valid && strcmp(name, osd->mode_name)) {
++			drm_dbg_kms(osd->client.dev, "e2osd: rate mode %s\n",
++				    name);
++			ret = e2osd_set_mode(osd, name);
++			if (ret)
++				drm_warn(osd->client.dev,
++					 "e2osd: no mode %s: %d\n", name, ret);
++		}
++		mutex_unlock(&osd->lock);
++	}
++	mutex_unlock(&e2osd_dev_lock);
++}
++
++/**
++ * sun4i_e2osd_video_rate - the frame rate of the video has changed
++ * @frame_rate: frames per 1000 seconds, 0 without video
++ *
++ * Callable in atomic context.
++ */
++void sun4i_e2osd_video_rate(unsigned int frame_rate)
++{
++	int rate = e2osd_rate_class(frame_rate);
++
++	if (atomic_xchg(&e2osd_video_rate, rate) == rate)
++		return;
++	mod_delayed_work(system_dfl_wq, &e2osd_rate_work,
++			 rate < 0 ? E2OSD_RATE_RESTORE : 0);
++}
++EXPORT_SYMBOL_GPL(sun4i_e2osd_video_rate);
++
++/* fbdev */
++
++static void e2osd_fill_var(struct fb_var_screeninfo *var)
++{
++	var->xres_virtual = var->xres;
++	var->xoffset = 0;
++	var->bits_per_pixel = 32;
++	var->red = (struct fb_bitfield){ .offset = 16, .length = 8 };
++	var->green = (struct fb_bitfield){ .offset = 8, .length = 8 };
++	var->blue = (struct fb_bitfield){ .offset = 0, .length = 8 };
++	var->transp = (struct fb_bitfield){ .offset = 24, .length = 8 };
++	var->grayscale = 0;
++	var->nonstd = 0;
++	var->pixclock = 0;
++	var->height = -1;
++	var->width = -1;
++}
++
++static int e2osd_fb_check_var(struct fb_var_screeninfo *var,
++			      struct fb_info *info)
++{
++	if (var->bits_per_pixel != 32 || var->nonstd || var->grayscale)
++		return -EINVAL;
++	if (!var->xres || !var->yres ||
++	    var->xres > OSD_MAX_W || var->yres > OSD_MAX_H)
++		return -EINVAL;
++	if (var->yres_virtual < var->yres)
++		var->yres_virtual = var->yres;
++	/* the buffer has the pitch of the widest OSD */
++	if (var->yres_virtual > OSD_MAX_H * OSD_PAGES)
++		return -EINVAL;
++	if (var->yoffset > var->yres_virtual - var->yres)
++		return -EINVAL;
++	e2osd_fill_var(var);
++
++	return 0;
++}
++
++/* caller holds osd->lock: the shadow over what a GPU drew past it */
++static void e2osd_restore(struct sun4i_e2osd *osd)
++{
++	struct fb_info *info = osd->info;
++
++	if (!osd->exported)
++		return;
++	flush_delayed_work(&info->deferred_work);
++	memcpy(osd->vram, info->screen_buffer, info->screen_size);
++	osd->exported = false;
++	/* the plane may go off again */
++	schedule_work(&osd->empty_work);
++}
++
++/* caller holds osd->lock */
++static void e2osd_set_manual_blit(struct sun4i_e2osd *osd, bool on)
++{
++	struct fb_info *info = osd->info;
++
++	osd->blitter = on ? task_tgid_nr(current) : 0;
++	osd->defio.delay = on ? E2OSD_MANUAL_DELAY : E2OSD_DEFIO_DELAY;
++	if (!on)
++		flush_delayed_work(&info->deferred_work);
++}
++
++static int e2osd_fb_release(struct fb_info *info, int user)
++{
++	struct sun4i_e2osd *osd = info->par;
++
++	mutex_lock(&osd->lock);
++	if (osd->exported && osd->exporter == task_tgid_nr(current))
++		e2osd_restore(osd);
++	/* it ended without turning manual blitting off */
++	if (osd->blitter == task_tgid_nr(current))
++		e2osd_set_manual_blit(osd, false);
++	mutex_unlock(&osd->lock);
++
++	return 0;
++}
++
++static int e2osd_fb_set_par(struct fb_info *info)
++{
++	struct sun4i_e2osd *osd = info->par;
++	int ret;
++
++	mutex_lock(&osd->lock);
++	e2osd_restore(osd);
++	osd->xres = info->var.xres;
++	osd->yres = info->var.yres;
++	osd->yoffset = info->var.yoffset;
++	ret = e2osd_commit(osd);
++	mutex_unlock(&osd->lock);
++
++	/* a DRM master has the display; the OSD comes back with the restore */
++	return ret == -EBUSY ? 0 : ret;
++}
++
++static int e2osd_fb_pan_display(struct fb_var_screeninfo *var,
++				struct fb_info *info)
++{
++	struct sun4i_e2osd *osd = info->par;
++	int ret;
++
++	/* the page goes on screen complete */
++	flush_delayed_work(&info->deferred_work);
++
++	mutex_lock(&osd->lock);
++	osd->yoffset = var->yoffset;
++	ret = e2osd_commit(osd);
++	mutex_unlock(&osd->lock);
++
++	return ret;
++}
++
++static int e2osd_fb_blank(int blank, struct fb_info *info)
++{
++	struct sun4i_e2osd *osd = info->par;
++	int ret;
++
++	mutex_lock(&osd->lock);
++	osd->blank = blank != FB_BLANK_UNBLANK;
++	ret = e2osd_commit(osd);
++	mutex_unlock(&osd->lock);
++
++	return ret;
++}
++
++static int e2osd_fb_setcolreg(unsigned int regno, unsigned int red,
++			      unsigned int green, unsigned int blue,
++			      unsigned int transp, struct fb_info *info)
++{
++	u32 *palette = info->pseudo_palette;
++
++	/* for the console, the OSD itself is true colour */
++	if (regno >= 16)
++		return -EINVAL;
++	palette[regno] = 0xff000000 | (red >> 8) << 16 | (green >> 8) << 8 |
++			 blue >> 8;
++	return 0;
++}
++
++static int e2osd_get_dmabuf(struct sun4i_e2osd *osd, void __user *arg)
++{
++	struct fb_e2osd_dmabuf d = {};
++	struct drm_framebuffer *fb;
++	struct drm_gem_object *obj;
++	struct dma_buf *buf;
++	int fd;
++
++	mutex_lock(&osd->lock);
++	if (!osd->buffer) {
++		mutex_unlock(&osd->lock);
++		return -ENODEV;
++	}
++	fb = osd->buffer->fb;
++	obj = fb->obj[0];
++	if (obj->funcs && obj->funcs->export)
++		buf = obj->funcs->export(obj, O_RDWR);
++	else
++		buf = drm_gem_prime_export(obj, O_RDWR);
++	if (IS_ERR(buf)) {
++		mutex_unlock(&osd->lock);
++		return PTR_ERR(buf);
++	}
++	d.format = fb->format->format;
++	d.width = fb->width;
++	d.height = fb->height;
++	d.pitch = fb->pitches[0];
++	osd->exported = true;
++	osd->exporter = task_tgid_nr(current);
++	mutex_unlock(&osd->lock);
++
++	fd = get_unused_fd_flags(O_CLOEXEC);
++	if (fd < 0) {
++		dma_buf_put(buf);
++		return fd;
++	}
++	d.fd = fd;
++	if (copy_to_user(arg, &d, sizeof(d))) {
++		put_unused_fd(fd);
++		dma_buf_put(buf);
++		return -EFAULT;
++	}
++	fd_install(fd, buf->file);
++
++	return 0;
++}
++
++static int e2osd_fb_ioctl(struct fb_info *info, unsigned int cmd,
++			  unsigned long arg)
++{
++	struct sun4i_e2osd *osd = info->par;
++	u8 on;
++
++	switch (cmd) {
++	case FBIO_WAITFORVSYNC:
++		return drm_crtc_wait_one_vblank(osd->crtc);
++	case FBIO_E2OSD_GET_DMABUF:
++		return e2osd_get_dmabuf(osd, (void __user *)arg);
++	case FBIO_SET_MANUAL_BLIT:
++		if (get_user(on, (u8 __user *)arg))
++			return -EFAULT;
++		mutex_lock(&osd->lock);
++		e2osd_set_manual_blit(osd, on);
++		mutex_unlock(&osd->lock);
++		return 0;
++	case FBIO_BLIT:
++		/* the pages written since the last copy */
++		flush_delayed_work(&info->deferred_work);
++		return 0;
++	default:
++		return -ENOTTY;
++	}
++}
++
++/* shadow to scanout buffer */
++static void e2osd_copy(struct fb_info *info, unsigned long off, size_t len)
++{
++	struct sun4i_e2osd *osd = info->par;
++
++	if (off >= info->screen_size)
++		return;
++	len = min_t(size_t, len, info->screen_size - off);
++	memcpy(osd->vram + off, info->screen_buffer + off, len);
++	e2osd_scan(osd, off, len);
++}
++
++static void e2osd_deferred_io(struct fb_info *info, struct list_head *pagereflist)
++{
++	struct fb_deferred_io_pageref *pageref;
++
++	list_for_each_entry(pageref, pagereflist, list)
++		e2osd_copy(info, pageref->offset, PAGE_SIZE);
++	e2osd_note(info->par);
++}
++
++/* the console and write(): copied at once */
++static void e2osd_damage_range(struct fb_info *info, off_t off, size_t len)
++{
++	e2osd_copy(info, off, len);
++	e2osd_note(info->par);
++}
++
++static void e2osd_damage_area(struct fb_info *info, u32 x, u32 y, u32 width,
++			      u32 height)
++{
++	u32 pitch = info->fix.line_length;
++	u32 i;
++
++	for (i = 0; i < height; i++)
++		e2osd_copy(info, (unsigned long)(y + i) * pitch + x * 4,
++			   (size_t)width * 4);
++	e2osd_note(info->par);
++}
++
++FB_GEN_DEFAULT_DEFERRED_SYSMEM_OPS(e2osd, e2osd_damage_range,
++				   e2osd_damage_area)
++
++static void e2osd_fb_destroy(struct fb_info *info)
++{
++	fb_deferred_io_cleanup(info);
++	vfree(info->screen_buffer);
++	framebuffer_release(info);
++}
++
++static const struct fb_ops e2osd_fb_ops = {
++	.owner = THIS_MODULE,
++	FB_DEFAULT_DEFERRED_OPS(e2osd),
++	.fb_release = e2osd_fb_release,
++	.fb_check_var = e2osd_fb_check_var,
++	.fb_set_par = e2osd_fb_set_par,
++	.fb_pan_display = e2osd_fb_pan_display,
++	.fb_blank = e2osd_fb_blank,
++	.fb_setcolreg = e2osd_fb_setcolreg,
++	.fb_ioctl = e2osd_fb_ioctl,
++	.fb_destroy = e2osd_fb_destroy,
++};
++
++static int e2osd_fb_create(struct sun4i_e2osd *osd)
++{
++	struct drm_device *dev = osd->drm;
++	struct drm_gem_dma_object *dma_obj;
++	struct drm_client_buffer *buffer;
++	struct iosys_map map;
++	struct fb_info *info;
++	void *shadow;
++	u32 pitch;
++	int ret;
++
++	buffer = drm_client_buffer_create_dumb(&osd->client, OSD_MAX_W,
++					       OSD_MAX_H * OSD_PAGES,
++					       DRM_FORMAT_ARGB8888);
++	if (IS_ERR(buffer))
++		return PTR_ERR(buffer);
++	ret = drm_client_buffer_vmap(buffer, &map);
++	if (ret)
++		goto err_delete;
++	if (map.is_iomem) {
++		ret = -ENODEV;
++		goto err_vunmap;
++	}
++	pitch = buffer->fb->pitches[0];
++	dma_obj = to_drm_gem_dma_obj(buffer->fb->obj[0]);
++	/* transparent */
++	memset(map.vaddr, 0, (size_t)pitch * OSD_MAX_H * OSD_PAGES);
++
++	shadow = vzalloc((size_t)pitch * OSD_MAX_H * OSD_PAGES);
++	if (!shadow) {
++		ret = -ENOMEM;
++		goto err_vunmap;
++	}
++	/* transparent all over */
++	osd->npages = DIV_ROUND_UP((size_t)pitch * OSD_MAX_H * OSD_PAGES,
++				   PAGE_SIZE);
++	osd->opaque = bitmap_zalloc(osd->npages, GFP_KERNEL);
++	if (!osd->opaque) {
++		vfree(shadow);
++		ret = -ENOMEM;
++		goto err_vunmap;
++	}
++
++	info = framebuffer_alloc(0, dev->dev);
++	if (!info) {
++		vfree(shadow);
++		ret = -ENOMEM;
++		goto err_vunmap;
++	}
++	info->par = osd;
++	info->fbops = &e2osd_fb_ops;
++	info->flags = FBINFO_VIRTFB;
++	info->pseudo_palette = osd->pseudo_palette;
++	info->screen_buffer = shadow;
++	info->screen_size = (size_t)pitch * OSD_MAX_H * OSD_PAGES;
++
++	strscpy(info->fix.id, "sun4i-e2osd", sizeof(info->fix.id));
++	info->fix.type = FB_TYPE_PACKED_PIXELS;
++	info->fix.visual = FB_VISUAL_TRUECOLOR;
++	info->fix.ypanstep = 1;
++	info->fix.line_length = pitch;
++	info->fix.smem_start = dma_obj->dma_addr;
++	info->fix.smem_len = info->screen_size;
++	info->fix.accel = FB_ACCEL_NONE;
++
++	info->var.xres = OSD_MAX_W;
++	info->var.yres = OSD_MAX_H;
++	info->var.yres_virtual = OSD_MAX_H * OSD_PAGES;
++	info->var.activate = FB_ACTIVATE_NOW;
++	e2osd_fill_var(&info->var);
++
++	osd->defio.delay = E2OSD_DEFIO_DELAY;
++	osd->defio.deferred_io = e2osd_deferred_io;
++	info->fbdefio = &osd->defio;
++	ret = fb_deferred_io_init(info);
++	if (ret) {
++		framebuffer_release(info);
++		vfree(shadow);
++		goto err_vunmap;
++	}
++
++	osd->buffer = buffer;
++	osd->vram = map.vaddr;
++	osd->info = info;
++	osd->xres = info->var.xres;
++	osd->yres = info->var.yres;
++	osd->yoffset = 0;
++
++	ret = register_framebuffer(info);
++	if (ret) {
++		osd->info = NULL;
++		osd->buffer = NULL;
++		e2osd_fb_destroy(info);
++		goto err_vunmap;
++	}
++	drm_info(dev, "fb%d: Enigma2 OSD, up to %dx%d, %d pages\n",
++		 info->node, OSD_MAX_W, OSD_MAX_H, OSD_PAGES);
++
++	return 0;
++
++err_vunmap:
++	bitmap_free(osd->opaque);
++	osd->opaque = NULL;
++	drm_client_buffer_vunmap(buffer);
++err_delete:
++	drm_client_buffer_delete(buffer);
++	return ret;
++}
++
++/* /proc/stb */
++
++static int e2osd_show_str(struct seq_file *m, void *v)
++{
++	seq_printf(m, "%s\n", (const char *)m->private);
++	return 0;
++}
++
++/* caller holds osd->lock: the mode names, those of the sink or all */
++static void e2osd_show_modes(struct seq_file *m, struct sun4i_e2osd *osd,
++			     bool sink_only)
++{
++	struct drm_device *dev = osd->drm;
++	struct drm_display_mode *cea;
++	bool sink, first = true;
++	int i;
++
++	mutex_lock(&dev->mode_config.mutex);
++	sink = e2osd_sink_modes(osd);
++	for (i = 0; i < ARRAY_SIZE(e2osd_modes); i++) {
++		bool show;
++
++		cea = drm_display_mode_from_cea_vic(dev, e2osd_modes[i].vic);
++		if (!cea)
++			continue;
++		if (sink_only)
++			show = sink && e2osd_sink_mode(osd, cea);
++		else
++			show = sink || e2osd_modes[i].sd_hd;
++		drm_mode_destroy(dev, cea);
++		if (!show)
++			continue;
++		seq_printf(m, "%s%s", first ? "" : " ", e2osd_modes[i].name);
++		first = false;
++	}
++	mutex_unlock(&dev->mode_config.mutex);
++	seq_putc(m, '\n');
++}
++
++static int e2osd_videomode_show(struct seq_file *m, void *v)
++{
++	struct sun4i_e2osd *osd = m->private;
++
++	mutex_lock(&osd->lock);
++	seq_printf(m, "%s\n", osd->mode_valid ? osd->mode_name : "");
++	mutex_unlock(&osd->lock);
++	return 0;
++}
++
++/*
++ * All modes of the box once a sink answered, as on the other receivers:
++ * Enigma2 offers what is in videomode_edid as well, and all of these with
++ * "show unsupported modes". It reads both at its start and when that
++ * setting changes, not on a hotplug.
++ */
++static int e2osd_choices_show(struct seq_file *m, void *v)
++{
++	struct sun4i_e2osd *osd = m->private;
++
++	mutex_lock(&osd->lock);
++	e2osd_show_modes(m, osd, false);
++	mutex_unlock(&osd->lock);
++	return 0;
++}
++
++static int e2osd_edid_show(struct seq_file *m, void *v)
++{
++	struct sun4i_e2osd *osd = m->private;
++
++	mutex_lock(&osd->lock);
++	e2osd_show_modes(m, osd, true);
++	mutex_unlock(&osd->lock);
++	return 0;
++}
++
++static int e2osd_preferred_show(struct seq_file *m, void *v)
++{
++	struct sun4i_e2osd *osd = m->private;
++	struct drm_device *dev = osd->drm;
++	struct drm_display_mode *s, pref;
++	char name[MODE_NAME_LEN] = "";
++	bool found = false;
++
++	mutex_lock(&osd->lock);
++	mutex_lock(&dev->mode_config.mutex);
++	if (e2osd_sink_modes(osd)) {
++		list_for_each_entry(s, &osd->connector->modes, head) {
++			if (s->type & DRM_MODE_TYPE_PREFERRED) {
++				drm_mode_copy(&pref, s);
++				found = true;
++				break;
++			}
++		}
++	}
++	mutex_unlock(&dev->mode_config.mutex);
++	if (found)
++		e2osd_mode_name(osd, &pref, name);
++	mutex_unlock(&osd->lock);
++	seq_printf(m, "%s\n", name);
++	return 0;
++}
++
++static int e2osd_videomode_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, e2osd_videomode_show, pde_data(inode));
++}
++
++static ssize_t e2osd_videomode_write(struct file *file, const char __user *ubuf,
++				     size_t len, loff_t *ppos)
++{
++	struct sun4i_e2osd *osd = pde_data(file_inode(file));
++	char buf[MODE_NAME_LEN], *name;
++	const char *target;
++	bool rate_switch;
++	int ret;
++
++	if (!len || len >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++	buf[len] = '\0';
++	name = strim(buf);
++	if (e2osd_mode_index(name) < 0)
++		return -EINVAL;
++
++	mutex_lock(&osd->lock);
++	/* videomode_*hz written just before: the rate is "auto" or "multi" */
++	rate_switch = osd->rate_written;
++	osd->rate_written = false;
++	osd->rate_switch = rate_switch;
++	strscpy(osd->base_name, name, MODE_NAME_LEN);
++	/* while a video plays straight to the mode of its frame rate */
++	target = e2osd_rate_target(osd);
++	ret = e2osd_set_mode(osd, target);
++	if (ret && target != osd->base_name)
++		ret = e2osd_set_mode(osd, name);
++	mutex_unlock(&osd->lock);
++
++	return ret ? ret : len;
++}
++
++static const struct proc_ops e2osd_videomode_ops = {
++	.proc_open = e2osd_videomode_open,
++	.proc_read = seq_read,
++	.proc_write = e2osd_videomode_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static int e2osd_rate_show(struct seq_file *m, void *v)
++{
++	struct sun4i_e2osd *osd = m->private;
++	const char *name = m->file->f_path.dentry->d_name.name;
++	int i;
++
++	i = match_string(e2osd_rate_names, RATE_N, name);
++	if (i < 0)
++		return -EINVAL;
++	mutex_lock(&osd->lock);
++	seq_printf(m, "%s\n",
++		   osd->rate_mode[i][0] ? osd->rate_mode[i] : osd->mode_name);
++	mutex_unlock(&osd->lock);
++	return 0;
++}
++
++static int e2osd_rate_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, e2osd_rate_show, pde_data(inode));
++}
++
++/* used from the next videomode write on, see e2osd_rate_target() */
++static ssize_t e2osd_rate_write(struct file *file, const char __user *ubuf,
++				size_t len, loff_t *ppos)
++{
++	struct sun4i_e2osd *osd = pde_data(file_inode(file));
++	const char *entry = file->f_path.dentry->d_name.name;
++	char name[MODE_NAME_LEN];
++	int i;
++
++	i = match_string(e2osd_rate_names, RATE_N, entry);
++	if (i < 0)
++		return -EINVAL;
++	if (!len || len >= sizeof(name))
++		return -EINVAL;
++	if (copy_from_user(name, ubuf, len))
++		return -EFAULT;
++	name[len] = '\0';
++	if (e2osd_mode_index(strim(name)) < 0)
++		return -EINVAL;
++
++	mutex_lock(&osd->lock);
++	strscpy(osd->rate_mode[i], strim(name), MODE_NAME_LEN);
++	osd->rate_written = true;
++	mutex_unlock(&osd->lock);
++
++	return len;
++}
++
++static const struct proc_ops e2osd_rate_ops = {
++	.proc_open = e2osd_rate_open,
++	.proc_read = seq_read,
++	.proc_write = e2osd_rate_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static int e2osd_setting_show(struct seq_file *m, void *v)
++{
++	struct e2osd_setting *s = m->private;
++
++	mutex_lock(&e2osd_setting_lock);
++	seq_printf(m, "%s\n", s->value);
++	mutex_unlock(&e2osd_setting_lock);
++	return 0;
++}
++
++static int e2osd_setting_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, e2osd_setting_show, pde_data(inode));
++}
++
++static ssize_t e2osd_setting_write(struct file *file, const char __user *ubuf,
++				   size_t len, loff_t *ppos)
++{
++	struct e2osd_setting *s = pde_data(file_inode(file));
++	char value[SETTING_LEN];
++	char *v;
++	int i;
++
++	if (!len || len >= sizeof(value))
++		return -EINVAL;
++	if (copy_from_user(value, ubuf, len))
++		return -EFAULT;
++	value[len] = '\0';
++	v = strim(value);
++	/* Enigma2 has choice lists of its own per box: any word */
++	for (i = 0; v[i]; i++)
++		if (!isalnum(v[i]) && v[i] != '_')
++			return -EINVAL;
++	if (!i)
++		return -EINVAL;
++
++	mutex_lock(&e2osd_setting_lock);
++	strscpy(s->value, v, sizeof(s->value));
++	mutex_unlock(&e2osd_setting_lock);
++
++	return len;
++}
++
++static const struct proc_ops e2osd_setting_ops = {
++	.proc_open = e2osd_setting_open,
++	.proc_read = seq_read,
++	.proc_write = e2osd_setting_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static int e2osd_win_show(struct seq_file *m, void *v)
++{
++	struct sun4i_e2osd *osd = m->private;
++	const char *name = m->file->f_path.dentry->d_name.name;
++	u32 value = 0;
++	int i;
++
++	i = match_string(e2osd_win_names, WIN_N, name);
++	if (i < 0)
++		return -EINVAL;
++	mutex_lock(&osd->lock);
++	value = osd->win[i];
++	mutex_unlock(&osd->lock);
++	seq_printf(m, "%08x\n", value);
++	return 0;
++}
++
++static int e2osd_win_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, e2osd_win_show, pde_data(inode));
++}
++
++/* hex like all dst_* entries of Enigma2; the OSD moves at once */
++static ssize_t e2osd_win_write(struct file *file, const char __user *ubuf,
++			       size_t len, loff_t *ppos)
++{
++	struct sun4i_e2osd *osd = pde_data(file_inode(file));
++	const char *name = file->f_path.dentry->d_name.name;
++	char buf[16];
++	u32 value, old;
++	int i, ret;
++
++	i = match_string(e2osd_win_names, WIN_N, name);
++	if (i < 0)
++		return -EINVAL;
++	if (!len || len >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++	buf[len] = '\0';
++	if (kstrtou32(strim(buf), 16, &value))
++		return -EINVAL;
++	if (value > (i == WIN_LEFT || i == WIN_WIDTH ? WIN_W : WIN_H))
++		return -EINVAL;
++
++	mutex_lock(&osd->lock);
++	old = osd->win[i];
++	osd->win[i] = value;
++	ret = e2osd_commit(osd);
++	if (ret == -EBUSY)
++		ret = 0;
++	else if (ret)
++		osd->win[i] = old;
++	mutex_unlock(&osd->lock);
++
++	return ret ? ret : len;
++}
++
++static const struct proc_ops e2osd_win_ops = {
++	.proc_open = e2osd_win_open,
++	.proc_read = seq_read,
++	.proc_write = e2osd_win_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++/* one image, "allwinnersd", for all boxes; the box is a profile of it */
++static const char *e2osd_model(void)
++{
++	return "allwinnersd";
++}
++
++static const char *e2osd_chipset(void)
++{
++	static const struct {
++		const char *compatible;
++		const char *chipset;
++	} chips[] = {
++		/* H618 boards list the H618 alone, some H616 ones both */
++		{ "allwinner,sun50i-h618", "H618" },
++		{ "allwinner,sun50i-h616", "H616" },
++		{ "allwinner,sun50i-h6", "H6" },
++	};
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(chips); i++)
++		if (of_machine_is_compatible(chips[i].compatible))
++			return chips[i].chipset;
++	return "sunxi";
++}
++
++static int e2osd_proc_create(struct sun4i_e2osd *osd)
++{
++	struct proc_dir_entry *info, *video, *audio, *hdmi, *fb;
++	char name[32];
++	int i;
++
++	osd->stb = proc_mkdir("stb", NULL);
++	if (!osd->stb)
++		return -EEXIST;
++	info = proc_mkdir("info", osd->stb);
++	video = proc_mkdir("video", osd->stb);
++	audio = proc_mkdir("audio", osd->stb);
++	hdmi = proc_mkdir("hdmi", osd->stb);
++	fb = proc_mkdir("fb", osd->stb);
++	if (!info || !video || !audio || !hdmi || !fb)
++		goto err;
++
++	if (!proc_create_single_data("model", 0444, info, e2osd_show_str,
++				     (void *)e2osd_model()) ||
++	    !proc_create_single_data("boxtype", 0444, info, e2osd_show_str,
++				     (void *)e2osd_model()) ||
++	    !proc_create_single_data("chipset", 0444, info, e2osd_show_str,
++				     (void *)e2osd_chipset()))
++		goto err;
++
++	if (!proc_create_data("videomode", 0644, video, &e2osd_videomode_ops,
++			      osd) ||
++	    !proc_create_single_data("videomode_choices", 0444, video,
++				     e2osd_choices_show, osd) ||
++	    !proc_create_single_data("videomode_edid", 0444, video,
++				     e2osd_edid_show, osd) ||
++	    !proc_create_single_data("videomode_preferred", 0444, video,
++				     e2osd_preferred_show, osd))
++		goto err;
++	for (i = 0; i < RATE_N; i++)
++		if (!proc_create_data(e2osd_rate_names[i], 0644, video,
++				      &e2osd_rate_ops, osd))
++			goto err;
++
++	for (i = 0; i < ARRAY_SIZE(e2osd_audio); i++) {
++		snprintf(name, sizeof(name), "%s_choices", e2osd_audio[i].name);
++		if (!proc_create_data(e2osd_audio[i].name, 0644, audio,
++				      &e2osd_setting_ops, &e2osd_audio[i]) ||
++		    !proc_create_single_data(name, 0444, audio, e2osd_show_str,
++					     (void *)e2osd_audio[i].choices))
++			goto err;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(e2osd_hdmi); i++) {
++		snprintf(name, sizeof(name), "%s_choices", e2osd_hdmi[i].name);
++		if (!proc_create_data(e2osd_hdmi[i].name, 0644, hdmi,
++				      &e2osd_setting_ops, &e2osd_hdmi[i]) ||
++		    !proc_create_single_data(name, 0444, hdmi, e2osd_show_str,
++					     (void *)e2osd_hdmi[i].choices))
++			goto err;
++	}
++
++	for (i = 0; i < WIN_N; i++)
++		if (!proc_create_data(e2osd_win_names[i], 0644, fb,
++				      &e2osd_win_ops, osd))
++			goto err;
++
++	return 0;
++
++err:
++	proc_remove(osd->stb);
++	osd->stb = NULL;
++	return -ENOMEM;
++}
++
++/* DRM client */
++
++static void e2osd_client_unregister(struct drm_client_dev *client)
++{
++	struct sun4i_e2osd *osd = container_of(client, struct sun4i_e2osd,
++					       client);
++
++	mutex_lock(&e2osd_dev_lock);
++	e2osd_dev = NULL;
++	mutex_unlock(&e2osd_dev_lock);
++	cancel_delayed_work_sync(&e2osd_rate_work);
++
++	proc_remove(osd->stb);
++	if (osd->info) {
++		/* no copy into the scanout buffer once it is gone */
++		cancel_delayed_work_sync(&osd->info->deferred_work);
++		cancel_work_sync(&osd->empty_work);
++		unregister_framebuffer(osd->info);
++	}
++	bitmap_free(osd->opaque);
++	if (osd->buffer) {
++		drm_client_buffer_vunmap(osd->buffer);
++		drm_client_buffer_delete(osd->buffer);
++	}
++	if (osd->connector)
++		drm_connector_put(osd->connector);
++	drm_client_release(client);
++	kfree(osd);
++}
++
++static int e2osd_client_restore(struct drm_client_dev *client, bool force)
++{
++	struct sun4i_e2osd *osd = container_of(client, struct sun4i_e2osd,
++					       client);
++	int ret;
++
++	mutex_lock(&osd->lock);
++	ret = e2osd_commit(osd);
++	mutex_unlock(&osd->lock);
++
++	return ret;
++}
++
++static int e2osd_client_hotplug(struct drm_client_dev *client)
++{
++	struct sun4i_e2osd *osd = container_of(client, struct sun4i_e2osd,
++					       client);
++	int ret;
++
++	mutex_lock(&osd->lock);
++	e2osd_probe(osd);
++	if (!osd->mode_valid)
++		e2osd_initial_mode(osd);
++	ret = e2osd_commit(osd);
++	mutex_unlock(&osd->lock);
++
++	return ret == -EBUSY ? 0 : ret;
++}
++
++static const struct drm_client_funcs e2osd_client_funcs = {
++	.owner = THIS_MODULE,
++	.unregister = e2osd_client_unregister,
++	.restore = e2osd_client_restore,
++	.hotplug = e2osd_client_hotplug,
++};
++
++/* the CRTC that can drive the first HDMI output, with a primary plane */
++static struct drm_crtc *e2osd_hdmi_crtc(struct drm_device *dev)
++{
++	struct drm_connector_list_iter iter;
++	struct drm_connector *connector;
++	struct drm_encoder *encoder;
++	struct drm_crtc *crtc;
++	u32 crtcs = 0;
++
++	drm_connector_list_iter_begin(dev, &iter);
++	drm_for_each_connector_iter(connector, &iter) {
++		if (connector->connector_type != DRM_MODE_CONNECTOR_HDMIA)
++			continue;
++		drm_connector_for_each_possible_encoder(connector, encoder)
++			crtcs |= encoder->possible_crtcs;
++		break;
++	}
++	drm_connector_list_iter_end(&iter);
++
++	drm_for_each_crtc(crtc, dev)
++		if ((crtcs & drm_crtc_mask(crtc)) && crtc->primary)
++			return crtc;
++	return NULL;
++}
++
++int sun4i_e2osd_init(struct drm_device *dev)
++{
++	struct sun4i_e2osd *osd;
++	struct drm_crtc *crtc;
++	int ret;
++
++	/* no HDMI output (a board with an LCD only): the generic emulation */
++	crtc = e2osd_hdmi_crtc(dev);
++	if (!crtc)
++		return -ENODEV;
++
++	osd = kzalloc(sizeof(*osd), GFP_KERNEL);
++	if (!osd)
++		return -ENOMEM;
++	osd->drm = dev;
++	osd->crtc = crtc;
++	mutex_init(&osd->lock);
++	INIT_WORK(&osd->empty_work, e2osd_empty_work_fn);
++	osd->win[WIN_WIDTH] = WIN_W;
++	osd->win[WIN_HEIGHT] = WIN_H;
++
++	ret = drm_client_init(dev, &osd->client, "sun4i-e2osd",
++			      &e2osd_client_funcs);
++	if (ret)
++		goto err_free;
++
++	ret = e2osd_fb_create(osd);
++	if (ret)
++		goto err_release;
++
++	ret = e2osd_proc_create(osd);
++	if (ret)
++		drm_warn(dev, "no /proc/stb for Enigma2: %d\n", ret);
++
++	/* sets the first mode through the hotplug callback */
++	drm_client_register(&osd->client);
++
++	mutex_lock(&e2osd_dev_lock);
++	e2osd_dev = osd;
++	mutex_unlock(&e2osd_dev_lock);
++
++	return 0;
++
++err_release:
++	drm_client_release(&osd->client);
++err_free:
++	kfree(osd);
++	return ret;
++}
+diff --git a/drivers/gpu/drm/sun4i/sun4i_e2osd.h b/drivers/gpu/drm/sun4i/sun4i_e2osd.h
+new file mode 100644
+index 0000000..e82aff3
+--- /dev/null
++++ b/drivers/gpu/drm/sun4i/sun4i_e2osd.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Enigma2 OSD and output control for sun4i-drm
++ */
++
++#ifndef __SUN4I_E2OSD_H
++#define __SUN4I_E2OSD_H
++
++#include <linux/errno.h>
++#include <linux/types.h>
++
++struct drm_device;
++
++#if IS_ENABLED(CONFIG_DRM_SUN4I_E2OSD)
++bool sun4i_e2osd_enabled(void);
++/* after drm_dev_register(), in place of drm_client_setup() */
++int sun4i_e2osd_init(struct drm_device *dev);
++void sun4i_e2osd_video_rate(unsigned int frame_rate);
++#else
++static inline bool sun4i_e2osd_enabled(void)
++{
++	return false;
++}
++
++static inline int sun4i_e2osd_init(struct drm_device *dev)
++{
++	return -ENODEV;
++}
++
++static inline void sun4i_e2osd_video_rate(unsigned int frame_rate) {}
++#endif
++
++#endif /* __SUN4I_E2OSD_H */
+-- 
+2.43.0
+

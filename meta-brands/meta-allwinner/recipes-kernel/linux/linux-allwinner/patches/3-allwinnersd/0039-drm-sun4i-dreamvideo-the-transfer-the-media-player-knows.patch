@@ -1,0 +1,170 @@
+From 4b6e630c37e97922e1dfc196dde48be02f585112 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 16:15:33 +0000
+Subject: [PATCH 39/39] drm/sun4i: dreamvideo: the transfer the media player
+ knows
+
+A VP9 stream does not signal its transfer characteristics: HDR10 (PQ)
+and HLG are known only from the container, and VP9 in HDR10 went out
+as SDR. A media player (dvbmediasink) writes what its caps say to
+/proc/stb/vmpeg/0/transfer: sdr, pq, hlg or unknown. The decoding
+service finds it in dreamvideo_state.transfer and takes it where the
+stream itself has none. It is reset when the demux is selected again
+and when the last player closes the device.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_dreamvideo.c | 50 ++++++++++++++++++++++--
+ include/uapi/linux/dvb/dreamvideo.h      | 13 +++++-
+ 2 files changed, 59 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+index 237769bd7..c94fe3a26 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
++++ b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+@@ -1057,15 +1057,20 @@ static int dreamvideo_release(struct inode *inode, struct file *file)
+ 	struct dreamvideo_file *f = file->private_data;
+ 	struct dreamvideo *dev = f->dev;
+ 	unsigned long flags;
+-	bool memory;
++	bool memory, last;
+ 
+ 	if (dev->service == file)
+ 		dv_service_gone(dev);
+ 
+ 	spin_lock_irqsave(&dev->lock, flags);
+ 	memory = dev->state.source != VIDEO_SOURCE_DEMUX;
+-	if (f->player && !--dev->players &&
+-	    (dev->state.play_state != VIDEO_STOPPED || memory)) {
++	last = f->player && !--dev->players;
++	/* what the player knew of its stream goes with it */
++	if (last && dev->state.transfer != DREAMVIDEO_TRANSFER_UNKNOWN) {
++		dev->state.transfer = DREAMVIDEO_TRANSFER_UNKNOWN;
++		dv_changed(dev);
++	}
++	if (last && (dev->state.play_state != VIDEO_STOPPED || memory)) {
+ 		/* the picture stays up, as after VIDEO_STOP(0) */
+ 		dev->state.play_state = VIDEO_STOPPED;
+ 		dev->state.source = VIDEO_SOURCE_DEMUX;
+@@ -1770,6 +1775,13 @@ static long dreamvideo_ioctl(struct file *file, unsigned int cmd,
+ 			st->source = arg;
+ 			dv_clear(dev);
+ 		}
++		/*
++		 * the transfer a media player set is for its stream only:
++		 * dvbmediasink gives the demux back when it stops, Enigma2
++		 * takes it for each service
++		 */
++		if (arg == VIDEO_SOURCE_DEMUX)
++			st->transfer = DREAMVIDEO_TRANSFER_UNKNOWN;
+ 		dev->mem_valid = false;
+ 		stop_clock = arg != VIDEO_SOURCE_DEMUX;
+ 		break;
+@@ -1851,6 +1863,7 @@ enum dv_proc_id {
+ 	DV_PROC_FRAMERATE,
+ 	DV_PROC_PROGRESSIVE,
+ 	DV_PROC_GAMMA,
++	DV_PROC_TRANSFER,
+ 	DV_PROC_DST_LEFT,
+ 	DV_PROC_DST_TOP,
+ 	DV_PROC_DST_WIDTH,
+@@ -1880,6 +1893,7 @@ static const struct {
+ 	{ "stb/vmpeg/0/framerate", DV_PROC_FRAMERATE, 0444 },
+ 	{ "stb/vmpeg/0/progressive", DV_PROC_PROGRESSIVE, 0444 },
+ 	{ "stb/vmpeg/0/gamma", DV_PROC_GAMMA, 0444 },
++	{ "stb/vmpeg/0/transfer", DV_PROC_TRANSFER, 0644 },
+ 	{ "stb/vmpeg/0/dst_left", DV_PROC_DST_LEFT, 0644 },
+ 	{ "stb/vmpeg/0/dst_top", DV_PROC_DST_TOP, 0644 },
+ 	{ "stb/vmpeg/0/dst_width", DV_PROC_DST_WIDTH, 0644 },
+@@ -1892,6 +1906,18 @@ static const struct {
+ 	{ "stb/vmpeg/0/pep_apply", DV_PROC_PEP_APPLY, 0644 },
+ };
+ 
++/*
++ * The transfer of the video as a media player knows it from the container
++ * (dvbmediasink from its caps), for the decoding service: VP9 does not
++ * carry it, and HDR10 would go out as SDR
++ */
++static const char * const dv_transfer_names[] = {
++	[DREAMVIDEO_TRANSFER_UNKNOWN] = "unknown",
++	[DREAMVIDEO_TRANSFER_SDR] = "sdr",
++	[DREAMVIDEO_TRANSFER_PQ] = "pq",
++	[DREAMVIDEO_TRANSFER_HLG] = "hlg",
++};
++
+ static const char * const dv_tv_names[] = {
+ 	[VIDEO_FORMAT_4_3] = "4:3",
+ 	[VIDEO_FORMAT_16_9] = "16:9",
+@@ -1944,11 +1970,13 @@ static int dv_proc_show(struct seq_file *m, void *v)
+ 	enum dv_fit wide, narrow;
+ 	unsigned long flags;
+ 	int tv, win[4];
++	u32 transfer;
+ 	bool valid;
+ 
+ 	spin_lock_irqsave(&dev->lock, flags);
+ 	info = dev->info;
+ 	valid = dev->info_valid;
++	transfer = dev->state.transfer;
+ 	tv = dev->tv_format;
+ 	wide = dev->fit_wide;
+ 	narrow = dev->fit_narrow;
+@@ -1996,6 +2024,10 @@ static int dv_proc_show(struct seq_file *m, void *v)
+ 		 */
+ 		seq_printf(m, "%d\n", valid ? info.gamma : -1);
+ 		break;
++	case DV_PROC_TRANSFER:
++		seq_printf(m, "%s\n", transfer < ARRAY_SIZE(dv_transfer_names) ?
++			   dv_transfer_names[transfer] : "unknown");
++		break;
+ 	case DV_PROC_DST_LEFT:
+ 	case DV_PROC_DST_TOP:
+ 	case DV_PROC_DST_WIDTH:
+@@ -2076,6 +2108,18 @@ static ssize_t dv_proc_write(struct file *file, const char __user *ubuf,
+ 	case DV_PROC_DST_APPLY:
+ 		i = 0;
+ 		break;
++	case DV_PROC_TRANSFER:
++		i = dv_proc_match(v, dv_transfer_names,
++				  ARRAY_SIZE(dv_transfer_names));
++		if (i < 0)
++			return -EINVAL;
++		spin_lock_irqsave(&dev->lock, flags);
++		if (dev->state.transfer != i) {
++			dev->state.transfer = i;
++			dv_changed(dev);
++		}
++		spin_unlock_irqrestore(&dev->lock, flags);
++		return len;
+ 	case DV_PROC_PEP_BRIGHTNESS:
+ 	case DV_PROC_PEP_CONTRAST:
+ 	case DV_PROC_PEP_SATURATION:
+diff --git a/include/uapi/linux/dvb/dreamvideo.h b/include/uapi/linux/dvb/dreamvideo.h
+index 7faa974a5..9da8eeb3b 100644
+--- a/include/uapi/linux/dvb/dreamvideo.h
++++ b/include/uapi/linux/dvb/dreamvideo.h
+@@ -24,9 +24,20 @@ struct dreamvideo_state {
+ 	__s32 fast_forward;	/* VIDEO_FAST_FORWARD: frames skipped */
+ 	__s32 slow_motion;	/* VIDEO_SLOWMOTION: times each is shown */
+ 	__u32 overflows;	/* transport stream packets lost */
+-	__u32 reserved[4];
++	/*
++	 * DREAMVIDEO_TRANSFER_*: the transfer of the video as the player
++	 * knows it from the container (/proc/stb/vmpeg/0/transfer), for a
++	 * stream that does not signal one itself (VP9)
++	 */
++	__u32 transfer;
++	__u32 reserved[3];
+ };
+ 
++#define DREAMVIDEO_TRANSFER_UNKNOWN	0
++#define DREAMVIDEO_TRANSFER_SDR		1
++#define DREAMVIDEO_TRANSFER_PQ		2
++#define DREAMVIDEO_TRANSFER_HLG		3
++
+ #define DREAMVIDEO_NO_PTS	(~(__u64)0)
+ 
+ /* struct dreamvideo_frame flags */
+-- 
+2.43.0
+
