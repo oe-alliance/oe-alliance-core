@@ -22,3 +22,7 @@ DEPENDS:append:openvix = " ffmpeg"
 RDEPENDS:${PN}:append:openvix = " ffmpeg"
 FILES:${PN}:append:openvix = " ${libdir}/enigma2/libenigma2_ext3player.so"
 INSANE_SKIP:${PN}:append:openvix = " dev-so"
+
+
+# WebP pictures (ePicLoad, loadWEBP)
+DEPENDS:append:openvix = " libwebp"
