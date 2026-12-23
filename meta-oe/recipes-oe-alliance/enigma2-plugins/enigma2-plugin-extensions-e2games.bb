@@ -9,7 +9,10 @@ require conf/python/python3-compileall.inc
 
 RDEPENDS:${PN} = "python3-compression python3-json python3-math python3-netclient python3-threading"
 
-inherit gittag
+inherit allarch gittag
+
+# allarch sets INHIBIT_DEFAULT_DEPS, so the gettext class (via setuptools3-openplugins) adds nothing: msgfmt is needed for the translations
+DEPENDS += "gettext-native"
 
 S = "${UNPACKDIR}/${BP}/src"
 
