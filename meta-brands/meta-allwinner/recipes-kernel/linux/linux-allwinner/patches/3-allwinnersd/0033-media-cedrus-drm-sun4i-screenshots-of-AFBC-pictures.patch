@@ -1,0 +1,613 @@
+From a6d455442e954756deef2ce0c7f126d5b61d24a8 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 13:43:50 +0000
+Subject: [PATCH] media: cedrus, drm/sun4i: screenshots of AFBC pictures
+
+The CPU cannot read AFBC: aio-grab took the compressed buffer of
+DREAMVIDEO_GRAB for NV12. On request the scale-down/rotate (secondary)
+output of the engine now writes the next H.265 picture as linear 8-bit
+NV12 as well, unscaled, into a buffer of its own, which goes out as a
+dma-buf: the memory traffic of a linear picture for that one picture
+only. All slices of the picture write it, the grab starts at the first
+one and ends with the first job of another picture.
+
+DREAMVIDEO_GRAB hands that buffer out for AFBC pictures, so the readers
+keep getting NV12. It gets Cedrus by symbol_get(), no dependency between
+the modules; without it, or while no picture comes (paused), ENODATA as
+when nothing is shown.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_dreamvideo.c      |  44 ++-
+ drivers/staging/media/sunxi/cedrus/Makefile   |   3 +-
+ drivers/staging/media/sunxi/cedrus/cedrus.c   |   5 +
+ .../staging/media/sunxi/cedrus/cedrus_dec.c   |   3 +
+ .../staging/media/sunxi/cedrus/cedrus_grab.c  | 330 ++++++++++++++++++
+ .../staging/media/sunxi/cedrus/cedrus_grab.h  |  14 +
+ include/media/sunxi-cedrus-grab.h             |  37 ++
+ include/uapi/linux/dvb/dreamvideo.h           |   6 +-
+ 8 files changed, 437 insertions(+), 5 deletions(-)
+ create mode 100644 drivers/staging/media/sunxi/cedrus/cedrus_grab.c
+ create mode 100644 drivers/staging/media/sunxi/cedrus/cedrus_grab.h
+ create mode 100644 include/media/sunxi-cedrus-grab.h
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+index f7c71433d..3f639ace8 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
++++ b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+@@ -43,6 +43,7 @@
+ #include <drm/drm_fourcc.h>
+ #include <media/dmxdev_av.h>
+ #include <media/dvb_stc.h>
++#include <media/sunxi-cedrus-grab.h>
+ 
+ #include "sun4i_e2osd.h"
+ #include "sun8i_ext_video.h"
+@@ -1414,11 +1415,41 @@ static int dreamvideo_service(struct file *file)
+ 	return ret;
+ }
+ 
++/*
++ * AFBC, which the CPU cannot read: Cedrus writes the next picture as NV12
++ * as well, into a buffer of its own. Without Cedrus no picture.
++ */
++static int dv_grab_linear(struct dreamvideo_frame *q, struct dma_buf **buf)
++{
++	typeof(&cedrus_grab_next) next;
++	struct cedrus_grab_pic pic;
++	struct dma_buf *db;
++
++	next = symbol_get(cedrus_grab_next);
++	if (!next)
++		return -ENODATA;
++	db = next(&pic, 500);
++	symbol_put(cedrus_grab_next);
++	if (IS_ERR(db))
++		return PTR_ERR(db);
++
++	q->fourcc = DRM_FORMAT_NV12;
++	q->width = min(q->width, pic.width);
++	q->height = min(q->height, pic.height);
++	q->pitch[0] = pic.pitch;
++	q->pitch[1] = pic.pitch;
++	q->offset[0] = 0;
++	q->offset[1] = pic.chroma_offset;
++	*buf = db;
++	return 0;
++}
++
+ /*
+  * Any opener: the picture on the screen for a screenshot (aio-grab). The
+  * planes come back as new dma-buf fds to map read only; fd[1] is -1 when
+  * the chroma plane follows in the first buffer. The buffer may be decoded
+- * into again while it is read.
++ * into again while it is read. AFBC pictures come as NV12 of the next
++ * picture, the call then takes a picture time or two.
+  */
+ static long dreamvideo_grab(struct dreamvideo *dev,
+ 			    struct dreamvideo_frame __user *uarg)
+@@ -1430,13 +1461,14 @@ static long dreamvideo_grab(struct dreamvideo *dev,
+ 	unsigned int i, n = 0;
+ 	int fd[2] = { -1, -1 };
+ 	int ret = -ENODATA;
++	bool afbc = false;
+ 
+ 	spin_lock_irqsave(&dev->lock, flags);
+ 	f = dev->current_frame;
+ 	if (f) {
++		afbc = f->flags & DREAMVIDEO_FRAME_AFBC;
+ 		q.pts = f->pts;
+ 		q.fourcc = f->ext.format;
+-		q.flags = f->flags & DREAMVIDEO_FRAME_AFBC;
+ 		q.width = f->ext.width;
+ 		q.height = f->ext.height;
+ 		for (i = 0; i < 2; i++) {
+@@ -1447,13 +1479,19 @@ static long dreamvideo_grab(struct dreamvideo *dev,
+ 		q.crop_top = f->crop_y;
+ 		q.crop_width = f->crop_w;
+ 		q.crop_height = f->crop_h;
+-		n = f->nbufs;
++		n = afbc ? 0 : f->nbufs;
+ 		for (i = 0; i < n; i++) {
+ 			buf[i] = f->buf[i];
+ 			get_dma_buf(buf[i]);
+ 		}
+ 	}
+ 	spin_unlock_irqrestore(&dev->lock, flags);
++	if (afbc) {
++		ret = dv_grab_linear(&q, &buf[0]);
++		if (ret)
++			return -ENODATA;
++		n = 1;
++	}
+ 	if (!n)
+ 		return ret;
+ 
+diff --git a/drivers/staging/media/sunxi/cedrus/Makefile b/drivers/staging/media/sunxi/cedrus/Makefile
+index 4244eeedf..15398a487 100644
+--- a/drivers/staging/media/sunxi/cedrus/Makefile
++++ b/drivers/staging/media/sunxi/cedrus/Makefile
+@@ -3,4 +3,5 @@ obj-$(CONFIG_VIDEO_SUNXI_CEDRUS) += sunxi-cedrus.o
+ 
+ sunxi-cedrus-y = cedrus.o cedrus_video.o cedrus_hw.o cedrus_dec.o \
+ 		 cedrus_mpeg2.o cedrus_h264.o cedrus_h265.o \
+-		 cedrus_vp8.o cedrus_vp9.o cedrus_vc1.o cedrus_enc.o
++		 cedrus_vp8.o cedrus_vp9.o cedrus_vc1.o cedrus_enc.o \
++		 cedrus_grab.o
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
+index 06c116836..817f2fa49 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
+@@ -27,6 +27,7 @@
+ #include "cedrus.h"
+ #include "cedrus_video.h"
+ #include "cedrus_dec.h"
++#include "cedrus_grab.h"
+ #include "cedrus_hw.h"
+ #include "cedrus_regs.h"
+ 
+@@ -722,6 +723,8 @@ static int cedrus_probe(struct platform_device *pdev)
+ 		goto err_m2m_mc;
+ 	}
+ 
++	cedrus_grab_register(dev);
++
+ 	if (dev->capabilities & CEDRUS_CAPABILITY_H264_ENC) {
+ 		ret = cedrus_enc_register(dev);
+ 		if (ret)
+@@ -741,6 +744,7 @@ static int cedrus_probe(struct platform_device *pdev)
+ 	return 0;
+ 
+ err_mdev:
++	cedrus_grab_unregister(dev);
+ 	media_device_unregister(&dev->mdev);
+ err_m2m_mc:
+ 	v4l2_m2m_unregister_media_controller(dev->m2m_dev);
+@@ -762,6 +766,7 @@ static void cedrus_remove(struct platform_device *pdev)
+ 	struct cedrus_dev *dev = platform_get_drvdata(pdev);
+ 
+ 	cedrus_enc_unregister(dev);
++	cedrus_grab_unregister(dev);
+ 	cancel_delayed_work_sync(&dev->watchdog_work);
+ 	if (media_devnode_is_registered(dev->mdev.devnode)) {
+ 		media_device_unregister(&dev->mdev);
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
+index 0b04221cf..53a7af1e5 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
+@@ -24,6 +24,7 @@
+ 
+ #include "cedrus.h"
+ #include "cedrus_dec.h"
++#include "cedrus_grab.h"
+ #include "cedrus_hw.h"
+ 
+ /*
+@@ -175,6 +176,8 @@ void cedrus_device_run(void *priv)
+ 	if (error)
+ 		v4l2_err(&ctx->dev->v4l2_dev,
+ 			 "Failed to setup decoding job: %d\n", error);
++	else
++		cedrus_grab_job(ctx, &run);
+ 
+ 	/* Complete request(s) controls if needed. */
+ 
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_grab.c b/drivers/staging/media/sunxi/cedrus/cedrus_grab.c
+new file mode 100644
+index 000000000..ca97523fc
+--- /dev/null
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_grab.c
+@@ -0,0 +1,330 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Cedrus: screenshots of AFBC pictures
++ *
++ * The CPU cannot read AFBC. On request the scale-down/rotate (secondary)
++ * output of the engine writes the next H.265 picture as linear NV12 as
++ * well, unscaled, into a buffer of its own: the memory traffic of a linear
++ * picture for that one picture only. The buffer goes out as a dma-buf.
++ */
++
++#include <linux/completion.h>
++#include <linux/delay.h>
++#include <linux/dma-buf.h>
++#include <linux/dma-mapping.h>
++#include <linux/export.h>
++#include <linux/mutex.h>
++#include <linux/scatterlist.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++
++#include <media/sunxi-cedrus-grab.h>
++#include <media/v4l2-mem2mem.h>
++
++#include "cedrus.h"
++#include "cedrus_grab.h"
++#include "cedrus_regs.h"
++
++/* the largest picture of the engine */
++#define GRAB_MAX_W	4096
++#define GRAB_MAX_H	2304
++
++struct cedrus_grab_buf {
++	struct device *dev;
++	struct page *page;
++	dma_addr_t addr;
++	size_t size;
++};
++
++enum cedrus_grab_state {
++	GRAB_IDLE,
++	/* waiting for the first slice of a picture */
++	GRAB_ARMED,
++	/* the jobs of that picture write the linear copy */
++	GRAB_ACTIVE,
++	GRAB_DONE,
++};
++
++/* one grab at a time; covers grab_dev */
++static DEFINE_MUTEX(grab_mutex);
++static struct cedrus_dev *grab_dev;
++static DECLARE_COMPLETION(grab_done);
++
++/* the state of the grab, also taken in device_run */
++static DEFINE_SPINLOCK(grab_lock);
++static enum cedrus_grab_state grab_state;
++static int grab_error;
++static struct cedrus_grab_buf *grab_buf;
++static struct cedrus_ctx *grab_ctx;
++static struct vb2_buffer *grab_dst;
++static struct cedrus_grab_pic grab_pic;
++
++/* NV12 in 64 line rows (the HEVC CTB), and room for a plane of low bits */
++static size_t cedrus_grab_size(u32 width, u32 height)
++{
++	return (size_t)ALIGN(width, 32) * ALIGN(height, 64) * 2;
++}
++
++static struct sg_table *cedrus_grab_map(struct dma_buf_attachment *at,
++					enum dma_data_direction dir)
++{
++	struct cedrus_grab_buf *b = at->dmabuf->priv;
++	struct sg_table *sgt;
++	int ret;
++
++	sgt = kzalloc(sizeof(*sgt), GFP_KERNEL);
++	if (!sgt)
++		return ERR_PTR(-ENOMEM);
++	ret = sg_alloc_table(sgt, 1, GFP_KERNEL);
++	if (ret)
++		goto err_free;
++	sg_set_page(sgt->sgl, b->page, b->size, 0);
++	ret = dma_map_sgtable(at->dev, sgt, dir, 0);
++	if (ret)
++		goto err_table;
++
++	return sgt;
++
++err_table:
++	sg_free_table(sgt);
++err_free:
++	kfree(sgt);
++	return ERR_PTR(ret);
++}
++
++static void cedrus_grab_unmap(struct dma_buf_attachment *at,
++			      struct sg_table *sgt,
++			      enum dma_data_direction dir)
++{
++	dma_unmap_sgtable(at->dev, sgt, dir, 0);
++	sg_free_table(sgt);
++	kfree(sgt);
++}
++
++static void cedrus_grab_free(struct cedrus_grab_buf *b)
++{
++	dma_free_pages(b->dev, b->size, b->page, b->addr, DMA_FROM_DEVICE);
++	put_device(b->dev);
++	kfree(b);
++}
++
++static void cedrus_grab_release(struct dma_buf *db)
++{
++	cedrus_grab_free(db->priv);
++}
++
++static int cedrus_grab_mmap(struct dma_buf *db, struct vm_area_struct *vma)
++{
++	struct cedrus_grab_buf *b = db->priv;
++
++	return dma_mmap_pages(b->dev, vma, b->size, b->page);
++}
++
++static int cedrus_grab_begin_cpu(struct dma_buf *db,
++				 enum dma_data_direction dir)
++{
++	struct cedrus_grab_buf *b = db->priv;
++
++	dma_sync_single_for_cpu(b->dev, b->addr, b->size, DMA_FROM_DEVICE);
++	return 0;
++}
++
++static const struct dma_buf_ops cedrus_grab_dmabuf_ops = {
++	.map_dma_buf = cedrus_grab_map,
++	.unmap_dma_buf = cedrus_grab_unmap,
++	.release = cedrus_grab_release,
++	.mmap = cedrus_grab_mmap,
++	.begin_cpu_access = cedrus_grab_begin_cpu,
++};
++
++/* the secondary output: unscaled 8-bit NV12, next to the AFBC one */
++static void cedrus_grab_program(struct cedrus_ctx *ctx)
++{
++	struct cedrus_dev *dev = ctx->dev;
++	u32 pitch = grab_pic.pitch;
++	u32 lines = grab_pic.chroma_offset / pitch;
++	dma_addr_t luma = grab_buf->addr;
++	dma_addr_t chroma = luma + grab_pic.chroma_offset;
++	u32 reg;
++
++	/* the chroma stride counts per component, as for the primary NV12 */
++	cedrus_write(dev, VE_SECONDARY_FB_LINE_STRIDE,
++		     VE_PRIMARY_FB_LINE_STRIDE_LUMA(pitch) |
++		     VE_PRIMARY_FB_LINE_STRIDE_CHROMA(pitch / 2));
++	cedrus_write(dev, VE_CHROMA_BUF_LEN,
++		     VE_SECONDARY_OUT_FMT_EXT |
++		     VE_CHROMA_BUF_LEN_SDRT(pitch * lines / 2));
++	/* the primary format stays, VE_MODE selects AFBC for it */
++	reg = cedrus_read(dev, VE_PRIMARY_OUT_FMT) & ~GENMASK(2, 0);
++	cedrus_write(dev, VE_PRIMARY_OUT_FMT,
++		     reg | VE_SECONDARY_OUT_FMT_EXT_NV12);
++	/* neither scaled nor rotated */
++	cedrus_write(dev, VE_DEC_SECOND_OUT_CTRL, 0);
++	cedrus_write(dev, VE_DEC_SECOND_OUT_LUMA_ADDR, luma >> 8);
++	cedrus_write(dev, VE_DEC_SECOND_OUT_CHROMA_ADDR, chroma >> 8);
++	if (ctx->bit_depth > 8) {
++		/* the upper 8 bits only, no plane of the low bits */
++		reg = cedrus_read(dev, VE_DEC_H265_10BIT_CONFIGURE);
++		reg &= ~(VE_DEC_H265_10BIT_CONFIGURE_SECOND_OUT_FMT(3) |
++			 VE_DEC_H265_10BIT_CONFIGURE_SECOND_2BIT_ENABLE);
++		cedrus_write(dev, VE_DEC_H265_10BIT_CONFIGURE, reg);
++		cedrus_write(dev, VE_DEC_H265_OFFSET_ADDR_SECOND_OUT,
++			     pitch * lines * 3 / 2);
++	}
++	reg = cedrus_read(dev, VE_DEC_H265_CTRL);
++	cedrus_write(dev, VE_DEC_H265_CTRL,
++		     reg | VE_DEC_H265_CTRL_ROTATE_SCALE_OUT_EN);
++}
++
++/* device_run, after the setup of a job and before its trigger */
++void cedrus_grab_job(struct cedrus_ctx *ctx, struct cedrus_run *run)
++{
++	struct vb2_buffer *dst = &run->dst->vb2_buf;
++	bool h265 = ctx->current_codec == &cedrus_dec_ops_h265;
++	bool first = h265 && !run->h265.slice_params->slice_segment_addr;
++	unsigned long flags;
++
++	spin_lock_irqsave(&grab_lock, flags);
++	/* one job at a time: a job of another picture ends the grab */
++	if (grab_state == GRAB_ACTIVE &&
++	    (ctx != grab_ctx || dst != grab_dst || first)) {
++		grab_state = GRAB_DONE;
++		complete(&grab_done);
++	}
++	if (grab_state == GRAB_ARMED) {
++		u32 w = ctx->src_fmt.width, h = ctx->src_fmt.height;
++
++		if (!h265 || !cedrus_dst_is_afbc(ctx)) {
++			/* linear pictures are read directly */
++			grab_error = -EOPNOTSUPP;
++			grab_state = GRAB_DONE;
++			complete(&grab_done);
++		} else if (cedrus_grab_size(w, h) > grab_buf->size) {
++			grab_error = -E2BIG;
++			grab_state = GRAB_DONE;
++			complete(&grab_done);
++		} else if (first) {
++			grab_pic.width = w;
++			grab_pic.height = h;
++			grab_pic.pitch = ALIGN(w, 32);
++			grab_pic.chroma_offset = grab_pic.pitch * ALIGN(h, 64);
++			grab_ctx = ctx;
++			grab_dst = dst;
++			grab_state = GRAB_ACTIVE;
++		}
++	}
++	if (grab_state == GRAB_ACTIVE && ctx == grab_ctx && dst == grab_dst)
++		cedrus_grab_program(ctx);
++	spin_unlock_irqrestore(&grab_lock, flags);
++}
++
++struct dma_buf *cedrus_grab_next(struct cedrus_grab_pic *pic,
++				 unsigned int timeout_ms)
++{
++	DEFINE_DMA_BUF_EXPORT_INFO(exp);
++	enum cedrus_grab_state state;
++	struct cedrus_grab_buf *b;
++	struct dma_buf *db;
++	unsigned long flags;
++	unsigned int i;
++	int ret;
++
++	mutex_lock(&grab_mutex);
++	if (!grab_dev) {
++		ret = -ENODEV;
++		goto unlock;
++	}
++	b = kzalloc(sizeof(*b), GFP_KERNEL);
++	if (!b) {
++		ret = -ENOMEM;
++		goto unlock;
++	}
++	b->dev = get_device(grab_dev->dev);
++	b->size = PAGE_ALIGN(cedrus_grab_size(GRAB_MAX_W, GRAB_MAX_H));
++	b->page = dma_alloc_pages(b->dev, b->size, &b->addr, DMA_FROM_DEVICE,
++				  GFP_KERNEL);
++	if (!b->page) {
++		put_device(b->dev);
++		kfree(b);
++		ret = -ENOMEM;
++		goto unlock;
++	}
++	/* no dirty cache line may land on what the engine writes */
++	dma_sync_single_for_device(b->dev, b->addr, b->size, DMA_FROM_DEVICE);
++
++	spin_lock_irqsave(&grab_lock, flags);
++	reinit_completion(&grab_done);
++	grab_buf = b;
++	grab_error = 0;
++	grab_ctx = NULL;
++	grab_dst = NULL;
++	grab_state = GRAB_ARMED;
++	spin_unlock_irqrestore(&grab_lock, flags);
++
++	wait_for_completion_timeout(&grab_done, msecs_to_jiffies(timeout_ms));
++
++	/*
++	 * Still active: no picture followed, paused or the last one. Let
++	 * the engine finish its jobs (the watchdog ends one after 2 s).
++	 */
++	for (i = 0; i < 250; i++) {
++		spin_lock_irqsave(&grab_lock, flags);
++		state = grab_state;
++		spin_unlock_irqrestore(&grab_lock, flags);
++		if (state != GRAB_ACTIVE ||
++		    !v4l2_m2m_get_curr_priv(grab_dev->m2m_dev))
++			break;
++		usleep_range(10000, 12000);
++	}
++
++	spin_lock_irqsave(&grab_lock, flags);
++	state = grab_state;
++	ret = grab_error;
++	*pic = grab_pic;
++	grab_state = GRAB_IDLE;
++	grab_buf = NULL;
++	grab_ctx = NULL;
++	grab_dst = NULL;
++	spin_unlock_irqrestore(&grab_lock, flags);
++
++	/* the engine got the buffer only once active, without error */
++	if (state == GRAB_ARMED)
++		ret = -ENODATA;
++	if (ret)
++		goto free;
++
++	exp.ops = &cedrus_grab_dmabuf_ops;
++	exp.size = b->size;
++	exp.flags = O_RDONLY;
++	exp.priv = b;
++	db = dma_buf_export(&exp);
++	if (IS_ERR(db)) {
++		ret = PTR_ERR(db);
++		goto free;
++	}
++	mutex_unlock(&grab_mutex);
++
++	return db;
++
++free:
++	cedrus_grab_free(b);
++unlock:
++	mutex_unlock(&grab_mutex);
++	return ERR_PTR(ret);
++}
++EXPORT_SYMBOL_GPL(cedrus_grab_next);
++
++void cedrus_grab_register(struct cedrus_dev *dev)
++{
++	mutex_lock(&grab_mutex);
++	grab_dev = dev;
++	mutex_unlock(&grab_mutex);
++}
++
++void cedrus_grab_unregister(struct cedrus_dev *dev)
++{
++	mutex_lock(&grab_mutex);
++	if (grab_dev == dev)
++		grab_dev = NULL;
++	mutex_unlock(&grab_mutex);
++}
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_grab.h b/drivers/staging/media/sunxi/cedrus/cedrus_grab.h
+new file mode 100644
+index 000000000..33f336e17
+--- /dev/null
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_grab.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++
++#ifndef _CEDRUS_GRAB_H_
++#define _CEDRUS_GRAB_H_
++
++struct cedrus_dev;
++struct cedrus_ctx;
++struct cedrus_run;
++
++void cedrus_grab_register(struct cedrus_dev *dev);
++void cedrus_grab_unregister(struct cedrus_dev *dev);
++void cedrus_grab_job(struct cedrus_ctx *ctx, struct cedrus_run *run);
++
++#endif
+diff --git a/include/media/sunxi-cedrus-grab.h b/include/media/sunxi-cedrus-grab.h
+new file mode 100644
+index 000000000..be6409e80
+--- /dev/null
++++ b/include/media/sunxi-cedrus-grab.h
+@@ -0,0 +1,37 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Screenshots of the pictures Cedrus writes as AFBC, which the CPU cannot
++ * read: the video engine writes the next picture linear as well.
++ */
++
++#ifndef _MEDIA_SUNXI_CEDRUS_GRAB_H_
++#define _MEDIA_SUNXI_CEDRUS_GRAB_H_
++
++#include <linux/types.h>
++
++struct dma_buf;
++
++/**
++ * struct cedrus_grab_pic - where the linear picture lies in the buffer
++ * @width: decoded width
++ * @height: decoded height
++ * @pitch: bytes per line, of both planes
++ * @chroma_offset: start of the interleaved chroma plane (NV12)
++ */
++struct cedrus_grab_pic {
++	u32 width;
++	u32 height;
++	u32 pitch;
++	u32 chroma_offset;
++};
++
++/*
++ * The next picture Cedrus decodes from H.265 to AFBC, as NV12 in a new
++ * dma-buf to map read only (8 bit, also for 10-bit streams). Waits up to
++ * @timeout_ms for it: -ENODATA when no such picture came, e.g. while the
++ * playback is paused. Sleeps.
++ */
++struct dma_buf *cedrus_grab_next(struct cedrus_grab_pic *pic,
++				 unsigned int timeout_ms);
++
++#endif
+diff --git a/include/uapi/linux/dvb/dreamvideo.h b/include/uapi/linux/dvb/dreamvideo.h
+index 9f0a6f55e..fbc6931a6 100644
+--- a/include/uapi/linux/dvb/dreamvideo.h
++++ b/include/uapi/linux/dvb/dreamvideo.h
+@@ -111,7 +111,11 @@ struct dreamvideo_status {
+ #define DREAMVIDEO_SET_INFO	_IOW('o', 0xdc, struct dreamvideo_info)
+ #define DREAMVIDEO_FLUSH	_IO('o', 0xdd)
+ #define DREAMVIDEO_GET_STATUS	_IOR('o', 0xde, struct dreamvideo_status)
+-/* any opener: the picture on the screen, planes as new dma-buf fds */
++/*
++ * any opener: the picture on the screen, planes as new dma-buf fds; never
++ * AFBC: for that the next picture comes as NV12 (Cedrus writes it linear as
++ * well), ENODATA while none comes, e.g. paused
++ */
+ #define DREAMVIDEO_GRAB		_IOR('o', 0xdf, struct dreamvideo_frame)
+ 
+ #endif
+-- 
+2.43.0
+

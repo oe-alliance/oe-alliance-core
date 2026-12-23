@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 18:44:24 +0000
+Subject: [PATCH] media: dvb-core: list the frontends in /proc/bus/nim_sockets
+
+Enigma2 finds its tuners in /proc/bus/nim_sockets, a file the vendor
+drivers of set-top boxes provide. Without it the tuner setup stays
+empty, and Enigma2 takes no USB tuner: it numbers the virtual frontend
+(vtuner) of a USB tuner from the sockets listed there. With mainline DVB
+drivers nothing provides it.
+
+Add it to dvbdev behind CONFIG_DVB_NIM_SOCKETS, as on the WeTek Play2
+(meta-wetek 0013, with the change of 0027): each frontend of adapter 0
+is one socket, in the order of their numbers, which is the order
+Enigma2 numbers its frontends in. Other adapters are left out, Enigma2
+takes them for USB tuners behind a vtuner. The type is the main delivery
+system; Enigma2 asks the frontend for the others with DTV_ENUM_DELSYS
+and switches them with DTV_DELIVERY_SYSTEM itself.
+
+The Allwinner H6 boxes have no built-in tuner: the file stays empty
+until a USB tuner or a SAT>IP client adds a virtual frontend.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/media/dvb-core/Kconfig  |  12 ++++
+ drivers/media/dvb-core/dvbdev.c | 111 ++++++++++++++++++++++++++++++++
+ 2 files changed, 123 insertions(+)
+
+diff --git a/drivers/media/dvb-core/Kconfig b/drivers/media/dvb-core/Kconfig
+index 8b3f2d5..a21351f 100644
+--- a/drivers/media/dvb-core/Kconfig
++++ b/drivers/media/dvb-core/Kconfig
+@@ -55,6 +55,18 @@ config DVB_DYNAMIC_MINORS
+ 
+ 	  If you are unsure about this, say N here.
+ 
++config DVB_NIM_SOCKETS
++	bool "List the frontends in /proc/bus/nim_sockets"
++	depends on DVB_CORE && PROC_FS
++	help
++	  Enigma2, the user interface of many set-top boxes, finds its
++	  tuners in /proc/bus/nim_sockets, a file the vendor drivers of
++	  these boxes provide. This option lists the frontends of DVB
++	  adapter 0 there in that format; Enigma2 takes other adapters
++	  for USB tuners behind a vtuner.
++
++	  Say Y only for Enigma2 on a box with mainline DVB drivers.
++
+ config DVB_DEMUX_SECTION_LOSS_LOG
+ 	bool "Enable DVB demux section packet loss log"
+ 	depends on DVB_CORE
+diff --git a/drivers/media/dvb-core/dvbdev.c b/drivers/media/dvb-core/dvbdev.c
+index d753d32..4b5e514 100644
+--- a/drivers/media/dvb-core/dvbdev.c
++++ b/drivers/media/dvb-core/dvbdev.c
+@@ -21,7 +21,10 @@
+ #include <linux/fs.h>
+ #include <linux/cdev.h>
+ #include <linux/mutex.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
+ #include <media/dvbdev.h>
++#include <media/dvb_frontend.h>
+ 
+ /* Due to enum tuner_pad_index */
+ #include <media/tuner.h>
+@@ -1081,6 +1084,106 @@ static char *dvb_devnode(const struct device *dev, umode_t *mode)
+ 		dvbdev->adapter->num, dnames[dvbdev->type], dvbdev->id);
+ }
+ 
++#ifdef CONFIG_DVB_NIM_SOCKETS
++/*
++ * /proc/bus/nim_sockets: the tuners in the format Enigma2 reads them from
++ * the drivers of set-top boxes. Each frontend of adapter 0 is one socket.
++ * Enigma2 takes the other adapters for USB tuners: it links each to a
++ * virtual frontend (vtuner) it expects next in adapter 0, numbered from
++ * the sockets listed here. Enigma2 finds the other delivery systems of a
++ * frontend by DTV_ENUM_DELSYS itself, the type here is the main one.
++ */
++static const char *dvb_nim_type(const struct dvb_frontend *fe)
++{
++	bool s = false, s2 = false, t = false, t2 = false, c = false;
++	bool atsc = false;
++	int i;
++
++	for (i = 0; i < MAX_DELSYS && fe->ops.delsys[i]; i++) {
++		switch (fe->ops.delsys[i]) {
++		case SYS_DVBS:
++			s = true;
++			break;
++		case SYS_DVBS2:
++			s2 = true;
++			break;
++		case SYS_DVBT:
++			t = true;
++			break;
++		case SYS_DVBT2:
++			t2 = true;
++			break;
++		case SYS_DVBC_ANNEX_A:
++		case SYS_DVBC_ANNEX_C:
++			c = true;
++			break;
++		case SYS_ATSC:
++		case SYS_DVBC_ANNEX_B:
++			atsc = true;
++			break;
++		default:
++			break;
++		}
++	}
++	if (s2)
++		return "DVB-S2";
++	if (s)
++		return "DVB-S";
++	if (t2)
++		return "DVB-T2";
++	if (t)
++		return "DVB-T";
++	if (c)
++		return "DVB-C";
++	if (atsc)
++		return "ATSC";
++	return NULL;
++}
++
++static int dvb_nim_sockets_show(struct seq_file *m, void *v)
++{
++	struct dvb_adapter *adap;
++	struct dvb_device *dvbdev;
++	int num, id, max_id, slot = 0;
++
++	mutex_lock(&dvbdev_register_lock);
++	for (num = 0; num < 1; num++) {
++		list_for_each_entry(adap, &dvb_adapter_list, list_head) {
++			if (adap->num != num)
++				continue;
++			max_id = -1;
++			list_for_each_entry(dvbdev, &adap->device_list, list_head)
++				if (dvbdev->type == DVB_DEVICE_FRONTEND)
++					max_id = max_t(int, max_id, dvbdev->id);
++			for (id = 0; id <= max_id; id++) {
++				list_for_each_entry(dvbdev, &adap->device_list,
++						    list_head) {
++					struct dvb_frontend *fe = dvbdev->priv;
++					const char *type;
++
++					if (dvbdev->type != DVB_DEVICE_FRONTEND ||
++					    dvbdev->id != id)
++						continue;
++					type = dvb_nim_type(fe);
++					seq_printf(m, "NIM Socket %d:\n", slot);
++					if (type)
++						seq_printf(m, "\tType: %s\n", type);
++					seq_printf(m, "\tName: %s\n",
++						   fe->ops.info.name);
++					seq_printf(m, "\tFrontend_Device: %d\n",
++						   slot);
++					seq_puts(m, "\tHas_Outputs: no\n");
++					slot++;
++				}
++			}
++		}
++	}
++	mutex_unlock(&dvbdev_register_lock);
++
++	return 0;
++}
++#endif
++
+ static int __init init_dvbdev(void)
+ {
+ 	int retval;
+@@ -1106,6 +1209,11 @@ static int __init init_dvbdev(void)
+ 	}
+ 	dvb_class->dev_uevent = dvb_uevent;
+ 	dvb_class->devnode = dvb_devnode;
++#ifdef CONFIG_DVB_NIM_SOCKETS
++	if (!proc_create_single("bus/nim_sockets", 0444, NULL,
++				dvb_nim_sockets_show))
++		pr_warn("dvb-core: cannot create /proc/bus/nim_sockets\n");
++#endif
+ 	return 0;
+ 
+ error:
+@@ -1118,6 +1226,9 @@ static void __exit exit_dvbdev(void)
+ {
+ 	struct dvbdevfops_node *node, *next;
+ 
++#ifdef CONFIG_DVB_NIM_SOCKETS
++	remove_proc_entry("bus/nim_sockets", NULL);
++#endif
+ 	class_destroy(dvb_class);
+ 	cdev_del(&dvb_device_cdev);
+ 	unregister_chrdev_region(MKDEV(DVB_MAJOR, 0), MAX_DVB_MINORS);
+-- 
+2.43.0
+

@@ -1,0 +1,52 @@
+From 771869878cd03fbad5b86db5f639dac1ee1d390c Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 18:35:02 +0000
+Subject: [PATCH] mfd: axp20x: power off after the firmware
+
+Since the PMIC registers its power off handler at the default
+priority, it runs before pm_power_off of PSCI, which do_kernel_power_off
+registers at the same priority only when the system powers off. Before
+the sys-off API the PMIC took pm_power_off only when nothing else had,
+and PSCI had it first.
+
+The H616 (no AR100) waits in BL31 for a key of the remote or the RTC
+alarm with the PMIC on, as the vendor firmware does; the handler of the
+AXP313A switched the PMIC off over I2C before PSCI was called, so the
+board never woke up. On the H6 the handler runs first as well, but the
+regmap of the AXP805 does not list the power off register as writeable:
+the write fails, and crust gets its turn after the 500 ms delay. A
+register table that lists it would break the wakeup there too.
+
+So the PMIC powers off at a low priority: when PSCI returns, or without
+it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/mfd/axp20x.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/mfd/axp20x.c b/drivers/mfd/axp20x.c
+index 50df66de2..bafea6695 100644
+--- a/drivers/mfd/axp20x.c
++++ b/drivers/mfd/axp20x.c
+@@ -1458,8 +1458,16 @@ int axp20x_device_probe(struct axp20x_dev *axp20x)
+ 		return ret;
+ 	}
+ 
++	/*
++	 * After the firmware: PSCI may keep the PMIC on to wake the board
++	 * again on a key of the remote or the RTC alarm, and powers off by
++	 * itself otherwise. Its handler (pm_power_off) comes at the default
++	 * priority, so this one only when it returns.
++	 */
+ 	if (axp20x->variant != AXP288_ID)
+-		devm_register_power_off_handler(axp20x->dev, axp20x_power_off, axp20x);
++		devm_register_sys_off_handler(axp20x->dev, SYS_OFF_MODE_POWER_OFF,
++					      SYS_OFF_PRIO_LOW, axp20x_power_off,
++					      axp20x);
+ 
+ 	dev_info(axp20x->dev, "AXP20X driver loaded\n");
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,110 @@
+From d39bb1470a8d2c7daaf001d7f2f0f057b0176011 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 21 Dec 2026 18:17:43 +0000
+Subject: [PATCH 20/20] media: cedrus: emulation prevention bytes in the
+ headers of the encoder
+
+The H6 encoder wrote its parameter sets and slice headers with the
+emulation prevention of the engine turned off. Fields such as the
+timing in the VUI hold runs of zero bytes, so for some sizes and frame
+rates a parameter set held 00 00 00 or 00 00 02: decoders cut it there
+and lost the stream (seen with 720x576 at 25 frames per second).
+
+Leave the emulation prevention on for all but the start codes.
+
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../staging/media/sunxi/cedrus/cedrus_enc.c   | 40 +++++++++++++------
+ 1 file changed, 28 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc.c b/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
+index 8cdb872..912f70e 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
+@@ -238,6 +238,24 @@ static void cedrus_enc_put_se(struct cedrus_enc_ctx *enc, int value)
+ 	cedrus_enc_put_ue(enc, value > 0 ? 2 * value - 1 : -2 * value);
+ }
+ 
++/*
++ * A start code and the header of a NAL unit. The engine inserts emulation
++ * prevention bytes into all it writes, but not into the start code.
++ */
++static void cedrus_enc_put_nal_start(struct cedrus_enc_ctx *enc, u8 header)
++{
++	struct cedrus_dev *dev = enc->ctx.dev;
++	u32 reg;
++
++	cedrus_enc_put_wait(enc);
++	reg = cedrus_read(dev, VE_ENC_AVC_PARA0);
++	cedrus_write(dev, VE_ENC_AVC_PARA0, reg | VE_ENC_AVC_PARA0_EPTB_DIS);
++	cedrus_enc_put_u32(enc, 1);
++	cedrus_enc_put_wait(enc);
++	cedrus_write(dev, VE_ENC_AVC_PARA0, reg & ~VE_ENC_AVC_PARA0_EPTB_DIS);
++	cedrus_enc_put_u8(enc, header);
++}
++
+ /* rbsp_trailing_bits() */
+ static void cedrus_enc_put_trailing(struct cedrus_enc_ctx *enc)
+ {
+@@ -260,8 +278,7 @@ static void cedrus_enc_put_sps(struct cedrus_enc_ctx *enc)
+ 	unsigned int crop_right = enc->width_mbs * 16 - pix->width;
+ 	unsigned int crop_bottom = enc->height_mbs * 16 - pix->height;
+ 
+-	cedrus_enc_put_u32(enc, 1);
+-	cedrus_enc_put_u8(enc, 3 << 5 | CEDRUS_ENC_NALU_SPS);
++	cedrus_enc_put_nal_start(enc, 3 << 5 | CEDRUS_ENC_NALU_SPS);
+ 
+ 	cedrus_enc_put_u8(enc, job->profile_idc);
+ 	cedrus_enc_put_u8(enc, job->constraint_flags);
+@@ -327,8 +344,7 @@ static void cedrus_enc_put_pps(struct cedrus_enc_ctx *enc)
+ {
+ 	struct cedrus_enc_job *job = &enc->job;
+ 
+-	cedrus_enc_put_u32(enc, 1);
+-	cedrus_enc_put_u8(enc, 3 << 5 | CEDRUS_ENC_NALU_PPS);
++	cedrus_enc_put_nal_start(enc, 3 << 5 | CEDRUS_ENC_NALU_PPS);
+ 
+ 	cedrus_enc_put_ue(enc, 0);		/* pic_parameter_set_id */
+ 	cedrus_enc_put_ue(enc, 0);		/* seq_parameter_set_id */
+@@ -353,9 +369,9 @@ static void cedrus_enc_put_slice_header(struct cedrus_enc_ctx *enc)
+ {
+ 	struct cedrus_enc_job *job = &enc->job;
+ 
+-	cedrus_enc_put_u32(enc, 1);
+-	cedrus_enc_put_u8(enc, 2 << 5 | (job->idr ? CEDRUS_ENC_NALU_SLICE_IDR :
+-						    CEDRUS_ENC_NALU_SLICE));
++	cedrus_enc_put_nal_start(enc, 2 << 5 | (job->idr ?
++						CEDRUS_ENC_NALU_SLICE_IDR :
++						CEDRUS_ENC_NALU_SLICE));
+ 
+ 	cedrus_enc_put_ue(enc, 0);		/* first_mb_in_slice */
+ 	cedrus_enc_put_ue(enc, job->idr ? CEDRUS_ENC_SLICE_TYPE_I :
+@@ -711,9 +727,12 @@ static void cedrus_enc_configure(struct cedrus_enc_ctx *enc,
+ 	cedrus_write(dev, VE_ENC_AVC_HEADER_BITS, 0);
+ 	cedrus_write(dev, VE_ENC_AVC_RESIDUAL_BITS, 0);
+ 
+-	/* The headers go in without emulation prevention bytes. */
++	/*
++	 * The headers get emulation prevention bytes like the slice data:
++	 * fields such as the timing of the VUI hold runs of zero bytes.
++	 */
+ 	reg = cedrus_read(dev, VE_ENC_AVC_PARA0);
+-	cedrus_write(dev, VE_ENC_AVC_PARA0, reg | VE_ENC_AVC_PARA0_EPTB_DIS);
++	cedrus_write(dev, VE_ENC_AVC_PARA0, reg & ~VE_ENC_AVC_PARA0_EPTB_DIS);
+ 
+ 	if (enc->headers) {
+ 		cedrus_enc_put_sps(enc);
+@@ -723,9 +742,6 @@ static void cedrus_enc_configure(struct cedrus_enc_ctx *enc,
+ 	cedrus_enc_put_slice_header(enc);
+ 	cedrus_enc_put_wait(enc);
+ 
+-	reg = cedrus_read(dev, VE_ENC_AVC_PARA0);
+-	cedrus_write(dev, VE_ENC_AVC_PARA0, reg & ~VE_ENC_AVC_PARA0_EPTB_DIS);
+-
+ 	readl_poll_timeout_atomic(dev->base + VE_RESET, reg,
+ 				  (reg & (VE_RESET_SYNC_IDLE |
+ 					  VE_RESET_CACHE_SYNC_IDLE)) ==
+-- 
+2.43.0
+

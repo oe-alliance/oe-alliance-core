@@ -1,0 +1,543 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 09:27:13 +0000
+Subject: [PATCH] drm/sun4i: let the in-kernel video drive a VI layer of the
+ DE33 mixer
+
+The video of sun8i_ext_video was bound to the mixers of DE2 and DE3
+only: on the H616 (DE33) nothing showed the pictures of the decoders,
+no boot logo either.
+
+Bind it in sun50i_layers_init() to the VI channel of the first plane
+and pass the vblank on (ext_vblank). DE33 latches its registers through
+the register command queue (RCQ), which may be armed only once its
+previous fetch was consumed. The commit waited for that with
+readl_poll_timeout() under ext_lock, a spinlock also taken in the
+vblank interrupt: "BUG: scheduling while atomic".
+
+sun8i_rdma_try_apply() arms the queue without sleeping, for all dirty
+units or only those of the video, and returns -EBUSY while the previous
+fetch is pending. The commit then waits without the lock; meanwhile the
+video only updates its shadows, which go with the commit, so a playing
+video cannot keep the commit waiting. A video update that finds the
+queue busy is armed at the next vblank. sun8i_rdma_sync() leaves the
+armed state alone: the video may arm the queue meanwhile. The CSC of the
+video gets the DE33 coefficient layout.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/sun8i_csc.c       |  19 ++
+ drivers/gpu/drm/sun4i/sun8i_ext_video.c |  55 +++++-
+ drivers/gpu/drm/sun4i/sun8i_mixer.c     |  38 +++-
+ drivers/gpu/drm/sun4i/sun8i_mixer.h     |   9 +
+ drivers/gpu/drm/sun4i/sun8i_rdma.c      | 229 +++++++++++++++---------
+ drivers/gpu/drm/sun4i/sun8i_rdma.h      |   7 +-
+ 6 files changed, 266 insertions(+), 91 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun8i_csc.c b/drivers/gpu/drm/sun4i/sun8i_csc.c
+index c4340af9d..11f48f799 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_csc.c
++++ b/drivers/gpu/drm/sun4i/sun8i_csc.c
+@@ -587,6 +587,25 @@ void sun8i_csc_config_yuv(struct sun8i_layer *layer,
+ 		memcpy(t, table ?: identity_yuv_de3, sizeof(t));
+ 		sun8i_de3_csc_adjust(t, adjust);
+ 		sun8i_rdma_memcpy(layer->csc_rdma, 0, t, 12);
++	} else if (layer->cfg->de_type == SUN8I_MIXER_DE33) {
++		u32 csc[15];
++
++		/* the tables of DE3 in the coefficient layout of DE33 */
++		table = sun8i_csc_get_de3_table(SUN8I_CSC_MODE_YUV, encoding,
++						range, engine->format,
++						engine->encoding);
++		if (!table && !adjust) {
++			sun8i_rdma_write(layer->csc_rdma, SUN8I_CSC_CTRL(0), 0);
++			return;
++		}
++		memcpy(t, table ?: identity_yuv_de3, sizeof(t));
++		if (adjust)
++			sun8i_de3_csc_adjust(t, adjust);
++		sun8i_de33_convert_table(t, csc);
++		sun8i_rdma_memcpy(layer->csc_rdma, SUN50I_CSC_COEFF(0, 0), csc,
++				  15);
++		sun8i_rdma_write(layer->csc_rdma, SUN8I_CSC_CTRL(0),
++				 SUN8I_CSC_CTRL_EN);
+ 	} else if (layer->cfg->de_type == SUN8I_MIXER_DE2) {
+ 		sun8i_csc_setup(layer->csc_rdma, SUN8I_CSC_MODE_YUV, encoding,
+ 				range);
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ext_video.c b/drivers/gpu/drm/sun4i/sun8i_ext_video.c
+index 3fbcb832c..84ecba39b 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ext_video.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ext_video.c
+@@ -152,12 +152,47 @@ static bool sun8i_ext_clip(const struct sun8i_ext_mode *mode,
+ 	return *sw >= 2 && *sh >= 2 && *dw > 0 && *dh > 0;
+ }
+ 
++/*
++ * DE33 fetches the registers through its queue at the vblank: wait that
++ * long for the fetch of the previous update in the vblank interrupt.
++ */
++#define EXT_RCQ_WAIT_US	200
++
+ /* mixer->ext_lock held: copy the registers of the layer to the hardware */
+ static void sun8i_ext_video_apply(struct sun8i_ext_video *ev, bool all)
+ {
+ 	struct sun8i_mixer *mixer = ev->mixer;
+ 	struct sun8i_layer *layer = ev->layer;
+ 
++	if (mixer->cfg->de_type == SUN8I_MIXER_DE33) {
++		struct sun8i_rdma_unit *const units[] = {
++			layer->layer_rdma, layer->scaler_rdma, layer->csc_rdma,
++			layer->afbc_rdma, mixer->blender_rdma,
++		};
++
++		/*
++		 * Only the units of the video: the DRM planes may be half
++		 * way through their next state. Still waiting for the
++		 * previous fetch: the vblank interrupt tries again.
++		 */
++		mixer->ext_apply_all |= all;
++		if (mixer->ext_commit_waiting) {
++			mixer->ext_apply_pending = true;
++			return;
++		}
++		if (in_hardirq())
++			sun8i_rdma_wait_atomic(mixer->rdma, EXT_RCQ_WAIT_US);
++		if (sun8i_rdma_try_apply(mixer->rdma, units,
++					 mixer->ext_apply_all ?
++					 ARRAY_SIZE(units) : 1) == -EBUSY) {
++			mixer->ext_apply_pending = true;
++			return;
++		}
++		mixer->ext_apply_pending = false;
++		mixer->ext_apply_all = false;
++		return;
++	}
++
+ 	sun8i_rdma_apply_unit(mixer->rdma, layer->layer_rdma);
+ 	if (all) {
+ 		sun8i_rdma_apply_unit(mixer->rdma, layer->scaler_rdma);
+@@ -722,16 +757,26 @@ void sun8i_ext_video_irq(struct sun8i_mixer *mixer)
+ 	ops = ev->mixer == mixer ? ev->ops : NULL;
+ 	data = ev->data;
+ 	spin_unlock(&ev->lock);
+-	if (!ops)
+-		return;
+-
+-	ops->vsync(data, ktime_get());
++	if (ops)
++		ops->vsync(data, ktime_get());
+ 
+-	/* a mode set since: set the picture up for the new mode */
+ 	spin_lock(&ev->lock);
++	if (ev->mixer != mixer) {
++		spin_unlock(&ev->lock);
++		return;
++	}
++	/* a mode set since: set the picture up for the new mode */
+ 	if (ev->ops && ev->shown && ev->mode_valid &&
+ 	    ev->shown_seq != ev->mode.seq)
+ 		sun8i_ext_video_program(ev);
++	/*
++	 * DE33: an update that waited for the fetch of the previous one,
++	 * also the switch-off after a release
++	 */
++	spin_lock(&mixer->ext_lock);
++	if (mixer->ext_apply_pending)
++		sun8i_ext_video_apply(ev, false);
++	spin_unlock(&mixer->ext_lock);
+ 	spin_unlock(&ev->lock);
+ }
+ 
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+index ed3f68a80..aa57b180d 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -361,6 +361,7 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+ 	struct drm_plane_state *plane_state;
+ 	struct drm_plane *plane;
+ 	unsigned long flags;
++	int ret;
+ 
+ 	DRM_DEBUG_DRIVER("Committing changes\n");
+ 
+@@ -407,7 +408,32 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+ 		writel(mixer->global_size,
+ 		       mixer->top + SUN50I_MIXER_GLOBAL_SIZE);
+ 
+-	WARN_ON(sun8i_rdma_apply(mixer->rdma));
++	/*
++	 * DE33: the previous queue fetch must be consumed first. Waiting for
++	 * it sleeps, so not under ext_lock, which the video of
++	 * sun8i_ext_video takes in the vblank interrupt. Meanwhile the video
++	 * only updates its shadows (ext_commit_waiting), which then go with
++	 * this update: arming the queue for each picture would keep this
++	 * commit waiting as long as the video plays.
++	 */
++	while ((ret = sun8i_rdma_try_apply(mixer->rdma, NULL, 0)) == -EBUSY) {
++		mixer->ext_commit_waiting = true;
++		spin_unlock_irqrestore(&mixer->ext_lock, flags);
++		ret = sun8i_rdma_wait(mixer->rdma);
++		spin_lock_irqsave(&mixer->ext_lock, flags);
++		if (ret) {
++			sun8i_rdma_cpu_sync(mixer->rdma);
++			ret = 0;
++			break;
++		}
++	}
++	mixer->ext_commit_waiting = false;
++	if (!ret) {
++		/* all dirty shadows went, those of the video too */
++		mixer->ext_apply_pending = false;
++		mixer->ext_apply_all = false;
++	}
++	WARN_ON(ret);
+ 
+ 	if (mixer->cfg->de_type != SUN8I_MIXER_DE33)
+ 		writel(SUN8I_MIXER_GLOBAL_DBUFF_ENABLE,
+@@ -496,6 +522,15 @@ static struct drm_plane **sun50i_layers_init(struct drm_device *drm,
+ 				 SUN8I_MIXER_BLEND_MODE(i),
+ 				 SUN8I_MIXER_BLEND_MODE_DEF);
+ 
++	/*
++	 * The video layer under the OSD for in-kernel video sources: the
++	 * first channel of the mixer, a VI channel next to the UI planes.
++	 */
++	if (planes[0] && planes[1] &&
++	    plane_to_sun8i_layer(planes[0])->type == SUN8I_LAYER_TYPE_VI)
++		sun8i_ext_video_bind(mixer, drm,
++				     plane_to_sun8i_layer(planes[0]));
++
+ 	ret = sun8i_rdma_prepare(mixer->rdma);
+ 	if (ret)
+ 		return ERR_PTR(ret);
+@@ -635,6 +670,7 @@ static void sun8i_mixer_wait_for_scanout(struct sunxi_engine *engine,
+ }
+ 
+ static const struct sunxi_engine_ops sun50i_engine_ops = {
++	.ext_vblank	= sun8i_mixer_ext_vblank,
+ 	.sync		= sun8i_mixer_sync,
+ 	.commit		= sun8i_mixer_commit,
+ 	.layers_init	= sun50i_layers_init,
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+index 36bd67491..ce60b71ff 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -274,6 +274,15 @@ struct sun8i_mixer {
+ 	spinlock_t			ext_lock;
+ 	struct sun8i_ext_pipe		ext_pipe;
+ 	struct sun8i_blend_pipe		drm_pipes[MAX_CHANNELS];
++	/*
++	 * DE33: a video update waits for the fetch of the previous register
++	 * queue (at the next vblank), with all units of the layer if
++	 * ext_apply_all; while a commit waits for it, the commit takes the
++	 * video along. Under ext_lock.
++	 */
++	bool				ext_apply_pending;
++	bool				ext_apply_all;
++	bool				ext_commit_waiting;
+ };
+ 
+ enum {
+diff --git a/drivers/gpu/drm/sun4i/sun8i_rdma.c b/drivers/gpu/drm/sun4i/sun8i_rdma.c
+index aa0bf6790..4a5be69cc 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_rdma.c
++++ b/drivers/gpu/drm/sun4i/sun8i_rdma.c
+@@ -148,123 +148,184 @@ int sun8i_rdma_prepare(struct sun8i_rdma *rdma)
+ 	return 0;
+ }
+ 
+-/* Wait until a previously triggered queue fetch was consumed. */
+-void sun8i_rdma_sync(struct sun8i_rdma *rdma)
++/* No queue fetch pending: none was triggered or the last one was consumed. */
++static bool sun8i_rdma_idle(struct sun8i_rdma *rdma)
++{
++	return !rdma->rcq_armed ||
++	       (readl(rdma->rcq - SUN8I_RCQ_STATUS_OFFSET) &
++		SUN8I_RCQ_STATUS_FINISH);
++}
++
++/*
++ * Wait until a previously triggered queue fetch was consumed. Sleeps; the
++ * state is left to the next sun8i_rdma_try_apply(), which checks the
++ * status itself. -ETIMEDOUT if the hardware never fetched the queue.
++ */
++int sun8i_rdma_wait(struct sun8i_rdma *rdma)
++{
++	u32 status;
++
++	if (!rdma->rcq_enabled || !READ_ONCE(rdma->rcq_armed))
++		return 0;
++
++	return readl_poll_timeout(rdma->rcq - SUN8I_RCQ_STATUS_OFFSET, status,
++				  status & SUN8I_RCQ_STATUS_FINISH,
++				  10, SUN8I_RCQ_FINISH_TIMEOUT_US);
++}
++
++/*
++ * The same without sleeping, for a fetch due at the vblank that is being
++ * handled: true once it was consumed.
++ */
++bool sun8i_rdma_wait_atomic(struct sun8i_rdma *rdma, unsigned int timeout_us)
+ {
+ 	u32 status;
+-	int ret;
+ 
+ 	if (!rdma->rcq_enabled || !rdma->rcq_armed)
+-		return;
++		return true;
++
++	return !readl_poll_timeout_atomic(rdma->rcq - SUN8I_RCQ_STATUS_OFFSET,
++					  status,
++					  status & SUN8I_RCQ_STATUS_FINISH,
++					  1, timeout_us);
++}
+ 
+-	ret = readl_poll_timeout(rdma->rcq - SUN8I_RCQ_STATUS_OFFSET, status,
+-				 status & SUN8I_RCQ_STATUS_FINISH,
+-				 10, SUN8I_RCQ_FINISH_TIMEOUT_US);
+-	if (ret)
++/*
++ * For other update sources sharing the fetch engine (writeback) and before
++ * the CRTC stops. Leaves rcq_armed alone: the video of sun8i_ext_video may
++ * arm the queue meanwhile from the vblank interrupt.
++ */
++void sun8i_rdma_sync(struct sun8i_rdma *rdma)
++{
++	if (sun8i_rdma_wait(rdma))
+ 		dev_warn(rdma->dev, "RCQ sync timed out\n");
+-	rdma->rcq_armed = false;
+ }
+ 
+-int sun8i_rdma_apply(struct sun8i_rdma *rdma)
++/*
++ * The queue was never fetched: switch it off and write all shadows with
++ * the CPU, like the vendor driver does. With the lock of the caller held.
++ */
++void sun8i_rdma_cpu_sync(struct sun8i_rdma *rdma)
+ {
+ 	struct sun8i_rdma_unit *unit;
+-	bool dirty = false;
+-	unsigned int i;
+ 
++	dev_warn(rdma->dev, "RCQ not consumed, syncing registers with CPU\n");
+ 	if (rdma->rcq_enabled) {
+-		if (WARN_ON(!rdma->rcq_ready))
+-			return -EINVAL;
+-
+-		/*
+-		 * The queue may be fetched only once per update. Triggering
+-		 * a new update before the previous one was consumed can
+-		 * lose it entirely, leaving the hardware scanning out stale
+-		 * buffer addresses. Wait for the previous fetch and fall
+-		 * back to CPU writes if it never happened, like the vendor
+-		 * driver does.
+-		 */
+-		if (rdma->rcq_armed) {
+-			u32 status;
+-			int ret;
+-
+-			ret = readl_poll_timeout(rdma->rcq - SUN8I_RCQ_STATUS_OFFSET,
+-						 status,
+-						 status & SUN8I_RCQ_STATUS_FINISH,
+-						 10, SUN8I_RCQ_FINISH_TIMEOUT_US);
+-			rdma->rcq_armed = false;
+-			if (ret) {
+-				dev_warn(rdma->dev,
+-					 "RCQ not consumed, syncing registers with CPU\n");
+-				writel(0, rdma->rcq);
+-				writel(SUN8I_RCQ_STATUS_W1C,
+-				       rdma->rcq - SUN8I_RCQ_STATUS_OFFSET);
+-				list_for_each_entry(unit, &rdma->list, node) {
+-					const struct reg_region *region;
+-
+-					for (region = unit->regions; region->count; region++)
+-						__iowrite32_copy(unit->base + region->offset,
+-								 unit->mem + region->offset,
+-								 region->count);
+-					unit->dirty = false;
+-				}
+-				return 0;
+-			}
+-		}
+-
+-		/*
+-		 * Gate queue fetches while the head list and staging
+-		 * memory are inconsistent, and retire the dirty flags of
+-		 * the consumed update so a spurious refetch applies
+-		 * nothing.
+-		 */
+ 		writel(0, rdma->rcq);
+ 		writel(SUN8I_RCQ_STATUS_W1C,
+ 		       rdma->rcq - SUN8I_RCQ_STATUS_OFFSET);
+-		for (i = 0; i < rdma->head_count; i++)
+-			rdma->heads[i].dirty = 0;
++		rdma->rcq_armed = false;
++	}
++	list_for_each_entry(unit, &rdma->list, node) {
++		const struct reg_region *region;
++
++		for (region = unit->regions; region->count; region++)
++			__iowrite32_copy(unit->base + region->offset,
++					 unit->mem + region->offset,
++					 region->count);
++		unit->dirty = false;
++	}
++}
++
++static bool sun8i_rdma_selected(const struct sun8i_rdma_unit *unit,
++				struct sun8i_rdma_unit *const *units,
++				unsigned int count)
++{
++	unsigned int i;
++
++	if (!units)
++		return true;
++	for (i = 0; i < count; i++)
++		if (units[i] == unit)
++			return true;
++
++	return false;
++}
++
++/**
++ * sun8i_rdma_try_apply - latch the dirty shadows at the next vblank
++ * @rdma: the shadows of a mixer
++ * @units: only these units (the video of sun8i_ext_video), or NULL for all
++ * @count: entries of @units
++ *
++ * Does not sleep; the callers serialise with a spinlock (ext_lock of the
++ * mixer), also against the vblank interrupt. Engines without the register
++ * queue write the shadows with the CPU. With the queue, -EBUSY while the
++ * previous fetch was not consumed: the shadows stay dirty for the next try.
++ * The queue may be fetched only once per update; triggering a new update
++ * before the previous one was consumed can lose it entirely, leaving the
++ * hardware scanning out stale buffer addresses.
++ */
++int sun8i_rdma_try_apply(struct sun8i_rdma *rdma,
++			 struct sun8i_rdma_unit *const *units,
++			 unsigned int count)
++{
++	struct sun8i_rdma_unit *unit;
++	bool dirty = false;
++	unsigned int i;
+ 
++	if (!rdma->rcq_enabled) {
+ 		list_for_each_entry(unit, &rdma->list, node) {
+ 			const struct reg_region *region;
+-			unsigned int head;
+-			size_t offset = 0;
+ 
+-			if (!unit->dirty)
++			if (!unit->dirty || !sun8i_rdma_selected(unit, units, count))
+ 				continue;
+ 
+-			head = unit->first_head;
+-			for (region = unit->regions; region->count; region++) {
+-				memcpy(unit->rcq_mem + offset,
+-				       unit->mem + region->offset,
+-				       region->count * sizeof(u32));
+-				rdma->heads[head++].dirty = 1;
+-				offset += ALIGN(region->count * sizeof(u32), 32);
+-			}
++			for (region = unit->regions; region->count; region++)
++				__iowrite32_copy(unit->base + region->offset,
++						 unit->mem + region->offset,
++						 region->count);
+ 			unit->dirty = false;
+-			dirty = true;
+-		}
+-
+-		if (dirty) {
+-			dma_wmb();
+-			writel(1, rdma->rcq);
+-			rdma->rcq_armed = true;
+ 		}
+ 
+ 		return 0;
+ 	}
+ 
++	if (WARN_ON(!rdma->rcq_ready))
++		return -EINVAL;
++
++	list_for_each_entry(unit, &rdma->list, node)
++		if (unit->dirty && sun8i_rdma_selected(unit, units, count))
++			dirty = true;
++	if (!dirty)
++		return 0;
++
++	if (!sun8i_rdma_idle(rdma))
++		return -EBUSY;
++
++	/*
++	 * Gate queue fetches while the head list and staging memory are
++	 * inconsistent, and retire the dirty flags of the consumed update so
++	 * a spurious refetch applies nothing.
++	 */
++	writel(0, rdma->rcq);
++	writel(SUN8I_RCQ_STATUS_W1C, rdma->rcq - SUN8I_RCQ_STATUS_OFFSET);
++	for (i = 0; i < rdma->head_count; i++)
++		rdma->heads[i].dirty = 0;
++
+ 	list_for_each_entry(unit, &rdma->list, node) {
+ 		const struct reg_region *region;
++		unsigned int head;
++		size_t offset = 0;
+ 
+-		if (!unit->dirty)
++		if (!unit->dirty || !sun8i_rdma_selected(unit, units, count))
+ 			continue;
+ 
+-		for (region = unit->regions; region->count; region++)
+-			__iowrite32_copy(unit->base + region->offset,
+-					 unit->mem + region->offset,
+-					 region->count);
++		head = unit->first_head;
++		for (region = unit->regions; region->count; region++) {
++			memcpy(unit->rcq_mem + offset,
++			       unit->mem + region->offset,
++			       region->count * sizeof(u32));
++			rdma->heads[head++].dirty = 1;
++			offset += ALIGN(region->count * sizeof(u32), 32);
++		}
+ 		unit->dirty = false;
+ 	}
+ 
++	dma_wmb();
++	writel(1, rdma->rcq);
++	rdma->rcq_armed = true;
++
+ 	return 0;
+ }
+ 
+@@ -321,8 +382,8 @@ void sun8i_rdma_write(struct sun8i_rdma_unit *unit,
+ 
+ /*
+  * Copy the shadow of one unit to the hardware, for updates between the
+- * commits (sun8i_ext_video). CPU writes only: the register queue of DE33
+- * is fetched once per commit.
++ * commits (sun8i_ext_video). CPU writes only: with the register queue of
++ * DE33 the video goes through sun8i_rdma_try_apply() with its units.
+  */
+ void sun8i_rdma_apply_unit(struct sun8i_rdma *rdma,
+ 			   struct sun8i_rdma_unit *unit)
+diff --git a/drivers/gpu/drm/sun4i/sun8i_rdma.h b/drivers/gpu/drm/sun4i/sun8i_rdma.h
+index f558f183b..b97b6efa3 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_rdma.h
++++ b/drivers/gpu/drm/sun4i/sun8i_rdma.h
+@@ -18,7 +18,12 @@ struct reg_region {
+ struct sun8i_rdma *sun8i_rdma_init(struct device *dev,
+ 				   void __iomem *rcq, bool rcq_enabled);
+ void sun8i_rdma_deinit(struct sun8i_rdma *rdma);
+-int sun8i_rdma_apply(struct sun8i_rdma *rdma);
++int sun8i_rdma_try_apply(struct sun8i_rdma *rdma,
++			 struct sun8i_rdma_unit *const *units,
++			 unsigned int count);
++int sun8i_rdma_wait(struct sun8i_rdma *rdma);
++bool sun8i_rdma_wait_atomic(struct sun8i_rdma *rdma, unsigned int timeout_us);
++void sun8i_rdma_cpu_sync(struct sun8i_rdma *rdma);
+ void sun8i_rdma_sync(struct sun8i_rdma *rdma);
+ int sun8i_rdma_prepare(struct sun8i_rdma *rdma);
+ 
+-- 
+2.43.0
+

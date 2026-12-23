@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 21 Dec 2026 13:50:52 +0000
+Subject: [PATCH] ASoC: sun4i-i2s: translate IEC958 subframes where the sync
+ PCM keeps them
+
+The DVB sync PCM (sunxi-avsync) drops or inserts whole bursts to keep the
+audio in sync and from then on writes the data of the application shifted
+by that many frames: frame n lies at n - shift in the ring. The IEC958
+translation of sun4i-i2s went by the position of the frames and after the
+first drop or insert rewrote other data than it had been handed, while the
+new subframes went out untranslated and the receiver muted.
+
+Let the sync PCM tell the shift of a substream and translate the frames
+where they are. Without the sync PCM, and for mmap access, which it does
+not shift, the shift is 0.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ sound/soc/sunxi/sun4i-i2s.c        | 10 +++++++++-
+ sound/soc/sunxi/sunxi-avsync-pcm.c | 25 +++++++++++++++++++++++++
+ sound/soc/sunxi/sunxi-avsync.h     |  7 +++++++
+ 3 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/sunxi/sun4i-i2s.c b/sound/soc/sunxi/sun4i-i2s.c
+index 3544a46..9b205eb 100644
+--- a/sound/soc/sunxi/sun4i-i2s.c
++++ b/sound/soc/sunxi/sun4i-i2s.c
+@@ -1283,7 +1283,9 @@ static int sun4i_i2s_pcm_ack(struct snd_soc_component *component,
+ {
+ 	struct sun4i_i2s *i2s = snd_soc_component_get_drvdata(component);
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
++	snd_pcm_sframes_t size = runtime->buffer_size;
+ 	snd_pcm_uframes_t appl, offset, frames;
++	snd_pcm_sframes_t pos;
+ 
+ 	if (runtime->format != SNDRV_PCM_FORMAT_IEC958_SUBFRAME_LE)
+ 		return 0;
+@@ -1299,7 +1301,13 @@ static int sun4i_i2s_pcm_ack(struct snd_soc_component *component,
+ 		return 0;
+ 	}
+ 
+-	offset = i2s->hdmi_appl % runtime->buffer_size;
++	/*
++	 * The sync PCM writes the data shifted by the frames it dropped or
++	 * inserted; translate them where they are, not at their position.
++	 */
++	pos = ((snd_pcm_sframes_t)(i2s->hdmi_appl % runtime->buffer_size) -
++	       sunxi_avsync_pcm_shift(substream)) % size;
++	offset = pos < 0 ? pos + size : pos;
+ 	while (frames) {
+ 		snd_pcm_uframes_t chunk = min(frames,
+ 					      runtime->buffer_size - offset);
+diff --git a/sound/soc/sunxi/sunxi-avsync-pcm.c b/sound/soc/sunxi/sunxi-avsync-pcm.c
+index d42fdda..f0974c3 100644
+--- a/sound/soc/sunxi/sunxi-avsync-pcm.c
++++ b/sound/soc/sunxi/sunxi-avsync-pcm.c
+@@ -466,6 +466,31 @@ static const struct snd_soc_component_driver sunxi_avsync_pcm_component = {
+ 	.debugfs_prefix	= "dma",
+ };
+ 
++/**
++ * sunxi_avsync_pcm_shift - where the PCM keeps the data of the application
++ * @substream: a substream of an I2S controller
++ *
++ * Frames dropped or inserted for the sync move the data the PCM is handed:
++ * frame n of the application lies at n - shift in the ring. A driver that
++ * rewrites the data in place (the IEC958 translation of sun4i-i2s) has to
++ * look there. 0 for capture and for a substream of another PCM.
++ */
++snd_pcm_sframes_t sunxi_avsync_pcm_shift(struct snd_pcm_substream *substream)
++{
++	struct snd_soc_component *component;
++
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return 0;
++
++	component = snd_soc_rtdcom_lookup(snd_soc_substream_to_rtd(substream),
++					  DRV_NAME);
++	if (!component)
++		return 0;
++
++	return READ_ONCE(to_pcm(component)->avsync.shift);
++}
++EXPORT_SYMBOL_GPL(sunxi_avsync_pcm_shift);
++
+ static void sunxi_avsync_pcm_unregister(void *data)
+ {
+ 	snd_soc_unregister_component_by_driver(data,
+diff --git a/sound/soc/sunxi/sunxi-avsync.h b/sound/soc/sunxi/sunxi-avsync.h
+index 37ff11f..9891465 100644
+--- a/sound/soc/sunxi/sunxi-avsync.h
++++ b/sound/soc/sunxi/sunxi-avsync.h
+@@ -119,11 +119,18 @@ extern int sunxi_avsync_delay_raw;
+ /* the PCM of an I2S controller, in place of the generic dmaengine PCM */
+ #if IS_ENABLED(CONFIG_SND_SUNXI_AVSYNC)
+ int devm_sunxi_avsync_pcm_register(struct device *dev);
++snd_pcm_sframes_t sunxi_avsync_pcm_shift(struct snd_pcm_substream *substream);
+ #else
+ static inline int devm_sunxi_avsync_pcm_register(struct device *dev)
+ {
+ 	return -ENODEV;
+ }
++
++static inline snd_pcm_sframes_t
++sunxi_avsync_pcm_shift(struct snd_pcm_substream *substream)
++{
++	return 0;
++}
+ #endif
+ 
+ #endif /* _SUNXI_AVSYNC_H */
