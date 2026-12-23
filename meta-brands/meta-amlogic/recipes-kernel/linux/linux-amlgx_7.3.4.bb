@@ -13,7 +13,8 @@ inherit kernel kernel-fixups
 COMPATIBLE_MACHINE = "^amlgx$"
 # r1: the lock of a slow frontend (m88ds3103, DVBSky S960CI) reported when it comes, zaps
 #     about 2 s faster (0028)
-PR = "r1"
+# r2: GTMedia GTS (cxd2841er + AV2018) and beoutQ B9S2X (M88RS6060), device trees (0029-0032)
+PR = "r2"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -120,6 +121,10 @@ SRC_URI += "file://patches/4-amlgx/0001-drm-meson-e2osd-box-model-for-boards-wit
             file://patches/4-amlgx/0026-media-dvb-core-dmxdev-let-DVR-writes-wait-for-a-paused-decoder.patch \
             file://patches/4-amlgx/0027-media-dvb-usb-v2-dvbsky-queue-more-and-larger-bulk-buffers.patch \
             file://patches/4-amlgx/0028-media-dvb_frontend-report-the-lock-of-a-slow-frontend-when-it-comes.patch \
+            file://patches/4-amlgx/0029-media-tuners-add-the-Airoha-AV201x-tuner.patch \
+            file://patches/4-amlgx/0030-media-dvb-frontends-add-the-Montage-M88RS6060.patch \
+            file://patches/4-amlgx/0031-media-meson-demux-attach-the-GTMedia-GTS-and-the-beoutQ-B9S2X.patch \
+            file://patches/4-amlgx/0032-arm64-dts-amlogic-add-the-GTMedia-GTS-and-the-beoutQ-B9S2X.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"

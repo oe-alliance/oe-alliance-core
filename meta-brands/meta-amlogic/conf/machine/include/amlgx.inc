@@ -77,6 +77,10 @@ MACHINE_EXTRA_RRECOMMENDS += "kernel-module-avl6862 kernel-module-r848"
 # Videostrong KII Pro with the S905 ("videostrong,kii-pro-nim"): AVL6862 + R912, the first
 # board revision an AVL6211.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-r912 kernel-module-avl6211"
+# GTMedia GTS ("gtmedia,gts"): Sony demodulator (cxd2841er) with the AV2018. beoutQ B9S2X
+# ("beoutq,m88rs6060"): M88RS6060 with its firmware dvb-demod-m88rs6060.fw.
+MACHINE_EXTRA_RRECOMMENDS += "kernel-module-cxd2841er kernel-module-av201x \
+    kernel-module-m88rs6060 firmware-dvb-demod-m88rs6060"
 # GPU, RTC for wakeup
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-lima kernel-module-panfrost kernel-module-rtc-meson-vrtc"
 # Power button of the device as gpio-keys-polled (Mecool KII Pro, Phicomm N1, P230, Khadas VIM,

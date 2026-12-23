@@ -1,0 +1,181 @@
+From 4dffb3f6f47268be0f9d4d25614444fd321b22a0 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 21:49:06 +0000
+Subject: [PATCH 31/32] media: meson-demux: attach the GTMedia GTS and the
+ beoutQ B9S2X
+
+"gtmedia,gts": the Sony demodulator at 0x6c (CXD2841ER or CXD2854ER for
+cxd2841er_attach_s, which logs the chip ID of any other) with the
+Airoha AV2018 behind its I2C repeater. The vendor device tree does not
+name the tuner address, so the AV201x addresses are tried. The LNB has
+its power from power-ctrl; how 13 or 18 V is selected is not known
+yet, so the voltage is accepted and not switched.
+
+"beoutq,m88rs6060": the M88RS6060 as an I2C client at demod-address
+(0x69) with the settings of the amlx3sd boards, parallel TS.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../platform/amlogic/meson-demux/Kconfig      |   2 +
+ .../platform/amlogic/meson-demux/aml_dvb.c    | 116 ++++++++++++++++++
+ 2 files changed, 118 insertions(+)
+
+diff --git a/drivers/media/platform/amlogic/meson-demux/Kconfig b/drivers/media/platform/amlogic/meson-demux/Kconfig
+index 8c3676201..286d2b1ec 100644
+--- a/drivers/media/platform/amlogic/meson-demux/Kconfig
++++ b/drivers/media/platform/amlogic/meson-demux/Kconfig
+@@ -11,6 +11,8 @@ config DVB_MESON
+ 	select MEDIA_TUNER_MXL608 if MEDIA_SUBDRV_AUTOSELECT
+ 	select MEDIA_TUNER_R848 if MEDIA_SUBDRV_AUTOSELECT
+ 	select MEDIA_TUNER_R912 if MEDIA_SUBDRV_AUTOSELECT
++	select MEDIA_TUNER_AV201X if MEDIA_SUBDRV_AUTOSELECT
++	select DVB_M88RS6060 if MEDIA_SUBDRV_AUTOSELECT
+ 	help
+ 	  This is a DVB demux driver for Amlogic.
+ 
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+index 70a8cc3d7..4ac4af887 100644
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -39,11 +39,13 @@
+ #include <dvb-frontends/avl6211.h>
+ #include <dvb-frontends/avl6862.h>
+ #include <dvb-frontends/ascot3.h>
++#include <dvb-frontends/m88rs6060.h>
+ #include <tuners/mxl603.h>
+ #include <tuners/mxl60x_common.h>
+ #include <tuners/mxl608.h>
+ #include <tuners/r848.h>
+ #include <tuners/r912.h>
++#include <tuners/av201x.h>
+ #include "c_stb_define.h"
+ #include "c_stb_regs_define.h"
+ #include "aml_dvb.h"
+@@ -2852,6 +2854,116 @@ static struct dvb_frontend *kii_pro_attach_nim(struct device *dev,
+ 	return fe;
+ }
+ 
++/*
++ * GTMedia GTS (S905D, DVB-S/S2 only): a Sony demodulator at 0x6c (the
++ * vendor device tree calls it cxd28xx) with the Airoha AV2018 behind its
++ * I2C repeater; the LNB takes its power from power-ctrl. cxd2841er knows
++ * the CXD2841ER and the CXD2854ER and logs the chip ID of any other. The
++ * vendor device tree does not name the tuner address: the AV201x ones
++ * are tried. How the box selects 13 or 18 V is not known yet.
++ */
++static struct cxd2841er_config cxd2841cfg_gts = {
++	.i2c_addr = 0xd8,
++	.xtal = SONY_XTAL_20500,
++	.flags = CXD2841ER_USE_GATECTRL,
++};
++
++static struct av201x_config av2018cfg_gts = {
++	.id = ID_AV2018,
++	.xtal_freq = 27000,
++};
++
++static int gts_set_voltage(struct dvb_frontend *fe,
++			   enum fe_sec_voltage voltage)
++{
++	dev_dbg(fe->dvb->device, "GTS: LNB voltage %d (not switched)\n",
++		voltage);
++	return 0;
++}
++
++/* whether a chip answers at addr, behind the repeater of the demod */
++static bool aml_dvb_probe_behind_gate(struct dvb_frontend *fe,
++				      struct i2c_adapter *i2c, u8 addr)
++{
++	u8 reg = 0, val;
++	struct i2c_msg msg[2] = {
++		{ .addr = addr, .flags = 0, .buf = &reg, .len = 1 },
++		{ .addr = addr, .flags = I2C_M_RD, .buf = &val, .len = 1 },
++	};
++	int ret;
++
++	if (fe->ops.i2c_gate_ctrl)
++		fe->ops.i2c_gate_ctrl(fe, 1);
++	ret = i2c_transfer(i2c, msg, 2);
++	if (fe->ops.i2c_gate_ctrl)
++		fe->ops.i2c_gate_ctrl(fe, 0);
++	return ret == 2;
++}
++
++static struct dvb_frontend *gtmedia_attach_gts(struct device *dev,
++					       struct i2c_adapter *i2c)
++{
++	static const u8 tuner_addr[] = { 0x62, 0x60, 0x63, 0x61 };
++	struct dvb_frontend *fe;
++	int i;
++
++	fe = dvb_attach(cxd2841er_attach_s, &cxd2841cfg_gts, i2c);
++	if (!fe) {
++		dev_err(dev, "GTS: no CXD2841ER/CXD2854ER demodulator at 0x6c\n");
++		return NULL;
++	}
++	for (i = 0; i < ARRAY_SIZE(tuner_addr); i++) {
++		if (!aml_dvb_probe_behind_gate(fe, i2c, tuner_addr[i]))
++			continue;
++		av2018cfg_gts.i2c_address = tuner_addr[i];
++		if (!dvb_attach(av201x_attach, fe, &av2018cfg_gts, i2c))
++			break;
++		if (!fe->ops.set_voltage)
++			fe->ops.set_voltage = gts_set_voltage;
++		dev_info(dev, "GTS frontend: cxd2841er + av2018 at 0x%02x\n",
++			 tuner_addr[i]);
++		return fe;
++	}
++	dev_err(dev, "GTS: no AV2018 tuner answers\n");
++	dvb_frontend_detach(fe);
++	return NULL;
++}
++
++/*
++ * beoutQ B9S2X (S905D): Montage M88RS6060 (demodulator, tuner and LNB
++ * control in one, firmware dvb-demod-m88rs6060.fw) on a parallel TS, at
++ * demod-address (0x69). An I2C client like on the amlx3sd boards, with
++ * their settings (gtx-dvb-frontends, from the TBS 5930).
++ */
++static struct dvb_frontend *beoutq_attach_m88rs6060(struct device *dev,
++						    struct i2c_adapter *i2c,
++						    struct device_node *np)
++{
++	struct m88rs6060_cfg cfg = { };
++	struct dvb_frontend *fe = NULL;
++	struct i2c_client *client;
++	u32 addr = 0x69;
++
++	of_property_read_u32(np, "demod-address", &addr);
++	cfg.fe = &fe;
++	cfg.clk = 27000000;
++	cfg.i2c_wr_max = 33;
++	cfg.ts_mode = MtFeTsOutMode_Parallel;
++	cfg.demod_adr = addr;
++	cfg.tuner_adr = 0x2c;
++	cfg.repeater_value = 0x11;
++
++	client = dvb_module_probe("m88rs6060", NULL, i2c, addr, &cfg);
++	if (!client || !fe) {
++		dev_err(dev, "B9S2X: no M88RS6060 at 0x%02x\n", addr);
++		if (client)
++			dvb_module_release(client);
++		return NULL;
++	}
++	dev_info(dev, "B9S2X frontend: m88rs6060 at 0x%02x\n", addr);
++	return fe;
++}
++
+ static void aml_dvb_attach_frontends(struct aml_dvb *advb,
+ 				     struct dvb_adapter *padapter)
+ {
+@@ -2961,6 +3073,10 @@ static void aml_dvb_attach_frontends(struct aml_dvb *advb,
+ 					fe = NULL;
+ 				}
+ 			}
++		} else if (!strcmp(compat, "gtmedia,gts")) {
++			fe = gtmedia_attach_gts(dev, i2c);
++		} else if (!strcmp(compat, "beoutq,m88rs6060")) {
++			fe = beoutq_attach_m88rs6060(dev, i2c, child);
+ 		} else if (!strcmp(compat, "videostrong,kii-pro-nim")) {
+ 			fe = kii_pro_attach_nim(dev, i2c);
+ 			/*
