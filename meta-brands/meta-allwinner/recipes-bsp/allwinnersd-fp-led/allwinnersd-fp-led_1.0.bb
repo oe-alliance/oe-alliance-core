@@ -3,7 +3,7 @@ DESCRIPTION = "The front panel drivers of the Amlogic SD images (amlx3sd-fp-led 
 meta-amlogic, same sources): amlx3sd_fp_led.ko drives a front LED on GPIOs (Maxytec \
 Infinity Dark: red and blue) and offers /proc/stb/fp/led_color, led_brightness, \
 led_blink and led_fade for Enigma2's FrontPanelLed; amlx3sd_fd650.ko drives a four \
-digit FD650/FD655 or HT1628 display (Infinity Dark: sm1628c, Mutant XtreamZ: FD655) \
+digit FD650/FD655 or HT1628 display (Infinity Dark: sm1628c, Mutant XtreamZ and Axas A1: FD655) \
 as /dev/dbox/lcd0. \
 They bind to the device tree nodes oe-alliance,amlx3sd-rgb-led and \
 oe-alliance,amlx3sd-fd650 or -ht1628, so boards without them never load them. \
@@ -16,7 +16,7 @@ COMPATIBLE_MACHINE = "^allwinnersd$"
 
 SRC_URI = "file://amlx3sd_fp_led.c file://amlx3sd_fd650.c file://Makefile \
     file://allwinnersd-fp-symbols file://zz-allwinnersd-fp-symbols.rules"
-PR = "r4"
+PR = "r5"
 S = "${UNPACKDIR}"
 
 inherit module
