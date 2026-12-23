@@ -6,7 +6,7 @@ of amlx3sd-multiboot (meta-amlogic). Copies the NVRAM and Bluetooth patch of the
 WLAN/BT module once from that Android into /lib/firmware/updates (a UWE5622: its \
 firmware and calibration into /lib/firmware/uwe5622 and /lib/firmware, where its drivers \
 open them): the image does not carry them."
-PR = "r2"
+PR = "r3"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
 
