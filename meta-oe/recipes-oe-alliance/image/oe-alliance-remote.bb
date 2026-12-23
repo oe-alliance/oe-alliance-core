@@ -113,6 +113,9 @@ do_install() {
     # remotes repository; then this branch can go.
     elif [ ${MACHINEBUILD} = "amlgxlsd" ]; then
         install -m 0644 ${S}/boxes/amlx3sd.png ${D}${datadir}/enigma2/hardware/amlgxlsd_front.png
+    # allwinnerh6, allwinnerh616: likewise until boxes/<machine>.png exists.
+    elif [ ${MACHINEBUILD} = "allwinnerh6" ] || [ ${MACHINEBUILD} = "allwinnerh616" ]; then
+        install -m 0644 ${S}/boxes/amlx3sd.png ${D}${datadir}/enigma2/hardware/${MACHINEBUILD}_front.png
     else
         install -m 0644 ${S}/boxes/${MACHINEBUILD}.png ${D}${datadir}/enigma2/hardware/${MACHINEBUILD}_front.png
     fi

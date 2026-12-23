@@ -266,6 +266,10 @@ do_install:append() {
     elif [ ${MACHINEBUILD} = "amlgxlsd" ]; then
         install -m 0644 ${S}/BoxBranding/boxes/amlx3sd.png ${D}/usr/share/enigma2/amlgxlsd.png
         ln -sf /usr/share/enigma2/amlgxlsd.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/amlgxlsd.png
+    # allwinnerh6, allwinnerh616: likewise until BoxBranding/boxes/<machine>.png exists.
+    elif [ ${MACHINEBUILD} = "allwinnerh6" ] || [ ${MACHINEBUILD} = "allwinnerh616" ]; then
+        install -m 0644 ${S}/BoxBranding/boxes/amlx3sd.png ${D}/usr/share/enigma2/${MACHINEBUILD}.png
+        ln -sf /usr/share/enigma2/${MACHINEBUILD}.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/${MACHINEBUILD}.png
     else
         install -m 0644 ${S}/BoxBranding/boxes/${MACHINEBUILD}.png ${D}/usr/share/enigma2/${MACHINEBUILD}.png
         ln -sf /usr/share/enigma2/${MACHINEBUILD}.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/${MACHINEBUILD}.png
