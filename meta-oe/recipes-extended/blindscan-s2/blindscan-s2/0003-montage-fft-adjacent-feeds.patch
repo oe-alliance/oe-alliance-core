@@ -1,6 +1,8 @@
+diff --git a/montage.c b/montage.c
+index 27bc1e2..79dbc33 100644
 --- a/montage.c
 +++ b/montage.c
-@@ -14,14 +14,16 @@
+@@ -14,10 +14,10 @@
   * which is what makes the scan fast. */
  #define SPECTRUM_PATH "/proc/gtx_spectrum"
  #define SPECTRUM_MAX 12000
@@ -14,13 +16,7 @@
  #define PEAK_MAX 128
  
  static volatile sig_atomic_t stopping;
- 
-+
-+
- static void stop_scan(int signum)
- {
- 	(void)signum;
-@@ -51,7 +53,9 @@
+@@ -51,7 +51,9 @@ static int acquire(int fd, int center, int width, struct carrier *found)
  		return -1;
  	/* Allow the frontend thread to program the new center before polling. */
  	usleep(90000);
@@ -31,7 +27,7 @@
  		if (ioctl(fd, FE_READ_STATUS, &status) < 0)
  			return -1;
  		if (status & FE_HAS_LOCK) {
-@@ -63,7 +67,7 @@
+@@ -63,7 +65,7 @@ static int acquire(int fd, int center, int width, struct carrier *found)
  				result[3].u.data, result[4].u.data, result[5].u.data, result[6].u.data };
  			return 1;
  		}
@@ -40,7 +36,7 @@
  	}
  	return 0;
  }
-@@ -154,7 +158,7 @@
+@@ -154,7 +156,7 @@ static int scan_band(int fd, int start, int end, int min_ks, int max_ks, int lof
  				fprintf(stderr, "IF %d kHz, window %d ksym/s, lock %d kHz %d sym/s\n",
  					f, width, current.freq, current.rate);
  			if (!locked || current.freq < start || current.freq > end ||
@@ -49,7 +45,7 @@
  				continue;
  			size_t i;
  			for (i = 0; i < count; ++i)
-@@ -244,7 +248,7 @@
+@@ -244,7 +246,7 @@ static int read_spectrum(int start, int end, int *freqs, int *levels, int max)
  
  /* Smooth the spectrum and return the local maxima above the noise floor. */
  static int find_peaks(int *freqs, int *levels, int n, int *peaks,
@@ -58,17 +54,7 @@
  {
  	long long *pre;
  	int *sm, *sorted;
-@@ -272,9 +276,6 @@
- 			b = n;
- 		sm[i] = (pre[b] - pre[a]) / (b - a);
- 	}
--	/* Per-band baseline: 10th percentile of the smoothed values inside each
--	 * FFT band (57.7 MHz).  The demod gain gives every band its own level,
--	 * so peaks are scored against their own band instead of globally. */
- 	int *base = malloc(n * sizeof(*base));
- 
- 	if (!base) {
-@@ -296,12 +297,25 @@
+@@ -296,12 +298,25 @@ static int find_peaks(int *freqs, int *levels, int n, int *peaks,
  
  	for (i = SPECTRUM_SMOOTH; i < n - SPECTRUM_SMOOTH; i++) {
  		int score = sm[i] - base[i], merged = -1;
@@ -94,7 +80,7 @@
  		for (j = 0; j < count; j++)
  			if (abs(freqs[i] - peaks[j]) < PEAK_MIN_DIST_KHZ) {
  				merged = j;
-@@ -311,10 +325,12 @@
+@@ -311,10 +326,12 @@ static int find_peaks(int *freqs, int *levels, int n, int *peaks,
  			if (score > peak_levels[merged]) {
  				peaks[merged] = freqs[i];
  				peak_levels[merged] = score;
@@ -107,7 +93,7 @@
  			count++;
  		}
  	}
-@@ -325,12 +341,14 @@
+@@ -325,12 +342,14 @@ static int find_peaks(int *freqs, int *levels, int n, int *peaks,
  	for (i = 0; i < count; i++)
  		for (j = i + 1; j < count; j++)
  			if (peak_levels[j] > peak_levels[i]) {
@@ -123,7 +109,7 @@
  			}
  	if (count > PEAK_MAX)
  		count = PEAK_MAX;
-@@ -346,40 +364,24 @@
+@@ -346,40 +365,24 @@ static int fft_scan_band(int fd, int start, int end, int min_ks, int max_ks,
  			 int lof, int horizontal, int verbose, int progress)
  {
  	static int freqs[SPECTRUM_MAX], levels[SPECTRUM_MAX];
@@ -168,17 +154,15 @@
  
  		if (stopping) {
  			result = 2;
-@@ -391,12 +393,68 @@
+@@ -391,12 +394,67 @@ static int fft_scan_band(int fd, int start, int end, int min_ks, int max_ks,
  		/* A candidate inside an already found carrier is the same
  		 * transponder seen by a neighbouring FFT bin: skip it. */
  		for (i = 0; i < (int)count; i++)
 -			if (abs(peaks[p] - seen[i].freq) < seen[i].rate / 2000)
 +			if (abs(peaks[p] - seen[i].freq) < seen[i].rate / 4000)
  				break;
--		if (i != (int)count)
-+		if (i != (int)count) {
+ 		if (i != (int)count)
  			continue;
-+		}
 +		/* Use the peak width as an estimate of the symbol rate. */
 +		{
 +			int est = peak_widths[p];
@@ -240,7 +224,7 @@
  			if (locked < 0) {
  				perror("M88RS6060 acquisition");
  				result = 1;
-@@ -405,10 +463,10 @@
+@@ -405,10 +463,10 @@ static int fft_scan_band(int fd, int start, int end, int min_ks, int max_ks,
  			if (verbose) {
  				if (locked)
  					fprintf(stderr, "  window %d -> LOCK %d kHz %d sym/s\n",
@@ -253,7 +237,7 @@
  			}
  		}
  		if (progress) {
-@@ -425,10 +483,10 @@
+@@ -425,10 +483,10 @@ static int fft_scan_band(int fd, int start, int end, int min_ks, int max_ks,
  			continue;
  		if (verbose)
  			fprintf(stderr, "FFT candidate IF %d kHz, window %d ksym/s, lock %d kHz %d sym/s\n",
@@ -266,7 +250,7 @@
  		    current.rate > max_ks * 1000 + 10000)
  			continue;
  		for (i = 0; i < (int)count; i++)
-@@ -465,7 +523,7 @@
+@@ -465,7 +523,7 @@ int montage_scan(int fd, int start, int end, int min_ks, int max_ks, int lof,
  	sigaction(SIGTERM, &action, NULL);
  	struct dvb_frontend_info info;
  	if (ioctl(fd, FE_GET_INFO, &info) < 0 || strcmp(info.name, "Montage m88rs6060") ||

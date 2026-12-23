@@ -18,6 +18,8 @@ inherit gitpkgv
 SRCREV = "2989816405c72af5beb5f354809566170a0755af"
 PV = "1+git"
 PKGV = "1+git${GITPKGV}"
+# r1: carrier candidates from the M88RS6060 FFT spectrum (0002, 0003)
+PR:gtmedia-combo = "r1"
 
 do_install () {
 	install -d ${D}/${bindir}

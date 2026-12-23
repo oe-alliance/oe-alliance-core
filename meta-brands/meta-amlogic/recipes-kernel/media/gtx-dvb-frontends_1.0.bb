@@ -17,7 +17,8 @@ SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=h
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
-PR = "r1"
+# r2 (gtcombo r6): FFT spectrum of the M88RS6060 for blindscan-s2 (/proc/gtx_spectrum)
+PR = "r2"
 PR:gtcombo = "r6"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
