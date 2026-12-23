@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Publish the allwinnersd SD card to Enigma2 MultiBoot and ofgwrite: the boot partition with
+# the STARTUP records (p1) and the shared kernel (p2), as amlx3sd-multiboot does.
+[ "${1:-}" = start ] || exit 0
+boot=$(blkid -l -t LABEL=AWSDBOOT -o device 2>/dev/null)
+[ -b "$boot" ] || exit 0
+case "$boot" in
+    *mmcblk*) kernel=${boot%p1}p2 ;;
+    *) kernel=${boot%1}2 ;;
+esac
+[ -b "$kernel" ] || exit 0
+mkdir -p /dev/block/by-name
+ln -sfn "$boot" /dev/block/by-name/bootoptions
+ln -sfn "$kernel" /dev/block/by-name/linuxkernel
+exit 0

@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 21:47:06 +0000
+Subject: [PATCH] system: make the PMIC reboot optional
+
+A reboot cycles all outputs of the PMIC. On TV boxes without a battery
+the RTC is powered from the PMIC, so every reboot resets the RTC to
+1970 and clears its general purpose registers, where the wake codes and
+the wakeup time are kept. Before crust, the native PSCI reset of
+TF-A kept the RTC running.
+
+Add PMIC_REBOOT (default y, as before). Without it a reboot resets
+only the SoC with the watchdog, the same way the system leaves off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ common/Kconfig  | 16 ++++++++++++++++
+ common/system.c |  2 +-
+ 2 files changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/common/Kconfig b/common/Kconfig
+index 4e1d3e5..ed424df 100644
+--- a/common/Kconfig
++++ b/common/Kconfig
+@@ -24,6 +24,22 @@ config PMIC_SHUTDOWN
+ 		need some other method of turning on the system, such as
+ 		an IR remote control or a GPIO input.
+ 
++config PMIC_REBOOT
++	bool "Use PMIC for board-level reboot"
++	depends on PMIC
++	default y
++	help
++		Command the PMIC to cycle all outputs when rebooting the
++		system. This resets every device on the board, but on boards
++		where the RTC is powered from the PMIC, the RTC loses its
++		time and its general purpose registers.
++
++		If this option is disabled, a reboot only resets the SoC
++		using the watchdog, as for the transition from off to on.
++
++		Say N if your board has no battery for the RTC and the RTC
++		must keep its time across a reboot.
++
+ endmenu
+ 
+ source "debug/Kconfig"
+diff --git a/common/system.c b/common/system.c
+index c1a633b..dde272a 100644
+--- a/common/system.c
++++ b/common/system.c
+@@ -304,7 +304,7 @@ system_state_machine(uint32_t exception)
+ 			break;
+ 		case SS_REBOOT:
+ 			/* Attempt to reset the board using the PMIC. */
+-			if ((pmic = pmic_get())) {
++			if (CONFIG(PMIC_REBOOT) && (pmic = pmic_get())) {
+ 				pmic_reset(pmic);
+ 				device_put(pmic);
+ 			}
