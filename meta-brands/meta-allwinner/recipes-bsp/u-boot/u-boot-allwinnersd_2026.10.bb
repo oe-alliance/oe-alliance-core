@@ -38,6 +38,7 @@ SRC_URI = "git://git.u-boot-project.org/u-boot/u-boot.git;protocol=https;branch=
 # The H616 boxes (machine allwinnerh616); the boot loader of the H6 stays as it is.
 SRC_URI:append:allwinnerh616 = " \
     file://0101-sunxi-H616-add-the-Mutant-XtreamZ.patch \
+    file://0102-sunxi-H616-add-the-Axas-A1-HD-4K.patch \
     "
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 B = "${WORKDIR}/build"

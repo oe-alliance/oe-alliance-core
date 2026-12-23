@@ -74,6 +74,7 @@ SRC_URI:append:allwinnerh616 = " \
     file://patches/3-allwinnersd/0040-mfd-axp20x-power-off-after-the-firmware.patch \
     file://patches/3-allwinnersd/0041-media-cedrus-the-H.264-encoder-on-the-H616.patch \
     file://patches/3-allwinnersd/0042-arm64-dts-allwinner-xtreamz-the-deinterlacer-past-the-IOMMU.patch \
+    file://patches/3-allwinnersd/0043-arm64-dts-allwinner-h616-add-the-Axas-A1-HD-4K.patch \
     "
 # r1: the Cedrus fixes for UHD (0025-0027), so the boxes update the kernel from the feed
 # r2: the video engine past the IOMMU (0029, 0030)
@@ -93,7 +94,8 @@ SRC_URI:append:allwinnerh616 = " \
 # r13: without the measurement patch 0028
 # r14: the H.264 encoder for transcoding (0041), the deinterlacer of the XtreamZ past the
 #      IOMMU for it (0042)
-PR:allwinnerh616 = "r14"
+# r15: the Axas A1 HD 4K (0043)
+PR:allwinnerh616 = "r15"
 
 S = "${UNPACKDIR}/linux-${PV}"
 B = "${WORKDIR}/build"

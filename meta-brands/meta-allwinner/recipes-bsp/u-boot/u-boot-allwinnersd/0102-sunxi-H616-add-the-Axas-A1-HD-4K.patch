@@ -1,0 +1,220 @@
+From 1c4fc5d61d2aed7ccda01d36b09b3794b3160928 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 16:14:51 +0000
+Subject: [PATCH] sunxi: H616: add the Axas A1 HD 4K
+
+The Axas A1 HD 4K is an H616 family (IK316) TV box with 2 GiB DDR3 at
+648 MHz, an AXP1530 (the AXP313A) on R_I2C wired like on the Mutant
+XtreamZ (DCDC1 VDD-GPU/SYS, DCDC2 VDD-CPU, DCDC3 VCC-DRAM), an AC200
+EPHY and a microSD slot.
+
+Add allwinnersd_axas_a1_defconfig: the DRAM parameters of the boot0 of
+the box, DCDC2 1.0 V as its Android device tree sets it for the boot
+loader, DCDC3 1.5 V for DDR3, LED on PH5 in SPL. It boots from the SD
+card only: the U-Boot environment is never stored, so the Android eMMC
+is left untouched.
+---
+ configs/allwinnersd_axas_a1_defconfig         |  46 ++++++
+ .../arm64/allwinner/sun50i-h616-axas-a1.dts   | 137 ++++++++++++++++++
+ 2 files changed, 183 insertions(+)
+ create mode 100644 configs/allwinnersd_axas_a1_defconfig
+ create mode 100644 dts/upstream/src/arm64/allwinner/sun50i-h616-axas-a1.dts
+
+diff --git a/configs/allwinnersd_axas_a1_defconfig b/configs/allwinnersd_axas_a1_defconfig
+new file mode 100644
+index 00000000000..234f791319d
+--- /dev/null
++++ b/configs/allwinnersd_axas_a1_defconfig
+@@ -0,0 +1,46 @@
++CONFIG_ARM=y
++CONFIG_ARCH_SUNXI=y
++CONFIG_DEFAULT_DEVICE_TREE="allwinner/sun50i-h616-axas-a1"
++CONFIG_DRAM_CLK=648
++CONFIG_SPL=y
++CONFIG_DRAM_SUNXI_DX_ODT=0x03030303
++CONFIG_DRAM_SUNXI_DX_DRI=0x0e0e0e0e
++CONFIG_DRAM_SUNXI_CA_DRI=0x1c1c
++CONFIG_DRAM_SUNXI_TPR6=0x33808098
++CONFIG_DRAM_SUNXI_TPR10=0x2f3366
++CONFIG_DRAM_SUNXI_TPR11=0xdd68cc79
++CONFIG_DRAM_SUNXI_TPR12=0xedff7599
++CONFIG_MACH_SUN50I_H616=y
++CONFIG_SUNXI_H616_INTERNAL_EPHY=y
++CONFIG_SUNXI_DRAM_H616_DDR3_1333=y
++CONFIG_MMC_SUNXI_SLOT_EXTRA=2
++CONFIG_SPL_SUNXI_LED_STATUS=y
++CONFIG_SPL_SUNXI_LED_STATUS_GPIO=229
++CONFIG_R_I2C_ENABLE=y
++# CONFIG_SYS_MALLOC_CLEAR_ON_INIT is not set
++CONFIG_SPL_I2C=y
++CONFIG_SPL_SYS_I2C_LEGACY=y
++CONFIG_SYS_I2C_MVTWSI=y
++CONFIG_SYS_I2C_SLAVE=0x7f
++CONFIG_SYS_I2C_SPEED=400000
++CONFIG_AXP313_POWER=y
++CONFIG_AXP_DCDC2_VOLT=1000
++CONFIG_AXP_DCDC3_VOLT=1500
++CONFIG_LTO=y
++# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set
++CONFIG_SPL_LOAD_FIT=y
++CONFIG_SPL_FIT_IMAGE_TINY=y
++CONFIG_BOOTDELAY=0
++CONFIG_USE_PREBOOT=y
++CONFIG_PREBOOT="setenv allwinnersd_profile axas-a1; setenv allwinnersd_dtb sun50i-h616-axas-a1.dtb"
++CONFIG_ENV_IS_NOWHERE=y
++# CONFIG_ENV_IS_IN_FAT is not set
++# CONFIG_ENV_IS_IN_EXT4 is not set
++# CONFIG_ENV_IS_IN_MMC is not set
++# CONFIG_CMD_SAVEENV is not set
++# CONFIG_EFI_LOADER is not set
++# CONFIG_VIDEO_DE2 is not set
++# CONFIG_USB_EHCI_HCD is not set
++# CONFIG_USB_OHCI_HCD is not set
++# CONFIG_SUN8I_EMAC is not set
++CONFIG_MACPWR=""
+diff --git a/dts/upstream/src/arm64/allwinner/sun50i-h616-axas-a1.dts b/dts/upstream/src/arm64/allwinner/sun50i-h616-axas-a1.dts
+new file mode 100644
+index 00000000000..c17481be1bc
+--- /dev/null
++++ b/dts/upstream/src/arm64/allwinner/sun50i-h616-axas-a1.dts
+@@ -0,0 +1,137 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Axas A1 HD 4K: H616 family (IK316) TV box, 2 GiB DDR3, 16 GB eMMC,
++ * AXP1530 PMIC (the AXP313A) on R_I2C, AC200 EPHY, SSV6006C WLAN/BT on
++ * mmc1, microSD.
++ *
++ * The device tree of U-Boot only; Linux has its own with display,
++ * audio and Ethernet. DCDC1 VDD-GPU/SYS, DCDC2 VDD-CPU, DCDC3 VCC-DRAM,
++ * 1.5 V for DDR3, as the Android of the box runs them.
++ */
++
++/dts-v1/;
++
++#include "sun50i-h616.dtsi"
++#include "sun50i-h616-cpu-opp.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++
++/ {
++	model = "Axas A1 HD 4K";
++	compatible = "axas,a1-hd-4k", "allwinner,sun50i-h616";
++
++	aliases {
++		serial0 = &uart0;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	reg_vcc5v: vcc5v {
++		/* board wide 5V supply directly from the DC input */
++		compatible = "regulator-fixed";
++		regulator-name = "vcc-5v";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		regulator-always-on;
++	};
++};
++
++&cpu0 {
++	cpu-supply = <&reg_dcdc2>;
++};
++
++&gpu {
++	mali-supply = <&reg_dcdc1>;
++	status = "okay";
++};
++
++&ir {
++	status = "okay";
++};
++
++&mmc0 {
++	vmmc-supply = <&reg_dldo1>;
++	/* card detect on PF6: not needed, U-Boot was loaded from the card */
++	disable-wp;
++	bus-width = <4>;
++	status = "okay";
++};
++
++&mmc2 {
++	vmmc-supply = <&reg_dldo1>;
++	vqmmc-supply = <&reg_aldo1>;
++	bus-width = <8>;
++	non-removable;
++	cap-mmc-hw-reset;
++	mmc-ddr-1_8v;
++	mmc-hs200-1_8v;
++	status = "okay";
++};
++
++&r_i2c {
++	status = "okay";
++
++	axp313: pmic@36 {
++		compatible = "x-powers,axp313a";
++		reg = <0x36>;
++		#interrupt-cells = <1>;
++		interrupt-controller;
++
++		vin1-supply = <&reg_vcc5v>;
++		vin2-supply = <&reg_vcc5v>;
++		vin3-supply = <&reg_vcc5v>;
++
++		regulators {
++			reg_aldo1: aldo1 {
++				regulator-always-on;
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++				regulator-name = "vcc-1v8-pll";
++			};
++
++			reg_dldo1: dldo1 {
++				regulator-always-on;
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++				regulator-name = "vcc-3v3-io-mmc";
++			};
++
++			reg_dcdc1: dcdc1 {
++				regulator-always-on;
++				regulator-min-microvolt = <810000>;
++				regulator-max-microvolt = <990000>;
++				regulator-name = "vdd-gpu-sys";
++			};
++
++			reg_dcdc2: dcdc2 {
++				regulator-always-on;
++				regulator-min-microvolt = <810000>;
++				regulator-max-microvolt = <1100000>;
++				regulator-name = "vdd-cpu";
++			};
++
++			reg_dcdc3: dcdc3 {
++				regulator-always-on;
++				regulator-min-microvolt = <1500000>;
++				regulator-max-microvolt = <1500000>;
++				regulator-name = "vcc-dram";
++			};
++		};
++	};
++};
++
++&pio {
++	vcc-pc-supply = <&reg_aldo1>;
++	vcc-pg-supply = <&reg_dldo1>;
++	vcc-ph-supply = <&reg_dldo1>;
++	vcc-pi-supply = <&reg_dldo1>;
++};
++
++&uart0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart0_ph_pins>;
++	status = "okay";
++};
+-- 
+2.43.0
+
