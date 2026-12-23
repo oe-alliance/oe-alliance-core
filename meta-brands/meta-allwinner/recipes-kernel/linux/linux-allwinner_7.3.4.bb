@@ -75,6 +75,7 @@ SRC_URI:append:allwinnerh616 = " \
     file://patches/3-allwinnersd/0041-media-cedrus-the-H.264-encoder-on-the-H616.patch \
     file://patches/3-allwinnersd/0042-arm64-dts-allwinner-xtreamz-the-deinterlacer-past-the-IOMMU.patch \
     file://patches/3-allwinnersd/0043-arm64-dts-allwinner-h616-add-the-Axas-A1-HD-4K.patch \
+    file://patches/3-allwinnersd/0044-ASoC-sun50i-h616-ahub-mark-the-IEC958-block-start-on.patch \
     "
 # r1: the Cedrus fixes for UHD (0025-0027), so the boxes update the kernel from the feed
 # r2: the video engine past the IOMMU (0029, 0030)
@@ -95,7 +96,8 @@ SRC_URI:append:allwinnerh616 = " \
 # r14: the H.264 encoder for transcoding (0041), the deinterlacer of the XtreamZ past the
 #      IOMMU for it (0042)
 # r15: the Axas A1 HD 4K (0043)
-PR:allwinnerh616 = "r15"
+# r16: AC-3 and DTS passed through on HDMI (0044)
+PR:allwinnerh616 = "r16"
 
 S = "${UNPACKDIR}/linux-${PV}"
 B = "${WORKDIR}/build"
