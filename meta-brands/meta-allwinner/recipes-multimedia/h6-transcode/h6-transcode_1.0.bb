@@ -1,19 +1,21 @@
-SUMMARY = "Transcoding worker of the Enigma2 stream server on the Allwinner H6"
-DESCRIPTION = "h6-transcode takes the plain stream of a service from the Enigma2 stream server and writes it out as an MPEG transport stream with H.264 and AAC, for transcoding on port 8001 and the HLS of enigma2-live555. It runs a private ffmpeg: the Cedrus decoder (V4L2 request API), the deinterlacer of the H6 (sun50i-di) for interlaced pictures, scaling in software and the H.264 encoder of Cedrus (V4L2 M2M). Same contract as gtx-transcode."
+SUMMARY = "Transcoding worker of the Enigma2 stream server on the Allwinner H6 and H616"
+DESCRIPTION = "h6-transcode takes the plain stream of a service from the Enigma2 stream server and writes it out as an MPEG transport stream with H.264 and AAC, for transcoding on port 8001 and the HLS of enigma2-live555. It runs a private ffmpeg: the Cedrus decoder (V4L2 request API), the deinterlacer (sun50i-di on the H6, sun50i-di300 on the H616) for interlaced pictures and the H.264 encoder of Cedrus (V4L2 M2M), which scales. Same contract as gtx-transcode."
 require conf/license/license-gplv2.inc
 
 # the private ffmpeg is LGPL-2.1+
 LICENSE = "GPL-2.0-or-later AND LGPL-2.1-or-later"
 LIC_FILES_CHKSUM += "file://${FFMPEG_DIR}/COPYING.LGPLv2.1;md5=eed22b3456132611e3d4aa7a7ec64dac"
-PR = "r6"
+# r7: the H616, too
+PR = "r7"
 
-COMPATIBLE_MACHINE = "^allwinnerh6$"
+COMPATIBLE_MACHINE = "^(allwinnerh6|allwinnerh616)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 DEPENDS = "libdrm udev"
-# The H.264 encoder of Cedrus is built in (H6 only); without the
-# deinterlacer interlaced services cannot be transcoded.
-RRECOMMENDS:${PN} = "kernel-module-sun50i-di"
+# The H.264 encoder of Cedrus is built in; without the deinterlacer
+# interlaced services cannot be transcoded.
+RRECOMMENDS:${PN}:append:allwinnerh6 = " kernel-module-sun50i-di"
+RRECOMMENDS:${PN}:append:allwinnerh616 = " kernel-module-sun50i-di300"
 
 # The same ffmpeg branch as allwinnersd-dreamvideod, with its patch: keep
 # both recipes in step. The system ffmpeg stays untouched; this one only
