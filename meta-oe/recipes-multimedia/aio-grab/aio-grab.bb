@@ -14,7 +14,8 @@ PV = "2.0+git"
 PKGV = "2.0+git${GITPKGV}"
 
 SRC_URI = "git://github.com/oe-alliance/aio-grab.git;protocol=https;branch=master"
-SRC_URI:append:openbh = " file://0001-Grab-the-framebuffer-when-Enigma2-refuses-the-e2egl-.patch"
-SRC_URI:append:openvix = " file://0001-Grab-the-framebuffer-when-Enigma2-refuses-the-e2egl-.patch"
+
+EXTRA_OECONF:append:openbh = " --enable-osd-fb-fallback"
+EXTRA_OECONF:append:openvix = " --enable-osd-fb-fallback"
 
 inherit autotools pkgconfig
