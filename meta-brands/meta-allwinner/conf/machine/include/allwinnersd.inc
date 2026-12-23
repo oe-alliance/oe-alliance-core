@@ -34,8 +34,9 @@ SERIAL_CONSOLES = "115200;ttyS0"
 # Box profiles (ALLWINNERSD_PROFILES of the machine): U-Boot defconfig
 # allwinnersd_<profile>_defconfig (u-boot-allwinnersd). It sets DRAM and PMIC of the box in the
 # SPL and, in preboot, the profile name and the device tree for the boot script. The image
-# writes the default profile to 8 KiB of the card, the others go to profiles/<profile>/ on the
-# boot partition. Device trees go to device_trees/ on the boot partition; dtb.img in the top
+# build writes one SD card image per profile, <image>-<profile>-sdcard.img.zip, with its boot
+# loader at 8 KiB; all of them are also in profiles/<profile>/ on the boot partition. Device
+# trees go to device_trees/ on the boot partition; dtb.img in the top
 # folder of the partition overrides the one of the profile.
 PREFERRED_PROVIDER_virtual/bootloader = "u-boot-allwinnersd"
 
