@@ -1,0 +1,22 @@
+SUMMARY = "allwinnersd remote control: the keymap of the original remote of the box profile"
+LICENSE = "GPL-3.0-only"
+LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
+COMPATIBLE_MACHINE = "^allwinnersd$"
+PACKAGE_ARCH = "${MACHINE_ARCH}"
+# r1: the power keys of the keymap in use go to the RTC for the wakeup, not only taught ones
+PR = "r1"
+
+# One keymap per box profile (ALLWINNERSD_PROFILES), named after it.
+SRC_URI = "file://allwinnersd-ir-keymap file://81-allwinnersd-remote.rules \
+    file://infinity-dark.toml file://mutant-xtreamz.toml"
+S = "${UNPACKDIR}"
+
+do_install() {
+    install -Dm0755 ${S}/allwinnersd-ir-keymap ${D}${sbindir}/allwinnersd-ir-keymap
+    install -Dm0644 ${S}/81-allwinnersd-remote.rules ${D}${sysconfdir}/udev/rules.d/81-allwinnersd-remote.rules
+    install -d ${D}${sysconfdir}/rc_keymaps/allwinnersd
+    install -m0644 ${S}/*.toml ${D}${sysconfdir}/rc_keymaps/allwinnersd/
+}
+
+# The IR protocol decoders are built into the kernel.
+RDEPENDS:${PN} = "ir-keytable kernel-module-sunxi-cir"

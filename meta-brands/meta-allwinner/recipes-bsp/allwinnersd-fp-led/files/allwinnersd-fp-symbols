@@ -1,0 +1,67 @@
+#!/bin/sh
+#
+# allwinnersd-fp-symbols [hdmi | pvr <disk> | bt <link>]: symbols of the front
+# display that follow the hardware, called by udev
+# (zz-allwinnersd-fp-symbols.rules). HDMI lights while a monitor is
+# connected, PVR while a disk (USB, SATA) is there or /media/hdd is mounted,
+# BT while a Bluetooth device is connected. Without an argument all three,
+# when the display driver binds.
+#
+# During a remove event the device that goes may still be listed: <disk> and
+# <link> name it.
+
+LCD=/proc/stb/lcd
+
+set_symbol() {
+	[ -w $LCD/symbol_$1 ] && echo $2 > $LCD/symbol_$1
+}
+
+hdmi() {
+	on=0
+	for status in /sys/class/drm/card*-HDMI-A-*/status; do
+		[ "$(cat "$status" 2>/dev/null)" = connected ] && on=1
+	done
+	set_symbol hdmi $on
+}
+
+# disks are sdX; the SD card and the eMMC (mmcblkN) do not count
+pvr() {
+	on=0
+	gone=${1%%[0-9]*}
+	for disk in /sys/block/sd*; do
+		[ -e "$disk" ] || continue
+		[ "$ACTION" = remove ] && [ "${disk##*/}" = "$gone" ] && continue
+		on=1
+	done
+	mountpoint -q /media/hdd && on=1
+	set_symbol pvr $on
+}
+
+# the links of the connections are hciX:<handle>
+bt() {
+	on=0
+	for link in /sys/class/bluetooth/hci*:*; do
+		[ -e "$link" ] || continue
+		[ "$ACTION" = remove ] && [ "${link##*/}" = "$1" ] && continue
+		on=1
+	done
+	set_symbol bt $on
+}
+
+case "$1" in
+hdmi)
+	hdmi
+	;;
+pvr)
+	pvr "$2"
+	;;
+bt)
+	bt "$2"
+	;;
+*)
+	hdmi
+	pvr
+	bt
+	;;
+esac
+exit 0
