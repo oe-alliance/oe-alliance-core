@@ -72,6 +72,8 @@ SRC_URI:append:allwinnerh616 = " \
     file://patches/3-allwinnersd/0038-media-dvb_frontend-report-the-lock-of-a-slow-frontend-when-it-comes.patch \
     file://patches/3-allwinnersd/0039-drm-sun4i-dreamvideo-the-transfer-the-media-player-knows.patch \
     file://patches/3-allwinnersd/0040-mfd-axp20x-power-off-after-the-firmware.patch \
+    file://patches/3-allwinnersd/0041-media-cedrus-the-H.264-encoder-on-the-H616.patch \
+    file://patches/3-allwinnersd/0042-arm64-dts-allwinner-xtreamz-the-deinterlacer-past-the-IOMMU.patch \
     "
 # r1: the Cedrus fixes for UHD (0025-0027), so the boxes update the kernel from the feed
 # r2: the video engine past the IOMMU (0029, 0030)
@@ -89,7 +91,9 @@ SRC_URI:append:allwinnerh616 = " \
 # r12: power off through PSCI before the AXP313A, so BL31 can wait for the remote and
 #      the RTC alarm (0040)
 # r13: without the measurement patch 0028
-PR:allwinnerh616 = "r13"
+# r14: the H.264 encoder for transcoding (0041), the deinterlacer of the XtreamZ past the
+#      IOMMU for it (0042)
+PR:allwinnerh616 = "r14"
 
 S = "${UNPACKDIR}/linux-${PV}"
 B = "${WORKDIR}/build"

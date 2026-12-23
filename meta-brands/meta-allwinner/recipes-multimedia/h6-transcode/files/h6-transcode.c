@@ -1,6 +1,6 @@
 /*
  * h6-transcode - transcoding worker of the Enigma2 stream server on the
- * Allwinner H6
+ * Allwinner H6 and H616
  *
  * Usage: h6-transcode <service reference> h264 <width> <height>
  *                     <frames per 1000 s> <bits per second>
@@ -12,7 +12,7 @@
  * worker, and with it the raw stream and its tuner.
  *
  * The work is done by a private ffmpeg: the Cedrus decoder (V4L2 request
- * API), the deinterlacer of the H6 for interlaced pictures and the Cedrus
+ * API), the deinterlacer of the SoC for interlaced pictures and the Cedrus
  * encoder (V4L2 M2M), whose input stage scales. The pictures go from one
  * to the next as DMA-BUFs, the processor copies none of them.
  *
@@ -20,8 +20,9 @@
  * of the H6 takes about 21 ms to decode a UHD picture and about as long to
  * encode from one: decoding 50 UHD pictures a second leaves it no time to
  * encode, and the decoder buffers do not fit into the memory of a box with
- * 1 GB beside those of the TV picture. The decoder refuses such pictures,
- * and the worker ends at its message, before it has taken much memory.
+ * 1 GB beside those of the TV picture. The H616 has not been measured yet
+ * and keeps the limit. The decoder refuses such pictures, and the worker
+ * ends at its message, before it has taken much memory.
  */
 
 #include <errno.h>
@@ -131,8 +132,8 @@ static int too_large(const char *line)
 	    sscanf(p, "Picture size %ux%u", &w, &h) != 2)
 		return 0;
 	if (!told++)
-		LOG("the pictures of the service are %ux%u: the H6 transcodes "
-		    "up to 1080p", w, h);
+		LOG("the pictures of the service are %ux%u: only services up "
+		    "to 1080p are transcoded", w, h);
 	return 1;
 }
 
@@ -217,7 +218,7 @@ int main(int argc, char **argv)
 	snprintf(gop, sizeof(gop), "%ld", (rate * 2 + 999) / 1000);
 	snprintf(bps, sizeof(bps), "%ld", bitrate);
 	/*
-	 * Interlaced pictures go through the deinterlacer of the H6, a picture
+	 * Interlaced pictures go through the deinterlacer, a picture
 	 * per field. The encoder scales the picture to the size asked for; the
 	 * display aspect ratio of the service stays, as the pixel aspect ratio
 	 * in the stream.

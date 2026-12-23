@@ -6,7 +6,8 @@ require conf/license/license-gplv2.inc
 LICENSE = "GPL-2.0-or-later AND LGPL-2.1-or-later"
 LIC_FILES_CHKSUM += "file://${FFMPEG_DIR}/COPYING.LGPLv2.1;md5=eed22b3456132611e3d4aa7a7ec64dac"
 # r12: HDR10 and HLG of VP9 by the transfer the player knows (dreamvideo_state.transfer)
-PR = "r12"
+# r13: the deinterlacer of the H616 (sun50i-di300)
+PR = "r13"
 
 # A copy of wetek-dreamvideod (meta-wetek): keep both in step.
 COMPATIBLE_MACHINE = "^allwinnersd$"

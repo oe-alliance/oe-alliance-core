@@ -1677,7 +1677,8 @@ public:
 };
 
 /*
- * The deinterlacer of the H6 (sun50i-di, a V4L2 mem2mem device). An
+ * The deinterlacer of the H6 (sun50i-di) and the H616 (sun50i-di300), V4L2
+ * mem2mem devices that work the same way. An
  * interlaced picture goes in as NV12 on the dma-buf of the decoder, two
  * progressive NV12 pictures come out, one per field, for twice the picture
  * rate. The hardware interpolates the fields of a picture from the pictures
@@ -1861,7 +1862,8 @@ private:
 				continue;
 			struct v4l2_capability cap = {};
 			if (ioctl(fd, VIDIOC_QUERYCAP, &cap) == 0 &&
-			    !strcmp((const char *)cap.driver, "sun50i-di"))
+			    (!strcmp((const char *)cap.driver, "sun50i-di") ||
+			     !strcmp((const char *)cap.driver, "sun50i-di300")))
 				return fd;
 			::close(fd);
 		}
@@ -1957,7 +1959,7 @@ private:
 		s->height = height;
 		s->pitch = pitch;
 		s->topFirst = topFirst;
-		LOG("deinterlacing %ux%u (H6, %s field first), %zu fields", width, height,
+		LOG("deinterlacing %ux%u (%s field first), %zu fields", width, height,
 		    topFirst ? "top" : "bottom", s->capFd.size());
 		m_s = s;
 		return true;
