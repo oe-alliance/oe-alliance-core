@@ -93,6 +93,15 @@ fi
         printf 'audio_device = "hw:0,0"\n'
     elif [ -f /usr/share/retrogaming/kms ]; then
         printf 'video_context_driver = "kms"\n'
+        # 1080p where the TV offers it: in 4K the small GPUs of these boxes draw
+        # the RetroArch menu with about 26 pictures a second. RetroArch does not
+        # start with a mode the TV lacks; 0 takes the preferred mode of the TV.
+        # Written in both cases, RetroArch saves the values to retroarch.cfg.
+        if grep -qsx '1920x1080' /sys/class/drm/card*-HDMI-A-*/modes; then
+            printf 'video_fullscreen_x = "1920"\nvideo_fullscreen_y = "1080"\n'
+        else
+            printf 'video_fullscreen_x = "0"\nvideo_fullscreen_y = "0"\n'
+        fi
     else
         printf 'video_context_driver = "fbdev_mali"\n'
     fi
