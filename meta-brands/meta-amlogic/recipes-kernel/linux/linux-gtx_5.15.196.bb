@@ -10,9 +10,10 @@ GTMEDIA_KERNEL_BRANCH ?= "${PV}"
 SRC_URI = "git://github.com/oe-alliance-kernels/linux-amlogic.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH}"
 SRCREV = "${AUTOREV}"
 PKGV = "${PV}+git${GITPKGV}"
-PR = "r3"
-PR:gtcombo = "r5"
-PR:gtxcombo = "r4"
+# r4 (gtcombo r6, gtxcombo r5): 0028, the lock of a slow frontend when it comes
+PR = "r4"
+PR:gtcombo = "r6"
+PR:gtxcombo = "r5"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
@@ -30,6 +31,10 @@ SRC_URI += "file://0002-media-dvbsky-give-the-bulk-stream-more-room.patch \
 
 # All boxes: the Geniatech HD Star v3.0 (SU3000 USB) with an M88DS3103B
 SRC_URI += "file://0026-media-dw2102-SU3000-with-an-M88DS3103B-Geniatech-HD-Star-v3.0.patch"
+
+# All boxes: the lock of a slow frontend (m88ds3103: DVBSky S960CI, HD Star) is reported
+# when it comes instead of after its min_delay of 3 s, zaps about 2 s faster
+SRC_URI += "file://0028-media-dvb_frontend-report-the-lock-of-a-slow-frontend-when-it-comes.patch"
 
 # Generic SD images (amlx3sd S905X3, amlx4sd S905X4): board files of the boxes and of
 # CoreELEC (SM1, SC2) plus board detection.
