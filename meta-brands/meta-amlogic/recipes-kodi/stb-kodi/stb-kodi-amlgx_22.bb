@@ -34,4 +34,5 @@ do_install:append() {
         ${D}${datadir}/kodi/system/settings/appliance.xml
 }
 
-PR:append = ".amlgx1"
+# amlgx2: the GUI in 1080p by default (appliance.xml)
+PR:append = ".amlgx2"

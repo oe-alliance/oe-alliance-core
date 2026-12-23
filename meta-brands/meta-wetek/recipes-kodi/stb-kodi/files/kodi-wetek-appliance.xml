@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- WeTek GXBB: hardware decoding through the V4L2 request API of amvdec
      (DRM PRIME decoder), frames go straight to the video plane of meson-drm
-     instead of through Lima (render method 0, "direct to plane") -->
+     instead of through Lima (render method 0, "direct to plane").
+     GUI in 1080p, scaled by the OSD plane: drawing it in 4K is too much for
+     these GPUs. The video keeps its size. -->
 <settings version="1">
   <section id="player">
     <category id="videoplayer">
@@ -11,6 +13,15 @@
         </setting>
         <setting id="videoplayer.useprimerenderer">
           <default>0</default>
+        </setting>
+      </group>
+    </category>
+  </section>
+  <section id="system">
+    <category id="display">
+      <group id="1">
+        <setting id="videoscreen.limitguisize">
+          <default>3</default>
         </setting>
       </group>
     </category>
