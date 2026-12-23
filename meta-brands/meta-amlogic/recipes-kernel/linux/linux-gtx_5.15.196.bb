@@ -10,10 +10,10 @@ GTMEDIA_KERNEL_BRANCH ?= "${PV}"
 SRC_URI = "git://github.com/oe-alliance-kernels/linux-amlogic.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH}"
 SRCREV = "${AUTOREV}"
 PKGV = "${PV}+git${GITPKGV}"
-# r4 (gtcombo r6, gtxcombo r5): 0028, the lock of a slow frontend when it comes
-PR = "r4"
-PR:gtcombo = "r6"
-PR:gtxcombo = "r5"
+# r5 (gtcombo r7, gtxcombo r6): an update puts the kernel into the shared boot image
+PR = "r5"
+PR:gtcombo = "r7"
+PR:gtxcombo = "r6"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
@@ -80,4 +80,9 @@ do_configure:append:amlsd() {
     # Enigma2 starts wpa_supplicant with -D wext: the cfg80211 compatibility layer.
     ${S}/scripts/config --file ${B}/.config --enable CFG80211_WEXT
     ${KERNEL_CONFIG_COMMAND}
+}
+
+# GT Combo and GTX Combo: the kernel goes into the raw boot image of all slots.
+pkg_postinst:${KERNEL_PACKAGE_NAME}-image:gtmedia-combo () {
+[ -n "$D" ] || [ ! -x ${sbindir}/flash-kernel ] || ${sbindir}/flash-kernel /${KERNEL_IMAGEDEST}/${KERNEL_IMAGETYPE}-${KERNEL_VERSION}
 }
