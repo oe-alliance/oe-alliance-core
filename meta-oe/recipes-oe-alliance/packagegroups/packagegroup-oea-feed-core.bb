@@ -28,6 +28,7 @@ RDEPENDS:${PN} = "\
     enigma2-plugin-extensions-bitrate \
     enigma2-plugin-extensions-bouquetcleanup \
     enigma2-plugin-extensions-bouquetmakerxtream \
+    enigma2-plugin-extensions-boxdeck \
     enigma2-plugin-extensions-cacheflush \
     enigma2-plugin-extensions-chefkoch \
     enigma2-plugin-extensions-clevertanken \
