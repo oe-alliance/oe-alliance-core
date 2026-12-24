@@ -22,3 +22,5 @@ PKGV = "V${GITPKGVTAG}"
 inherit setuptools3-openplugins
 
 SRC_URI = "git://github.com/oe-alliance-plugins/Blindscan.git;protocol=https;branch=main"
+
+SRC_URI:append:gtmedia-combo = " file://blindscan-s2-diseqc-ports.patch"
