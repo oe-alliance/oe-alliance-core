@@ -159,6 +159,11 @@ static int set_mode(int fd, drmModeResPtr res, drmModeConnectorPtr conn, const c
 	drmModeCrtcPtr crtc = drmModeGetCrtc(fd, crtc_id);
 	if (!crtc)
 		return -1;
+	/* Keep the boot picture when the boot loader already runs a progressive mode. */
+	if (initial && crtc->mode_valid && !(crtc->mode.flags & DRM_MODE_FLAG_INTERLACE)) {
+		drmModeFreeCrtc(crtc);
+		return 0;
+	}
 	drmModeAtomicReqPtr req = drmModeAtomicAlloc();
 	drmModePlaneResPtr planes = drmModeGetPlaneResources(fd);
 	if (!req || !planes || drmModeCreatePropertyBlob(fd, mode, sizeof(*mode), &blob))
@@ -216,6 +221,40 @@ done:
 	return ret;
 }
 
+/* Fades the boot loader logo out on its plane, so the boot logo video below it
+ * shows, then turns the plane off at full alpha for the next framebuffer user. */
+static int fade(int fd)
+{
+	drmModePlaneResPtr planes = drmModeGetPlaneResources(fd);
+	uint32_t plane_id = 0, alpha = 0;
+	for (unsigned i = 0; planes && !plane_id && i < planes->count_planes; i++) {
+		drmModePlanePtr plane = drmModeGetPlane(fd, planes->planes[i]);
+		if (plane && plane->fb_id && plane->crtc_id && !property(fd, plane->plane_id, DRM_MODE_OBJECT_PLANE, "alpha", &alpha, NULL))
+			plane_id = plane->plane_id;
+		drmModeFreePlane(plane);
+	}
+	if (planes)
+		drmModeFreePlaneResources(planes);
+	if (!plane_id)
+		return 1;
+	for (int step = 15; step >= 0; step--) {
+		drmModeAtomicReqPtr req = drmModeAtomicAlloc();
+		if (req && drmModeAtomicAddProperty(req, plane_id, alpha, 0xffff * step / 16) >= 0)
+			drmModeAtomicCommit(fd, req, 0, NULL);
+		drmModeAtomicFree(req);
+		usleep(30000);
+	}
+	drmModeAtomicReqPtr req = drmModeAtomicAlloc();
+	int ret = !req || drmModeAtomicAddProperty(req, plane_id, alpha, 0xffff) < 0 ||
+		set(req, fd, plane_id, DRM_MODE_OBJECT_PLANE, "FB_ID", 0) ||
+		set(req, fd, plane_id, DRM_MODE_OBJECT_PLANE, "CRTC_ID", 0) ||
+		drmModeAtomicCommit(fd, req, 0, NULL);
+	if (ret)
+		perror("GTX fade");
+	drmModeAtomicFree(req);
+	return ret;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 2 && argc != 5)
@@ -224,6 +263,11 @@ int main(int argc, char **argv)
 	if (fd < 0 || drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1)) {
 		perror("GTX DRM");
 		return 1;
+	}
+	if (argc == 2 && !strcmp(argv[1], "--fade")) {
+		int ret = fade(fd);
+		close(fd);
+		return ret;
 	}
 	drmModeResPtr res = drmModeGetResources(fd);
 	int result = -1;

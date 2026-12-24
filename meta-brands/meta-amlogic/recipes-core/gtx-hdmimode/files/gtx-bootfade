@@ -1,0 +1,15 @@
+#!/bin/sh
+
+# The boot loader logo stays on the OSD above the boot logo video of
+# bootlogo. Fade it out once showiframe has shown the video.
+
+[ "$1" = "stop" ] && exit 0
+
+(
+	n=30
+	while [ $n -gt 0 ] && pidof showiframe >/dev/null; do
+		sleep 0.1
+		n=$((n - 1))
+	done
+	/usr/sbin/gtx-hdmimode --fade
+) &
