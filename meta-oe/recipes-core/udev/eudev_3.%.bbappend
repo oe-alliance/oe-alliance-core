@@ -1,8 +1,9 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 
-PR .= ".1"
+PR .= ".2"
 
 SRC_URI += "file://udev-builtin-input_id.patch \
+	file://persistent-storage-empty-usb-bay.patch \
 	file://init \
 	file://60-ssd-scheduler.rules \
 "
