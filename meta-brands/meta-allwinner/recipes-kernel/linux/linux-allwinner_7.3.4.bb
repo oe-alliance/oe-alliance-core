@@ -42,6 +42,7 @@ SRC_URI += " \
     file://patches/3-allwinnersd/0019-media-cedrus-let-the-H6-encoder-scale-the-picture.patch \
     file://patches/3-allwinnersd/0020-media-cedrus-emulation-prevention-bytes-in-the-headers-of-the-encoder.patch \
     file://patches/3-allwinnersd/0021-media-cedrus-let-the-H6-encoder-take-sources-up-to-4096x2304.patch \
+    file://patches/3-allwinnersd/0045-ASoC-sunxi-avsync-set-the-clock-with-33-bits.patch \
     "
 # The H6 boxes (machine allwinnerh6): crust waits for the remote and the RTC alarm
 # behind PSCI. The AXP805 can not be switched off by Linux today (its regmap does not
@@ -50,7 +51,8 @@ SRC_URI += " \
 SRC_URI:append:allwinnerh6 = " \
     file://patches/3-allwinnersd/0040-mfd-axp20x-power-off-after-the-firmware.patch \
     "
-PR:allwinnerh6 = "r1"
+# r2: the clock with 33 bits (0045)
+PR:allwinnerh6 = "r2"
 
 # The H616 boxes (machine allwinnerh616)
 SRC_URI:append:allwinnerh616 = " \
@@ -97,7 +99,8 @@ SRC_URI:append:allwinnerh616 = " \
 #      IOMMU for it (0042)
 # r15: the Axas A1 HD 4K (0043)
 # r16: AC-3 and DTS passed through on HDMI (0044)
-PR:allwinnerh616 = "r16"
+# r17: the clock with 33 bits (0045)
+PR:allwinnerh616 = "r17"
 
 S = "${UNPACKDIR}/linux-${PV}"
 B = "${WORKDIR}/build"
