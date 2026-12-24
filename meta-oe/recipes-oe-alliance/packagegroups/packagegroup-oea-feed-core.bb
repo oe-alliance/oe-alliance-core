@@ -261,6 +261,7 @@ RDEPENDS:${PN} = "\
     zeroconf \
     zerotier \
     "
+RDEPENDS:${PN}:remove:openvix = "enigma2-plugin-systemplugins-serviceapp"
 
 WIREGUARD_MODULE = "${@bb.utils.contains_any("MACHINE", "gtcombo gtxcombo osmini4k osmio4k osmio4kplus u5pvr", "", "wireguard-module", d)}"
 # WeTek GXBB and the generic GXL and Allwinner SD images already provide WireGuard through their

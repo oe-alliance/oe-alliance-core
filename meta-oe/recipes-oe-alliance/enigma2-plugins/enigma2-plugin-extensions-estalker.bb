@@ -6,6 +6,7 @@ require conf/license/license-gplv2.inc
 require conf/python/python3-compileall.inc
 
 RDEPENDS:${PN} = "gstplayer gstplayer2 enigma2-plugin-systemplugins-serviceapp ${PYTHON_PN}-pillow ${PYTHON_PN}-multiprocessing ${PYTHON_PN}-requests"
+RDEPENDS:${PN}:remove:openvix = "enigma2-plugin-systemplugins-serviceapp"
 
 inherit gittag allarch
 
