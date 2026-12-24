@@ -1,6 +1,6 @@
 require vuplus-platform-util.inc
 
-SRCDATE = "20261218"
+SRCDATE = "20261222"
 
 KV = "4.1.20"
 
@@ -26,5 +26,5 @@ do_install:append() {
     install -m 0755 ${UNPACKDIR}/config ${D}/home/root/platform/config
 }
 
-SRC_URI[md5sum] = "ae40b074aac06e39783a0083340aa462"
-SRC_URI[sha256sum] = "792a0307df9529f2a5c6849047d761ec30115e116586af0ce4fb1c24903a8688"
+SRC_URI[md5sum] = "5ecf4f26bbba51dd845c39cf79abdc92"
+SRC_URI[sha256sum] = "f26687fcfa228e405d50b963d9f76156c4e5bad099ea40777557cffab44e8464"
