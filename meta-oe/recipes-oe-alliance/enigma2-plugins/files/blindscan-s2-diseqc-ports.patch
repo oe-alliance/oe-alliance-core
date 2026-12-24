@@ -1,0 +1,80 @@
+Upstream-Status: Pending
+
+diff --git a/Blindscan/plugin.py b/Blindscan/plugin.py
+index ac26986..2927c8d 100644
+--- a/Blindscan/plugin.py
++++ b/Blindscan/plugin.py
+@@ -31,6 +31,61 @@ except ImportError:
+ 	def isPolarizationDependentDiseqc(lnb):
+ 		return False
+ 
++def getBlindscanDiseqc(feid, orb_pos):
++	"""Return the DiSEqC switch positions (committed 1-4, uncommitted 1-8)
++	for the scanned satellite, as expected by blindscan-s2 -c/-u."""
++	committed = 0
++	uncommitted = 0
++	try:
++		dvbs = config.Nims[feid].dvbs
++		mode = dvbs.configMode.value
++		if mode == "simple":
++			diseqc_mode = dvbs.diseqcMode.value
++			if diseqc_mode == "single":
++				if dvbs.simpleSingleSendDiSEqC.value:
++					committed = 1
++			elif diseqc_mode in ("diseqc_a_b", "diseqc_a_b_c_d"):
++				ports = [("diseqcA", 1), ("diseqcB", 2)]
++				if diseqc_mode == "diseqc_a_b_c_d":
++					ports += [("diseqcC", 3), ("diseqcD", 4)]
++				for attr, port in ports:
++					sat = getattr(dvbs, attr, None)
++					if sat is not None and int(getattr(sat, "orbital_position", -1)) == int(orb_pos):
++						committed = port
++						break
++		elif mode == "advanced":
++			adv = dvbs.advanced
++			sat = adv.sat[int(orb_pos)]
++			lnb_index = int(sat.lnb.value)
++			if lnb_index:
++				try:
++					lnb = adv.lnb[lnb_index]
++				except (KeyError, IndexError, TypeError):
++					lnb = None
++				if lnb is not None and lnb.diseqcMode.value != "none" and not isPolarizationDependentDiseqc(lnb):
++					cdc = getattr(lnb, "commitedDiseqcCommand", None)
++					if cdc is None:
++						cdc = getattr(lnb, "committedDiseqcCommand", None)
++					if cdc is not None:
++						command = cdc.value
++						committed = {"none": 0, "AA": 1, "AB": 2, "BA": 3, "BB": 4}.get(command, 0)
++						if not committed:
++							try:
++								committed = int(command)
++							except (TypeError, ValueError):
++								committed = 0
++					try:
++						uncommitted = int(lnb.uncommittedDiseqcCommand.value)
++					except (AttributeError, TypeError, ValueError):
++						uncommitted = 0
++	except (AttributeError, KeyError, IndexError, TypeError, ValueError):
++		pass
++	if not 1 <= committed <= 4:
++		committed = 0
++	if not 1 <= uncommitted <= 8:
++		uncommitted = 0
++	return committed, uncommitted
++
+ # root2gold based on https://github.com/DigitalDevices/dddvb/blob/master/apps/pls.c
+ 
+ try:
+@@ -928,6 +983,11 @@ class Blindscan(ConfigListScreen, Screen, TransponderFiltering):
+ 					cmd += " -l %d -2" % self.universal_lo_freq["high"]  # on high band enable 22KHz tone
+ 				else:
+ 					cmd += " -l %d" % self.universal_lo_freq["low"]
++				diseqc_committed, diseqc_uncommitted = getBlindscanDiseqc(self.feid, orb[0])
++				if diseqc_committed:
++					cmd += " -c %d" % diseqc_committed
++				if diseqc_uncommitted:
++					cmd += " -u %d" % diseqc_uncommitted
+ 				# self.frontend and self.frontend.closeFrontend() # close because blindscan-s2 does not like to be open
+ 				self.cmd = cmd
+ 				self.bsTimer.stop()
