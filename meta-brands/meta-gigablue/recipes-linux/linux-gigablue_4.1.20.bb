@@ -9,7 +9,7 @@ COMPATIBLE_MACHINE = "^(gb7252|gb72604)$"
 inherit kernel machine_kernel_pr kernel-fixups
 
 MACHINE_KERNEL_PR = "r20"
-MACHINE_KERNEL_PR:gbquad4kpro = "r22"
+MACHINE_KERNEL_PR:gbquad4kpro = "r23"
 
 SRC_DATE = "20180206"
 SRC_DATE:gbquad4kpro = "20250410"
@@ -66,6 +66,7 @@ SRC_URI:append:gbquad4kpro = " \
     ${KERNEL_PATCH_BRCM_AHCI_BUS_CTRL_41} \
     ${KERNEL_PATCH_BRCM_AHCI_PHY_RESET_41} \
     ${KERNEL_PATCH_ATA_CRUCIAL_BX_LPM_41} \
+    ${KERNEL_PATCH_BRCM_AHCI_RECOVER_PHY_41} \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"
