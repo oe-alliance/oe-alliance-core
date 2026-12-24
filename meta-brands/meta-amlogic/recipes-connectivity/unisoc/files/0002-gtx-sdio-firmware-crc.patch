@@ -1,69 +1,548 @@
-Subject: [PATCH] Retry GTX SDIO firmware RAM writes at a lower clock after CRC failure
+Subject: [PATCH] Verify the SDIO firmware upload and retry lost responses
 
-Upstream-Status: Inappropriate [GTMedia GTX Combo board workaround]
+Upstream-Status: Inappropriate [board workaround]
 
---- a/BSP/include/wcn_bus.h
-+++ b/BSP/include/wcn_bus.h
-@@ -5,6 +5,9 @@
- 
- #ifdef CONFIG_WCN_SDIO
- #define PUB_HEAD_RSV 4
-+#ifdef CONFIG_AML_BOARD
-+void sdiohal_reduce_fw_clock(void);
+--- a/BSP/platform/wcn_boot.c	2026-12-24 20:45:48.640592218 +0100
++++ b/BSP/platform/wcn_boot.c	2026-12-25 21:31:31.221234390 +0100
+@@ -1011,18 +1011,48 @@
+ 	int ret = 0;
+ 	size_t offset = 0;
+ 	void *kbuf = marlin_dev->write_buffer;
++#if defined(CONFIG_AML_BOARD) && defined(CONFIG_WCN_SDIO)
++	void *vbuf = NULL;
++	int tries, blocks = 0, rewritten = 0, most = 0;
++
++	/* The chip can store a packet shifted by one bus clock although the
++	 * card accepted its CRC (seen on the GTX Combo): read every block back. */
++	vbuf = kmalloc(packet_max_size, GFP_KERNEL);
 +#endif
- #else
- #define PUB_HEAD_RSV 0
- #endif
---- a/BSP/platform/wcn_boot.c
-+++ b/BSP/platform/wcn_boot.c
-@@ -1016,6 +1016,13 @@
+ 
+ 	while (offset < buf_size) {
+ 		size_t temp_size = min(packet_max_size, buf_size - offset);
  
  		memcpy(kbuf, buf + offset, temp_size);
  		ret = sprdwcn_bus_direct_write(addr + offset, kbuf, temp_size);
 +#if defined(CONFIG_AML_BOARD) && defined(CONFIG_WCN_SDIO)
-+		if (ret == -EILSEQ && of_machine_is_compatible("gtmedia,gtx-combo")) {
-+			/* Reprogram the absolute address before replaying this RAM block. */
-+			sdiohal_reduce_fw_clock();
++		for (tries = 0; vbuf && tries < 100; tries++) {
++			if (!ret) {
++				ret = sprdwcn_bus_direct_read(addr + offset, vbuf, temp_size);
++				if (!ret && !memcmp(vbuf, kbuf, temp_size))
++					break;
++			}
 +			ret = sprdwcn_bus_direct_write(addr + offset, kbuf, temp_size);
 +		}
++		if (vbuf) {
++			blocks++;
++			rewritten += tries > 0;
++			most = max(most, tries);
++		}
++		if (vbuf && tries == 100)
++			ret = -EIO;
 +#endif
  		if (ret < 0)
  			goto OUT;
  
---- a/BSP/sdio/sdiohal_main.c
-+++ b/BSP/sdio/sdiohal_main.c
-@@ -980,6 +980,34 @@
+ 		offset += temp_size;
+ 	}
+ OUT:
++#if defined(CONFIG_AML_BOARD) && defined(CONFIG_WCN_SDIO)
++	if (vbuf)
++		pr_info("WCN: firmware check: %d of %d blocks rewritten, at most %d tries\n", rewritten, blocks, most);
++	kfree(vbuf);
++#endif
+ 	if (ret < 0)
+ 		WCN_ERR(" %s: dt write error:%d\n", __func__, ret);
+ 	return ret;
+@@ -3233,12 +3263,32 @@
+ 	marlin_chip_en(false, true);
+ 	msleep(30);
+ #endif
++#if defined(CONFIG_AML_BOARD) && defined(CONFIG_WCN_SDIO)
++	{
++		int try;
++
++		/* the card scan fails on a bus error now and then: reset and scan again */
++		for (try = 1; ; try++) {
++			sprdwcn_bus_rescan();
++			if (wait_for_completion_timeout(&marlin_dev->carddetect_done,
++				msecs_to_jiffies(CARD_DETECT_WAIT_MS)))
++				break;
++			WCN_ERR("wait SDIO rescan card time out, try %d of 3\n", try);
++			if (try == 3)
++				return -1;
++			reinit_completion(&marlin_dev->carddetect_done);
++			marlin_chip_en(false, true);
++			msleep(30);
++		}
++	}
++#else
+ 	sprdwcn_bus_rescan();
+ 	if (wait_for_completion_timeout(&marlin_dev->carddetect_done,
+ 		msecs_to_jiffies(CARD_DETECT_WAIT_MS)) == 0) {
+ 		WCN_ERR("wait SDIO rescan card time out\n");
+ 		return -1;
+ 	}
++#endif
+ 	loopcheck_first_boot_set();
+ #ifdef CONFIG_MEM_PD
+ 	mem_pd_poweroff_deinit();
+--- a/BSP/sdio/sdiohal_main.c	2026-12-24 20:45:48.640823530 +0100
++++ b/BSP/sdio/sdiohal_main.c	2026-12-26 00:15:55.480486208 +0100
+@@ -592,7 +592,7 @@
+ 	return ret;
+ }
+ 
+-static int sdiohal_dt_set_addr(unsigned int addr)
++static int sdiohal_dt_set_addr_once(unsigned int addr)
+ {
+ 	struct sdiohal_data_t *p_data = sdiohal_get_data();
+ 	unsigned char address[4];
+@@ -629,6 +629,19 @@
+ 	return err;
+ }
+ 
++static int sdiohal_dt_set_addr(unsigned int addr)
++{
++	int ret = sdiohal_dt_set_addr_once(addr);
++#ifdef CONFIG_AML_BOARD
++	int retry;
++
++	/* the address bytes fail like data on the GTX Combo: write them again */
++	for (retry = 0; ret && retry < 5; retry++)
++		ret = sdiohal_dt_set_addr_once(addr);
++#endif
++	return ret;
++}
++
+ struct debug_bus_t {
+ 	char name[32];
+ 	/*
+@@ -868,6 +881,18 @@
+ 	sdio_claim_host(p_data->sdio_func[FUNC_1]);
+ 	sdio_writel(p_data->sdio_func[FUNC_1],
+ 		*(unsigned int *)buf, SDIOHAL_DT_MODE_ADDR, &ret);
++#ifdef CONFIG_AML_BOARD
++	{
++		int retry;
++
++		for (retry = 0; ret && retry < 5; retry++) {
++			ret = sdiohal_dt_set_addr(system_addr);
++			if (!ret)
++				sdio_writel(p_data->sdio_func[FUNC_1],
++					*(unsigned int *)buf, SDIOHAL_DT_MODE_ADDR, &ret);
++		}
++	}
++#endif
+ 
+ 	sdio_release_host(p_data->sdio_func[FUNC_1]);
+ 	sdiohal_op_leave();
+@@ -925,6 +950,19 @@
+ 
+ 	*(unsigned int *)buf = sdio_readl(p_data->sdio_func[FUNC_1],
+ 					  SDIOHAL_DT_MODE_ADDR, &ret);
++#ifdef CONFIG_AML_BOARD
++	/* a word read fails the same way as a packet (GTX Combo) */
++	{
++		int retry;
++
++		for (retry = 0; ret && retry < 5; retry++) {
++			ret = sdiohal_dt_set_addr(system_addr);
++			if (!ret)
++				*(unsigned int *)buf = sdio_readl(p_data->sdio_func[FUNC_1],
++								  SDIOHAL_DT_MODE_ADDR, &ret);
++		}
++	}
++#endif
+ 
+ 	sdio_release_host(p_data->sdio_func[FUNC_1]);
+ 	sdiohal_op_leave();
+@@ -980,6 +1018,30 @@
  	return min(mval, 512u);
  }
  
 +#ifdef CONFIG_AML_BOARD
-+/* Exported by the Amlogic MMC core. The host must be claimed. */
-+extern void mmc_set_clock(struct mmc_host *host, unsigned int hz);
-+
-+void sdiohal_reduce_fw_clock(void)
++/*
++ * The card sometimes rejects a 512-byte packet (seen on the GTX Combo). Set the address
++ * again and repeat only that packet. The host must be claimed.
++ */
++static int sdiohal_dt_retry(unsigned int addr, void *buf,
++			    unsigned int len, bool write, int ret)
 +{
-+	struct sdiohal_data_t *data = sdiohal_get_data();
-+	struct sdio_func *func;
-+	struct mmc_host *host;
-+	unsigned int hz;
++	struct sdio_func *func = sdiohal_get_data()->sdio_func[FUNC_1];
++	int retry;
 +
-+	if (!data || sdiohal_card_lock(data, __func__))
-+		return;
-+	func = data->sdio_func[FUNC_1];
-+	sdio_claim_host(func);
-+	host = func->card->host;
-+	/* 50 MHz requested can already mean a 24 MHz wire clock on SM1. */
-+	hz = max(host->f_min, 12000000U);
-+	if (host->ios.clock > hz && (!host->actual_clock || host->actual_clock > hz)) {
-+		mmc_set_clock(host, hz);
-+		sdiohal_info("firmware CRC: retry at %u Hz (actual %u Hz)\n",
-+			     host->ios.clock, host->actual_clock);
++	for (retry = 0; ret && retry < 5; retry++) {
++		ret = sdiohal_dt_set_addr(addr);
++		if (ret)
++			continue;
++		if (write)
++			ret = sdio_memcpy_toio(func, SDIOHAL_DT_MODE_ADDR, buf, len);
++		else
++			ret = sdio_memcpy_fromio(func, buf, SDIOHAL_DT_MODE_ADDR, len);
 +	}
-+	sdio_release_host(func);
-+	sdiohal_card_unlock(data);
++	return ret;
 +}
 +#endif
 +
  int sdiohal_dt_write(unsigned int system_addr,
  			    void *buf, unsigned int len)
  {
+@@ -1017,6 +1079,11 @@
+ 					max_bytes(p_data->sdio_func[FUNC_1]));
+ 		ret = sdio_memcpy_toio(p_data->sdio_func[FUNC_1],
+ 				       SDIOHAL_DT_MODE_ADDR, buf, trans_len);
++#ifdef CONFIG_AML_BOARD
++		if (ret)
++			ret = sdiohal_dt_retry(system_addr + len - remainder,
++					       buf, trans_len, true, ret);
++#endif
+ 		if (ret)
+ 			break;
+ 
+@@ -1074,6 +1141,11 @@
+ 					max_bytes(p_data->sdio_func[FUNC_1]));
+ 		ret = sdio_memcpy_fromio(p_data->sdio_func[FUNC_1],
+ 					 buf, SDIOHAL_DT_MODE_ADDR, trans_len);
++#ifdef CONFIG_AML_BOARD
++		if (ret)
++			ret = sdiohal_dt_retry(system_addr + len - remainder,
++					       buf, trans_len, false, ret);
++#endif
+ 		if (ret)
+ 			break;
+ 
+--- a/BSP/sdio/sdiohal_tx.c	2026-08-13 21:18:30.000000000 +0200
++++ b/BSP/sdio/sdiohal_tx.c	2026-12-25 21:45:01.657916600 +0100
+@@ -1,7 +1,10 @@
+ #include "sdiohal.h"
+ 
+ #define SDIOHAL_TX_RETRY_MAX 3
++/* the GTX Combo loses packets on the bus: resend what the chip did not get */
++#ifndef CONFIG_AML_BOARD
+ #define SDIOHAL_TX_NO_RETRY
++#endif
+ 
+ static void sdiohal_tx_retrybuf_left(unsigned int suc_pac_cnt)
+ {
+--- a/WIFI/cfg80211.c	2026-08-13 21:18:30.000000000 +0200
++++ b/WIFI/cfg80211.c	2026-12-26 00:16:37.605045597 +0100
+@@ -47,6 +47,7 @@
+ 
+ #if defined(CUSTOM_REGDOMAIN)
+ #include "reg_domain.h"
++
+ #endif
+ 
+ #define RATETAB_ENT(_rate, _rateid, _flags)				\
+@@ -1920,6 +1921,33 @@
+ 	}
+ }
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)
++/* the SAE element of the firmware: vendor header, then entries of 1-byte
++ * type and length, 0 the password, 1 the groups */
++static int sprdwl_set_sae_pwd(struct sprdwl_vif *vif, const u8 *pwd, u8 len)
++{
++	u8 ie[2 + 4 + 2 + 255 + 3];
++	u8 *p = ie + 2;
++
++	if (len > 255 - 4 - 2 - 3)
++		return -EINVAL;
++	*p++ = 0x40;
++	*p++ = 0x45;
++	*p++ = 0xDA;
++	*p++ = 0x02;
++	*p++ = 0;
++	*p++ = len;
++	memcpy(p, pwd, len);
++	p += len;
++	*p++ = 1;
++	*p++ = 1;
++	*p++ = 19;
++	ie[0] = WLAN_EID_VENDOR_SPECIFIC;
++	ie[1] = p - ie - 2;
++	return sprdwl_set_ie(vif->priv, vif->ctx_id, SPRDWL_IE_SAE, ie, p - ie);
++}
++#endif
++
+ int sprdwl_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
+ 				   struct cfg80211_connect_params *sme)
+ {
+@@ -1996,6 +2024,12 @@
+ 
+ 	wl_ndev_log(L_DBG, ndev, "wpa versions %#x\n", sme->crypto.wpa_versions);
+ 	con.wpa_versions = sme->crypto.wpa_versions;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0)
++	/* the firmware knows WPA and WPA2 only; WPA3 uses the RSN element of WPA2 */
++	if (sme->crypto.wpa_versions & NL80211_WPA_VERSION_3)
++		con.wpa_versions = (sme->crypto.wpa_versions & ~NL80211_WPA_VERSION_3) |
++				   NL80211_WPA_VERSION_2;
++#endif
+ 	wl_ndev_log(L_DBG, ndev, "management frame protection %#x\n", sme->mfp);
+ 	con.mfp_enable = sme->mfp;
+ 
+@@ -2075,6 +2109,16 @@
+ 		}
+ 	}
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)
++	/* WPA3: the firmware runs SAE and takes the password in its own element */
++	if (sme->crypto.sae_pwd_len && !ie_set_flag) {
++		ret = sprdwl_set_sae_pwd(vif, sme->crypto.sae_pwd,
++					 sme->crypto.sae_pwd_len);
++		if (ret)
++			goto err;
++	}
++#endif
++
+ 	/* Auth RX unencrypted EAPOL is not implemented, do nothing */
+ 	/* Set channel */
+ #ifdef STA_SOFTAP_SCC_MODE
+@@ -2562,12 +2606,36 @@
+ 	}
+ 
+ 	if (vif->sm_state == SPRDWL_CONNECTING &&
+-	    conn_info->status == SPRDWL_CONNECT_SUCCESS)
++	    conn_info->status == SPRDWL_CONNECT_SUCCESS) {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)
++		struct cfg80211_connect_resp_params cr = {
++			.status = WLAN_STATUS_SUCCESS,
++			.req_ie = conn_info->req_ie,
++			.req_ie_len = conn_info->req_ie_len,
++			.resp_ie = conn_info->resp_ie,
++			.resp_ie_len = conn_info->resp_ie_len,
++			.timeout_reason = NL80211_TIMEOUT_UNSPECIFIED,
++		};
++
++#if !defined(WCN_HAVE_CFG80211_MLO_LINK_ID)
++		cr.bssid = conn_info->bssid;
++#else
++		cr.links[0].bssid = conn_info->bssid;
++#endif
++		/* SAE ran in the firmware: hand its PMK to wpa_supplicant */
++		if (conn_info->sae_pmk) {
++			cr.fils.pmk = conn_info->pmk;
++			cr.fils.pmk_len = WLAN_PMK_LEN;
++			cr.fils.pmkid = conn_info->pmkid;
++		}
++		cfg80211_connect_done(vif->ndev, &cr, GFP_KERNEL);
++#else
+ 		cfg80211_connect_result(vif->ndev,
+ 					conn_info->bssid, conn_info->req_ie, conn_info->req_ie_len,
+ 					conn_info->resp_ie, conn_info->resp_ie_len,
+ 					WLAN_STATUS_SUCCESS, GFP_KERNEL);
+-	else if (vif->sm_state == SPRDWL_CONNECTED &&
++#endif
++	} else if (vif->sm_state == SPRDWL_CONNECTED &&
+ 		 conn_info->status == SPRDWL_ROAM_SUCCESS){
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
+ 		struct cfg80211_roam_info roam_info = {
+@@ -4228,8 +4296,13 @@
+ 	wiphy_ext_feature_set(wiphy,
+ 		NL80211_EXT_FEATURE_SCHED_SCAN_RELATIVE_RSSI);
+ #endif
+-	if(priv->extend_feature & SPRDWL_EXTEND_FEATURE_SAE)
++	if(priv->extend_feature & SPRDWL_EXTEND_FEATURE_SAE) {
+ 		wiphy->features |= NL80211_FEATURE_SAE;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)
++		/* the firmware runs SAE itself: wpa_supplicant hands over the password on connect */
++		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_SAE_OFFLOAD);
++#endif
++	}
+ }
+ 
+ static void sprdwl_check_intf_ops(struct sprdwl_if_ops *ops)
+--- a/WIFI/cfg80211.h	2026-08-13 21:18:30.000000000 +0200
++++ b/WIFI/cfg80211.h	2026-12-26 00:12:23.112128610 +0100
+@@ -175,6 +175,9 @@
+ 	u16 req_ie_len;
+ 	u8 *resp_ie;
+ 	u16 resp_ie_len;
++	bool sae_pmk;
++	u8 pmk[WLAN_PMK_LEN];
++	u8 pmkid[WLAN_PMKID_LEN];
+ } __packed;
+ 
+ struct sprdwl_vif;
+--- a/WIFI/cmdevt.c	2026-08-13 21:18:30.000000000 +0200
++++ b/WIFI/cmdevt.c	2026-12-26 00:29:47.928386851 +0100
+@@ -693,7 +693,7 @@
+ }
+ 
+ /*Commands to sync API version with firmware*/
+-int sprdwl_sync_version(struct sprdwl_priv *priv)
++static int sprdwl_sync_version_once(struct sprdwl_priv *priv)
+ {
+ 	struct sprdwl_msg_buf *msg;
+ 	struct sprdwl_cmd_api_t *drv_api = NULL;
+@@ -720,6 +720,20 @@
+ 	return ret;
+ }
+ 
++/* the first answer of the firmware can get lost on the bus: ask again */
++int sprdwl_sync_version(struct sprdwl_priv *priv)
++{
++	int i, ret = -EIO;
++
++	for (i = 1; i <= 3; i++) {
++		ret = sprdwl_sync_version_once(priv);
++		if (!ret)
++			break;
++		wl_err("sync version: no response, try %d of 3\n", i);
++	}
++	return ret;
++}
++
+ /* Commands */
+ static int sprdwl_down_ini_cmd(struct sprdwl_priv *priv,
+ 						uint8_t *data, uint32_t len,
+@@ -753,6 +767,22 @@
+ 	return ret;
+ }
+ 
++/* A response lost on the SDIO bus is a timeout: send the section again. */
++static int sprdwl_down_ini_retry(struct sprdwl_priv *priv,
++						uint8_t *data, uint32_t len,
++						uint8_t sec_num)
++{
++	int ret, i;
++
++	for (i = 1; i <= 3; i++) {
++		ret = sprdwl_down_ini_cmd(priv, data, len, sec_num);
++		if (!ret)
++			break;
++		wl_err("ini section %d: no response, try %d of 3\n", sec_num, i);
++	}
++	return ret;
++}
++
+ void sprdwl_download_ini(struct sprdwl_priv *priv)
+ {
+ #define SEC1	1
+@@ -792,7 +822,7 @@
+ 	sec2 = (struct wifi_conf_sec2_t *)(&wifi_data->tx_scale);
+ 
+ 	wl_info("download the first section of config file\n");
+-	ret = sprdwl_down_ini_cmd(priv, (uint8_t *)sec1, sizeof(*sec1), SEC1);
++	ret = sprdwl_down_ini_retry(priv, (uint8_t *)sec1, sizeof(*sec1), SEC1);
+ 	if (ret) {
+ 		wl_err("download the first section of ini fail,return\n");
+ 		kfree(wifi_data);
+@@ -803,7 +833,7 @@
+ 	}
+ 
+ 	wl_info("download the second section of config file\n");
+-	ret = sprdwl_down_ini_cmd(priv, (uint8_t *)sec2, sizeof(*sec2), SEC2);
++	ret = sprdwl_down_ini_retry(priv, (uint8_t *)sec2, sizeof(*sec2), SEC2);
+ 	if (ret) {
+ 		wl_err("download the second section of ini fail,return\n");
+ 		kfree(wifi_data);
+@@ -816,7 +846,7 @@
+ 	if (wifi_data->rf_config.rf_data_len) {
+ 		wl_info("download the third section of config file\n");
+ 		wl_info("rf_data_len = %d\n", wifi_data->rf_config.rf_data_len);
+-		ret = sprdwl_down_ini_cmd(priv, wifi_data->rf_config.rf_data,
++		ret = sprdwl_down_ini_retry(priv, wifi_data->rf_config.rf_data,
+ 				wifi_data->rf_config.rf_data_len, SEC3);
+ 		if (ret) {
+ 			wl_err("download the third section of ini fail,return\n");
+@@ -831,7 +861,7 @@
+ 	kfree(wifi_data);
+ }
+ 
+-int sprdwl_get_fw_info(struct sprdwl_priv *priv)
++static int sprdwl_get_fw_info_once(struct sprdwl_priv *priv)
+ {
+ 	int ret;
+ 	struct sprdwl_msg_buf *msg;
+@@ -1032,6 +1062,20 @@
+ 	return ret;
+ }
+ 
++/* Without this response the MAC address is random: ask again. */
++int sprdwl_get_fw_info(struct sprdwl_priv *priv)
++{
++	int ret, i;
++
++	for (i = 1; i <= 3; i++) {
++		ret = sprdwl_get_fw_info_once(priv);
++		if (!ret)
++			break;
++		wl_err("fw info: no response, try %d of 3\n", i);
++	}
++	return ret;
++}
++
+ int sprdwl_set_regdom(struct sprdwl_priv *priv, u8 *regdom, u32 len)
+ {
+ 	struct sprdwl_msg_buf *msg;
+@@ -2787,7 +2831,11 @@
+ #endif /* LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0) */
+ 	case SPRDWL_SCAN_ERROR:
+ 	default:
+-		sprdwl_scan_done(vif, true);
++		/* The firmware refuses the first scan after the interface came
++		 * up. An aborted scan leaves wpa_supplicant waiting for good, a
++		 * finished one lets it go on and scan again by itself.
++		 */
++		sprdwl_scan_done(vif, p->type != SPRDWL_SCAN_ERROR);
+ 		sprdwl_sched_scan_done(vif, false);
+ 		if (p->type == SPRDWL_SCAN_ERROR)
+ 			wl_ndev_log(L_ERR, vif->ndev, "%s error!\n", __func__);
+@@ -2799,6 +2847,46 @@
+ 	bss_count = 0;
+ }
+ 
++/* After SAE the firmware puts the PMK behind the association response
++ * elements: dd 34 40:45:da:03 <PMK> <PMKID>. Take it out of the list:
++ * wpa_supplicant needs it for the 4-way handshake.
++ */
++static void sprdwl_take_sae_pmk(struct sprdwl_connect_info *conn_info)
++{
++	static const u8 prefix[4] = { 0x40, 0x45, 0xda, 0x03 };
++	u8 *ies = conn_info->resp_ie;
++	unsigned int in = 0, out = 0, len = conn_info->resp_ie_len;
++
++	if (!ies)
++		return;
++	while (in + 2 <= len) {
++		unsigned int elen = ies[in + 1];
++
++		if (in + 2 + elen > len)
++			break;
++		if (ies[in] == WLAN_EID_VENDOR_SPECIFIC &&
++		    elen == sizeof(prefix) + WLAN_PMK_LEN + WLAN_PMKID_LEN &&
++		    !memcmp(ies + in + 2, prefix, sizeof(prefix))) {
++			memcpy(conn_info->pmk, ies + in + 6, WLAN_PMK_LEN);
++			memcpy(conn_info->pmkid, ies + in + 6 + WLAN_PMK_LEN,
++			       WLAN_PMKID_LEN);
++			memzero_explicit(ies + in, 2 + elen);
++			conn_info->sae_pmk = true;
++		} else {
++			if (out != in)
++				memmove(ies + out, ies + in, 2 + elen);
++			out += 2 + elen;
++		}
++		in += 2 + elen;
++	}
++	if (in < len) {
++		if (out != in)
++			memmove(ies + out, ies + in, len - in);
++		out += len - in;
++	}
++	conn_info->resp_ie_len = out;
++}
++
+ void sprdwl_event_connect(struct sprdwl_vif *vif, u8 *data, u16 len)
+ {
+ 	u8 *pos = data;
+@@ -2889,7 +2977,9 @@
+ 	left -= sizeof(conn_info.bea_ie_len);
+ 	conn_info.bea_ie = pos;
+ out:
++	sprdwl_take_sae_pmk(&conn_info);
+ 	sprdwl_report_connection(vif, &conn_info, status_code);
++	memzero_explicit(conn_info.pmk, sizeof(conn_info.pmk));
+ }
+ 
+ void sprdwl_event_disconnect(struct sprdwl_vif *vif, u8 *data, u16 len)

@@ -11,13 +11,15 @@ SRC_URI = "${AMLOGIC_SOURCE_MIRROR}/uwe5631-aml-${UNISOC_REV}.tar.gz"
 SRC_URI += "file://0001-unisoc-amlogic-irq-trigger.patch file://0002-gtx-sdio-firmware-crc.patch file://gtx-wireless"
 SRC_URI[sha256sum] = "104b06b7e21df7b5c23531186fd8f3564c34d2b1f06e61ad3acc4f5ac8b0a4d0"
 S = "${UNPACKDIR}/uwe5631-aml-${UNISOC_REV}"
-PR = "r1"
+PR = "r2"
 
 inherit module update-rc.d
 INITSCRIPT_NAME = "gtx-wireless"
 INITSCRIPT_NAME:amlsd = "amlx3sd-unisoc"
 SRC_URI:append:amlsd = " file://amlx3sd-unisoc"
-INITSCRIPT_PARAMS = "start 18 2 3 4 5 . stop 82 0 1 6 ."
+# Right after udev: the firmware upload runs in the background, udev brings wlan0 up.
+INITSCRIPT_PARAMS = "start 06 S . stop 82 0 6 ."
+INITSCRIPT_PARAMS:amlsd = "start 18 2 3 4 5 . stop 82 0 1 6 ."
 
 EXTRA_OEMAKE += "-C ${STAGING_KERNEL_DIR} KERNEL_SRC=${STAGING_KERNEL_DIR} CFG_AML_WIFI_DEVICE_UWE5621=y \
     UNISOC_BSP_INCLUDE=${S}/BSP/include UNISOC_WIFI_CUS_CONFIG=/lib/firmware/uwewifi \
