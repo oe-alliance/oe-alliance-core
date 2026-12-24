@@ -1,0 +1,81 @@
+#!/usr/bin/python3
+# Put the U-Boot that the factory boot loader starts behind the 64 KiB
+# environment at the end of the env partition, in the eMMC layouts of
+# openATV and Android alike. Only slot 1 owns it, as when flashing.
+# --disable fills its place with zeros again, so the factory boot loader
+# boots as before; --enable writes it back; --status shows what is there.
+from os import fsync
+from sys import argv, exit
+from zlib import crc32
+
+DISK = "/dev/mmcblk0"
+ENV = 1286144 * 512
+ENV_SIZE = 65536
+IMAGE = ENV + 0x5FF000
+IMAGE_SIZE = 0x200004
+SOURCE = "/usr/share/gtx-uboot/u-boot.img"
+
+
+def readAt(disk, offset, size):
+	disk.seek(offset)
+	return disk.read(size)
+
+
+def status():
+	with open(DISK, "rb") as disk:
+		env = readAt(disk, ENV, ENV_SIZE)
+		current = readAt(disk, IMAGE, IMAGE_SIZE)
+	if int.from_bytes(env[:4], "little") != crc32(env[4:]):
+		print(f"No U-Boot environment found on {DISK}.")
+		return
+	bootcmd = next((x for x in env[4:].split(b"\0") if x.startswith(b"bootcmd=")), b"")
+	print(f"Boot command starts gtx-uboot: {'yes' if b' 0x5ff000 ' in bootcmd else 'no'}")
+	with open(SOURCE, "rb") as source:
+		image = source.read()
+	if current == image:
+		print("gtx-uboot: enabled, current version")
+	elif not any(current):
+		print("gtx-uboot: disabled")
+	elif crc32(current[:-4]).to_bytes(4, "big") == current[-4:]:
+		print("gtx-uboot: enabled, other version than this package")
+	else:
+		print("gtx-uboot: invalid, the factory boot loader skips it")
+
+
+def main():
+	if argv[1:] not in ([], ["--enable"], ["--disable"], ["--status"]):
+		exit("Usage: gtx-uboot-install [--enable | --disable | --status]")
+	if argv[1:] == ["--status"]:
+		status()
+		return
+	disable = argv[1:] == ["--disable"]
+	with open("/proc/cmdline") as fd:
+		if "rootsubdir=linuxrootfs1" not in fd.read().split():
+			print("All slots share the gtx-uboot of slot 1, it is changed there.")
+			return
+	if disable:
+		image = bytes(IMAGE_SIZE)
+	else:
+		with open(SOURCE, "rb") as source:
+			image = source.read()
+	with open(DISK, "rb") as disk:
+		env = readAt(disk, ENV, ENV_SIZE)
+		current = readAt(disk, IMAGE, len(image))
+	if int.from_bytes(env[:4], "little") != crc32(env[4:]):
+		exit(f"No U-Boot environment found on {DISK}, nothing written.")
+	if current == image:
+		return
+	with open("/sys/block/mmcblk0/ro") as flag:
+		if flag.read().strip() != "0":
+			print(f"{DISK} is read-only, gtx-uboot is not changed now.")
+			return
+	with open(DISK, "r+b", buffering=0) as disk:
+		disk.seek(IMAGE)
+		disk.write(image)
+		fsync(disk.fileno())
+		if readAt(disk, IMAGE, len(image)) != image:
+			exit("Read-back of gtx-uboot failed.")
+	print("gtx-uboot removed from the env partition." if disable else "gtx-uboot written to the env partition.")
+
+
+main()
