@@ -50,7 +50,6 @@ RRECOMMENDS:${PN} = "\
     enigma2-plugin-extensions-epgexport \
     enigma2-plugin-extensions-epgrefresh \
     enigma2-plugin-extensions-epgsearch \
-    enigma2-plugin-extensions-esame \
     enigma2-plugin-extensions-filecommander-orig \
     enigma2-plugin-extensions-fritzcall \
     enigma2-plugin-extensions-ftpbrowser \
@@ -77,9 +76,6 @@ RRECOMMENDS:${PN} = "\
     enigma2-plugin-extensions-simplerss \
     enigma2-plugin-extensions-spdyn \
     enigma2-plugin-extensions-srfmediathek \
-    enigma2-plugin-extensions-sudoku \
-    enigma2-plugin-extensions-tetris \
-    enigma2-plugin-extensions-vierg \
     enigma2-plugin-extensions-weatherplugin \
     enigma2-plugin-extensions-werbezapper \
     enigma2-plugin-extensions-zapstatistic \
