@@ -1,100 +1,53 @@
-DESCRIPTION = "E2m3ubouquet plugin"
-SUMMARY = "Update m3u to bouquets"
-MAINTAINER = "Suls"
-HOMEPAGE = "https://www.suls.co.uk/"
-SECTION = "extra"
-PRIORITY = "optional"
-LICENSE = "GPL-2.0-only"
+DESCRIPTION = "Creates bouquets, picons and the EPG import sources from the playlists of IPTV providers"
 require conf/license/license-gplv2.inc
 require conf/python/python3-compileall.inc
 
-RDEPENDS:${PN} = "python3-image python3-pillow"
+LICENSE = "GPL-3.0-only"
 
-inherit gettext gitpkgv
+RDEPENDS:${PN} = "python3-compression python3-crypt python3-html python3-json python3-netclient python3-pillow python3-requests python3-threading python3-twisted-web python3-xml"
+
+inherit gittag
+
+S = "${UNPACKDIR}/${BP}/src"
 
 SRCREV = "${AUTOREV}"
-PV = "0.9.0+git"
-PKGV = "0.9.0+git${GITPKGV}"
-PR = "r1"
+PV = "git"
+PKGV = "V${GITPKGVTAG}"
 
-SRC_URI = "git://github.com/oe-mirrors/e2m3u2bouquet-plugin.git;protocol=https;branch=master"
+inherit setuptools3-openplugins
 
-PLUGINPATH = "${libdir}/enigma2/python/Plugins/Extensions/E2m3u2bouquet"
-FILES:${PN} = "${PLUGINPATH}"
-D_FILES_PN = "${D}${FILES:${PN}}"
+SRC_URI = "git://github.com/oe-alliance-plugins/E2m3u2bouquet.git;protocol=https;branch=main"
 
-do_compile:append() {
-    cd ${S}/po
-    for f in $(find . -name *.po ); do
-        l=$(echo ${f%} | sed 's/\.po$//' | sed 's/.*\///')
-        mkdir -p ../locale/${l%}/LC_MESSAGES
-        msgfmt -o ../locale/${l%}/LC_MESSAGES/E2m3u2bouquet.mo $l.po
-    done
-}
-
-do_install() {
-    install -d ${D_FILES_PN}
-    install -d ${D_FILES_PN}/images
-    install -m 644 ${S}/images/*.png ${D_FILES_PN}/images
-    install -m 644 ${S}/*.py ${D_FILES_PN}
-    install -m 644 ${S}/setup.xml ${D_FILES_PN}
-    install -m 644 ${S}/LICENSE ${D_FILES_PN}
-    mkdir -p ${D_FILES_PN}/locale
-    cp -rf ${S}/locale/* ${D_FILES_PN}/locale
-}
-
-pkg_preinst:${PN}() {
+pkg_postinst:${PN}() {
 #!/bin/sh
-
-echo
-echo "********************************************"
-echo "Installing Engima2 IPTV E2m3u2bouquet plugin"
-echo "********************************************"
-echo
-if [ -d "/var/tmp/e2m3u2bouquet" ]; then
-  mv /var/tmp/e2m3u2bouquet /etc/enigma2 2>&1
-fi
-if [ ! -d "/etc/enigma2/e2m3u2bouquet/" ]; then
-  mkdir -p /etc/enigma2/e2m3u2bouquet/ 2>&1
-fi
-if [ -f "/var/tmp/config.xml" -a ! -f "/etc/enigma2/e2m3u2bouquet/config.xml" ]; then
-  mv  /var/tmp/config.xml /etc/enigma2/e2m3u2bouquet/ 2>&1
+# Take back the providers: postrm moves them to /var/tmp. The postrm of the
+# versions before V0.12 does this at an update, too.
+[ -n "$D" ] && exit 0
+if [ -d /var/tmp/e2m3u2bouquet ] && [ ! -f /etc/enigma2/e2m3u2bouquet/config.xml ]; then
+    mkdir -p /etc/enigma2/e2m3u2bouquet
+    cp -a /var/tmp/e2m3u2bouquet/. /etc/enigma2/e2m3u2bouquet/ && rm -rf /var/tmp/e2m3u2bouquet
 fi
 exit 0
 }
 
 pkg_postrm:${PN}() {
 #!/bin/sh
-
-echo "********************************************"
-echo "Removing IPTV bouquets"
-echo "********************************************"
-echo
-cd /etc/enigma2/
-sed -i '/suls_iptv/d' bouquets.tv
-rm -f bouquets.tv.bak
-echo
-echo "********************************************"
-echo "Removing files"
-echo "********************************************"
-echo
-rm -r /usr/lib/enigma2/python/Plugins/Extensions/E2m3u2bouquet > /dev/null 2>&1
-if [ -d "/var/tmp" ]; then
-  mv /etc/enigma2/e2m3u2bouquet /var/tmp 2>&1
-else
-  rm -r /etc/enigma2/e2m3u2bouquet > /dev/null 2>&1
+# Keep the bouquets and the providers at an update.
+[ -n "$D" ] && exit 0
+[ "$1" = "upgrade" ] && exit 0
+if [ -f /etc/enigma2/bouquets.tv ]; then
+    sed -i '/suls_iptv/d' /etc/enigma2/bouquets.tv
 fi
-find /etc/enigma2/ -type f -name '*suls_iptv*' -delete
-find /etc/epgimport/ -type f -name '*suls_iptv*' -delete
-echo
-echo "********************************************"
-echo "Engima2 IPTV E2m3u2bouquet plugin uninstalled"
-echo "********************************************"
-echo
-echo "********************************************"
-echo "Restart box to complete uninstall"
-echo "********************************************"
+rm -f /etc/enigma2/bouquets.tv.bak
+find /etc/enigma2 -maxdepth 1 -type f -name '*suls_iptv*' -delete
+if [ -d /etc/epgimport ]; then
+    find /etc/epgimport -maxdepth 1 -type f -name '*suls_iptv*' -delete
+fi
+if [ -d /etc/enigma2/e2m3u2bouquet ]; then
+    rm -rf /var/tmp/e2m3u2bouquet
+    mv /etc/enigma2/e2m3u2bouquet /var/tmp/
+fi
+rm -rf ${libdir}/enigma2/python/Plugins/Extensions/E2m3u2bouquet
+echo "The IPTV bouquets are removed, please restart the receiver."
 exit 0
 }
-
-INSANE_SKIP:${PN} += "already-stripped file-rdeps ldflags"
