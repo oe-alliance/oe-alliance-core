@@ -26,3 +26,21 @@ do_deploy() {
     install -m 0644 ${B}/gtx/bootmenu.bin ${B}/gtx/bootmenu.scr ${DEPLOYDIR}/gtx-bootmenu/
 }
 addtask deploy after do_compile before do_build
+
+do_install() {
+    install -d ${D}${datadir}/gtx-bootmenu
+    install -m 0644 ${B}/gtx/bootmenu.bin ${B}/gtx/bootmenu.scr ${D}${datadir}/gtx-bootmenu/
+    install -m 0755 ${S}/install.sh ${D}${datadir}/gtx-bootmenu/
+}
+
+FILES:${PN} = "${datadir}/gtx-bootmenu"
+# bootmenu.bin is a raw U-Boot standalone program, not an ELF file.
+INSANE_SKIP:${PN} = "arch"
+
+# The image has the menu in its startup partition already; an update puts the
+# new one there from slot 1, install.sh checks the slot first.
+pkg_postinst:${PN}() {
+#!/bin/sh
+[ -n "$D" ] && exit 0
+sh ${datadir}/gtx-bootmenu/install.sh || true
+}
