@@ -1,5 +1,5 @@
 PV = "4.25.0"
-PR = "r2"
+PR = "r3"
 HOMEPAGE = "https://www.samba.org/"
 SECTION = "console/network"
 
