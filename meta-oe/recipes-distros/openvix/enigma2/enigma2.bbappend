@@ -26,3 +26,6 @@ INSANE_SKIP:${PN}:append:openvix = " dev-so"
 
 # WebP pictures (ePicLoad, loadWEBP)
 DEPENDS:append:openvix = " libwebp"
+
+
+RDEPENDS:${PN}:append:openvix = " python3-chardet"
