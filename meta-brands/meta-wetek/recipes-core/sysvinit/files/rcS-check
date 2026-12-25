@@ -1,0 +1,21 @@
+#!/bin/sh
+#
+# rcS and a second try when it ends before udev was started: seen once in
+# about 170 starts of the WeTek Play, 0.3 s after its begin and without a
+# message. Without devices Enigma2 only crashed and started again until the
+# power was cut. The status for the search of the cause goes to the kernel log.
+#
+
+# not handed down to the services, other than an ignored signal
+trap : HUP TERM
+
+n=1
+while [ $n -le 2 ]; do
+	/etc/init.d/rcS
+	status=$?
+	# made by /etc/init.d/udev
+	[ -d /dev/uuid ] && break
+	echo "rcS-check: try $n ended early, status $status" > /dev/kmsg
+	n=$(($n + 1))
+done
+exit 0

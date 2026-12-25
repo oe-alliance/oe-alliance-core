@@ -3,7 +3,7 @@ DESCRIPTION = "The SD card image has a 1 GiB root partition. On the first boot t
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-COMPATIBLE_MACHINE = "^wetek-gxbb$"
+COMPATIBLE_MACHINE = "^(wetek-gxbb|wetekplay)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 INHIBIT_DEFAULT_DEPS = "1"
 

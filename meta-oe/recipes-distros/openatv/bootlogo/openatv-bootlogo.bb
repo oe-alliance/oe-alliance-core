@@ -215,6 +215,9 @@ do_deploy() {
 do_deploy:append:gtxcombo() {
     install -m 0644 ${S}/splash1280.jpg ${DEPLOYDIR}/${BOOTLOGO_FILENAME}
 }
+do_deploy:append:wetekplay() {
+    install -m 0644 ${S}/splash1280.jpg ${DEPLOYDIR}/splash1280.jpg
+}
 
 addtask deploy before do_package after do_install
 

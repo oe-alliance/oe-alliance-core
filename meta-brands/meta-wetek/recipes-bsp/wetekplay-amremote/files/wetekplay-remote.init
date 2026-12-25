@@ -1,0 +1,26 @@
+#!/bin/sh
+#
+# Key codes of the remotes for the IR receiver of the first WeTek Play
+# (/dev/amremote): that of the Play and that of the Play2, both at the same
+# time. Other tables: put their names into /etc/amremote/remote, up to four,
+# e.g. "wetek" for the remote of the Play alone.
+
+NAMES="wetek wetek_play2"
+[ -s /etc/amremote/remote ] && NAMES=$(cat /etc/amremote/remote)
+
+case "$1" in
+start|restart|reload)
+	set --
+	for name in $NAMES; do
+		[ -f "/etc/amremote/$name.conf" ] && set -- "$@" "/etc/amremote/$name.conf"
+	done
+	[ $# -gt 0 ] || set -- /etc/amremote/wetek.conf
+	/usr/bin/remoteload "$@"
+	;;
+stop)
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

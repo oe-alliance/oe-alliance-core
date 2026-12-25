@@ -1,0 +1,58 @@
+#!/bin/sh
+#
+# Video decoding service for the first WeTek Play: the player drives the
+# video decoder device of the kernel and this service feeds the hardware
+# decoder for it.
+
+# Started at S05 for the boot logo: a PID file in /var/run (tmpfs) was gone
+# by the time Kodi stopped the service, the restart loop kept running and
+# took the video plane back from Kodi. /dev is there from the start.
+PIDFILE=/dev/.dreamvideod.pid
+
+case "$1" in
+start)
+	if [ -f $PIDFILE ]; then
+		grep -qs dreamvideod /proc/$(cat $PIDFILE)/cmdline && exit 0
+		rm -f $PIDFILE
+	fi
+	# restarted if it ends; the reason goes to the syslog. A session of
+	# its own keeps the loop out of the process group of the boot scripts.
+	setsid /bin/sh -c '
+		while true; do
+			/usr/bin/dreamvideod
+			rc=$?
+			if [ $rc -gt 128 ]; then
+				logger -p daemon.err -t dreamvideod "killed by signal $((rc - 128)), restarting"
+			else
+				logger -p daemon.err -t dreamvideod "exited with code $rc, restarting"
+			fi
+			sleep 1
+		done' </dev/null >/dev/null 2>&1 &
+	echo $! > $PIDFILE
+	;;
+stop)
+	[ -f $PIDFILE ] && kill $(cat $PIDFILE) 2>/dev/null
+	rm -f $PIDFILE
+	# a restart loop without a PID file (started by an older script)
+	for p in /proc/[0-9]*; do
+		case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in
+		*"while true"*/usr/bin/dreamvideod*) kill ${p#/proc/} 2>/dev/null ;;
+		esac
+	done
+	start-stop-daemon -K -q -x /usr/bin/dreamvideod
+	# the boot logo sets this mode first: a switch of the mode under its
+	# still picture leaves that at half its lines in 1080i
+	mode=$(cat /proc/stb/video/videomode 2>/dev/null)
+	[ -n "$mode" ] && [ "$mode" != "$(cat /etc/videomode 2>/dev/null)" ] && echo "$mode" > /etc/videomode
+	;;
+restart)
+	$0 stop
+	$0 start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac
+
+exit 0

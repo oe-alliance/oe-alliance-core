@@ -1,0 +1,57 @@
+#!/bin/sh
+#
+# Bluetooth part of the AP6210 (BCM20702A1) on the UART ttyS1. It comes up
+# with 115200 baud and the same address on every box.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+TTY=/dev/ttyS1
+SPEED=2000000
+
+RFKILL=
+for r in /sys/class/rfkill/rfkill*; do
+	[ "$(cat "$r/name" 2>/dev/null)" = bt-dev ] && RFKILL=$r
+done
+
+# the factory MAC of eth0, which U-Boot passes as mac=, plus one
+address() {
+	mac=$(sed -n 's/^\(.* \)*mac=\([0-9A-Fa-f:]\{17\}\).*/\2/p' /proc/cmdline)
+	[ -n "$mac" ] && printf '%s:%02X' "${mac%:*}" $(((0x${mac##*:} + 1) & 255))
+}
+
+attached() {
+	pid=$(pidof hciattach) && grep -q "$TTY" /proc/${pid%% *}/cmdline
+}
+
+attach() {
+	modprobe hci_uart
+	for try in 1 2 3; do
+		echo 1 > "$RFKILL/soft"
+		echo 0 > "$RFKILL/soft"
+		usleep 200000
+		hciattach -s 115200 -t 10 $TTY bcm43xx $SPEED flow nosleep $(address) >/dev/null 2>&1 && return
+	done
+	logger -t bluetooth "no answer of the Bluetooth chip on $TTY"
+	echo 1 > "$RFKILL/soft"
+}
+
+case "$1" in
+start)
+	[ -n "$RFKILL" ] || exit 0
+	attached && exit 0
+	attach &
+	;;
+stop)
+	attached && kill "${pid%% *}"
+	[ -n "$RFKILL" ] && echo 1 > "$RFKILL/soft"
+	;;
+restart)
+	$0 stop
+	sleep 1
+	$0 start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac
+exit 0
