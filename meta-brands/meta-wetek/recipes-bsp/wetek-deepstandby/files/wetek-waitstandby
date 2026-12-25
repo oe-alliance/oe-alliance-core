@@ -1,0 +1,119 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+#
+# Deep standby with a remote control taught in the recovery: the standby
+# firmware knows only the remote of the box. The system stays on, picture and
+# LED off, until the power key of either remote or the next timer. Follows
+# enigma2-deepstandby of the GX boxes (amlgx-deepstandby, Mutant Legend).
+#
+# Run by wetek-deepstandby, which has unmounted and switched off USB before.
+
+from array import array
+from fcntl import ioctl
+from glob import glob
+from os import O_NONBLOCK, O_RDONLY, O_RDWR, close, open as osOpen, read
+from os.path import basename
+from select import select
+from struct import Struct, pack, pack_into, unpack_from
+from sys import exit
+from time import sleep, time
+
+BLANK = "/sys/class/graphics/fb0/blank"
+LED = "/proc/stb/fp/led0_pattern"
+WAKEUP = "/proc/stb/fp/wakeup_time"
+WAS_TIMER = "/proc/stb/fp/was_timer_wakeup"
+EVENT = Struct("llHHi")
+EV_KEY = 1
+POWER_KEYS = (116, 0x164)  # KEY_POWER, KEY_POWER2
+DRM_SET_MASTER, DRM_GETRESOURCES, DRM_SETCRTC = 0x641e, 0xc04064a0, 0xc06864a2
+
+
+def write(path, text):
+	try:
+		with open(path, "w") as sink:
+			sink.write(text)
+	except OSError as error:
+		print(f"wetek-waitstandby: {path}: {error}", flush=True)
+
+
+def hdmiOff():
+	"""Switches the HDMI output off, as DRM master: a CRTC without a mode.
+	The OSD of Enigma2 (e2osd of meson-drm) takes it back at the close."""
+	paths = glob("/sys/class/drm/card*-HDMI-A-1")
+	if not paths:
+		return None
+	fd = osOpen("/dev/dri/" + basename(paths[0]).split("-")[0], O_RDWR)
+	try:
+		ioctl(fd, DRM_SET_MASTER)
+		# struct drm_mode_card_res: 4 pointers, counts of fbs, crtcs, connectors, encoders
+		crtcs = array("I", [0] * 8)
+		resources = bytearray(64)
+		pack_into("Q", resources, 8, crtcs.buffer_info()[0])
+		pack_into("I", resources, 36, len(crtcs))
+		ioctl(fd, DRM_GETRESOURCES, resources)
+		for crtc in crtcs[:min(unpack_from("I", resources, 36)[0], len(crtcs))]:
+			# struct drm_mode_crtc: no connector, no framebuffer, no mode
+			ioctl(fd, DRM_SETCRTC, bytearray(pack("QII", 0, 0, crtc).ljust(104, b"\0")))
+	except OSError as error:
+		print(f"wetek-waitstandby: HDMI: {error}", flush=True)
+		close(fd)
+		return None
+	return fd
+
+
+def wakeupTime():
+	try:
+		with open(WAKEUP) as source:
+			return int(source.read())
+	except (OSError, ValueError):
+		return 0
+
+
+def wait(wakeup):
+	devices = [osOpen(path, O_RDONLY | O_NONBLOCK) for path in sorted(glob("/dev/input/event*"))]
+	try:
+		while True:
+			now = time()
+			if 0 < wakeup <= now:
+				return "timer"
+			# look at the clock again now and then: it may be set meanwhile
+			timeout = min(60.0, wakeup - now) if wakeup > now else 60.0
+			if not devices:
+				sleep(timeout)
+				continue
+			for fd in select(devices, [], [], timeout)[0]:
+				try:
+					data = read(fd, EVENT.size * 64)
+				except OSError:
+					devices.remove(fd)
+					continue
+				for offset in range(0, len(data) - EVENT.size + 1, EVENT.size):
+					_, _, kind, code, value = EVENT.unpack_from(data, offset)
+					if kind == EV_KEY and code in POWER_KEYS and value == 1:
+						return "power key"
+	finally:
+		for fd in devices:
+			close(fd)
+
+
+def main():
+	wakeup = wakeupTime()
+	if wakeup <= time():
+		wakeup = 0
+	write(WAS_TIMER, "0")
+	write(BLANK, "1")
+	write(LED, "0")
+	display = hdmiOff()
+	reason = wait(wakeup)
+	if display is not None:
+		close(display)
+	# Enigma2 records in standby after a timer wakeup
+	write(WAS_TIMER, "1" if reason == "timer" else "0")
+	write(LED, "ffffffff")
+	write(BLANK, "0")
+	print(f"wetek-waitstandby: woken by the {reason}", flush=True)
+	return 0
+
+
+if __name__ == "__main__":
+	exit(main())

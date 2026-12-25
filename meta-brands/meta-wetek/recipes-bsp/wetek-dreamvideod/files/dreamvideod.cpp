@@ -73,6 +73,29 @@ extern "C" {
  * blocks or a picture that stops.
  */
 static size_t MAX_INFLIGHT = 8;
+/*
+ * In 2160p every picture takes 28 MB: 12 for itself and 16 for the compressed
+ * reference the HEVC core writes besides. With 1 GB of RAM (cma=512M, WeTek
+ * Hub) the decoder found no memory for its references and gave up every few
+ * seconds; with four pictures UHD1 runs at its 50 fps (25.12.2026).
+ */
+static const size_t MAX_INFLIGHT_2160P_SMALL = 4;
+static const unsigned long SMALL_CMA_KB = 768 * 1024;
+static bool g_smallMemory = false;
+
+static bool smallMemory()
+{
+	FILE *f = fopen("/proc/meminfo", "r");
+	char line[128];
+	unsigned long kb = 0;
+	if (!f)
+		return false;
+	while (fgets(line, sizeof(line), f))
+		if (sscanf(line, "CmaTotal: %lu kB", &kb) == 1)
+			break;
+	fclose(f);
+	return kb && kb < SMALL_CMA_KB;
+}
 
 /* the stream types of VIDEO_SET_STREAMTYPE (Enigma2, dvbmediasink) */
 enum {
@@ -382,6 +405,7 @@ class Device
 	std::map<uint64_t, AVFrame *> m_frames;
 	/* of them deinterlaced fields: two make one picture of the limit */
 	size_t m_fields = 0;
+	size_t m_limit = MAX_INFLIGHT;
 
 	static bool isField(const AVFrame *f)
 	{
@@ -406,6 +430,14 @@ public:
 		return m_frames.size() - m_fields + (m_fields + 1) / 2;
 	}
 
+	/* the pictures the kernel may hold */
+	size_t limit() const { return m_limit; }
+	void setPictureWidth(unsigned int width)
+	{
+		m_limit = g_smallMemory && width > 1920 ?
+			std::min(MAX_INFLIGHT, MAX_INFLIGHT_2160P_SMALL) : MAX_INFLIGHT;
+	}
+
 	/* pictures the kernel is done with */
 	void reclaim()
 	{
@@ -428,7 +460,7 @@ public:
 	 */
 	void waitRoom()
 	{
-		for (int i = 0; i < 100 && inflight() >= MAX_INFLIGHT && !g_quit; i++) {
+		for (int i = 0; i < 100 && inflight() >= m_limit && !g_quit; i++) {
 			struct pollfd p = {m_fd, POLLOUT | POLLPRI, 0};
 			int ret = poll(&p, 1, 20);
 			if (ret > 0 && (p.revents & POLLPRI))
@@ -1460,6 +1492,12 @@ public:
 		m_failures = 0;
 	}
 
+	/* gives the buffers back, once the pictures out of them are gone */
+	void drop()
+	{
+		dropSession();
+	}
+
 	/*
 	 * The two fields of interlaced picture @src in @out, the first of
 	 * them nullptr for the first picture of a sequence; false: show @src
@@ -1795,6 +1833,10 @@ class Decoder
 		    info.progressive ? "progressive" : "interlaced");
 		m_info = info;
 		m_infoSent = true;
+		m_dev.setPictureWidth(w);
+		/* never interlaced: the field buffers of the last service, 80 MB */
+		if (w > 1920)
+			m_di.drop();
 		m_dev.setInfo(info);
 	}
 
@@ -2172,6 +2214,8 @@ int main(int argc, char **argv)
 		g_esDump = fopen(v, "wb");
 	if (const char *v = getenv("DREAMVIDEOD_INFLIGHT"))
 		MAX_INFLIGHT = strtoul(v, nullptr, 10);
+	else
+		g_smallMemory = smallMemory();
 	signal(SIGTERM, onSignal);
 	signal(SIGINT, onSignal);
 	av_log_set_level(g_debug ? AV_LOG_WARNING : AV_LOG_QUIET);
@@ -2234,7 +2278,7 @@ int main(int argc, char **argv)
 			}
 		}
 		/* in a freeze and with enough pictures queued the data waits */
-		bool room = dev.inflight() < MAX_INFLIGHT;
+		bool room = dev.inflight() < dev.limit();
 		short events = POLLPRI | POLLOUT;
 		if (room && state.play_state == VIDEO_PLAYING)
 			events |= POLLIN;

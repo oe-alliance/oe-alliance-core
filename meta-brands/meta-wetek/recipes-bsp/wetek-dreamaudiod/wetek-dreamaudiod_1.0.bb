@@ -2,7 +2,7 @@ SUMMARY = "Audio decoding service for the WeTek Play2"
 DESCRIPTION = "The S905 has no audio decoder. The kernel offers one per audio decoder of the DVB API (dreamaudio); this service decodes or packs the audio for it and writes it with its PTS to the AIU S/PDIF FIFO, whose driver paces the output by the DVB system time clock."
 require conf/license/license-gplv2.inc
 
-COMPATIBLE_MACHINE = "^wetekplay2$"
+COMPATIBLE_MACHINE = "^wetek-gxbb$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 PR = "r3"

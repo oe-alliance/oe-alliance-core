@@ -11,6 +11,7 @@
 #   Install Enigma2  eMMC or multiboot ZIP (download or USB/SD) into the eMMC (first
 #                    installation replaces Android) or into a slot
 #   Multiboot        slots 2..8, default slot
+#   Remote control   teach another infrared remote (rcteach.py)
 #
 # Structure follows oe-alliance/gtx-recovery (GT Combo C20).
 
@@ -33,6 +34,8 @@ from time import monotonic, sleep
 from urllib.request import Request, urlopen
 from zipfile import BadZipFile, ZipFile
 from zlib import crc32
+
+from rcteach import KEYMAP, RCU_REQUIRED, keymapText, loadKeymap, menuKeys, menuKeysSaved, readText, saveKeymap, saveMenuKeys, teach
 
 MODEL = "wetekplay2"
 DATA = "/usr/share/wetek-recovery"
@@ -82,7 +85,13 @@ KERNEL_SECTORS = 32 * MIB
 FACTORY_AREAS = (("bootloader", 0, 4 << 20), ("reserved", 36 << 20, 64 << 20), ("bootarea", 620 << 20, 8 << 20), ("env", 628 << 20, 8 << 20), ("logo", 644 << 20, 32 << 20))
 ENV_OFFSET = 628 << 20
 ENV_SIZE = 0x10000
-FACTORY_BOOTCMD = "cfgload; run storeboot"
+# The SD card starts first from the factory on: cfgload runs its boot.ini. The
+# U-Boot of the Hub from 2016 has no cfgload and starts nothing but Android
+# ("run storeboot"); there SD_SCRIPT runs boot.scr of the SD card, the same
+# script (activateSdStart). Without a card Android still starts.
+ANDROID_BOOTCMD = "run storeboot"
+SD_RUN = "wetek_sd"
+SD_SCRIPT = "if mmcinfo; then if fatload mmc 0:1 0x22100000 boot.scr; then autoscr 0x22100000; fi; fi"
 EMMC_RUN = "wetek_emmc"
 # boot.scr at 620 MiB (sector 0x136000), 256 KiB; autoscr checks its CRC
 EMMC_SCRIPT = "mmc dev 1; if mmc read 0x22100000 0x136000 0x200; then autoscr 0x22100000; fi"
@@ -104,10 +113,11 @@ ANDROID_VARS = {
 	"recovery_from_flash": "echo Android was replaced by Enigma2",
 }
 SAVED_PREFIX = "wetek_factory_"
+# {sd}: sdCommand()
 BOOTCMDS = {
-	"emmc": f"run {EMMC_RUN}; cfgload; run {RESCUE_RUN}",
-	"sd": f"cfgload; run {EMMC_RUN}; run {RESCUE_RUN}",
-	"factory": FACTORY_BOOTCMD,
+	"emmc": "run " + EMMC_RUN + "; {sd}; run " + RESCUE_RUN,
+	"sd": "{sd}; run " + EMMC_RUN + "; run " + RESCUE_RUN,
+	"factory": "{sd}; " + ANDROID_BOOTCMD,
 }
 # start commands of earlier installations, still recognised
 OLD_BOOTCMDS = {
@@ -120,6 +130,7 @@ SECTIONS = (
 	("Restore backup", "Verify a saved backup or write it back to this receiver: the whole eMMC or only the boot areas."),
 	("Install Enigma2", "Install an Enigma2 multiboot image into the internal eMMC or into a slot. The first installation into the eMMC replaces Android."),
 	("Multiboot", f"Set up the slots 1 to {SLOTS} and choose the slot that starts by default."),
+	("Remote control", "Teach another infrared remote control. The boot menu, this recovery and Enigma2 in all slots use its keys besides those of the remote of the box."),
 	("System information", "Board, kernel, eMMC, media, start settings and network."),
 	("Power", "Restart the receiver or power it off."),
 )
@@ -403,12 +414,48 @@ def writeEnv(values):
 		raise OSError("The U-Boot environment reads back differently.")
 
 
+def sdCommand():
+	# What starts the SD card in this U-Boot
+	return "cfgload" if b"cfgload" in readArea(EMMC, 0, 4 << 20) else f"run {SD_RUN}"
+
+
 def startMode(values):
 	bootcmd = values.get("bootcmd", "")
 	for mode, command in BOOTCMDS.items():
-		if bootcmd == command:
+		if bootcmd == command.format(sd=sdCommand()):
 			return mode
-	return OLD_BOOTCMDS.get(bootcmd)
+	return "factory" if bootcmd == ANDROID_BOOTCMD else OLD_BOOTCMDS.get(bootcmd)
+
+
+def setSdStart(values):
+	if sdCommand() != "cfgload":
+		values[SD_RUN] = SD_SCRIPT
+
+
+def sdStartMissing():
+	# U-Boot skips the SD card this recovery came from: it was started with
+	# the reset button
+	return bootDisk() == SD and hasLayout(SD) and readEnv()[1].get("bootcmd") == ANDROID_BOOTCMD
+
+
+def activateSdStart(progress):
+	# Only the start command changes. The environment as it was is kept on the
+	# boot partition of the SD card.
+	raw, values = readEnv()
+	progress("Saving the start settings")
+	with mounted(part(SD, 1), writable=True) as boot:
+		if not exists(join(boot, "boot.scr" if sdCommand() != "cfgload" else "boot.ini")):
+			raise ValueError("This SD card has no boot script. Write the card again.")
+		target = join(boot, "factory", "env-first.bin")
+		if not exists(target):
+			makedirs(join(boot, "factory"), exist_ok=True)
+			with open(target, "wb") as sink:
+				sink.write(raw)
+				fsync(sink.fileno())
+	setSdStart(values)
+	values["bootcmd"] = BOOTCMDS["factory"].format(sd=sdCommand())
+	writeEnv(values)
+	return "The receiver starts from the SD card now.\nWithout a card it starts Android as before."
 
 
 def setStartMode(mode, progress):
@@ -417,7 +464,8 @@ def setStartMode(mode, progress):
 		saveFactoryEnv(raw)
 	if mode != "factory" and not hasLayout(EMMC):
 		raise ValueError("Install Enigma2 into the eMMC first.")
-	values["bootcmd"] = BOOTCMDS[mode]
+	setSdStart(values)
+	values["bootcmd"] = BOOTCMDS[mode].format(sd=sdCommand())
 	if mode == "factory":
 		values.pop(EMMC_RUN, None)
 		values.pop(EMMC_PARTS_VAR, None)
@@ -686,6 +734,30 @@ def checkEmmcFactory():
 	readEnv()
 	if b"U-Boot 2015" not in readArea(EMMC, 0, 4 << 20):
 		raise ValueError("No WeTek U-Boot found in the eMMC.")
+	checkFactoryTable(readArea(EMMC, 36 << 20, 24 + 40 * 32))
+
+
+# Android partitions the installation replaces
+REPLACED = ("cache", "instaboot", "boot", "system", "data")
+
+
+def checkFactoryTable(table):
+	# The layout of EMMC_PARTS comes from the Play2. Another model or factory
+	# firmware may have its partitions elsewhere: only those of Android are
+	# written, reserved (keys) and env are where this recovery expects them.
+	# Header: magic, version, count, checksum; entries: name, size, offset, mask
+	count, checksum = unpack_from("<iI", table, 16)
+	if not 0 < count <= 32 or checksum != sum(unpack_from("<10I", table, 24)) * count & 0xffffffff:
+		raise ValueError("The Amlogic partition table of the eMMC is damaged. Nothing was written.")
+	entries = {}
+	for number in range(count):
+		name, size, offset, _ = unpack_from("<16sQQI", table, 24 + 40 * number)
+		entries[name.split(b"\0")[0].decode(errors="replace")] = (offset, size)
+	total = sectors(EMMC) * 512
+	used = [(start * 512, size * 512 if size else total - start * 512) for start, size in EMMC_PARTS.values()] + [BOOT_AREA]
+	hit = [name for name, (start, length) in entries.items() if name not in REPLACED and any(offset < start + length and start < offset + size for offset, size in used)]
+	if hit or entries.get("reserved", (0, 0))[0] != 36 << 20 or entries.get("env", (0, 0))[0] != ENV_OFFSET:
+		raise ValueError("The eMMC of this receiver is laid out differently" + (f" ({', '.join(hit)})" if hit else "") + ". Enigma2 can only run from the SD card. Nothing was written.")
 
 
 def bootDisk():
@@ -1102,6 +1174,8 @@ def systemInfo():
 		_, values = readEnv()
 		mode = startMode(values)
 		lines.append(f"Start: {dict(emmc='eMMC first', sd='SD card first', factory='factory').get(mode, 'changed: ' + values.get('bootcmd', '?'))}")
+		if sdStartMissing():
+			lines.append("The SD card does not start by itself, only with the reset button")
 		if startSettingsLost():
 			lines.append("The eMMC does not start: use Back up eMMC, Repair the eMMC boot partition")
 	except (OSError, ValueError) as error:
@@ -1347,6 +1421,76 @@ class Recovery:
 				writeStartup(disk, [], default=present[slot])
 				self.show("Default slot saved", f"The {label} starts slot {present[slot]}.")
 
+	def loadRemote(self):
+		# the remote taught before
+		for disk in (bootDisk(), SD, EMMC):
+			if not hasLayout(disk):
+				continue
+			with mounted(part(disk, 1)) as boot:
+				if not isfile(join(boot, KEYMAP)):
+					continue
+				copyfile(join(boot, KEYMAP), f"/run/{KEYMAP}")
+				keys = menuKeys(readText(f"/run/{KEYMAP}"))
+				saved = menuKeysSaved(boot, keys)
+			if not saved:
+				with mounted(part(disk, 1), writable=True) as boot:
+					saveMenuKeys(boot, keys)
+			loadKeymap(f"/run/{KEYMAP}")
+			return True
+		return False
+
+	def remote(self):
+		disks = [x for x in (SD, EMMC) if hasLayout(x)]
+		if not disks:
+			raise ValueError("No medium with the Enigma2 layout to save the keys on.")
+		taught = exists(f"/run/{KEYMAP}")
+		labels = ["Back", "Teach a remote control"] + (["Forget the taught remote control"] if taught else [])
+		action = self.choose("Remote control", labels, "The remote of the box keeps working. " + ("Another one is taught, teaching again replaces it." if taught else "No other one is taught."))
+		if action == 1:
+			self.teachRemote(disks)
+		elif action == 2 and self.confirm("Forget the remote control?", "Forget", "The boot menu, the recovery and Enigma2 no longer use the taught keys, after a restart."):
+			for disk in disks:
+				with mounted(part(disk, 1), writable=True) as boot:
+					if exists(join(boot, KEYMAP)):
+						remove(join(boot, KEYMAP))
+					saveMenuKeys(boot, "")
+			remove(f"/run/{KEYMAP}")
+			self.show("Remote control", "The taught remote control is forgotten.")
+
+	def teachRemote(self, disks):
+		def draw(line, body):
+			self.ui.wetekMenu(self.section, b"Teach the remote control", body.encode(), (c_char_p * 1)(line.encode()), 1, 0)
+
+		try:
+			learned, skipped = teach(draw, self.ui.wetekTick)
+			if learned:
+				text = keymapText(learned)
+				saveKeymap("/run", text)
+				for disk in disks:
+					with mounted(part(disk, 1), writable=True) as boot:
+						saveKeymap(boot, text)
+						saveMenuKeys(boot, menuKeys(text))
+		finally:
+			# back to the protocols and keys in use, without the presses so far
+			if exists(f"/run/{KEYMAP}"):
+				loadKeymap(f"/run/{KEYMAP}")
+			for fd in self.devices.values():
+				close(fd)
+			self.devices = {}
+		if not learned:
+			self.show("Nothing taught", "No key was received. The remote control setting is as before.")
+			return
+		keys = {key for key, _ in learned.values()}
+		missing = [x[4:] for x in RCU_REQUIRED if x not in keys]
+		body = f"{len(learned)} keys saved. This recovery uses them now, the boot menu and Enigma2 in all slots from their next start."
+		if not menuKeys(text):
+			body += "\nThe boot menu knows only NEC remotes, use that of the box there."
+		if skipped:
+			body += f"\nSkipped: {', '.join(skipped[:12])}{' ...' if len(skipped) > 12 else ''}"
+		if missing:
+			body += f"\nMissing for the menus: {', '.join(missing)}."
+		self.show("Remote control saved", body)
+
 	def operation(self):
 		index = self.section
 		if index == 0:
@@ -1358,14 +1502,30 @@ class Recovery:
 		elif index == 3:
 			self.multiboot()
 		elif index == 4:
-			self.show("System information", systemInfo())
+			self.remote()
 		elif index == 5:
+			self.show("System information", systemInfo())
+		elif index == 6:
 			option = self.choose("Power", ["Back", "Restart", "Power off"])
 			if option in (1, 2):
 				run(["sync"], check=False)
 				run(["busybox", "reboot" if option == 1 else "poweroff", "-f"], check=False)
 
+	def sdStart(self):
+		# Offered at every start until it is done, the first line is selected
+		try:
+			if sdStartMissing() and self.choose("Start from the SD card?", ["Activate", "Not now"], "This receiver starts only Android by itself. Activate the SD card start once, then Enigma2 starts from this card. Without a card Android still starts.") == 0:
+				self.show("Start from the SD card", self.runTask(activateSdStart) + "\nRestart under Power.")
+		except (OSError, ValueError, CalledProcessError) as error:
+			print(f"sd start: {error}", flush=True)
+			self.show("Operation stopped", str(error))
+
 	def loop(self):
+		try:
+			self.loadRemote()
+		except (OSError, CalledProcessError) as error:
+			print(f"remote control: {error}", flush=True)
+		self.sdStart()
 		while True:
 			self.section = self.choose("", (), home=True)
 			try:

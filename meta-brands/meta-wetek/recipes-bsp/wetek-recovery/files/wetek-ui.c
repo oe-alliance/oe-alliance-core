@@ -12,11 +12,11 @@
 static struct ui_context display;
 static const char *const sections[] = {
 	"Back up eMMC", "Restore backup", "Install Enigma2", "Multiboot",
-	"System information", "Power"
+	"Remote control", "System information", "Power"
 };
 static const char *const icons[] = {
 	UI_ICON_BACKUP, UI_ICON_RESET, UI_ICON_FLASH, UI_ICON_SLOT,
-	UI_ICON_REPORT, UI_ICON_RESTART
+	UI_ICON_PLUGINS, UI_ICON_REPORT, UI_ICON_RESTART
 };
 #define SECTION_COUNT ((int)(sizeof(sections) / sizeof(*sections)))
 #define RECEIVER_NAME "WeTek Play2"

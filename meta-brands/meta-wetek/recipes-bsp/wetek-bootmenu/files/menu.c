@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
- * Boot menu of the WeTek Play2 (GXBB): a standalone application for "go" of
+ * Boot menu of the WeTek Play2 and Hub (GXBB): a standalone application for "go" of
  * the WeTek U-Boot 2015.01. The infrared remote selects an Enigma2 slot, the
  * recovery or the other medium, with a countdown on the default slot.
  * Taken from oe-alliance/gtx-bootmenu (GT Combo), the drawing and the font
@@ -8,6 +8,7 @@
  * (boot.cmd.in):
  *
  *   go 3000000 --init <STARTUP size> <fb_addr> <fb_width> <fb_height> <display_bpp>
+ *   go 3000000 --keys <frame,frame,...>                 remote taught in the recovery
  *   go 3000000 --add <N|R|A> <file size> <mmc device>   record at 0x3202000
  *   go 3000000 --names <file size>                      bootconfig.txt at 0x3202000
  *   go 3000000 --menu
@@ -121,11 +122,27 @@ static void show(struct screen *s, int y, int h)
 
 enum key { NONE, PREVIOUS, NEXT, CONFIRM, BACK };
 
-/* WeTek Play2 remote (rc-wetek-play2): NEC with the address bytes 5e 5f */
+/* WeTek Play2 remote (rc-wetek-play2): NEC with the address bytes 5e 5f,
+ * WeTek Hub remote (rc-wetek-hub): NEC with the address 77 */
 static enum key decode(u32 frame)
 {
+	static const u8 taught[TAUGHT_KEYS] = { PREVIOUS, NEXT, PREVIOUS, NEXT, CONFIRM, BACK };
 	unsigned int cmd = (frame >> 16) & 255;
-	if (((frame & 0xffff) != 0x5f5e && (frame & 0xffff) != 0x5e5f) || (cmd ^ (frame >> 24)) != 255)
+	for (int i = 0; frame && i < TAUGHT_KEYS; i++)
+		if (INVENTORY->keys[i] == frame)
+			return (enum key)taught[i];
+	if ((cmd ^ (frame >> 24)) != 255)
+		return NONE;
+	if ((frame & 0xffff) == 0x8877) {
+		switch (cmd) {
+		case 0xf4: case 0xf6: return PREVIOUS;	/* up, left */
+		case 0xf5: case 0xf7: return NEXT;	/* down, right */
+		case 0xf8: return CONFIRM;		/* OK */
+		case 0xf9: return BACK;			/* back */
+		default: return NONE;
+		}
+	}
+	if ((frame & 0xffff) != 0x5f5e && (frame & 0xffff) != 0x5e5f)
 		return NONE;
 	switch (cmd) {
 	case 0x50: case 0x4c: return PREVIOUS;	/* up, left */
@@ -173,6 +190,21 @@ int menu_main(int argc, const char *const argv[])
 		inv->width = number(argv[4], 10);
 		inv->height = number(argv[5], 10);
 		inv->bpp = number(argv[6], 10);
+		for (int i = 0; i < TAUGHT_KEYS; i++) inv->keys[i] = 0;
+		return 0;
+	}
+	/* "eb14fa05,0,...": rckeys of settings.txt, hexadecimal */
+	if (argc == 3 && equal(argv[1], "--keys")) {
+		const char *s = argv[2];
+		for (int i = 0; i < TAUGHT_KEYS && *s; i++) {
+			char text[9];
+			int n = 0;
+			for (; *s && *s != ','; s++)
+				if (n < 8) text[n++] = *s;
+			text[n] = 0;
+			inv->keys[i] = (unsigned int)address(text);
+			if (*s) s++;
+		}
 		return 0;
 	}
 	if (argc == 5 && equal(argv[1], "--add"))

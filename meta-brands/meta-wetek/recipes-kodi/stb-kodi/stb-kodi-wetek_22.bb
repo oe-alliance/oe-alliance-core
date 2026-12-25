@@ -1,7 +1,7 @@
 require recipes-mediacenter/kodi/stb-kodi_${PV}.bb
 
 SUMMARY:append = " for WeTek GXBB receivers"
-COMPATIBLE_MACHINE = "^wetekplay2$"
+COMPATIBLE_MACHINE = "^wetek-gxbb$"
 PROVIDES += "virtual/kodi kodi"
 RPROVIDES:${PN} += "virtual-kodi kodi"
 

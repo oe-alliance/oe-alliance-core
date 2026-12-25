@@ -47,9 +47,10 @@ setenv video ""
 # vd2=1: the video plane on VD2, VD1 is left to the hardware deinterlacer
 setenv vd2 "1"
 setenv osd "e2"
-setenv cma "1024M"
+setenv cma "@CMA@"
 setenv condev "console=ttyAML0,115200n8 console=tty0"
 setenv extraargs ""
+@BOX_SETUP@
 if test "x${wetekbd}" != "x"; then if itest.b *0x22001000 != 0; then env import -t 0x22001000 0xfa0; fi; fi
 
 setenv wetek_emmcparts "@EMMC_BLKDEVPARTS@"
@@ -80,6 +81,8 @@ setenv weteksd ""
 if mmc dev 0; then if fatsize mmc 0:1 boot.ini; then setenv weteksd 1; fi; fi
 setenv wetekmsd ""
 if test "x${wetekmenu}" != "x"; then cp.b 0x22000400 0x3200000 0x3e8; go 0x3000000 --init 3e8 ${fb_addr} ${fb_width} ${fb_height} ${display_bpp}; fi
+# Keys of a remote taught in the recovery (rckeys in settings.txt)
+if test "x${wetekmenu}" != "x" && test "x${rckeys}" != "x"; then go 0x3000000 --keys ${rckeys}; fi
 if test "x${wetekmenu}" != "x" && test "x${weteksd}" != "x"; then setenv wetekmsd 1; fi
 @EMMC_MENU_SLOTS@
 @SD_MENU_SLOTS_EMMC@

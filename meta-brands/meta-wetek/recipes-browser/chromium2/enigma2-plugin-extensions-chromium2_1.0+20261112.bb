@@ -6,7 +6,7 @@ and Mesa: windows become pbuffers that Lima copies into the OSD pages of \
 require conf/license/license-close.inc
 LICENSE = "MIT AND LicenseRef-Proprietary"
 LIC_FILES_CHKSUM += "file://${UNPACKDIR}/chromium2-egl-fbdev.c;beginline=1;endline=1;md5=6ec41034e04432ee375d0e14fba596f4"
-COMPATIBLE_MACHINE = "^wetekplay2$"
+COMPATIBLE_MACHINE = "^wetek-gxbb$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 require conf/python/python3-compileall.inc
 

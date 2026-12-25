@@ -1,4 +1,4 @@
-SUMMARY = "Recovery image of the WeTek Play2 (recovery.img on p4 of the SD card and the eMMC)"
+SUMMARY = "Recovery image of the WeTek Play2 and Hub (recovery.img on p4 of the SD card and the eMMC)"
 DESCRIPTION = "Initramfs with the recovery (wetek-recovery), packed with the \
 kernel and the device tree into recovery.img, a multi uImage like kernel.bin. \
 The boot script starts it for STARTUP_ONCE, without a kernel or without a \
@@ -14,7 +14,8 @@ IMAGE_FEATURES = ""
 IMAGE_LINGUAS = ""
 IMAGE_FSTYPES = "cpio.gz"
 PACKAGE_INSTALL = "base-files base-passwd busybox busybox-udhcpc wetek-recovery \
-    kernel-module-meson-ir kernel-module-ir-nec-decoder kernel-module-rc-wetek-play2 kernel-module-exfat"
+    kernel-module-meson-ir kernel-module-ir-nec-decoder kernel-module-${WETEK_RC_KEYMAP} kernel-module-exfat \
+    ${WETEK_IR_DECODERS}"
 NO_RECOMMENDATIONS = "1"
 IMAGE_ROOTFS_SIZE = "8192"
 IMAGE_ROOTFS_EXTRA_SPACE = "0"
@@ -37,8 +38,14 @@ wetek_recovery_rootfs() {
     python3 ${DEPLOY_DIR_IMAGE}/wetek-boot/make-bootscript.py ${DEPLOY_DIR_IMAGE}/wetek-boot/boot-emmc.cmd.in \
         ${DEPLOY_DIR_IMAGE}/wetek-boot/bootmenu.bin ${WORKDIR}/boot-emmc.cmd
     ! grep -q "@[A-Z_]*@" ${WORKDIR}/boot-emmc.cmd
-    mkimage -A arm64 -O linux -T script -C none -n "WeTek eMMC boot" -d ${WORKDIR}/boot-emmc.cmd \
-        ${IMAGE_ROOTFS}/usr/share/wetek-recovery/emmc/boot.scr
+    # wetek_scriptimage of wetek-sdimage.bbclass
+    if [ "${WETEK_UBOOT_2016}" = "1" ]; then
+        python3 ${DEPLOY_DIR_IMAGE}/wetek-boot/make-shortscript.py ${WORKDIR}/boot-emmc.cmd \
+            ${IMAGE_ROOTFS}/usr/share/wetek-recovery/emmc/boot.scr "WeTek eMMC boot" 0x22100000
+    else
+        mkimage -A arm64 -O linux -T script -C none -n "WeTek eMMC boot" -d ${WORKDIR}/boot-emmc.cmd \
+            ${IMAGE_ROOTFS}/usr/share/wetek-recovery/emmc/boot.scr
+    fi
     install -m 0644 ${DEPLOY_DIR_IMAGE}/wetek-boot/settings.txt ${DEPLOY_DIR_IMAGE}/wetek-boot/bootmenu.bin ${DEPLOY_DIR_IMAGE}/wetek-boot/splash.bmp \
         ${IMAGE_ROOTFS}/usr/share/wetek-recovery/emmc/
 }

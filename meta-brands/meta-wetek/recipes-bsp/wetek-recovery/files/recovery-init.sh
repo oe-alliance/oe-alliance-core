@@ -20,7 +20,7 @@ for vt in /sys/class/vtconsole/vtcon*; do
 done
 
 # remote (meson-ir with the NEC decoder and the kernel keymap), storage
-for module in meson-ir ir-nec-decoder rc-wetek-play2 exfat; do
+for module in meson-ir ir-nec-decoder rc-wetek-play2 rc-wetek-hub exfat; do
 	modprobe "$module" 2>/dev/null
 done
 for protocols in /sys/class/rc/rc*/protocols; do

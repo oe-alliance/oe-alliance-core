@@ -1,0 +1,106 @@
+From ab32b7f372623c5b329b2bca48073ef21983d639 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Fri, 25 Dec 2026 16:19:34 +0000
+Subject: [PATCH] arm64: dts: meson-gxbb-wetek-hub: demux, power LED, memory
+ and USB for Enigma2
+
+The Hub is a Play2 without a tuner. Enigma2 decodes through the demux of
+the SoC, and the DVB adapter with the video and audio decoder devices comes
+from its driver, so add it without a frontend and a transport stream input.
+USB tuners and network tuners join that adapter.
+
+Attach the power LED to the stbfp trigger as on the Play2.
+
+Use all of the 1 GiB of memory, the vendor U-Boot reports 896 MiB. Enable
+the second USB controller, the vendor device tree has both as hosts.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../boot/dts/amlogic/meson-gxbb-wetek-hub.dts | 67 +++++++++++++++++++
+ 1 file changed, 67 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek-hub.dts b/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek-hub.dts
+index b523628..a41dfdc 100644
+--- a/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek-hub.dts
++++ b/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek-hub.dts
+@@ -13,6 +13,64 @@
+ 	compatible = "wetek,hub", "amlogic,meson-gxbb";
+ 	model = "WeTek Hub";
+ 
++	/*
++	 * The vendor U-Boot of 2016 hides the upper 128 MiB of the 1 GiB and
++	 * writes 896 MiB to reg. The vendor kernel uses all of it.
++	 */
++	memory@0 {
++		linux,usable-memory = <0x0 0x0 0x0 0x40000000>;
++	};
++
++	soc {
++		demux: demux {
++			compatible = "amlogic,dmx";
++			interrupts = <GIC_SPI 23 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 5  IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 53 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 19 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 25 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "demux0_irq", "demux1_irq",
++					  "demux2_irq", "dvr0_irq",
++					  "dvr1_irq";
++		};
++	};
++
++	/*
++	 * No tuner and no transport stream input: the demux serves playback
++	 * from memory, USB tuners and network tuners.
++	 */
++	dvb_demux: dvb-demux {
++		compatible = "amlogic,dvb-demux";
++		reg = <0x0 0xc1105800 0x0 0x2000 0x0 0xc1108c40 0x0 0x100>;
++		status = "okay";
++		dmx = <&demux>;
++
++		clocks = <&clkc CLKID_DEMUX
++			  &clkc CLKID_ASYNC_FIFO
++			  &clkc CLKID_AHB_ARB0
++			  &clkc CLKID_HIU_IFACE>;
++		clock-names = "demux", "asyncfifo",
++			      "ahbarb0", "uparsertop";
++
++		resets = <&reset RESET_DEMUX>,
++			 <&reset RESET_DEMUX_DES>,
++			 <&reset RESET_DEMUX_RESET_0>,
++			 <&reset RESET_DEMUX_RESET_1>,
++			 <&reset RESET_DEMUX_RESET_2>,
++			 <&reset RESET_PERIPHS_ASYNC_0>,
++			 <&reset RESET_PERIPHS_ASYNC_1>;
++		reset-names = "demux_rst", "des_rst", "demux0_rst",
++			      "demux1_rst", "demux2_rst",
++			      "async0_rst", "async1_rst";
++	};
++
++	leds {
++		/* Enigma2 shows standby and recordings on it (ledtrig-stbfp) */
++		led-power {
++			linux,default-trigger = "stbfp";
++		};
++	};
++
+ 	sound {
+ 		compatible = "amlogic,gx-sound-card";
+ 		model = "WETEK-HUB";
+@@ -78,3 +136,12 @@
+ &ir {
+ 	linux,rc-map-name = "rc-wetek-hub";
+ };
++
++&usb1_phy {
++	status = "okay";
++	phy-supply = <&usb_pwr>;
++};
++
++&usb1 {
++	status = "okay";
++};
+-- 
+2.43.0
+

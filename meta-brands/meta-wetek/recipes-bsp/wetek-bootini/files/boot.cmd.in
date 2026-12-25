@@ -34,9 +34,10 @@ setenv video ""
 # vd2=1: the video plane on VD2, VD1 is left to the hardware deinterlacer
 setenv vd2 "1"
 setenv osd "e2"
-setenv cma "1024M"
+setenv cma "@CMA@"
 setenv condev "console=ttyAML0,115200n8 console=tty0"
 setenv extraargs ""
+@BOX_SETUP@
 if fatload mmc @DEV@:1 ${textaddr} settings.txt; then env import -t ${textaddr} ${filesize}; fi
 
 # An installed eMMC (wetekinst), see above. Its partitions for Linux come from
@@ -77,6 +78,8 @@ setenv wetekbd ""
 if test "x${wetekmenu}" != "x" && test "x${wetekinst}" != "x"; then if mmc dev 1; then if mmc read @P1_ADDR@ @P1_SECTOR@ @P1_SECTORS@; then if go 0x3000000 --fat @P1_ADDR@ @P1_SECTORS@; then setenv wetekbd 1; fi; fi; fi; fi
 if test "x${wetekmenu}" != "x"; then setenv wetekactsize 0; if fatsize mmc @DEV@:1 STARTUP && itest.l ${filesize} -le 0x3e8 && fatload mmc @DEV@:1 0x3200000 STARTUP; then setenv wetekactsize ${filesize}; fi; fi
 if test "x${wetekmenu}" != "x"; then go 0x3000000 --init ${wetekactsize} ${fb_addr} ${fb_width} ${fb_height} ${display_bpp}; fi
+# Keys of a remote taught in the recovery (rckeys in settings.txt)
+if test "x${wetekmenu}" != "x" && test "x${rckeys}" != "x"; then go 0x3000000 --keys ${rckeys}; fi
 @SD_MENU_SLOTS@
 @EMMC_MENU_SLOTS@
 if test "x${wetekmenu}" != "x"; then if fatsize mmc @DEV@:4 recovery.img; then go 0x3000000 --add R 0 @DEV@; fi; fi

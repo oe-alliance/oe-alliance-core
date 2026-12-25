@@ -8,7 +8,8 @@
 enum {
 	MAX_SLOTS = 32, RECOVERY = 33, ANDROID = 34,
 	/* 32 slots of the SD card, 32 of the eMMC, recovery, Android */
-	MAX_ENTRIES = 2 * MAX_SLOTS + 2, FILE_LIMIT = 4096, NAMES_LIMIT = 16384
+	MAX_ENTRIES = 2 * MAX_SLOTS + 2, FILE_LIMIT = 4096, NAMES_LIMIT = 16384,
+	TAUGHT_KEYS = 6
 };
 /* U-Boot mmc devices */
 enum { MEDIUM_SD = 0, MEDIUM_EMMC = 1 };
@@ -21,6 +22,8 @@ struct inventory {
 	unsigned int count, active_size, matches, preferred;
 	unsigned long fb;
 	unsigned int width, height, bpp;
+	/* NEC frames of a taught remote: up, down, left, right, OK, exit; 0 = none */
+	unsigned int keys[TAUGHT_KEYS];
 };
 
 static int equal(const char *a, const char *b)
