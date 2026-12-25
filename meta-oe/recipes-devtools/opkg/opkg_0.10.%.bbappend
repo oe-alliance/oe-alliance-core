@@ -10,6 +10,7 @@ SRC_URI += " \
     file://0008-fix-installed-time-not-written-with-libsolv.patch \
     file://filter.patch \
     file://timeout.patch \
+    file://0011-add-continue-on-error.patch \
     file://modprobe \
     "
 
@@ -23,4 +24,4 @@ do_install:prepend() {
 SRC_URI:append:openatv:class-target = " file://0009-protect-picon-storage.patch"
 SRC_URI:append:class-native = " file://0010-opkg-keep-solver-job-name-stable.patch"
 
-PR = "r14"
+PR = "r15"
