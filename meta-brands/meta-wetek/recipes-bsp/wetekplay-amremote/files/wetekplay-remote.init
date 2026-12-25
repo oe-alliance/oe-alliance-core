@@ -2,8 +2,11 @@
 #
 # Key codes of the remotes for the IR receiver of the first WeTek Play
 # (/dev/amremote): that of the Play and that of the Play2, both at the same
-# time. Other tables: put their names into /etc/amremote/remote, up to four,
-# e.g. "wetek" for the remote of the Play alone.
+# time. Other tables: put their names into /etc/amremote/remote, e.g. "wetek"
+# for the remote of the Play alone.
+#
+# A remote control taught in the boot menu goes before them. The initramfs
+# (slot-init.sh) leaves its table in /dev/.remote.conf for each slot.
 
 NAMES="wetek wetek_play2"
 [ -s /etc/amremote/remote ] && NAMES=$(cat /etc/amremote/remote)
@@ -11,6 +14,7 @@ NAMES="wetek wetek_play2"
 case "$1" in
 start|restart|reload)
 	set --
+	[ -s /dev/.remote.conf ] && set -- /dev/.remote.conf
 	for name in $NAMES; do
 		[ -f "/etc/amremote/$name.conf" ] && set -- "$@" "/etc/amremote/$name.conf"
 	done

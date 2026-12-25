@@ -1,0 +1,178 @@
+From 2a26aa1b46747ab119392d99f2e615b33a137870 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 12:43:35 +0000
+Subject: [PATCH 49/50] amlogic: remote: what it takes to teach a remote
+ control
+
+The new sysfs file "frames" gives what the NEC decoder has got that is no key:
+from a remote that is not in the tables. With 1 in "learn" every frame goes
+there and none is a key. A frame written to "frames" is taken as received.
+
+There are eight key tables now: a remote may use more than one custom code, the
+power key of that of the WeTek Play has its own.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/input/remote/am_remote.c | 83 +++++++++++++++++++++++-
+ drivers/amlogic/input/remote/am_remote.h |  2 +-
+ 2 files changed, 83 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/amlogic/input/remote/am_remote.c b/drivers/amlogic/input/remote/am_remote.c
+index 2e64f168..f8e3c5ec 100755
+--- a/drivers/amlogic/input/remote/am_remote.c
++++ b/drivers/amlogic/input/remote/am_remote.c
+@@ -109,6 +109,31 @@ static int remote_key_index(struct remote *remote_data, unsigned int frame)
+ 	return -1;
+ }
+ 
++/*
++ * What the receiver has got from remotes that are not in the tables, for a
++ * program that teaches a remote: the sysfs file "frames" gives the frames of
++ * the NEC decoder since it was read last, one a line, the oldest first. A frame
++ * written there is taken as if the receiver had got it. With 1 in "learn" every
++ * frame goes to "frames" and none is a key.
++ */
++#define REMOTE_FRAMES 32
++static unsigned int frames[REMOTE_FRAMES];
++static unsigned int frames_in, frames_out;
++static DEFINE_SPINLOCK(frames_lock);
++static unsigned int remote_learn;
++static unsigned int remote_written;
++
++static void remote_add_frame(unsigned int frame)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&frames_lock, flags);
++	frames[frames_in++ % REMOTE_FRAMES] = frame;
++	if (frames_in - frames_out > REMOTE_FRAMES)
++		frames_out = frames_in - REMOTE_FRAMES;
++	spin_unlock_irqrestore(&frames_lock, flags);
++}
++
+ /* the key that is down, its place in key_map, -1: none */
+ static int remote_key_down = -1;
+ 
+@@ -380,7 +405,9 @@ static inline int remote_hw_reprot_key(struct remote *remote_data)
+ 	static int last_custom_code;
+ 
+ 	// 1        get  scan code
+-	scan_code = am_remote_read_reg(AM_IR_DEC_FRAME);
++	scan_code = xchg(&remote_written, 0);
++	if (!scan_code)
++		scan_code = am_remote_read_reg(AM_IR_DEC_FRAME);
+ 	status = am_remote_read_reg(AM_IR_DEC_STATUS);
+ 	//printk("scan_code:%x\n", scan_code);
+ 	//printk("status:%x\n", status);
+@@ -391,6 +418,10 @@ static inline int remote_hw_reprot_key(struct remote *remote_data)
+ 	if (scan_code) {	//key first press
+ 		last_custom_code = scan_code & 0xffff;
+ 		key_index = remote_key_index(remote_data, scan_code);
++		if (remote_learn || key_index < 0 || !key_map[key_index])
++			remote_add_frame(scan_code);
++		if (remote_learn)
++			return -1;
+ 		if (key_index < 0) {
+ 			input_dbg("Wrong custom code is 0x%08x\n", scan_code);
+ 			return -1;
+@@ -524,6 +555,46 @@ static ssize_t remote_enable_store(struct device *dev, struct device_attribute *
+ 	return strnlen(buf, count);
+ }
+ 
++static ssize_t remote_frames_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	unsigned long flags;
++	ssize_t ret = 0;
++
++	spin_lock_irqsave(&frames_lock, flags);
++	for (; frames_out != frames_in; frames_out++)
++		ret += sprintf(buf + ret, "%08x\n", frames[frames_out % REMOTE_FRAMES]);
++	spin_unlock_irqrestore(&frames_lock, flags);
++	return ret;
++}
++
++static ssize_t remote_frames_store(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
++{
++	unsigned int frame;
++
++	if (kstrtouint(buf, 16, &frame) || !frame)
++		return -EINVAL;
++	remote_written = frame;
++	tasklet_schedule(&tasklet);
++	return count;
++}
++
++static ssize_t remote_learn_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%u\n", remote_learn);
++}
++
++static ssize_t remote_learn_store(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
++{
++	bool on;
++
++	if (strtobool(buf, &on))
++		return -EINVAL;
++	remote_learn = on;
++	return count;
++}
++
++static DEVICE_ATTR(frames, S_IRUSR | S_IWUSR, remote_frames_show, remote_frames_store);
++static DEVICE_ATTR(learn, S_IRUGO | S_IWUSR, remote_learn_show, remote_learn_store);
+ static DEVICE_ATTR(enable, S_IRUGO | S_IWUSR, remote_enable_show, remote_enable_store);
+ static DEVICE_ATTR(log_buffer, S_IRUGO | S_IWUSR, remote_log_buffer_show, NULL);
+ 
+@@ -727,6 +798,7 @@ static long remote_config_ioctl(struct file *filp, unsigned int cmd, unsigned lo
+ 		for (i = 0; i < ARRAY_SIZE(table_code); i++) {
+ 			table_code[i] = REMOTE_NO_CODE;
+ 		}
++		remote_learn = 0;
+ 		break;
+ 	case REMOTE_IOC_SET_TABLE_CUSTOMCODE:
+ 		if (!(val >> 16) || (val >> 16) >= ARRAY_SIZE(table_code)) {
+@@ -1039,6 +1111,11 @@ static int remote_probe(struct platform_device *pdev)
+ 		goto err1;
+ 	}
+ 
++	/* a remote cannot be taught without them, but works */
++	if (device_create_file(&pdev->dev, &dev_attr_frames) ||
++	    device_create_file(&pdev->dev, &dev_attr_learn))
++		dev_warn(&pdev->dev, "no files to teach a remote\n");
++
+ 	input_dbg("device_create_file completed\n");
+ 	input_dev->evbit[0] = BIT_MASK(EV_KEY) | BIT_MASK(EV_REL);
+ 	input_dev->keybit[BIT_WORD(BTN_MOUSE)] = BIT_MASK(BTN_LEFT) | BIT_MASK(BTN_RIGHT) | BIT_MASK(BTN_MIDDLE);
+@@ -1090,6 +1167,8 @@ err3:
+ err2:
+ 	device_remove_file(&pdev->dev, &dev_attr_enable);
+ 	device_remove_file(&pdev->dev, &dev_attr_log_buffer);
++	device_remove_file(&pdev->dev, &dev_attr_frames);
++	device_remove_file(&pdev->dev, &dev_attr_learn);
+ err1:
+ 
+ 	kfree(remote);
+@@ -1112,6 +1191,8 @@ static int remote_remove(struct platform_device *pdev)
+ 	free_pages((unsigned long)remote_log_buf, REMOTE_LOG_BUF_ORDER);
+ 	device_remove_file(&pdev->dev, &dev_attr_enable);
+ 	device_remove_file(&pdev->dev, &dev_attr_log_buffer);
++	device_remove_file(&pdev->dev, &dev_attr_frames);
++	device_remove_file(&pdev->dev, &dev_attr_learn);
+ 	if ((remote->work_mode & REMOTE_WORK_MODE_FIQ)
+ 	    || (remote->work_mode & REMOTE_WORK_MODE_FIQ_RCMM)) {
+ 		free_fiq(NEC_REMOTE_IRQ_NO, &remote_fiq_interrupt);
+diff --git a/drivers/amlogic/input/remote/am_remote.h b/drivers/amlogic/input/remote/am_remote.h
+index e2f7aee0..697042f0 100755
+--- a/drivers/amlogic/input/remote/am_remote.h
++++ b/drivers/amlogic/input/remote/am_remote.h
+@@ -63,7 +63,7 @@
+  * REMOTE_IOC_SET_KEY_MAPPING. Table 0 goes by REMOTE_IOC_SET_CUSTOMCODE.
+  */
+ #define   REMOTE_IOC_SET_TABLE_CUSTOMCODE    _IOW_BAD('I', 140, sizeof(short))
+-#define   REMOTE_TABLES                      4
++#define   REMOTE_TABLES                      8
+ 
+ #define	REMOTE_HW_DECODER_STATUS_MASK		(0xf<<4)
+ #define	REMOTE_HW_DECODER_STATUS_OK			(0<<4)
+-- 
+2.43.0
+

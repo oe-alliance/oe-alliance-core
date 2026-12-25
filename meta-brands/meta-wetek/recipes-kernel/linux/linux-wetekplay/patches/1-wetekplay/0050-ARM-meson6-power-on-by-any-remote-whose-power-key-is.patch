@@ -1,0 +1,283 @@
+From 6928cf06271b95656672e1bb7ad2974a1046456f Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 12:43:35 +0000
+Subject: [PATCH] ARM: meson6: power on by any remote whose power key is known
+
+After power off the firmware of the vendor U-Boot runs on the ARC core and
+waits for the RTC alarm or one of two built-in key codes, those of the remotes
+of the box. The kernel starts it from the RAM, so its wait loop can be told
+other keys there each time: every KEY_POWER in the tables of am_remote, with
+its custom code. The flash of the box stays as it is, and a firmware that is
+not known is not touched.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/mach-meson6/Makefile               |   3 +
+ arch/arm/mach-meson6/include/mach/ir_wake.h |  15 ++
+ arch/arm/mach-meson6/ir_wake.c              | 158 ++++++++++++++++++++
+ arch/arm/mach-meson6/power_suspend.c        |   2 +
+ drivers/amlogic/input/remote/am_remote.c    |  20 +++
+ 5 files changed, 198 insertions(+)
+ create mode 100644 arch/arm/mach-meson6/include/mach/ir_wake.h
+ create mode 100644 arch/arm/mach-meson6/ir_wake.c
+
+diff --git a/arch/arm/mach-meson6/Makefile b/arch/arm/mach-meson6/Makefile
+index efc08d94..e8aa7932 100644
+--- a/arch/arm/mach-meson6/Makefile
++++ b/arch/arm/mach-meson6/Makefile
+@@ -34,6 +34,9 @@ obj-$(CONFIG_CARDREADER)	+= sd_pad.o
+ #obj-$(CONFIG_CARDREADER)	+= gpio.o
+ 
+ obj-$(CONFIG_MESON_SUSPEND) += power_suspend.o
++ifeq ($(CONFIG_AM_REMOTE),y)
++obj-$(CONFIG_MESON_SUSPEND) += ir_wake.o
++endif
+ #ifneq ($(CONFIG_MESON_SUSPEND),y)
+ #obj-$(CONFIG_SUSPEND) += sleep.o
+ #endif
+diff --git a/arch/arm/mach-meson6/include/mach/ir_wake.h b/arch/arm/mach-meson6/include/mach/ir_wake.h
+new file mode 100644
+index 00000000..f92d12e0
+--- /dev/null
++++ b/arch/arm/mach-meson6/include/mach/ir_wake.h
+@@ -0,0 +1,15 @@
++#ifndef __MACH_MESON6_IR_WAKE_H
++#define __MACH_MESON6_IR_WAKE_H
++
++#include <linux/types.h>
++
++/* pm.c: tells the firmware for power off and suspend the power keys */
++#if defined(CONFIG_AM_REMOTE) && defined(CONFIG_MESON_SUSPEND)
++void meson6_ir_wake_prepare(void);
++/* am_remote.c: key code << 16 | custom code of each KEY_POWER */
++int am_remote_power_codes(u32 *codes, int max);
++#else
++static inline void meson6_ir_wake_prepare(void) { }
++#endif
++
++#endif
+diff --git a/arch/arm/mach-meson6/ir_wake.c b/arch/arm/mach-meson6/ir_wake.c
+new file mode 100644
+index 00000000..71524692
+--- /dev/null
++++ b/arch/arm/mach-meson6/ir_wake.c
+@@ -0,0 +1,158 @@
++/*
++ * Power on by any remote for the boxes with a Meson6
++ *
++ * Power off (and suspend) leaves the box to a program of the vendor U-Boot in
++ * the last megabyte of the first 512 MB of RAM. Its ARM part copies an image
++ * for the ARC core of the always-on domain to the SRAM each time, and that
++ * core waits for the RTC alarm or a key. It takes what the NEC decoder has got
++ * and compares nothing but the byte of the key, with two built-in values, so
++ * only the remote of the box can start it.
++ *
++ * The image is changed here before it is copied, in RAM only: where the ARC
++ * reads the frame it goes through a list of custom and key codes first, those
++ * that are KEY_POWER in the tables of am_remote. The two values of the vendor
++ * still count after that. Nothing is written if the program is another one.
++ *
++ * Copyright (C) 2026 openATV
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 2 as
++ * published by the Free Software Foundation.
++ */
++
++#define pr_fmt(fmt) "ir_wake: " fmt
++
++#include <linux/bug.h>
++#include <linux/kernel.h>
++#include <linux/string.h>
++#include <linux/types.h>
++#include <asm/barrier.h>
++#include <asm/memory.h>
++
++#include <mach/ir_wake.h>
++
++#define FIRMWARE_START		0x9ff00000
++/* where the image may lie, and how much of it is copied */
++#define IMAGE_FROM		0xc000
++#define IMAGE_TO		0x10000
++#define IMAGE_SIZE		0x3870
++
++/*
++ * Room for the comparison and its list: from 0x228 on there is the program. The
++ * image has nothing in front of it, but the program copies 0x1d0 bytes for the
++ * start of the ARM to 0 before it waits.
++ */
++#define COMPARE			0x1d0
++#define COMPARE_END		0x228
++#define LIST			(COMPARE + 44)
++#define MAX_CODES		((COMPARE_END - LIST) / 4 - 1)
++
++/* ARCompact, 16 bits at a time; an operand of 32 bits has its high half first */
++
++/* the first instructions of the image: j 0x228 */
++static const u16 vector[] = { 0x2020, 0x0f80, 0x0000, 0x0228 };
++
++/* the wait loop, from where it reads the frame */
++static const u16 loop_read[] = {
++	0x1600, 0x7802, 0xc810, 0x0494,		/* ld.di r2,[0xc8100494] */
++};
++static const u16 loop_compare[] = {
++	0xba30,					/* lsr_s r2,r2,16 */
++	0xbac7,					/* bmsk_s r2,r2,7 */
++	0x228c,					/* cmp r2,<key> */
++};
++/* cmp r2,<key>; bne.d <loop>; cmp r2,<key> */
++#define LOOP_WAKE		(sizeof(loop_read) + 16)
++
++static const u16 loop_jump[] = {
++	0x2020, 0x0f80, 0x0000, COMPARE,	/* j COMPARE */
++};
++
++/* custom and key code of the frame, looked up in the list that a 0 ends */
++#define COMPARE_ELSE		17
++#define COMPARE_WAKE		21
++static const u16 compare[] = {
++	0x1600, 0x7802, 0xc810, 0x0494,		/*	ld.di r2,[0xc8100494] */
++	0x2253, 0x05c3,				/*	bmsk r3,r2,23 */
++	0x208a, 0x0f07,				/*	mov r0,LIST */
++	0x1004, 0x0401,				/* 1:	ld.ab r1,[r0,4] */
++	0x0911, 0x00c0,				/*	breq r1,r3,2f */
++	0x09f9, 0x8011,				/*	brne r1,0,1b */
++	0x2020, 0x0f80, 0x0000, 0,		/*	j <the vendor's> */
++	0x2020, 0x0f80, 0x0000, 0,		/* 2:	j <wake> */
++};
++
++static bool is_empty(const u16 *p, size_t size)
++{
++	for (; size; size -= sizeof(*p))
++		if (*p++)
++			return false;
++	return true;
++}
++
++/* the place in the image where the wait loop reads the frame, 0 if not found */
++static unsigned int find_loop(const u8 *image)
++{
++	unsigned int at;
++
++	for (at = COMPARE_END; at < IMAGE_SIZE - LOOP_WAKE; at += 2) {
++		const u8 *p = image + at;
++
++		if (memcmp(p + sizeof(loop_read), loop_compare,
++			   sizeof(loop_compare)))
++			continue;
++		if (!memcmp(p, loop_read, sizeof(loop_read)) ||
++		    !memcmp(p, loop_jump, sizeof(loop_jump)))
++			return at;
++	}
++	return 0;
++}
++
++void meson6_ir_wake_prepare(void)
++{
++	u32 codes[MAX_CODES];
++	unsigned int offset, loop = 0, i;
++	int count;
++	u8 *image;
++	u16 *code;
++	u32 *list;
++
++	BUILD_BUG_ON(sizeof(compare) != LIST - COMPARE);
++
++	count = am_remote_power_codes(codes, MAX_CODES);
++	if (count <= 0)
++		return;
++
++	for (offset = IMAGE_FROM; offset < IMAGE_TO; offset += 4) {
++		image = __va(FIRMWARE_START + offset);
++		if (memcmp(image, vector, sizeof(vector)))
++			continue;
++		loop = find_loop(image);
++		if (loop)
++			break;
++	}
++	if (!loop) {
++		pr_info("unknown firmware, only the remote of the box starts it\n");
++		return;
++	}
++	/* empty, or from the last time */
++	if (memcmp(image + loop, loop_jump, sizeof(loop_jump)) &&
++	    !is_empty((u16 *)(image + COMPARE), COMPARE_END - COMPARE)) {
++		pr_info("no place for the keys in the firmware\n");
++		return;
++	}
++
++	code = (u16 *)(image + COMPARE);
++	memcpy(code, compare, sizeof(compare));
++	code[COMPARE_ELSE] = loop + sizeof(loop_read);
++	code[COMPARE_WAKE] = loop + LOOP_WAKE;
++	list = (u32 *)(image + LIST);
++	for (i = 0; i < count; i++)
++		*list++ = codes[i];
++	*list = 0;
++	memcpy(image + loop, loop_jump, sizeof(loop_jump));
++
++	/* the kernel has this part of the RAM without the caches (iomapping.c) */
++	wmb();
++	pr_info("%d power keys for the power on\n", count);
++}
+diff --git a/arch/arm/mach-meson6/power_suspend.c b/arch/arm/mach-meson6/power_suspend.c
+index 690273c1..08e4b626 100755
+--- a/arch/arm/mach-meson6/power_suspend.c
++++ b/arch/arm/mach-meson6/power_suspend.c
+@@ -24,6 +24,7 @@
+ #include <linux/delay.h>
+ #include <mach/usbclock.h>
+ #include <mach/am_regs.h>
++#include <mach/ir_wake.h>
+ #include <linux/file.h>
+ #include <asm/cacheflush.h>
+ #include <plat/regops.h>
+@@ -92,6 +93,7 @@ int meson_power_suspend(void)
+ 	unsigned p_addr;
+ 	void	(*pwrtest_entry)(unsigned,unsigned,unsigned,unsigned);
+ 
++	meson6_ir_wake_prepare();
+ 	flush_cache_all();
+ 
+ 	addr = 0x9FF04400;//entry.s start
+diff --git a/drivers/amlogic/input/remote/am_remote.c b/drivers/amlogic/input/remote/am_remote.c
+index f8e3c5ec..b2d2839c 100755
+--- a/drivers/amlogic/input/remote/am_remote.c
++++ b/drivers/amlogic/input/remote/am_remote.c
+@@ -47,6 +47,7 @@
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/of_platform.h>
+ //#include "plat/remote.h"
++#include <mach/ir_wake.h>
+ #include "am_remote.h"
+ 
+ #undef NEW_BOARD_LEARNING_MODE
+@@ -134,6 +135,25 @@ static void remote_add_frame(unsigned int frame)
+ 	spin_unlock_irqrestore(&frames_lock, flags);
+ }
+ 
++/* each KEY_POWER in the tables: key code << 16 | custom code */
++int am_remote_power_codes(u32 *codes, int max)
++{
++	int table, scan, count = 0;
++
++	if (!gp_remote || gp_remote->work_mode != REMOTE_NEC_HW)
++		return 0;
++	for (table = 0; table < REMOTE_TABLES; table++) {
++		if (table && table_code[table] == REMOTE_NO_CODE)
++			continue;
++		for (scan = 0; scan < 256 && count < max; scan++)
++			if (key_map[table << 8 | scan] == KEY_POWER)
++				codes[count++] = scan << 16 | (table ?
++					table_code[table] :
++					gp_remote->custom_code & 0xffff);
++	}
++	return count;
++}
++
+ /* the key that is down, its place in key_map, -1: none */
+ static int remote_key_down = -1;
+ 
+-- 
+2.43.0
+

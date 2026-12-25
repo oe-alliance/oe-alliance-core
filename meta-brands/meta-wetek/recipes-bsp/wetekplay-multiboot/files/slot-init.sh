@@ -11,7 +11,10 @@
 #
 # With images in more than one slot there is a menu before that (bootmenu): it
 # starts the slot of STARTUP after a few seconds. Another choice is for this
-# start only.
+# start only. With one image a key of a remote control brings the menu.
+#
+# The menu teaches remote controls as well: their keys go to remote.conf on the
+# boot partition, and through /dev/.remote.conf to wetekplay-remote in the slot.
 #
 # An image is flashed to the raw kernel partition (p2). U-Boot cannot read
 # it there, so a kernel in p2 that is not the one of kernel.img is copied over
@@ -124,6 +127,7 @@ if wait_device LABEL=WETEKBOOT; then
 			startup=$(tr -s ' \r\n' '   ' < /boot/STARTUP)
 		fi
 		cp /boot/STARTUP_[0-9]* /startup/ 2>/dev/null
+		[ -s /boot/remote.conf ] && cp /boot/remote.conf /dev/.remote.conf
 		umount /boot
 	else
 		log "cannot mount $boot"
@@ -191,6 +195,41 @@ image_name() {
 	esac
 }
 
+# the taught remote control first, its keys count before those of the others
+load_remotes() {
+	[ -x /usr/bin/remoteload ] || return
+	set -- /etc/amremote/wetek.conf /etc/amremote/wetek_play2.conf
+	[ -s /dev/.remote.conf ] && set -- /dev/.remote.conf "$@"
+	remoteload "$@"
+}
+
+# $1 goes to remote.conf on the boot partition, without it that one is deleted
+save_remote() {
+	[ -n "$boot" ] && mount -t vfat -o rw "$boot" /boot || return 1
+	rc=0
+	if [ -n "$1" ]; then
+		cp "$1" /boot/remote.new && sync && cmp -s "$1" /boot/remote.new &&
+			mv /boot/remote.new /boot/remote.conf || rc=1
+	else
+		rm -f /boot/remote.conf
+	fi
+	sync
+	umount /boot
+	return $rc
+}
+
+teach_remote() {
+	rm -f /startup/remote.conf
+	[ -s /dev/.remote.conf ] && cp /dev/.remote.conf /startup/remote.conf
+	bootmenu -l /startup/remote.conf || return
+	if save_remote /startup/remote.conf; then
+		log "remote control taught"
+	else
+		log "cannot save the taught remote control"
+	fi
+	cp /startup/remote.conf /dev/.remote.conf
+}
+
 # The slots with an image on the mounted partition. Sets startup and returns 0
 # for another one than that of STARTUP.
 choose_slot() {
@@ -198,7 +237,7 @@ choose_slot() {
 	usual_root=$root usual_dev=$dev usual_subdir=$subdir
 	first= usual=
 	slots=0
-	: > /startup/list
+	: > /startup/slots
 	for number in 1 2 3 4 5 6 7 8 9; do
 		[ -s /startup/STARTUP_$number ] || continue
 		parse "$(tr -s ' \r\n' '   ' < /startup/STARTUP_$number)"
@@ -206,17 +245,34 @@ choose_slot() {
 		[ "$root" = "$usual_root" ] || [ "$(find_device "$root")" = "$usual_dev" ] || continue
 		[ -x "/rootfs/$subdir$init" ] || [ -L "/rootfs/$subdir$init" ] || continue
 		image_name "/rootfs/$subdir"
-		printf '%s\t%s - Slot %s\n' "$number" "$name" "$number" >> /startup/list
+		printf '%s\t%s - Slot %s\n' "$number" "$name" "$number" >> /startup/slots
 		slots=$((slots + 1))
 		first=${first:-$number}
 		[ "$subdir" = "$usual_subdir" ] && usual=$number
 	done
 	parse "$startup"
-	[ $slots -gt 1 ] || return 1
-	[ -x /usr/bin/remoteload ] && remoteload /etc/amremote/wetek.conf /etc/amremote/wetek_play2.conf
+	[ $slots -gt 0 ] || return 1
+	load_remotes
+	[ $slots -gt 1 ] || bootmenu -w 2 || return 1
 	log "menu with $slots images"
-	# without an image in the slot of STARTUP the first one gets the countdown
-	number=$(bootmenu -d "${usual:-$first}" /startup/list) || return 1
+	while :; do
+		cp /startup/slots /startup/list
+		printf 'teach\tTeach the remote control\n' >> /startup/list
+		[ -s /dev/.remote.conf ] &&
+			printf 'forget\tForget the taught remote control\n' >> /startup/list
+		# without an image in the slot of STARTUP the first one gets the countdown
+		number=$(bootmenu -d "${usual:-$first}" /startup/list) || return 1
+		case "$number" in
+		teach) teach_remote ;;
+		forget)
+			save_remote || log "cannot delete remote.conf"
+			rm -f /dev/.remote.conf
+			log "taught remote control forgotten"
+			;;
+		*) break ;;
+		esac
+		load_remotes
+	done
 	[ -s "/startup/STARTUP_$number" ] && [ "$number" != "$usual" ] || return 1
 	log "slot $number chosen in the menu"
 	startup=$(tr -s ' \r\n' '   ' < "/startup/STARTUP_$number")

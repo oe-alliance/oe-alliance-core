@@ -2,12 +2,14 @@ SUMMARY = "Boot menu of the first WeTek Play"
 DESCRIPTION = "bootmenu, a program for the initramfs in kernel.img, shows the \
 images in the slots of the SD card with a countdown on the default one. It has \
 the look of the menu of the WeTek Play2 (wetek-bootmenu): the wheel of \
-oe-alliance/gtx-bootmenu, drawing and font of oe-alliance/dreambox-bootmenu."
+oe-alliance/gtx-bootmenu, drawing and font of oe-alliance/dreambox-bootmenu. \
+It also teaches other remote controls."
 LICENSE = "GPL-3.0-only AND Apache-2.0"
 LIC_FILES_CHKSUM = "file://${UNPACKDIR}/dream/LICENSE;md5=c79ff39f19dfec6d293b95dea7b07891 \
     file://${UNPACKDIR}/dream/fonts/LICENSE;md5=89aea4e17d99a7cacdbeed46a0096b10"
 COMPATIBLE_MACHINE = "^wetekplay$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
+PR = "r1"
 
 inherit python3native
 DEPENDS = "python3-pillow-native"

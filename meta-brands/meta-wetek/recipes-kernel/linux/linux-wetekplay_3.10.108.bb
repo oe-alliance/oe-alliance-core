@@ -8,7 +8,7 @@ LIC_FILES_CHKSUM = "file://COPYING;md5=d7810fab7487fb0aad327b76f1be7cd7"
 inherit kernel kernel-fixups
 
 COMPATIBLE_MACHINE = "^wetekplay$"
-PR = "r15"
+PR = "r16"
 
 # packages/linux/package.mk of LibreELEC 9.0, LINUX="amlogic-3.10"
 LE_REV = "95ba9d626c0fce672caa296f5911ab9190881642"

@@ -13,8 +13,10 @@
  *     0x59 116			scan code, Linux key code
  *   key_end
  *
- * The other settings (repeat_enable, release_delay, reg_control, ...) are
- * those of the receiver: the first file counts.
+ * A file can have more than one factory_code, each with its keys after it: the
+ * power key of the remote of the Play has one of its own. What several files
+ * say of a key or of a setting of the receiver (repeat_enable, release_delay,
+ * reg_control, ...) counts in the first one, so a taught remote goes first.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -26,7 +28,7 @@
 #include <sys/ioctl.h>
 
 #define DEVICE		"/dev/amremote"
-#define MAX_TABLES	4
+#define MAX_TABLES	8	/* REMOTE_TABLES of the driver */
 
 /* am_remote.h: _IOW_BAD('I', nr, sizeof(short)), the size of that size */
 #define REMOTE_IOW(nr)	_IOC(_IOC_WRITE, 'I', nr, sizeof(size_t))
@@ -36,9 +38,11 @@
 #define SET_TABLE_CODE	REMOTE_IOW(140)
 
 /* in this order: the repeat times count when the repeat is switched on */
-static const struct {
+static struct {
 	const char *name;
 	unsigned long request;
+	unsigned int value;
+	int have;
 } settings[] = {
 	{ "repeat_delay", REMOTE_IOW(6) },
 	{ "repeat_peroid", REMOTE_IOW(7) },
@@ -50,23 +54,31 @@ static const struct {
 };
 #define SETTINGS (sizeof(settings) / sizeof(settings[0]))
 
-static int set(int fd, unsigned long request, unsigned int value)
-{
-	unsigned long arg = value;
+static struct table {
+	unsigned int code;
+	unsigned short keys[256];
+} tables[MAX_TABLES];
+static unsigned int count;
 
-	if (ioctl(fd, request, &arg) < 0) {
-		fprintf(stderr, "%s: request %lu: %s\n", DEVICE,
-			request & 0xff, strerror(errno));
-		return -1;
-	}
-	return 0;
+static struct table *find_table(unsigned int code)
+{
+	unsigned int i;
+
+	for (i = 0; i < count; i++)
+		if (tables[i].code == code)
+			return &tables[i];
+	if (count == MAX_TABLES)
+		return NULL;
+	tables[count].code = code;
+	return &tables[count++];
 }
 
-static int load(int fd, const char *path, unsigned int table)
+static int load(const char *path)
 {
-	unsigned int value[SETTINGS], code = 0, keys = 0, i;
-	int have[SETTINGS] = { 0 }, have_code = 0, in_keys = 0;
 	char line[256], name[64], text[64], *end;
+	struct table *table = NULL;
+	int in_keys = 0, keys = 0;
+	unsigned int i;
 	FILE *file = fopen(path, "r");
 
 	if (!file) {
@@ -91,8 +103,8 @@ static int load(int fd, const char *path, unsigned int table)
 				fprintf(stderr, "%s: no key: %s\n", path, line);
 				continue;
 			}
-			if (set(fd, SET_KEY, (table << 8 | scan) << 16 | key))
-				goto fail;
+			if (table && !table->keys[scan])
+				table->keys[scan] = key;
 			keys++;
 		} else if (sscanf(line, " %*[^=]= %63s", text) == 1) {
 			unsigned long number = strtoul(text, &end, 0);
@@ -100,49 +112,72 @@ static int load(int fd, const char *path, unsigned int table)
 			if (*end)
 				continue;
 			if (!strcmp(name, "factory_code")) {
-				code = number >> 16;
-				have_code = 1;
+				table = find_table(number >> 16);
+				if (!table)
+					fprintf(stderr, "%s: too many remotes\n",
+						path);
 			}
 			for (i = 0; i < SETTINGS; i++)
-				if (!strcmp(name, settings[i].name)) {
-					value[i] = number;
-					have[i] = 1;
+				if (!strcmp(name, settings[i].name) &&
+				    !settings[i].have) {
+					settings[i].value = number;
+					settings[i].have = 1;
 				}
 		}
 	}
 	fclose(file);
-	if (!have_code || !keys) {
+	if (!table || !keys) {
 		fprintf(stderr, "%s: no factory_code or no keys\n", path);
 		return -1;
 	}
-	if (table)
-		return set(fd, SET_TABLE_CODE, table << 16 | code);
-	for (i = 0; i < SETTINGS; i++)
-		if (have[i] && set(fd, settings[i].request, value[i]))
-			return -1;
-	return set(fd, SET_CODE, code);
-fail:
-	fclose(file);
-	return -1;
+	return 0;
+}
+
+static int set(int fd, unsigned long request, unsigned int value)
+{
+	unsigned long arg = value;
+
+	if (ioctl(fd, request, &arg) < 0) {
+		fprintf(stderr, "%s: request %lu: %s\n", DEVICE,
+			request & 0xff, strerror(errno));
+		return -1;
+	}
+	return 0;
 }
 
 int main(int argc, char *argv[])
 {
-	int fd, i, ret = 0;
+	unsigned int i, scan;
+	int fd, n, ret = 0;
 
-	if (argc < 2 || argc > MAX_TABLES + 1) {
-		fprintf(stderr, "Usage: %s table.conf [up to %d tables]\n",
-			argv[0], MAX_TABLES);
+	if (argc < 2) {
+		fprintf(stderr, "Usage: %s table.conf ...\n", argv[0]);
 		return 2;
 	}
+	for (n = 1; n < argc; n++)
+		if (load(argv[n]))
+			ret = 1;
+	if (!count)
+		return 1;
 	fd = open(DEVICE, O_RDWR);
 	if (fd < 0) {
 		fprintf(stderr, "%s: %s\n", DEVICE, strerror(errno));
 		return 1;
 	}
 	ioctl(fd, RESET_KEYS, 0);
-	for (i = 1; i < argc; i++)
-		if (load(fd, argv[i], i - 1))
+	for (i = 0; i < count; i++)
+		for (scan = 0; scan < 256; scan++)
+			if (tables[i].keys[scan] &&
+			    set(fd, SET_KEY, (i << 8 | scan) << 16 |
+				tables[i].keys[scan]))
+				ret = 1;
+	for (i = 0; i < SETTINGS; i++)
+		if (settings[i].have &&
+		    set(fd, settings[i].request, settings[i].value))
+			ret = 1;
+	for (i = 0; i < count; i++)
+		if (i ? set(fd, SET_TABLE_CODE, i << 16 | tables[i].code) :
+			set(fd, SET_CODE, tables[i].code))
 			ret = 1;
 	close(fd);
 	return ret;

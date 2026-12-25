@@ -7,6 +7,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-only;md5=801f80980d171d
 
 COMPATIBLE_MACHINE = "^wetekplay$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
+PR = "r1"
 
 SRC_URI = " \
     file://remoteload.c \

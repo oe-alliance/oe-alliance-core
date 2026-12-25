@@ -11,9 +11,22 @@
  * Each line of the list is an entry: its id, a tab, its title. The id of the
  * choice goes to the standard output. With -d a countdown starts that entry,
  * the arrows stop it for a while. Exit code 1: no choice, start the default.
+ * The images have numbers for their ids. Two presses of a key of a remote that
+ * the IR receiver does not know choose the entry "teach", if there is one.
+ *
+ *   bootmenu -w <seconds>
+ *
+ * A line on the boot logo offers the menu for that time. Exit code 0: a key.
+ *
+ *   bootmenu -l <file>
+ *
+ * Teaches a remote control and writes its key table for remoteload to the
+ * file. The keys of the table that is there stay, but for those taught anew.
+ * Exit code 1: nothing taught.
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -40,6 +53,8 @@ typedef int16_t s16;
 #define MAX_INPUTS	16
 /* the countdown goes on after so long without a key */
 #define IDLE_MS		3000
+/* the time for the second press on an unknown remote */
+#define UNKNOWN_MS	8000
 
 #define RGB(r, g, b)	((u32)(r) << 16 | (u32)(g) << 8 | (u32)(b))
 #define ACCENT		RGB(255, 123, 37)
@@ -269,7 +284,7 @@ static void ring(int cx, int cy, int r, int width, u32 track, u32 done,
 		}
 }
 
-static void draw_timer(int seconds, int total)
+static void draw_timer(int seconds, int total, const char *text)
 {
 	char label[32];
 
@@ -279,32 +294,23 @@ static void draw_timer(int seconds, int total)
 		centered(&menu_hint, 586, "OK", ACTIVE);
 		return;
 	}
-	snprintf(label, sizeof(label), "Starting in %d s", seconds);
+	snprintf(label, sizeof(label), "%s in %d s", text, seconds);
 	ring(WIDTH / 2 - 120, 586, 20, 3, RGB(64, 56, 49), ACCENT,
 	     seconds * 1000 / total);
 	centered(&menu_near, 586, label, ACTIVE);
 }
 
-static void draw_wheel(int selected)
+static int is_image(int i)
 {
-	static const int offset[] = { -2, -1, 1, 2 };
-	static const int y[] = { 289, 337, 460, 510 };
+	return entries[i].id[0] >= '0' && entries[i].id[0] <= '9';
+}
+
+/* the line in the middle, between its rules */
+static void draw_title(const char *title)
+{
 	const struct font *f = &menu_active;
-	const char *title = entries[selected].title;
-	char label[32];
-	int i, w, edge, rule;
+	int w, edge, rule;
 
-	fill(0, 218, WIDTH, 330, 0);
-	snprintf(label, sizeof(label), "Image %d / %d", selected + 1, entry_count);
-	centered(&menu_near, 239, label, RGB(190, 188, 184));
-	for (i = 0; i < 4; i++) {
-		int n = selected + offset[i];
-		int far = offset[i] == -2 || offset[i] == 2;
-
-		if (n >= 0 && n < entry_count)
-			centered(far ? &menu_far : &menu_near, y[i],
-				 entries[n].title, far ? FAR : NEAR);
-	}
 	w = text_width(f, title);
 	if (w > WIDTH - 110) {
 		f = &menu_near;
@@ -321,6 +327,32 @@ static void draw_wheel(int selected)
 	dot(WIDTH / 2 - edge, 398, 5, ACCENT);
 	dot(WIDTH / 2 + edge, 398, 5, ACCENT);
 	centered(f, 398, title, ACTIVE);
+}
+
+static void draw_wheel(int selected)
+{
+	static const int offset[] = { -2, -1, 1, 2 };
+	static const int y[] = { 289, 337, 460, 510 };
+	char label[32];
+	int i, images = 0;
+
+	fill(0, 218, WIDTH, 330, 0);
+	for (i = 0; i < entry_count; i++)
+		images += is_image(i);
+	if (is_image(selected))
+		snprintf(label, sizeof(label), "Image %d / %d", selected + 1, images);
+	else
+		snprintf(label, sizeof(label), "Remote control");
+	centered(&menu_near, 239, label, RGB(190, 188, 184));
+	for (i = 0; i < 4; i++) {
+		int n = selected + offset[i];
+		int far = offset[i] == -2 || offset[i] == 2;
+
+		if (n >= 0 && n < entry_count)
+			centered(far ? &menu_far : &menu_near, y[i],
+				 entries[n].title, far ? FAR : NEAR);
+	}
+	draw_title(entries[selected].title);
 }
 
 /* the screen */
@@ -416,6 +448,9 @@ static enum action action_of(int code, int *digit)
 	return NONE;
 }
 
+/* any key was pressed, one of the menu or not */
+static int any_key;
+
 /* the next key within ms */
 static enum action wait_key(int ms, int *digit)
 {
@@ -441,11 +476,427 @@ static enum action wait_key(int ms, int *digit)
 			enum action a = action_of(ev.code, digit);
 
 			/* a held key moves, it does not start */
+			if (ev.value == 1)
+				any_key = 1;
 			if (ev.value == 1 || a == PREVIOUS || a == NEXT)
 				return a;
 		}
 	}
 	return NONE;
+}
+
+/*
+ * The frames of the IR receiver that are no keys (am_remote.c): custom code in
+ * the low half, key code above it, on top the inverse of the key code
+ */
+
+#define REMOTE		"/sys/devices/platform/meson-remote*/"
+#define FRAME_CODE(f)	((f) & 0xffff)
+#define FRAME_KEY(f)	((f) >> 16 & 0xff)
+#define FRAME_VALID(f)	((((f) >> 24 ^ (f) >> 16) & 0xff) == 0xff)
+/* the frames of a held key follow each other faster */
+#define PRESS_MS	350
+
+static char frames_path[128], learn_path[128];
+
+static void find_remote(void)
+{
+	glob_t found;
+
+	if (!glob(REMOTE "frames", 0, NULL, &found)) {
+		snprintf(frames_path, sizeof(frames_path), "%s", found.gl_pathv[0]);
+		globfree(&found);
+	}
+	if (!glob(REMOTE "learn", 0, NULL, &found)) {
+		snprintf(learn_path, sizeof(learn_path), "%s", found.gl_pathv[0]);
+		globfree(&found);
+	}
+}
+
+static void set_learn(int on)
+{
+	int fd = open(learn_path, O_WRONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return;
+	if (write(fd, on ? "1" : "0", 1) != 1)
+		perror(learn_path);
+	close(fd);
+}
+
+/* A key pressed on a remote, 0 for none. The frames that a held key sends again
+ * and again count once.
+ */
+static u32 next_frame(void)
+{
+	static char text[512];
+	static char *at = text;
+	static u32 last;
+	static int64_t seen;
+
+	for (;;) {
+		u32 frame;
+		char *end;
+
+		if (!*at) {
+			int fd = open(frames_path, O_RDONLY | O_CLOEXEC);
+			ssize_t size;
+
+			if (fd < 0)
+				return 0;
+			size = read(fd, text, sizeof(text) - 1);
+			close(fd);
+			text[size > 0 ? size : 0] = 0;
+			at = text;
+			if (size <= 0)
+				return 0;
+		}
+		frame = strtoul(at, &end, 16);
+		if (end == at) {
+			at = strchr(at, 0);
+			continue;
+		}
+		at = *end ? end + 1 : end;
+		if (frame == last && now_ms() - seen < PRESS_MS) {
+			seen = now_ms();
+			continue;
+		}
+		last = frame;
+		seen = now_ms();
+		if (frame)
+			return frame;
+	}
+}
+
+/* What to teach, as on the other boxes: the keys of the menus first, so a few
+ * will do. The key codes are those of Enigma2.
+ */
+static const struct {
+	u16 key;
+	const char *label;
+} teach_keys[] = {
+	{ KEY_POWER, "POWER" }, { KEY_UP, "UP" }, { KEY_DOWN, "DOWN" },
+	{ KEY_LEFT, "LEFT" }, { KEY_RIGHT, "RIGHT" }, { KEY_OK, "OK" },
+	{ KEY_EXIT, "EXIT" }, { KEY_MENU, "MENU" },
+	{ KEY_1, "1" }, { KEY_2, "2" }, { KEY_3, "3" }, { KEY_4, "4" },
+	{ KEY_5, "5" }, { KEY_6, "6" }, { KEY_7, "7" }, { KEY_8, "8" },
+	{ KEY_9, "9" }, { KEY_0, "0" },
+	{ KEY_RED, "RED" }, { KEY_GREEN, "GREEN" }, { KEY_YELLOW, "YELLOW" },
+	{ KEY_BLUE, "BLUE" },
+	{ KEY_CHANNELUP, "CHANNEL + / BOUQUET +" },
+	{ KEY_CHANNELDOWN, "CHANNEL - / BOUQUET -" },
+	{ KEY_VOLUMEUP, "VOLUME +" }, { KEY_VOLUMEDOWN, "VOLUME -" },
+	{ KEY_MUTE, "MUTE" }, { KEY_INFO, "INFO" }, { KEY_EPG, "EPG" },
+	{ KEY_BACK, "BACK / RECALL" }, { KEY_TEXT, "TEXT" },
+	{ KEY_AUDIO, "AUDIO" }, { KEY_SUBTITLE, "SUBTITLE" },
+	{ KEY_TV2, "TV / RADIO (one key)" }, { KEY_TV, "TV (own key)" },
+	{ KEY_RADIO, "RADIO (own key)" }, { KEY_FAVORITES, "FAVORITES" },
+	{ KEY_PVR, "PVR / RECORDINGS" },
+	{ KEY_PLAYPAUSE, "PLAY / PAUSE (one key)" },
+	{ KEY_PLAY, "PLAY (own key)" }, { KEY_PAUSE, "PAUSE (own key)" },
+	{ KEY_STOP, "STOP" }, { KEY_REWIND, "REWIND" },
+	{ KEY_FASTFORWARD, "FAST FORWARD" }, { KEY_RECORD, "RECORD" },
+	{ KEY_PREVIOUS, "PREVIOUS" }, { KEY_NEXT, "NEXT" }, { KEY_HELP, "HELP" },
+	{ KEY_F10, "MAGIC" }, { KEY_F1, "F1" }, { KEY_F2, "F2" },
+	{ KEY_F3, "F3" }, { KEY_F4, "F4" }, { KEY_OPTION, "OPTION" },
+	{ KEY_SAT, "SAT" }, { KEY_MODE, "MODE" },
+	{ KEY_SWITCHVIDEOMODE, "VMODE / ASPECT" }, { KEY_VIDEO, "VIDEO / VOD" },
+	{ KEY_VOD, "WEBTV" }, { KEY_MP3, "YOUTUBE" }, { KEY_PLAYER, "KODI" },
+	{ KEY_PAGEUP, "PAGE UP" }, { KEY_PAGEDOWN, "PAGE DOWN" },
+	{ KEY_HOME, "HOME" }, { KEY_LIST, "LIST" },
+	{ KEY_CONTEXT_MENU, "CONTEXT" }, { KEY_MEDIA, "MEDIA" },
+	{ KEY_FILE, "FILE" }, { KEY_TIME, "TIMESHIFT / TIME" },
+	{ KEY_PROGRAM, "TIMER" }, { KEY_SLEEP, "SLEEP" }, { KEY_ZOOM, "ZOOM" },
+	{ KEY_SCREEN, "PIP" }, { KEY_BOOKMARKS, "BOOKMARKS / PORTAL" },
+};
+#define TEACH_KEYS	((int)(sizeof(teach_keys) / sizeof(teach_keys[0])))
+
+#define TEACH_WAIT	10	/* seconds a key */
+#define TEACH_SKIPS	8	/* skipped keys in a row that end it */
+#define TEACH_FINISH_MS	3000	/* the two presses of EXIT */
+
+#define TEACH_OK	5	/* in teach_keys */
+#define TEACH_EXIT	6
+
+static u32 taught[TEACH_KEYS];
+/* from the last time */
+static u32 former[TEACH_KEYS];
+
+static int same_key(u32 a, u32 b)
+{
+	return a && b && !((a ^ b) & 0xffffff);
+}
+
+static void read_table(const char *path)
+{
+	unsigned int code = 0, scan, key;
+	char line[128];
+	FILE *file = fopen(path, "r");
+	int i;
+
+	if (!file)
+		return;
+	while (fgets(line, sizeof(line), file)) {
+		if (sscanf(line, " factory_code = %x", &scan) == 1) {
+			code = scan >> 16;
+			continue;
+		}
+		if (sscanf(line, " 0x%x %u", &scan, &key) != 2 || scan > 0xff)
+			continue;
+		for (i = 0; i < TEACH_KEYS; i++)
+			if (teach_keys[i].key == key && !former[i])
+				former[i] = (~scan & 0xff) << 24 | scan << 16 | code;
+	}
+	fclose(file);
+}
+
+/* the former keys that nothing new has taken */
+static void keep_former(void)
+{
+	int i, n;
+
+	for (i = 0; i < TEACH_KEYS; i++) {
+		if (taught[i] || !former[i])
+			continue;
+		for (n = 0; n < TEACH_KEYS && !same_key(taught[n], former[i]); n++)
+			;
+		if (n == TEACH_KEYS)
+			taught[i] = former[i];
+	}
+}
+
+static void draw_teach(int number, const char *note, int left)
+{
+	char line[96];
+	int i, count = 0;
+
+	fill(0, 180, WIDTH, HEIGHT - 180, 0);
+	for (i = 0; i < TEACH_KEYS; i++)
+		count += taught[i] != 0;
+	snprintf(line, sizeof(line), "Key %d / %d     %d taught", number + 1,
+		 TEACH_KEYS, count);
+	centered(&menu_near, 239, line, RGB(190, 188, 184));
+	centered(&menu_near, 310, former[number] ?
+		 "Known already. OK or wait keeps it, or press the new key:" :
+		 "Press this key on the remote control:", NEAR);
+	draw_title(teach_keys[number].label);
+	centered(&menu_near, 490, note, NEAR);
+	draw_timer(left, TEACH_WAIT, "Next key");
+	centered(&menu_hint, 634,
+		 (taught[TEACH_EXIT] || former[TEACH_EXIT]) &&
+		 (taught[TEACH_OK] || former[TEACH_OK]) ?
+		 "A key that is missing: OK or wait     EXIT twice to finish" :
+		 "A key that is missing: wait     To finish skip some keys",
+		 RGB(150, 151, 149));
+}
+
+static int write_table(const char *path)
+{
+	FILE *file = fopen(path, "w");
+	int done[TEACH_KEYS] = { 0 }, i, n;
+
+	if (!file)
+		return -1;
+	fputs("# Taught on the box: boot menu, Teach the remote control\n", file);
+	for (i = 0; i < TEACH_KEYS; i++) {
+		if (!taught[i] || done[i])
+			continue;
+		fprintf(file, "\nfactory_code = 0x%04x0001\nkey_begin\n",
+			FRAME_CODE(taught[i]));
+		for (n = i; n < TEACH_KEYS; n++) {
+			if (!taught[n] || FRAME_CODE(taught[n]) != FRAME_CODE(taught[i]))
+				continue;
+			fprintf(file, "    0x%02x %-4u ;    %s\n",
+				FRAME_KEY(taught[n]), teach_keys[n].key,
+				teach_keys[n].label);
+			done[n] = 1;
+		}
+		fputs("key_end\n", file);
+	}
+	return fclose(file);
+}
+
+static void teach_result(int count, int saved)
+{
+	static const int needed[] = { 1, 2, 5, 6 };	/* UP DOWN OK EXIT */
+	char line[96] = "Missing for the menus:";
+	int64_t end = now_ms() + 12000;
+	unsigned int i;
+	int missing = 0, digit;
+
+	for (i = 0; i < sizeof(needed) / sizeof(needed[0]); i++)
+		if (!taught[needed[i]]) {
+			strcat(line, " ");
+			strcat(line, teach_keys[needed[i]].label);
+			missing = 1;
+		}
+	fill(0, 180, WIDTH, HEIGHT - 180, 0);
+	if (!count) {
+		draw_title("Nothing taught");
+		centered(&menu_near, 490,
+			 "No key was received. Only remote controls with the NEC code can be taught.",
+			 NEAR);
+	} else {
+		char title[48];
+
+		snprintf(title, sizeof(title), "%d key%s %s", count,
+			 count == 1 ? "" : "s",
+			 saved ? "taught" : "received, but not saved");
+		draw_title(title);
+		centered(&menu_near, 490, missing ? line :
+			 "The menu and Enigma2 in every slot know them now.", NEAR);
+		if (taught[0])
+			centered(&menu_near, 530, "POWER switches the box on as well.",
+				 NEAR);
+	}
+	centered(&menu_hint, 634, "Any key goes on", RGB(150, 151, 149));
+	show(picture);
+	while (!quit && now_ms() < end)
+		if (wait_key(100, &digit) != NONE || any_key || next_frame())
+			break;
+}
+
+static int teach(const char *path)
+{
+	int number, skipped = 0, count = 0, digit, i;
+	int64_t finish = 0, looked = 0;
+	const char *note = "Point the remote control at the box, press each key once.";
+	char text[96];
+	u32 odd = 0;
+
+	if (!*learn_path)
+		return 1;
+	read_table(path);
+	fill(0, 0, WIDTH, HEIGHT, 0);
+	centered(&menu_active, 123, "Teach the remote control", ACTIVE);
+	set_learn(1);
+	while (next_frame())
+		;
+	for (number = 0; number < TEACH_KEYS && skipped < TEACH_SKIPS && !quit; number++) {
+		int64_t deadline = now_ms() + TEACH_WAIT * 1000;
+		int left = TEACH_WAIT, draw = 1;
+
+		while (!quit) {
+			u32 frame;
+
+			if (now_ms() - looked >= 500) {
+				find_inputs();
+				looked = now_ms();
+			}
+			i = (deadline - now_ms() + 999) / 1000;
+			if (i <= 0) {
+				skipped++;
+				snprintf(text, sizeof(text), "%s: skipped",
+					 teach_keys[number].label);
+				note = text;
+				break;
+			}
+			if (draw || i != left) {
+				left = i;
+				draw_teach(number, note, left);
+				show(picture);
+				draw = 0;
+			}
+			/* a keyboard */
+			switch (wait_key(50, &digit)) {
+			case CONFIRM:
+				deadline = 0;
+				continue;
+			case BACK:
+				goto finished;
+			default:
+				break;
+			}
+			frame = next_frame();
+			if (!frame)
+				continue;
+			draw = 1;
+			/* no check of the key code: only what comes twice */
+			if (!FRAME_VALID(frame) && frame != odd) {
+				odd = frame;
+				note = "Not received well. Press the key again.";
+				deadline = now_ms() + TEACH_WAIT * 1000;
+				continue;
+			}
+			odd = 0;
+			for (i = 0; i < number; i++)
+				if (same_key(taught[i], frame))
+					break;
+			/* those of the last time work until they are taught */
+			if (i == number && number != TEACH_OK &&
+			    same_key(former[TEACH_OK], frame) && !taught[TEACH_OK])
+				i = TEACH_OK;
+			else if (i == number && number != TEACH_EXIT &&
+				 same_key(former[TEACH_EXIT], frame) && !taught[TEACH_EXIT])
+				i = TEACH_EXIT;
+			if (i == number) {
+				taught[number] = frame;
+				count++;
+				skipped = 0;
+				snprintf(text, sizeof(text), "%s: taught",
+					 teach_keys[number].label);
+				note = text;
+				break;
+			}
+			if (teach_keys[i].key == KEY_OK) {
+				snprintf(text, sizeof(text), "%s: skipped with OK",
+					 teach_keys[number].label);
+				note = text;
+				skipped = 0;
+				break;
+			}
+			if (teach_keys[i].key == KEY_EXIT) {
+				if (now_ms() < finish)
+					goto finished;
+				finish = now_ms() + TEACH_FINISH_MS;
+				note = "Press EXIT again to finish.";
+				continue;
+			}
+			snprintf(text, sizeof(text), "That key is %s already.",
+				 teach_keys[i].label);
+			note = text;
+			deadline = now_ms() + TEACH_WAIT * 1000;
+		}
+	}
+finished:
+	keep_former();
+	i = count && !quit ? write_table(path) : -1;
+	any_key = 0;
+	if (!quit)
+		teach_result(count, !i);
+	set_learn(0);
+	while (next_frame())
+		;
+	if (before)
+		show(before);
+	return i ? 1 : 0;
+}
+
+/* for one image only: the boot logo stays, with a line on it */
+static int offer_menu(int seconds)
+{
+	int64_t end = now_ms() + seconds * 1000, looked = 0;
+	int digit, x, y;
+
+	if (!before)
+		return 1;
+	memcpy(picture, before, sizeof(picture));
+	for (y = 672; y < 712; y++)
+		for (x = 0; x < WIDTH; x++)
+			blend(x, y, 0, 160);
+	centered(&menu_hint, 692, "Menu: any key of a remote control", ACTIVE);
+	show(picture);
+	while (!quit && now_ms() < end && !any_key) {
+		if (now_ms() - looked >= 200) {
+			find_inputs();
+			looked = now_ms();
+		}
+		wait_key(50, &digit);
+		if (FRAME_VALID(next_frame()))
+			any_key = 1;
+	}
+	show(before);
+	return any_key ? 0 : 1;
 }
 
 static int read_list(const char *path)
@@ -481,25 +932,49 @@ static int find_entry(const char *id)
 	return -1;
 }
 
+/* the line for a remote control that the box does not know, or what it does */
+static void draw_other(const char *text)
+{
+	fill(0, 650, WIDTH, 40, 0);
+	if (text)
+		centered(&menu_hint, 668, text, ACCENT);
+	else if (find_entry("teach") >= 0)
+		centered(&menu_hint, 668,
+			 "Another remote control: press any of its keys twice to teach it",
+			 RGB(110, 110, 109));
+}
+
 int main(int argc, char **argv)
 {
 	int64_t deadline, resume = 0, looked = 0, now;
 	int selected = 0, total = 5, shown, chosen = -1, preset = -1, opt, digit = 0;
-	const char *preferred = NULL;
+	const char *preferred = NULL, *table = NULL;
+	int offer = 0;
+	int64_t unknown_until = 0;
+	u32 unknown = 0, frame;
 	char id[4];
 
-	while ((opt = getopt(argc, argv, "d:t:")) != -1) {
+	while ((opt = getopt(argc, argv, "d:t:w:l:")) != -1) {
 		if (opt == 'd')
 			preferred = optarg;
 		else if (opt == 't')
 			total = atoi(optarg);
+		else if (opt == 'w')
+			offer = atoi(optarg);
+		else if (opt == 'l')
+			table = optarg;
 		else
 			return 1;
 	}
-	if (optind >= argc || read_list(argv[optind]) || open_screen())
-		return 1;
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
+	find_remote();
+	if (table)
+		return open_screen() ? 1 : teach(table);
+	if (offer > 0)
+		return open_screen() ? 1 : offer_menu(offer);
+	if (optind >= argc || read_list(argv[optind]) || open_screen())
+		return 1;
 	if (total < 1 || total > 60)
 		total = 5;
 	if (preferred)
@@ -513,8 +988,11 @@ int main(int argc, char **argv)
 		 RGB(150, 151, 149));
 	draw_wheel(selected);
 	shown = preset >= 0 ? total : -1;
-	draw_timer(shown, total);
+	draw_timer(shown, total, "Starting");
+	draw_other(NULL);
 	show(picture);
+	while (next_frame())
+		;
 	deadline = now_ms() + total * 1000;
 
 	while (!quit) {
@@ -534,9 +1012,28 @@ int main(int argc, char **argv)
 			left = (deadline - now + 999) / 1000;
 		}
 		if (left != shown) {
-			draw_timer(left, total);
+			draw_timer(left, total, "Starting");
 			show(picture);
 			shown = left;
+		}
+		frame = next_frame();
+		if (frame && FRAME_VALID(frame) && find_entry("teach") >= 0) {
+			if (frame == unknown && now_ms() < unknown_until) {
+				chosen = find_entry("teach");
+				break;
+			}
+			unknown = frame;
+			unknown_until = now_ms() + UNKNOWN_MS;
+			draw_other("Unknown remote control: press the same key again to teach it");
+			resume = unknown_until;
+			deadline = resume + total * 1000;
+			draw_timer(-1, total, NULL);
+			shown = -1;
+			show(picture);
+		} else if (unknown && now_ms() >= unknown_until) {
+			unknown = 0;
+			draw_other(NULL);
+			show(picture);
 		}
 		switch (wait_key(100, &digit)) {
 		case PREVIOUS:
@@ -562,7 +1059,7 @@ int main(int argc, char **argv)
 		resume = now_ms() + IDLE_MS;
 		deadline = resume + total * 1000;
 		draw_wheel(selected);
-		draw_timer(-1, total);
+		draw_timer(-1, total, NULL);
 		shown = -1;
 		show(picture);
 	}
