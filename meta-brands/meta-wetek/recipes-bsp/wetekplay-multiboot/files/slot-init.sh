@@ -9,6 +9,10 @@
 # partition, makes the slot directory the new root and hands over to its init.
 # The line used is left in /dev/.startup for wetekplay-multiboot.
 #
+# With images in more than one slot there is a menu before that (bootmenu): it
+# starts the slot of STARTUP after a few seconds. Another choice is for this
+# start only.
+#
 # An image is flashed to the raw kernel partition (p2). U-Boot cannot read
 # it there, so a kernel in p2 that is not the one of kernel.img is copied over
 # it here, and the box starts once more.
@@ -74,7 +78,9 @@ video_on
 rm -f /splash.bgra
 
 startup=
+once=
 boot=
+mkdir -p /startup
 if wait_device LABEL=WETEKBOOT; then
 	boot=$dev
 	mkdir -p /boot
@@ -111,11 +117,13 @@ if wait_device LABEL=WETEKBOOT; then
 		fi
 		if [ -s /boot/STARTUP_ONCE ]; then
 			startup=$(tr -s ' \r\n' '   ' < /boot/STARTUP_ONCE)
+			once=1
 			rm -f /boot/STARTUP_ONCE
 			sync
 		elif [ -s /boot/STARTUP ]; then
 			startup=$(tr -s ' \r\n' '   ' < /boot/STARTUP)
 		fi
+		cp /boot/STARTUP_[0-9]* /startup/ 2>/dev/null
 		umount /boot
 	else
 		log "cannot mount $boot"
@@ -124,41 +132,111 @@ else
 	log "no boot partition WETEKBOOT"
 fi
 
-root=
-subdir=
-fstype=ext4
-mode=rw
-init=/sbin/init
-for arg in $startup; do
-	case "$arg" in
-	root=*) root=${arg#root=} ;;
-	rootsubdir=*) subdir=${arg#rootsubdir=} ;;
-	rootfstype=*) fstype=${arg#rootfstype=} ;;
-	ro) mode=ro ;;
-	rw) mode=rw ;;
-	init=*) init=${arg#init=} ;;
+# the arguments of a STARTUP line
+parse() {
+	root=
+	subdir=
+	fstype=ext4
+	mode=rw
+	init=/sbin/init
+	for arg in $1; do
+		case "$arg" in
+		root=*) root=${arg#root=} ;;
+		rootsubdir=*) subdir=${arg#rootsubdir=} ;;
+		rootfstype=*) fstype=${arg#rootfstype=} ;;
+		ro) mode=ro ;;
+		rw) mode=rw ;;
+		init=*) init=${arg#init=} ;;
+		esac
+	done
+}
+
+mount_root() {
+	wait_device "$root" || fail "root $root not found"
+	# After a power loss ext4 repairs itself at the mount. When that was during the
+	# growth of the file system at the first start, this kernel goes on with the
+	# size from before the repair and crashes in the next resize: mount it for the
+	# repair (feature needs_recovery in the superblock) and then anew.
+	if [ "$fstype" = ext4 ] && [ "$mode" = rw ]; then
+		flags=$(dd if="$dev" bs=1 skip=1120 count=1 2>/dev/null | hexdump -v -e '1/1 "%d"')
+		if [ $((${flags:-0} & 4)) -ne 0 ] && mount -t ext4 "$dev" /rootfs; then
+			umount /rootfs
+			log "$dev repaired after a power loss"
+		fi
+	fi
+	mount -t "$fstype" -o "$mode" "$dev" /rootfs || fail "cannot mount $dev"
+}
+
+# "openATV 8.0.1 (25.12.2026)" from the enigma.info of an image
+image_name() {
+	displaydistro= imgversion= compiledate=
+	if [ -f "$1/usr/lib/enigma.info" ]; then
+		while IFS='=' read -r key value; do
+			value=${value#[\'\"]}
+			value=${value%[\'\"]}
+			case "$key" in
+			displaydistro) displaydistro=$value ;;
+			imgversion) imgversion=$value ;;
+			compiledate) compiledate=$value ;;
+			esac
+		done < "$1/usr/lib/enigma.info"
+	fi
+	name="${displaydistro:-Enigma2}${imgversion:+ $imgversion}"
+	case "$compiledate" in
+	[12][0-9][0-9][0-9][01][0-9][0-3][0-9])
+		day=${compiledate#??????}
+		month=${compiledate#????}
+		name="$name ($day.${month%??}.${compiledate%????})"
+		;;
 	esac
-done
+}
+
+# The slots with an image on the mounted partition. Sets startup and returns 0
+# for another one than that of STARTUP.
+choose_slot() {
+	[ -z "$once" ] && [ -x /usr/bin/bootmenu ] || return 1
+	usual_root=$root usual_dev=$dev usual_subdir=$subdir
+	first= usual=
+	slots=0
+	: > /startup/list
+	for number in 1 2 3 4 5 6 7 8 9; do
+		[ -s /startup/STARTUP_$number ] || continue
+		parse "$(tr -s ' \r\n' '   ' < /startup/STARTUP_$number)"
+		[ -n "$subdir" ] || continue
+		[ "$root" = "$usual_root" ] || [ "$(find_device "$root")" = "$usual_dev" ] || continue
+		[ -x "/rootfs/$subdir$init" ] || [ -L "/rootfs/$subdir$init" ] || continue
+		image_name "/rootfs/$subdir"
+		printf '%s\t%s - Slot %s\n' "$number" "$name" "$number" >> /startup/list
+		slots=$((slots + 1))
+		first=${first:-$number}
+		[ "$subdir" = "$usual_subdir" ] && usual=$number
+	done
+	parse "$startup"
+	[ $slots -gt 1 ] || return 1
+	[ -x /usr/bin/remoteload ] && remoteload /etc/amremote/wetek.conf /etc/amremote/wetek_play2.conf
+	log "menu with $slots images"
+	# without an image in the slot of STARTUP the first one gets the countdown
+	number=$(bootmenu -d "${usual:-$first}" /startup/list) || return 1
+	[ -s "/startup/STARTUP_$number" ] && [ "$number" != "$usual" ] || return 1
+	log "slot $number chosen in the menu"
+	startup=$(tr -s ' \r\n' '   ' < "/startup/STARTUP_$number")
+}
+
+mkdir -p /rootfs /newroot
+parse "$startup"
 if [ -z "$root" ]; then
 	log "no STARTUP, starting the first slot"
-	root=LABEL=WETEKROOT
-	subdir=linuxrootfs1
+	startup="root=LABEL=WETEKROOT rootsubdir=linuxrootfs1"
+	parse "$startup"
 fi
-
-wait_device "$root" || fail "root $root not found"
-mkdir -p /rootfs /newroot
-# After a power loss ext4 repairs itself at the mount. When that was during the
-# growth of the file system at the first start, this kernel goes on with the
-# size from before the repair and crashes in the next resize: mount it for the
-# repair (feature needs_recovery in the superblock) and then anew.
-if [ "$fstype" = ext4 ] && [ "$mode" = rw ]; then
-	flags=$(dd if="$dev" bs=1 skip=1120 count=1 2>/dev/null | hexdump -v -e '1/1 "%d"')
-	if [ $((${flags:-0} & 4)) -ne 0 ] && mount -t ext4 "$dev" /rootfs; then
+mount_root
+if choose_slot; then
+	parse "$startup"
+	if [ "$(find_device "$root")" != "$dev" ]; then
 		umount /rootfs
-		log "$dev repaired after a power loss"
+		mount_root
 	fi
 fi
-mount -t "$fstype" -o "$mode" "$dev" /rootfs || fail "cannot mount $dev"
 
 dir=/rootfs
 if [ -n "$subdir" ]; then

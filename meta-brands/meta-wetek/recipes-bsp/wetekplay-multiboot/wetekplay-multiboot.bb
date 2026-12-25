@@ -7,7 +7,7 @@ LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 COMPATIBLE_MACHINE = "^wetekplay$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r3"
+PR = "r4"
 
 DEPENDS += "python3-pillow-native"
 SRC_URI = "file://slot-init.sh file://wetekplay-multiboot file://make-splash.py"
@@ -35,7 +35,7 @@ do_install() {
 }
 
 FILES:wetekplay-slot-init = "/init /splash.bgra"
-RDEPENDS:wetekplay-slot-init = "busybox"
+RDEPENDS:wetekplay-slot-init = "busybox wetekplay-bootmenu wetekplay-amremote"
 RDEPENDS:${PN} = "util-linux-blkid"
 
 INITSCRIPT_NAME = "wetekplay-multiboot"

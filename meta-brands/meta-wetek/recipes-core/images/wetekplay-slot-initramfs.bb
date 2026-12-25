@@ -30,7 +30,7 @@ wetekplay_slot_initramfs_dirs() {
 RM_WORK_EXCLUDE += "${PN}"
 IMAGE_PREPROCESS_COMMAND += "wetekplay_slot_initramfs_check"
 wetekplay_slot_initramfs_check() {
-    for file in init bin/busybox splash.bgra; do
+    for file in init bin/busybox splash.bgra usr/bin/bootmenu usr/bin/remoteload; do
         [ -s ${IMAGE_ROOTFS}/$file ] || [ -L ${IMAGE_ROOTFS}/$file ] || bbfatal "no $file in the initramfs"
     done
 }
