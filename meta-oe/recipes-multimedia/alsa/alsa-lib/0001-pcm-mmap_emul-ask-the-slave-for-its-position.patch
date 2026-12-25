@@ -1,0 +1,39 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 22:10:00 +0000
+Subject: [PATCH] pcm: mmap_emul: ask the slave for its position
+
+The position of the playback was read from the slave without an update. On
+architectures where the kernel does not let the status of the PCM be mapped
+it is only read with an ioctl, so it stood still: a program that looks at
+snd_pcm_avail_update() before it writes, like Chromium, took the buffer for
+full and never wrote again. An underrun went unnoticed as well.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ src/pcm/pcm_mmap_emul.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+--- a/src/pcm/pcm_mmap_emul.c
++++ b/src/pcm/pcm_mmap_emul.c
+@@ -332,10 +332,16 @@
+ {
+ 	mmap_emul_t *map = pcm->private_data;
+ 	snd_pcm_t *slave = map->gen.slave;
+-
+-	if (!map->mmap_emul || pcm->stream == SND_PCM_STREAM_PLAYBACK)
++	snd_pcm_sframes_t avail;
++
++	if (!map->mmap_emul || pcm->stream == SND_PCM_STREAM_PLAYBACK) {
++		/* the position is not up to date without this where the kernel
++		 * does not let the status be mapped (ARM) */
++		avail = snd_pcm_avail_update(slave);
++		if (avail < 0)
++			return avail;
+ 		map->hw_ptr = *slave->hw.ptr;
+-	else
++	} else
+ 		sync_slave_read(pcm);
+ 	return snd_pcm_mmap_avail(pcm);
+ }

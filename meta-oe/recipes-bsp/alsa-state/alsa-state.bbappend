@@ -37,6 +37,9 @@ EXTRA_ALSA:amlgx = "amlgx"
 # file and Enigma2 no volume control.
 EXTRA_ALSA:wetek-gxbb = "amlgx"
 PR:append:wetek-gxbb = ".1"
+# The first WeTek Play: one card, hw:0,0 for HDMI, AV jack and S/PDIF
+EXTRA_ALSA:wetek-meson6 = "wetekplay"
+PR:append:wetek-meson6 = ".1"
 EXTRA_ALSA:gtmedia-combo = "gtxcombo"
 # Allwinner SD image, sunxi-hdmi card: the Master volume of dreamhdmi as on amlgx.
 EXTRA_ALSA:allwinnersd = "allwinnersd"
