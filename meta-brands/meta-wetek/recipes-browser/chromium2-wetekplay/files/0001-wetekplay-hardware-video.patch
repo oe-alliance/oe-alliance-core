@@ -1,0 +1,83 @@
+First WeTek Play: videos in the hardware decoder
+
+Portals and YouTube up to 1080 lines, the window of the video plane back to the
+whole screen afterwards. LCD glyphs need an opaque page, this one is translucent
+for the video plane below it.
+
+Upstream-Status: Inappropriate [for this receiver]
+
+diff -ruN a/plugin/browser.py b/plugin/browser.py
+--- a/plugin/browser.py	2026-12-24 21:48:17.489002235 +0000
++++ b/plugin/browser.py	2026-12-25 11:09:14.804415500 +0000
+@@ -214,7 +214,7 @@
+ 
+ 			media_cap_script = prepareMediaCapScript(
+ 				"/usr/share/netflix/html/hisi_media_720p_cap.js",
+-				"540"
++				"1080"
+ 			)
+ 			arguments = [
+ 				"/usr/share/netflix/bin",
+diff -ruN a/plugin/chromium.py b/plugin/chromium.py
+--- a/plugin/chromium.py	2026-12-24 21:48:17.489002235 +0000
++++ b/plugin/chromium.py	2026-12-25 11:09:14.804415500 +0000
+@@ -113,6 +113,17 @@
+ 		return False
+ 
+ 
++def restoreVideoWindow():
++	"""First WeTek Play: the browser puts its videos where the page has them.
++	Back to the whole screen, also if it had no time to do that itself."""
++	for name, value in (("left", 0), ("top", 0), ("width", 0), ("height", 0), ("apply", 1)):
++		try:
++			with open(f"/proc/stb/vmpeg/0/dst_{name}", "w") as window:
++				window.write(str(value))
++		except OSError as error:
++			print(f"[Chromium2] video window {name}: {error}")
++
++
+ browserinstance = None
+ g_session = None
+ 
+@@ -231,6 +242,7 @@
+ 		if browserinstance is not None:
+ 			browserinstance.stop()
+ 			browserinstance = None
++		restoreVideoWindow()
+ 		gMainDC.getInstance().setResolution(self.xres, self.yres)
+ 		restoreOSDDestination(self.left, self.top, self.width, self.height)
+ 		fbClass.getInstance().unlock()
+diff -ruN a/plugin/mediaquality.py b/plugin/mediaquality.py
+--- a/plugin/mediaquality.py	2026-10-06 22:00:00.000000000 +0000
++++ b/plugin/mediaquality.py	2026-12-25 11:09:14.804415500 +0000
+@@ -7,6 +7,7 @@
+ 
+ RUNTIME_SCRIPT = "/tmp/chromium2-portal-media-cap.js"
+ VIDEO_LIMITS = {
++    "1080": (1920, 1080, "hd1080"),
+     "720": (1280, 720, "hd720"),
+     "540": (960, 540, "large"),
+     "320": (568, 320, "small"),
+diff -ruN a/plugin/plugin_openatv.py b/plugin/plugin_openatv.py
+--- a/plugin/plugin_openatv.py	2026-12-24 21:48:17.489002235 +0000
++++ b/plugin/plugin_openatv.py	2026-12-25 11:09:14.804415500 +0000
+@@ -191,8 +191,8 @@
+ config.plugins.Chromium.rcudebug = ConfigYesNo(default = False)
+ config.plugins.Chromium.hbbtvdebug = ConfigYesNo(default = False)
+ config.plugins.Chromium.portalvideoheight = ConfigSelection(
+-	default = "540",
+-	choices = [("720", "720p"), ("540", "540p"), ("320", "320p")]
++	default = "1080",
++	choices = [("1080", "1080p"), ("720", "720p"), ("540", "540p"), ("320", "320p")]
+ )
+ config.plugins.Chromium.launchurl = ConfigText(default = "")
+ config.plugins.Chromium.launchuseragent = ConfigText(default = "")
+diff -ruN a/runtime/bin b/runtime/bin
+--- a/runtime/bin	2026-12-24 21:48:17.486002234 +0000
++++ b/runtime/bin	2026-12-25 11:09:14.805415501 +0000
+@@ -19,4 +19,5 @@
+ # the OOM killer.
+ exec /usr/share/netflix/chromium-bin \
+ 	--force-gpu-mem-available-mb=96 \
++	--disable-lcd-text \
+ 	"$@"
