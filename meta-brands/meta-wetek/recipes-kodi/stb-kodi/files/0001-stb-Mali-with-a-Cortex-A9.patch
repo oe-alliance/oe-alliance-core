@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 17:46:57 +0000
+Subject: [PATCH] stb: Mali with a Cortex-A9
+
+The mali platform builds for a Cortex-A15: VFPv4 and the hardware divider are
+illegal instructions on a Cortex-A9. Add a platform for the AML8726-MX with
+its Mali-400.
+---
+ cmake/platform/linux/stb.cmake      | 4 ++++
+ cmake/scripts/linux/ArchSetup.cmake | 5 +++++
+ xbmc/windowing/egl/CMakeLists.txt   | 2 +-
+ 3 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/cmake/platform/linux/stb.cmake b/cmake/platform/linux/stb.cmake
+index b7a5a1b..814bb4d 100644
+--- a/cmake/platform/linux/stb.cmake
++++ b/cmake/platform/linux/stb.cmake
+@@ -54,6 +54,10 @@ elseif(WITH_PLATFORM STREQUAL "mali-cortexa15")
+   set(CPU cortexa15)
+   list(APPEND PLATFORM_DEFINES "-DTARGET_POSIX -DTARGET_LINUX -D_LINUX -DTARGET_STB -DTARGET_STB_EXTEND -DTARGET_MALI")
+   list(APPEND DEPLIBS EGL GLESv2 mali)
++elseif(WITH_PLATFORM STREQUAL "mali-cortexa9")
++  set(CPU cortexa9)
++  list(APPEND PLATFORM_DEFINES "-DTARGET_POSIX -DTARGET_LINUX -D_LINUX -DTARGET_STB -DTARGET_STB_EXTEND -DTARGET_MALI")
++  list(APPEND DEPLIBS EGL GLESv2)
+ elseif(WITH_PLATFORM STREQUAL "edision-cortexa15")
+   list(APPEND PLATFORM_DEFINES "-DTARGET_POSIX -DTARGET_LINUX -D_LINUX -DTARGET_STB -DTARGET_STB_EXTEND -DTARGET_V3D -DTARGET_EDISION")
+   list(APPEND DEPLIBS EGL GLESv2 v3dplatform)
+diff --git a/cmake/scripts/linux/ArchSetup.cmake b/cmake/scripts/linux/ArchSetup.cmake
+index cfd0e5c..15ff643 100644
+--- a/cmake/scripts/linux/ArchSetup.cmake
++++ b/cmake/scripts/linux/ArchSetup.cmake
+@@ -40,6 +40,11 @@ else()
+   elseif(CPU MATCHES loongarch64)
+     set(ARCH loongarch64)
+     set(NEON False)
++  elseif(CPU MATCHES "cortexa9")
++    # no VFPv4 and no hardware divider
++    set(ARCH arm)
++    set(NEON True)
++    set(NEON_FLAGS "-Wno-psabi -mcpu=cortex-a9 -mfpu=neon -mvectorize-with-neon-quad -fPIC -mfloat-abi=hard")
+   elseif(CPU MATCHES "cortexa15")
+     set(ARCH arm)
+     set(NEON True)
+diff --git a/xbmc/windowing/egl/CMakeLists.txt b/xbmc/windowing/egl/CMakeLists.txt
+index 1065032..c50fee5 100644
+--- a/xbmc/windowing/egl/CMakeLists.txt
++++ b/xbmc/windowing/egl/CMakeLists.txt
+@@ -50,7 +50,7 @@ if (WITH_PLATFORM STREQUAL "nextv-cortexa15")
+   list(APPEND SOURCES EGLNativeTypeNexTV.cpp)
+   list(APPEND HEADERS EGLNativeTypeNexTV.h)
+ endif()
+-if (WITH_PLATFORM STREQUAL "mali-cortexa15" OR WITH_PLATFORM STREQUAL "clap-cortexa15")
++if (WITH_PLATFORM MATCHES "^mali-" OR WITH_PLATFORM STREQUAL "clap-cortexa15")
+   list(APPEND SOURCES EGLNativeTypeMali.cpp)
+   list(APPEND HEADERS EGLNativeTypeMali.h)
+ endif()

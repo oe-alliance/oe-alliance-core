@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 18:31:43 +0000
+Subject: [PATCH] stb: do not run the main loop without a break
+
+With the video on a plane of its own the render system does not wait, as
+PresentRender() of the other window systems blocks until the vsync. Ours returns
+at once when the GUI has not changed: the main loop worked through the whole GUI
+all the time and took 60 % of a Cortex-A9, half of it for reading the clock.
+---
+ xbmc/windowing/egl/WinSystemstb.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/xbmc/windowing/egl/WinSystemstb.cpp b/xbmc/windowing/egl/WinSystemstb.cpp
+index 7b57c6ceb40..983337832bb 100644
+--- a/xbmc/windowing/egl/WinSystemstb.cpp
++++ b/xbmc/windowing/egl/WinSystemstb.cpp
+@@ -21,6 +21,7 @@
+ #include "settings/SettingsComponent.h"
+ #include "utils/log.h"
+ #include "utils/StringUtils.h"
++#include "utils/XTimeUtils.h"
+ #include "windowing/GraphicContext.h"
+ #include "windowing/Resolution.h"
+ 
+@@ -530,7 +531,13 @@ void CWinSystemstb::PresentRenderImpl(bool rendered)
+       (*i)->OnResetDisplay();
+   }
+   if (!rendered)
++  {
++    // The render system does not wait while the video has a plane of its own:
++    // it expects the wait for the vsync here. Without one the main loop ran
++    // through the whole GUI again and again and took a core for itself.
++    KODI::TIME::Sleep(10ms);
+     return;
++  }
+   m_egl->SwapBuffers(m_display, m_surface);
+ }
+ 
