@@ -8,7 +8,9 @@ case "$rc" in rc[0-9]*) ;; *) exit 1 ;; esac
 # line (115200 baud) and the IR receiver loses edges, as on amlx3sd: from here on
 # only warnings and errors go there. dmesg still has all of them.
 echo 4 > /proc/sys/kernel/printk
-/sbin/modprobe ir-nec-decoder || exit 1
+# Without async_probe the module load waits for every pending async probe,
+# such as the SCSI scan of an empty SATA bay.
+/sbin/modprobe ir-nec-decoder async_probe || exit 1
 /usr/bin/ir-keytable -s "$rc" -c -p nec -w /etc/rc_keymaps/@KEYMAP@.toml || exit 1
 
 # The raw NEC decoder timestamps edges in the interrupt handler. DVB and
