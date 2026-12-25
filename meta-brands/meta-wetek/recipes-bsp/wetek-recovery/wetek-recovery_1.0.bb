@@ -8,7 +8,7 @@ LIC_FILES_CHKSUM = "file://${UNPACKDIR}/orm/LICENSE;md5=1ebbd3e34237af26da5dc08a
     file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
 COMPATIBLE_MACHINE = "^wetek-gxbb$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r0"
+PR = "r1"
 
 # The interface library of OpenRecoveryManager with its LVGL submodule, at
 # the revision the GT recovery uses

@@ -4,7 +4,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec
 # SD images on the vendor kernel (amlsd) and on the mainline kernel (amlgx)
 COMPATIBLE_MACHINE = "^(amlsd|amlgx)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r26"
+PR = "r27"
 
 SRC_URI = "file://init.sh file://amlx3sd.py file://amlx3sd-bootlog.py file://amlx3sd-network.sh"
 S = "${UNPACKDIR}"

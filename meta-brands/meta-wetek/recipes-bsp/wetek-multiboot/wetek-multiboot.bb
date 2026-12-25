@@ -8,7 +8,7 @@ LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 COMPATIBLE_MACHINE = "^wetek-gxbb$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r2"
+PR = "r4"
 
 SRC_URI = "file://slot-init.sh file://wetek-multiboot file://wetek-bootsync file://wetek-bootsync.init"
 S = "${UNPACKDIR}"

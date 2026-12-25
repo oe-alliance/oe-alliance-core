@@ -312,12 +312,16 @@ if [ "$dir" = /rootfs ]; then
 else
 	mount --bind "$dir" /newroot
 
-	# slots 2 and up share the kernel of slot 1
+	# Slots 2 and up run the kernel of slot 1, so they get its modules as well:
+	# those of another image have the same version in their path but are of
+	# another build, and none of them would load.
 	kver=$(uname -r)
 	slot1=/rootfs/linuxrootfs1/lib/modules/$kver
-	if [ "$subdir" != linuxrootfs1 ] && [ ! -d "/newroot/lib/modules/$kver" ] && [ -d "$slot1" ]; then
+	if [ "$subdir" != linuxrootfs1 ] && [ -d "$slot1" ]; then
 		mkdir -p "/newroot/lib/modules/$kver" && mount --bind "$slot1" "/newroot/lib/modules/$kver" &&
 			log "modules of $kver bound in from linuxrootfs1"
+		# an update in this slot must not change those of slot 1
+		mount -o remount,bind,ro none "/newroot/lib/modules/$kver"
 	fi
 	# the slot stays mounted without it
 	umount /rootfs

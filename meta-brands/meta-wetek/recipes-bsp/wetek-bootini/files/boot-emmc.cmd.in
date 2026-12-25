@@ -26,9 +26,9 @@
 # itest.l on memory (itest.l *addr) reads 8 bytes on this 64-bit U-Boot
 # (unsigned long in evalexp) and never matches a 32-bit value (measured
 # 10.12.2026): memory is compared with itest.b and itest.w only.
-# Linux gets the partitions from wetek_emmcparts (blkdevparts) in the
-# U-Boot environment. The test command of this U-Boot always fails on -n
-# and -z, empty strings are compared as "x${var}" = "x".
+# Linux gets the partitions from wetek_emmcparts (blkdevparts), set here. The
+# test command of this U-Boot always fails on -n and -z, empty strings are
+# compared as "x${var}" = "x".
 
 setenv wetekdev "1"
 setenv loadaddr "0x8000000"
@@ -52,6 +52,7 @@ setenv condev "console=ttyAML0,115200n8 console=tty0"
 setenv extraargs ""
 if test "x${wetekbd}" != "x"; then if itest.b *0x22001000 != 0; then env import -t 0x22001000 0xfa0; fi; fi
 
+setenv wetek_emmcparts "@EMMC_BLKDEVPARTS@"
 if test "${osd}" = "e2"; then setenv osdargs "fbcon=map:1"; else setenv osdargs "meson_drm.e2osd=0"; fi
 setenv baseargs "${condev} ${video} meson_drm.overlay_vd2=${vd2} ${osdargs} no_console_suspend fsck.repair=yes net.ifnames=0 cma=${cma} ${wetek_emmcparts} ${extraargs}"
 setenv recargs "${condev} meson_drm.e2osd=0 no_console_suspend net.ifnames=0 cma=64M ${wetek_emmcparts} wetek.recovery=1"

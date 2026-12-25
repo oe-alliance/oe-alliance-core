@@ -58,6 +58,8 @@ KERNEL_MAGIC = 0x27051956
 # p2 and recovery.img in p4. Bootloader, reserved (MPT, keys),
 # env, logo, the factory recovery, rsv, tee, crypt and misc keep their
 # places. Start and size in sectors.
+# The boot scripts bring blkdevparts themselves (make-bootscript.py), so a slot
+# of the eMMC starts from the menu of the SD card without the environment too.
 EMMC_PARTS = {
 	1: (4 * MIB, 32 * MIB),      # WETEKBOOT FAT, gap 4..36 MiB
 	2: (108 * MIB, 32 * MIB),    # kernel.bin raw, cache
@@ -798,12 +800,25 @@ def ensureEmmcParts():
 
 
 def attachEmmcParts():
-	# an installed eMMC started without blkdevparts (old SD card)
+	# an installed eMMC started without blkdevparts (old SD card). The marker
+	# in the boot area tells, not the environment: U-Boot may have set that
+	# back to its factory values.
 	if exists(f"/sys/class/block/{part(EMMC, 1)}") or not bootAreaReady():
 		return
-	_, values = readEnv()
-	if values.get(EMMC_PARTS_VAR) == EMMC_BLKDEVPARTS:
-		ensureEmmcParts()
+	ensureEmmcParts()
+
+
+def startSettingsLost():
+	# Enigma2 is in the eMMC, but U-Boot has its factory start command: the
+	# eMMC does not start, and storeboot looks for the old Android
+	return bootAreaReady() and hasLayout(EMMC) and startMode(readEnv()[1]) == "factory"
+
+
+def restoreStartSettings(progress):
+	if not startSettingsLost():
+		return False
+	setStartMode("emmc", progress)
+	return True
 
 
 def protectedDigest():
@@ -926,6 +941,10 @@ def firstEnvOnBoot():
 	return data
 
 
+def hasUimage(sector):
+	return readArea(EMMC, sector * 512, 4) == KERNEL_MAGIC.to_bytes(4, "big")
+
+
 def bootPartitionReady(disk):
 	# p1 is FAT WETEKBOOT, can be mounted and holds the boot script and the menu
 	if blkid(part(disk, 1), "TYPE") != "vfat" or blkid(part(disk, 1), "LABEL") != "WETEKBOOT":
@@ -1022,6 +1041,12 @@ def repairBootPartition(progress):
 		raise OSError("A kept eMMC area changed. Do not restart, restore the backup.")
 	if not bootPartitionReady(EMMC):
 		raise OSError("The boot partition is still not usable.")
+	if restoreStartSettings(progress):
+		done.append("U-Boot had its factory start settings. They are set again, the eMMC starts first.")
+	if not hasUimage(EMMC_PARTS[2][0]):
+		done.append("There is no kernel in the eMMC: install an image into eMMC slot 1.")
+	if not hasUimage(EMMC_PARTS[4][0]):
+		done.append("There is no recovery in the eMMC any more, use that of the SD card.")
 	return "The eMMC boot partition is repaired.\n" + "\n".join(done or ["No errors found."])
 
 
@@ -1077,6 +1102,8 @@ def systemInfo():
 		_, values = readEnv()
 		mode = startMode(values)
 		lines.append(f"Start: {dict(emmc='eMMC first', sd='SD card first', factory='factory').get(mode, 'changed: ' + values.get('bootcmd', '?'))}")
+		if startSettingsLost():
+			lines.append("The eMMC does not start: use Back up eMMC, Repair the eMMC boot partition")
 	except (OSError, ValueError) as error:
 		lines.append(f"Start settings unreadable: {error}")
 	lease = textFile("/run/wetek-network/address")
@@ -1199,7 +1226,7 @@ class Recovery:
 				self.show("eMMC loader", self.runTask(repairLoader))
 			return
 		if action == 4:
-			if self.confirm("Repair the eMMC boot partition?", "Repair", "p1 of an Enigma2 eMMC (STARTUP files, boot menu) is checked and, only if it cannot be used, formatted again. Missing boot files come from this recovery, the slots from the Enigma2 partition."):
+			if self.confirm("Repair the eMMC boot partition?", "Repair", "p1 of an Enigma2 eMMC (STARTUP files, boot menu) is checked and, only if it cannot be used, formatted again. Missing boot files come from this recovery, the slots from the Enigma2 partition. Lost start settings of U-Boot are set again."):
 				self.show("eMMC boot partition", self.runTask(repairBootPartition))
 			return
 		if action != 1:
@@ -1293,7 +1320,10 @@ class Recovery:
 			detail = "Slot 1 also writes the kernel shared by all slots." if slot == 1 else "The kernel of slot 1 is used."
 			if not self.confirm(f"Replace slot {slot}?", "Install", f"{basename(path)}\n{detail}"):
 				return
-			self.show("Slot installed", self.runTask(installSlot, path, disk, slot))
+			text = self.runTask(installSlot, path, disk, slot)
+			if disk == EMMC and self.runTask(restoreStartSettings):
+				text += "\nU-Boot had its factory start settings. They are set again, the eMMC starts first."
+			self.show("Slot installed", text)
 
 	def multiboot(self):
 		disks = [(n, d) for n, d in (("eMMC", EMMC), ("SD card", SD)) if hasLayout(d)]

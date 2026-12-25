@@ -4,7 +4,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec
 COMPATIBLE_MACHINE = "^allwinnersd$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 # r1: stray IR noise (0x7fffffff) neither starts auto mode nor gets taught
-PR = "r1"
+PR = "r2"
 
 SRC_URI = "file://init.sh file://allwinnersd.py"
 S = "${UNPACKDIR}"

@@ -14,8 +14,7 @@
 # menu (go --fat) copies the boot files into the boot data at 0x22000000:
 # NUL padded records STARTUP (0x400), STARTUP_ONCE (0x800), settings.txt
 # (0x1000), bootconfig.txt (0x2000), STARTUP_1..32 (0x4000 + 0x400 each).
-# wetek_emmcparts in the U-Boot environment gives Linux the eMMC partitions
-# (blkdevparts).
+# wetek_emmcparts gives Linux the eMMC partitions (blkdevparts).
 #
 # Change settings in settings.txt, not here: this file is replaced with the
 # image.
@@ -39,6 +38,13 @@ setenv cma "1024M"
 setenv condev "console=ttyAML0,115200n8 console=tty0"
 setenv extraargs ""
 if fatload mmc @DEV@:1 ${textaddr} settings.txt; then env import -t ${textaddr} ${filesize}; fi
+
+# An installed eMMC (wetekinst), see above. Its partitions for Linux come from
+# here, not from the U-Boot environment: that may have its factory values
+# again, and the kernel of the eMMC would start and find no root.
+setenv wetekinst ""
+if mmc dev 1; then if mmc read 0x22000000 @BD_SECTOR@ 1; then if itest.w *0x22000000 == 0x4557 && itest.w *0x22000002 == 0x4554 && itest.w *0x22000004 == 0x424b && itest.w *0x22000006 == 0x3144; then setenv wetekinst 1; fi; fi; fi
+if test "x${wetekinst}" != "x"; then setenv wetek_emmcparts "@EMMC_BLKDEVPARTS@"; fi
 
 if test "${osd}" = "e2"; then setenv osdargs "fbcon=map:1"; else setenv osdargs "meson_drm.e2osd=0"; fi
 setenv baseargs "${condev} ${video} meson_drm.overlay_vd2=${vd2} ${osdargs} no_console_suspend fsck.repair=yes net.ifnames=0 cma=${cma} ${wetek_emmcparts} ${extraargs}"
@@ -66,11 +72,9 @@ setenv wetekselected ""
 setenv wetekmedium ""
 setenv wetekmenu ""
 if fatsize mmc @DEV@:1 bootmenu.bin; then if fatload mmc @DEV@:1 0x3000000 bootmenu.bin; then setenv wetekmenu 1; fi; fi
-# An installed eMMC (wetekinst) and its boot data from p1 (wetekbd), see above
-setenv wetekinst ""
+# The boot data of an installed eMMC (wetekinst) from its p1, see above
 setenv wetekbd ""
-if mmc dev 1; then if mmc read 0x22000000 @BD_SECTOR@ 1; then if itest.w *0x22000000 == 0x4557 && itest.w *0x22000002 == 0x4554 && itest.w *0x22000004 == 0x424b && itest.w *0x22000006 == 0x3144; then setenv wetekinst 1; fi; fi; fi
-if test "x${wetekmenu}" != "x" && test "x${wetekinst}" != "x"; then if mmc read @P1_ADDR@ @P1_SECTOR@ @P1_SECTORS@; then if go 0x3000000 --fat @P1_ADDR@ @P1_SECTORS@; then setenv wetekbd 1; fi; fi; fi
+if test "x${wetekmenu}" != "x" && test "x${wetekinst}" != "x"; then if mmc dev 1; then if mmc read @P1_ADDR@ @P1_SECTOR@ @P1_SECTORS@; then if go 0x3000000 --fat @P1_ADDR@ @P1_SECTORS@; then setenv wetekbd 1; fi; fi; fi; fi
 if test "x${wetekmenu}" != "x"; then setenv wetekactsize 0; if fatsize mmc @DEV@:1 STARTUP && itest.l ${filesize} -le 0x3e8 && fatload mmc @DEV@:1 0x3200000 STARTUP; then setenv wetekactsize ${filesize}; fi; fi
 if test "x${wetekmenu}" != "x"; then go 0x3000000 --init ${wetekactsize} ${fb_addr} ${fb_width} ${fb_height} ${display_bpp}; fi
 @SD_MENU_SLOTS@
