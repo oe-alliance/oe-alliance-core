@@ -1,0 +1,563 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 17:12:13 +0000
+Subject: [PATCH] amlogic: enigma2: HDMI CEC with /dev/hdmi_cec
+
+Enigma2 does CEC itself and wants a device that passes the messages. The CEC
+part of the vendor driver has none: it is made for Android, answers the TV on
+its own and is off without a word in the device tree. Leave it off and drive
+the CEC block of the HDMI transmitter from here.
+
+Sending is done in the background, a frame takes up to 0.4 s. The box takes a
+free address of a tuner, again after another TV is plugged in, and sets up the
+block anew when a change of the output mode has reset it.
+
+Tested with a Samsung TV: it answers all questions, Enigma2 wakes it.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/Kconfig            |   4 +-
+ drivers/amlogic/enigma2/Makefile           |   2 +-
+ drivers/amlogic/enigma2/e2cec.c            | 484 +++++++++++++++++++++
+ drivers/amlogic/hdmi/hdmi_tx/hdmi_tx_cec.c |   4 +
+ 4 files changed, 491 insertions(+), 3 deletions(-)
+ create mode 100644 drivers/amlogic/enigma2/e2cec.c
+
+diff --git a/drivers/amlogic/enigma2/Kconfig b/drivers/amlogic/enigma2/Kconfig
+index e849cd5d..346fd260 100644
+--- a/drivers/amlogic/enigma2/Kconfig
++++ b/drivers/amlogic/enigma2/Kconfig
+@@ -16,13 +16,13 @@ config WETEK_SWDEMUX
+ 	  module it is called wetek-swdemux.
+ 
+ config WETEK_E2STB
+-	bool "Output control and DVB decoder devices for Enigma2"
++	bool "Output control, HDMI CEC and DVB decoder devices for Enigma2"
+ 	depends on DVB_CORE=y && ARCH_MESON6
+ 	depends on AM_VIDEO=y && AM_STREAMING=y && FB_AM=y && AML_HDMI_TX=y
+ 	depends on SND_AML_M6_SOC=y
+ 	help
+ 	  /proc/stb, through which Enigma2 sets the output mode and reads the
+-	  attributes of the stream, and the DVB video and audio decoder
++	  attributes of the stream, /dev/hdmi_cec, and the DVB video and audio decoder
+ 	  devices video0 and dreamaudio0, run by the services dreamvideod and
+ 	  dreamaudiod.
+ 
+diff --git a/drivers/amlogic/enigma2/Makefile b/drivers/amlogic/enigma2/Makefile
+index 8e2a7330..440da972 100644
+--- a/drivers/amlogic/enigma2/Makefile
++++ b/drivers/amlogic/enigma2/Makefile
+@@ -3,7 +3,7 @@
+ ccflags-y += -Idrivers/media/dvb-core
+ 
+ obj-$(CONFIG_WETEK_SWDEMUX) += wetek-swdemux.o
+-obj-$(CONFIG_WETEK_E2STB) += e2stb.o e2osd.o dreamvideo.o dreamaudio.o
++obj-$(CONFIG_WETEK_E2STB) += e2stb.o e2osd.o e2cec.o dreamvideo.o dreamaudio.o
+ 
+ wetek-swdemux-y := swdmx.o tsin.o vtuner.o csa.o
+ 
+diff --git a/drivers/amlogic/enigma2/e2cec.c b/drivers/amlogic/enigma2/e2cec.c
+new file mode 100644
+index 00000000..28cc5deb
+--- /dev/null
++++ b/drivers/amlogic/enigma2/e2cec.c
+@@ -0,0 +1,484 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * HDMI CEC for Enigma2: /dev/hdmi_cec
++ *
++ * Enigma2 does the protocol, the driver passes the messages: write() takes
++ * and read() returns the address of the other device, the length and the
++ * data with the opcode first. ioctl 0 drops what was received, ioctl 1 tells
++ * the addresses of the box, POLLPRI that they have changed.
++ *
++ * The CEC block is part of the HDMI transmitter of the Meson6. The vendor
++ * driver of it answers the TV on its own and has no way in for others, it
++ * stays off (hdmi_tx_cec.c).
++ */
++
++#include <linux/cdev.h>
++#include <linux/delay.h>
++#include <linux/fs.h>
++#include <linux/interrupt.h>
++#include <linux/kernel.h>
++#include <linux/kfifo.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/poll.h>
++#include <linux/ratelimit.h>
++#include <linux/sched.h>
++#include <linux/spinlock.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++#include <linux/workqueue.h>
++#include <mach/am_regs.h>
++#include <mach/irqs.h>
++#include <mach/hdmi_tx_reg.h>
++#include <linux/amlogic/hdmi_tx/hdmi_info_global.h>
++#include <linux/amlogic/hdmi_tx/hdmi_tx_module.h>
++
++#define CEC_REG(reg)		(CEC0_BASE_ADDR + (reg))
++#define CEC_IRQ_BIT		(1 << 23)
++#define CEC_PIN_BIT		(1 << 25)
++/* GPIOC_23, the level of the CEC line */
++#define CEC_LINE_BIT		(1 << 13)
++
++#define CEC_MAX_FRAME		16
++#define CEC_BROADCAST		0xf
++#define CEC_NO_ADDRESS		0xffff
++/* a byte with its two extra bits takes 24 ms, the start bit 4.5 ms */
++#define CEC_FRAME_MS(len)	((len) * 24 + 5)
++/* a new frame may start after seven quiet bits */
++#define CEC_QUIET_MS		17
++#define CEC_CHECK_MS		1000
++
++#define E2CEC_FLUSH		0
++#define E2CEC_ADDRESS		1
++#define E2CEC_TYPE_TUNER	3
++
++struct e2cec_msg {
++	u8 address;
++	u8 length;
++	u8 data[CEC_MAX_FRAME - 1];
++} __packed;
++
++struct e2cec_address {
++	u8 logical;
++	u8 physical[2];
++	u8 type;
++};
++
++struct e2cec {
++	unsigned long in_use;
++	/* the block from process context */
++	struct mutex hw;
++	/* received messages, the receiver of the block */
++	spinlock_t lock;
++	DECLARE_KFIFO(rx, struct e2cec_msg, 16);
++	DECLARE_KFIFO(tx, struct e2cec_msg, 32);
++	struct mutex read_lock, write_lock;
++	/* the message read() is in the middle of */
++	struct e2cec_msg cur;
++	unsigned int pos, left;
++	wait_queue_head_t wait;
++	struct workqueue_struct *wq;
++	struct work_struct send;
++	struct delayed_work check;
++	u16 physical;
++	u8 logical;
++	bool changed;
++};
++
++static struct e2cec cec;
++
++static bool debug;
++module_param(debug, bool, 0644);
++MODULE_PARM_DESC(debug, "print all CEC messages");
++
++/* the usual addresses of a tuner */
++static const u8 e2cec_tuner[] = { 3, 6, 7, 10 };
++
++static u16 e2cec_physical(void)
++{
++	hdmitx_dev_t *tx = get_hdmitx_device();
++	vsdb_phy_addr_t *a = &tx->hdmi_info.vsdb_phy_addr;
++
++	if (!tx->hpd_state || !a->valid)
++		return CEC_NO_ADDRESS;
++	return (a->a & 0xf) << 12 | (a->b & 0xf) << 8 | (a->c & 0xf) << 4 | (a->d & 0xf);
++}
++
++static void e2cec_reset(void)
++{
++	aml_set_reg32_mask(P_HDMI_CTRL_PORT, 1 << 16);
++	hdmi_wr_reg(OTHER_BASE_ADDR + HDMI_OTHER_CTRL0, 0xc);
++	hdmi_wr_reg(CEC_REG(CEC_TX_CLEAR_BUF), 1);
++	hdmi_wr_reg(CEC_REG(CEC_RX_CLEAR_BUF), 1);
++	udelay(10);
++	hdmi_wr_reg(CEC_REG(CEC_TX_CLEAR_BUF), 0);
++	hdmi_wr_reg(CEC_REG(CEC_RX_CLEAR_BUF), 0);
++	hdmi_wr_reg(OTHER_BASE_ADDR + HDMI_OTHER_CTRL0, 0);
++	aml_clr_reg32_mask(P_HDMI_CTRL_PORT, 1 << 16);
++	hdmi_wr_reg(CEC_REG(CEC_CLOCK_DIV_H), 0x00);
++	hdmi_wr_reg(CEC_REG(CEC_CLOCK_DIV_L), 0xf0);
++	hdmi_wr_reg(CEC_REG(CEC_LOGICAL_ADDR0), 0x10 | cec.logical);
++}
++
++/* a new output mode resets the transmitter and the CEC block with it */
++static bool e2cec_lost(void)
++{
++	return hdmi_rd_reg(CEC_REG(CEC_CLOCK_DIV_L)) != 0xf0 ||
++	       hdmi_rd_reg(CEC_REG(CEC_LOGICAL_ADDR0)) != (0x10 | cec.logical);
++}
++
++static void e2cec_receive(void)
++{
++	struct e2cec_msg msg;
++	unsigned long flags;
++	unsigned int len, status, i;
++	u8 header;
++
++	spin_lock_irqsave(&cec.lock, flags);
++	status = hdmi_rd_reg(CEC_REG(CEC_RX_MSG_STATUS));
++	if (status == RX_BUSY) {
++		spin_unlock_irqrestore(&cec.lock, flags);
++		return;
++	}
++	len = 0;
++	if (status == RX_DONE && hdmi_rd_reg(CEC_REG(CEC_RX_NUM_MSG))) {
++		len = hdmi_rd_reg(CEC_REG(CEC_RX_MSG_LENGTH)) + 1;
++		len = min_t(unsigned int, len, CEC_MAX_FRAME);
++		header = hdmi_rd_reg(CEC_REG(CEC_RX_MSG_0_HEADER));
++		msg.address = header >> 4;
++		msg.length = len - 1;
++		for (i = 0; i < msg.length; i++)
++			msg.data[i] = hdmi_rd_reg(CEC_REG(CEC_RX_MSG_1_OPCODE) + i);
++	}
++	hdmi_wr_reg(CEC_REG(CEC_RX_MSG_CMD), RX_ACK_CURRENT);
++	hdmi_wr_reg(CEC_REG(CEC_RX_MSG_CMD), RX_NO_OP);
++
++	/* a header alone only asks whether somebody has the address */
++	if (len > 1) {
++		if (debug)
++			pr_info("e2cec: from %x to %x: %*ph\n", header >> 4,
++				header & 0xf, msg.length, msg.data);
++		if (!kfifo_put(&cec.rx, &msg))
++			pr_warn_ratelimited("e2cec: message lost\n");
++	}
++	spin_unlock_irqrestore(&cec.lock, flags);
++	if (len > 1)
++		wake_up_interruptible(&cec.wait);
++}
++
++static irqreturn_t e2cec_irq(int irq, void *data)
++{
++	/* the status follows the interrupt */
++	udelay(100);
++	e2cec_receive();
++	return IRQ_HANDLED;
++}
++
++static void e2cec_irq_enable(bool on)
++{
++	aml_set_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_STAT_CLR, CEC_IRQ_BIT);
++	if (on) {
++		aml_clr_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_STAT_CLR, CEC_IRQ_BIT);
++		aml_set_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_MASK, CEC_IRQ_BIT);
++	} else {
++		aml_clr_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_MASK, CEC_IRQ_BIT);
++	}
++}
++
++/* wait until nobody talks: false when the line stays busy */
++static bool e2cec_quiet(void)
++{
++	unsigned long end = jiffies + msecs_to_jiffies(1000);
++	unsigned int quiet = 0;
++
++	while (quiet < CEC_QUIET_MS) {
++		if (time_after(jiffies, end))
++			return false;
++		usleep_range(1000, 1200);
++		if (aml_read_reg32(P_PREG_PAD_GPIO2_I) & CEC_LINE_BIT &&
++		    hdmi_rd_reg(CEC_REG(CEC_RX_MSG_STATUS)) != RX_BUSY)
++			quiet++;
++		else
++			quiet = 0;
++	}
++	return true;
++}
++
++/* one frame: true when it was acknowledged */
++static bool e2cec_transmit(const u8 *frame, unsigned int len)
++{
++	unsigned long end;
++	unsigned int status, i;
++
++	if (!e2cec_quiet())
++		return false;
++	for (i = 0; i < len; i++)
++		hdmi_wr_reg(CEC_REG(CEC_TX_MSG_0_HEADER) + i, frame[i]);
++	hdmi_wr_reg(CEC_REG(CEC_TX_MSG_LENGTH), len - 1);
++	hdmi_wr_reg(CEC_REG(CEC_TX_MSG_CMD), TX_REQ_CURRENT);
++
++	msleep(CEC_FRAME_MS(len) - 10);
++	end = jiffies + msecs_to_jiffies(CEC_FRAME_MS(len));
++	do {
++		usleep_range(2000, 3000);
++		status = hdmi_rd_reg(CEC_REG(CEC_TX_MSG_STATUS));
++	} while (status != TX_DONE && status != TX_ERROR && time_before(jiffies, end));
++
++	if (status != TX_DONE)
++		hdmi_wr_reg(CEC_REG(CEC_TX_MSG_CMD), TX_ABORT);
++	hdmi_wr_reg(CEC_REG(CEC_TX_MSG_CMD), TX_NO_OP);
++	if (debug)
++		pr_info("e2cec: to %x: %*ph, status %u\n", frame[0] & 0xf,
++			(int)len, frame, status);
++	if (status != TX_DONE)
++		e2cec_reset();
++	return status == TX_DONE;
++}
++
++/* take the first address nobody answers from */
++static void e2cec_claim(void)
++{
++	unsigned int i;
++	u8 poll;
++
++	cec.logical = CEC_BROADCAST;
++	if (cec.physical == CEC_NO_ADDRESS)
++		return;
++	e2cec_reset();
++	for (i = 0; i < ARRAY_SIZE(e2cec_tuner); i++) {
++		poll = e2cec_tuner[i] << 4 | e2cec_tuner[i];
++		if (!e2cec_transmit(&poll, 1)) {
++			cec.logical = e2cec_tuner[i];
++			break;
++		}
++	}
++	e2cec_reset();
++	pr_info("e2cec: physical address %x.%x.%x.%x, logical address %u\n",
++		cec.physical >> 12, cec.physical >> 8 & 0xf,
++		cec.physical >> 4 & 0xf, cec.physical & 0xf, cec.logical);
++}
++
++static void e2cec_send(struct work_struct *work)
++{
++	struct e2cec_msg msg;
++	u8 frame[CEC_MAX_FRAME];
++	unsigned int try;
++
++	while (kfifo_get(&cec.tx, &msg)) {
++		mutex_lock(&cec.hw);
++		if (cec.physical != CEC_NO_ADDRESS) {
++			if (e2cec_lost())
++				e2cec_reset();
++			frame[0] = cec.logical << 4 | (msg.address & 0xf);
++			memcpy(frame + 1, msg.data, msg.length);
++			for (try = 0; try < 3; try++)
++				if (e2cec_transmit(frame, msg.length + 1))
++					break;
++		}
++		mutex_unlock(&cec.hw);
++	}
++}
++
++static void e2cec_check(struct work_struct *work)
++{
++	u16 physical = e2cec_physical();
++
++	mutex_lock(&cec.hw);
++	if (physical != cec.physical) {
++		cec.physical = physical;
++		e2cec_claim();
++		cec.changed = true;
++		wake_up_interruptible(&cec.wait);
++	} else if (physical != CEC_NO_ADDRESS && e2cec_lost()) {
++		e2cec_reset();
++	}
++	mutex_unlock(&cec.hw);
++	/* an interrupt that got lost would block the receiver */
++	if (physical != CEC_NO_ADDRESS)
++		e2cec_receive();
++	queue_delayed_work(cec.wq, &cec.check, msecs_to_jiffies(CEC_CHECK_MS));
++}
++
++static int e2cec_open(struct inode *inode, struct file *file)
++{
++	int ret;
++
++	if (test_and_set_bit(0, &cec.in_use))
++		return -EBUSY;
++	ret = request_irq(INT_HDMI_CEC, e2cec_irq, IRQF_SHARED, "hdmi_cec", &cec);
++	if (ret) {
++		clear_bit(0, &cec.in_use);
++		return ret;
++	}
++	kfifo_reset(&cec.rx);
++	kfifo_reset(&cec.tx);
++	cec.left = 0;
++
++	mutex_lock(&cec.hw);
++	aml_set_reg32_mask(P_PERIPHS_PIN_MUX_1, CEC_PIN_BIT);
++	/* the check claims the address, which takes a moment */
++	cec.physical = CEC_NO_ADDRESS;
++	cec.logical = CEC_BROADCAST;
++	cec.changed = false;
++	e2cec_reset();
++	mutex_unlock(&cec.hw);
++	e2cec_irq_enable(true);
++	queue_delayed_work(cec.wq, &cec.check, 0);
++	return nonseekable_open(inode, file);
++}
++
++static int e2cec_release(struct inode *inode, struct file *file)
++{
++	/* Enigma2 says goodbye to the TV just before it ends */
++	flush_work(&cec.send);
++	cancel_delayed_work_sync(&cec.check);
++	e2cec_irq_enable(false);
++	free_irq(INT_HDMI_CEC, &cec);
++	clear_bit(0, &cec.in_use);
++	return 0;
++}
++
++/* the next message to cur: read_lock held */
++static bool e2cec_next(void)
++{
++	unsigned long flags;
++	bool got;
++
++	if (cec.left)
++		return true;
++	spin_lock_irqsave(&cec.lock, flags);
++	got = kfifo_get(&cec.rx, &cec.cur);
++	spin_unlock_irqrestore(&cec.lock, flags);
++	if (got) {
++		cec.pos = 0;
++		cec.left = 2 + cec.cur.length;
++	}
++	return got;
++}
++
++static ssize_t e2cec_read(struct file *file, char __user *buf, size_t count,
++			  loff_t *ppos)
++{
++	ssize_t ret;
++
++	/* Enigma2 reads address and length first, then the data */
++	mutex_lock(&cec.read_lock);
++	while (!e2cec_next()) {
++		mutex_unlock(&cec.read_lock);
++		if (file->f_flags & O_NONBLOCK)
++			return -EAGAIN;
++		ret = wait_event_interruptible(cec.wait, !kfifo_is_empty(&cec.rx));
++		if (ret)
++			return ret;
++		mutex_lock(&cec.read_lock);
++	}
++	count = min_t(size_t, count, cec.left);
++	if (copy_to_user(buf, (u8 *)&cec.cur + cec.pos, count)) {
++		ret = -EFAULT;
++	} else {
++		cec.pos += count;
++		cec.left -= count;
++		ret = count;
++	}
++	mutex_unlock(&cec.read_lock);
++	return ret;
++}
++
++static ssize_t e2cec_write(struct file *file, const char __user *buf,
++			   size_t count, loff_t *ppos)
++{
++	struct e2cec_msg msg;
++	bool put;
++
++	if (count < 2 || count > sizeof(msg))
++		return -EINVAL;
++	if (copy_from_user(&msg, buf, count))
++		return -EFAULT;
++	if (msg.length > count - 2)
++		return -EINVAL;
++
++	/* a frame takes up to 0.4 s: Enigma2 must not wait for it */
++	mutex_lock(&cec.write_lock);
++	put = kfifo_put(&cec.tx, &msg);
++	mutex_unlock(&cec.write_lock);
++	if (!put)
++		return -EAGAIN;
++	queue_work(cec.wq, &cec.send);
++	return count;
++}
++
++static unsigned int e2cec_poll(struct file *file, poll_table *wait)
++{
++	unsigned int mask = POLLOUT | POLLWRNORM;
++
++	poll_wait(file, &cec.wait, wait);
++	if (cec.left || !kfifo_is_empty(&cec.rx))
++		mask |= POLLIN | POLLRDNORM;
++	if (cec.changed)
++		mask |= POLLPRI;
++	return mask;
++}
++
++static long e2cec_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct e2cec_address a;
++	unsigned long flags;
++
++	switch (cmd) {
++	case E2CEC_FLUSH:
++		mutex_lock(&cec.read_lock);
++		spin_lock_irqsave(&cec.lock, flags);
++		kfifo_reset(&cec.rx);
++		spin_unlock_irqrestore(&cec.lock, flags);
++		cec.left = 0;
++		mutex_unlock(&cec.read_lock);
++		return 0;
++	case E2CEC_ADDRESS:
++		cec.changed = false;
++		/* no address yet: keep what Enigma2 has */
++		if (cec.physical == CEC_NO_ADDRESS)
++			return -ENODEV;
++		a.logical = cec.logical;
++		a.physical[0] = cec.physical >> 8;
++		a.physical[1] = cec.physical & 0xff;
++		a.type = E2CEC_TYPE_TUNER;
++		return copy_to_user((void __user *)arg, &a, sizeof(a)) ? -EFAULT : 0;
++	}
++	return -ENOTTY;
++}
++
++static const struct file_operations e2cec_fops = {
++	.owner = THIS_MODULE,
++	.open = e2cec_open,
++	.release = e2cec_release,
++	.read = e2cec_read,
++	.write = e2cec_write,
++	.poll = e2cec_poll,
++	.unlocked_ioctl = e2cec_ioctl,
++	.llseek = no_llseek,
++};
++
++static struct miscdevice e2cec_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "hdmi_cec",
++	.fops = &e2cec_fops,
++};
++
++static int __init e2cec_init(void)
++{
++	mutex_init(&cec.hw);
++	mutex_init(&cec.read_lock);
++	mutex_init(&cec.write_lock);
++	spin_lock_init(&cec.lock);
++	init_waitqueue_head(&cec.wait);
++	INIT_KFIFO(cec.rx);
++	INIT_KFIFO(cec.tx);
++	INIT_WORK(&cec.send, e2cec_send);
++	INIT_DELAYED_WORK(&cec.check, e2cec_check);
++	cec.wq = create_singlethread_workqueue("e2cec");
++	if (!cec.wq)
++		return -ENOMEM;
++	return misc_register(&e2cec_dev);
++}
++late_initcall(e2cec_init);
+diff --git a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx_cec.c b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx_cec.c
+index da430309..f1530e96 100755
+--- a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx_cec.c
++++ b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx_cec.c
+@@ -1784,6 +1784,10 @@ static int __init cec_init(void)
+     extern __u16 cec_key_map[128];
+     extern hdmitx_dev_t * get_hdmitx_device(void);
+     hdmitx_device = get_hdmitx_device();
++#ifdef CONFIG_WETEK_E2STB
++    /* Enigma2 does CEC itself, see drivers/amlogic/enigma2/e2cec.c */
++    return 0;
++#endif
+     cec_key_init();
+     hdmi_print(INF, CEC "CEC init\n");
+     memset(&cec_global_info, 0, sizeof(cec_global_info_t));

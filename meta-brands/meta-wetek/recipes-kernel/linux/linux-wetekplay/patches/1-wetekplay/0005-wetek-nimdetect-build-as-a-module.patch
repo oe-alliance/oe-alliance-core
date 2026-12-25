@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 21:27:18 +0000
+Subject: [PATCH 13/48] wetek: nimdetect: build as a module
+
+The frontends load their firmware when they are attached, which a driver
+in the kernel image does before there is a root filesystem. The exports
+for the closed wetekdvb.ko are gone, they cannot come from a module.
+---
+ drivers/amlogic/wetek/nimdetect.c | 50 -------------------------------
+ 1 file changed, 50 deletions(-)
+
+diff --git a/drivers/amlogic/wetek/nimdetect.c b/drivers/amlogic/wetek/nimdetect.c
+index 073ddb6d..41da6ad6 100644
+--- a/drivers/amlogic/wetek/nimdetect.c
++++ b/drivers/amlogic/wetek/nimdetect.c
+@@ -146,56 +146,6 @@ static struct avl6211_config avl6211cfg[] = {
+ 	}
+ };
+ 
+-#ifndef CONFIG_ARM64
+-
+-#define EXPORT_SYMBOL_AS(sym, name)					\
+-	extern typeof(sym) sym;						\
+-	__CRC_SYMBOL(sym, "")						\
+-	static const char __kstrtab_##name[]				\
+-	__attribute__((section("__ksymtab_strings"), aligned(1)))	\
+-	= VMLINUX_SYMBOL_STR(name);					\
+-	extern const struct kernel_symbol __ksymtab_##name;		\
+-	__visible const struct kernel_symbol __ksymtab_##name		\
+-	__used								\
+-	__attribute__((section("___ksymtab" "+" #name), unused))	\
+-	= { (unsigned long)&sym, __kstrtab_##name }
+-
+-
+-extern struct list_head usb_bus_list;
+-extern struct mutex usb_bus_list_lock;
+-extern struct usb_device *usb_hub_find_child(struct usb_device *hdev, int port1);
+-extern struct usb_device *usb_get_dev(struct usb_device *dev);
+-extern int usb_control_msg(struct usb_device *dev, unsigned int pipe, __u8 request,
+-                     __u8 requesttype, __u16 value, __u16 index, void *data,
+-                     __u16 size, int timeout);
+-
+-EXPORT_SYMBOL_AS(usb_bus_list, wtk_bus_list);
+-EXPORT_SYMBOL_AS(usb_bus_list_lock, wtk_bus_list_lock);
+-EXPORT_SYMBOL_AS(usb_hub_find_child, wtk_hub_find_child);
+-EXPORT_SYMBOL_AS(usb_get_dev, wtk_get_dev);
+-EXPORT_SYMBOL_AS(usb_control_msg, wtk_control_msg);
+-
+-#endif
+-
+-
+-int kc_class_register(struct class *cls)
+-{
+-	return class_register(cls);
+-}
+-EXPORT_SYMBOL(kc_class_register);
+-void kc_class_unregister(struct class *cls)
+-{
+-	class_unregister(cls);
+-}
+-EXPORT_SYMBOL(kc_class_unregister);
+-const struct cpumask *aml_get_cpu_mask(unsigned int cpu)
+-{
+-	const unsigned long *p = cpu_bit_bitmap[1 + cpu % BITS_PER_LONG];
+-	p -= cpu / BITS_PER_LONG;
+-	return to_cpumask(p);
+-}
+-EXPORT_SYMBOL(aml_get_cpu_mask);
+-
+ void get_nims_infos(struct wetek_nims *p)
+ {
+ 	memcpy(p, &weteknims, sizeof(struct wetek_nims));

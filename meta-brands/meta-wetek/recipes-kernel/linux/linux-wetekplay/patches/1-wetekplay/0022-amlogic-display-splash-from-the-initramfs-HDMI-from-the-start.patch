@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 05:30:49 +0000
+Subject: [PATCH 30/48] amlogic: display: splash from the initramfs, HDMI from
+ the start
+
+Show /splash.bgra of the initramfs as soon as the frame buffer is there, two
+seconds after the start of the kernel.
+
+The first mode was that of the HDMI output only with the sink already there.
+The 5 V of HDMI come up with the driver, a sink answers later than that, so
+the kernel always began with CVBS and HDMI stayed dark until the initramfs
+switched it over.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../aml_logo/logo_display/output_dev_osd.c    |  6 ++-
+ drivers/amlogic/display/osd/osd_main.c        | 41 +++++++++++++++++++
+ 2 files changed, 45 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/amlogic/display/aml_logo/logo_display/output_dev_osd.c b/drivers/amlogic/display/aml_logo/logo_display/output_dev_osd.c
+index 39883fed..850b8819 100755
+--- a/drivers/amlogic/display/aml_logo/logo_display/output_dev_osd.c
++++ b/drivers/amlogic/display/aml_logo/logo_display/output_dev_osd.c
+@@ -273,7 +273,8 @@ static int osd0_init(logo_object_t *plogo)
+ 			extern int read_hpd_gpio(void);
+ 			hpd_state = read_hpd_gpio();
+ 
+-			if (hpd_state == 0){
++			/* the sink answers later than this: no way round by CVBS */
++			if (hpd_state == 0 && !IS_ENABLED(CONFIG_WETEK_E2STB)){
+ 			    cur_mode = cvbsmode_hdmionly;
+ 			}
+ 			else{
+@@ -342,7 +343,8 @@ static int osd1_init(logo_object_t *plogo)
+ 			extern int read_hpd_gpio(void);
+ 			hpd_state = read_hpd_gpio();
+ 
+-			if (hpd_state == 0){
++			/* the sink answers later than this: no way round by CVBS */
++			if (hpd_state == 0 && !IS_ENABLED(CONFIG_WETEK_E2STB)){
+ 			    cur_mode = cvbsmode_hdmionly;
+ 			}
+ 			else{
+diff --git a/drivers/amlogic/display/osd/osd_main.c b/drivers/amlogic/display/osd/osd_main.c
+index 52d80014..f3419f02 100755
+--- a/drivers/amlogic/display/osd/osd_main.c
++++ b/drivers/amlogic/display/osd/osd_main.c
+@@ -1644,6 +1644,43 @@ void osd_resume_early(void)
+ EXPORT_SYMBOL(osd_resume_early);
+ #endif
+ 
++#ifdef CONFIG_WETEK_E2STB
++/*
++ * The splash of the distribution on the first OSD: the bare pixels (blue,
++ * green, red, alpha) of the whole screen, a file of the initramfs, which is
++ * unpacked by now. The second OSD held the logo of the boot loader.
++ */
++#define OSD_SPLASH "/splash.bgra"
++
++static void osd_splash(struct fb_info *info, struct fb_info *boot_info)
++{
++	unsigned int len = info->var.xres * 4, y;
++	struct file *file;
++	char *line;
++
++	if (info->var.bits_per_pixel != 32)
++		return;
++	file = filp_open(OSD_SPLASH, O_RDONLY, 0);
++	if (IS_ERR(file))
++		return;
++	line = kmalloc(len, GFP_KERNEL);
++	if (line && i_size_read(file_inode(file)) ==
++	    (loff_t)len * info->var.yres) {
++		for (y = 0; y < info->var.yres; y++) {
++			if (kernel_read(file, (loff_t)y * len, line, len) != len)
++				break;
++			memcpy_toio(info->screen_base +
++				    y * info->fix.line_length, line, len);
++		}
++		if (boot_info)
++			osd_blank(FB_BLANK_POWERDOWN, boot_info);
++		osd_blank(FB_BLANK_UNBLANK, info);
++	}
++	kfree(line);
++	fput(file);
++}
++#endif
++
+ static struct resource memobj;
+ static int 
+ osd_probe(struct platform_device *pdev)
+@@ -1921,6 +1958,10 @@ osd_probe(struct platform_device *pdev)
+ 	}else{
+ 		osddev_set_osd_reverse(osd_info.index, osd_info.osd_reverse);
+ 	}
++#ifdef CONFIG_WETEK_E2STB
++	osd_splash(gp_fbdev_list[OSD0]->fb_info,
++		   gp_fbdev_list[OSD1] ? gp_fbdev_list[OSD1]->fb_info : NULL);
++#endif
+ 	amlog_level(LOG_LEVEL_HIGH,"osd probe ok\n");
+ 	return 0;
+ 

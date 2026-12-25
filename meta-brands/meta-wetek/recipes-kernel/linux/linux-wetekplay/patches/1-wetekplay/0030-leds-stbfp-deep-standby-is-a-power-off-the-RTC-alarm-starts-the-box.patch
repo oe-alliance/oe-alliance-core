@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 08:03:17 +0000
+Subject: [PATCH 38/48] leds: stbfp: deep standby is a power off, the RTC alarm
+ starts the box
+
+The box starts anew when its firmware wakes it, whether it was suspended or
+off. So Enigma2 goes the way of a normal shutdown: set the alarm from
+/proc/stb/fp/wakeup_time as the system goes down and keep the time in a
+register of the RTC, to tell a start by the timer from one by the user. The
+RTC driver took the alarm back at the shutdown.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/rtc/aml_rtc.c        |  6 ++
+ drivers/leds/trigger/ledtrig-stbfp.c | 83 +++++++++++++++-------------
+ 2 files changed, 50 insertions(+), 39 deletions(-)
+
+diff --git a/drivers/amlogic/rtc/aml_rtc.c b/drivers/amlogic/rtc/aml_rtc.c
+index 3031fe05..48ac8cc4 100755
+--- a/drivers/amlogic/rtc/aml_rtc.c
++++ b/drivers/amlogic/rtc/aml_rtc.c
+@@ -619,6 +619,9 @@ static int aml_rtc_write_time(struct device *dev, struct rtc_time *tm)
+ 	return 0;
+ }
+ 
++/* an alarm is to switch the box on */
++static bool aml_rtc_alarm_on;
++
+ static int aml_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alarm)
+ {
+ 	alarm_data_t alarm_data;
+@@ -629,6 +632,7 @@ static int aml_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alarm)
+ 
+ 	priv = dev_get_drvdata(dev);
+ 	//rtc_tm_to_time(&alarm->time, &secs);
++	aml_rtc_alarm_on = alarm->enabled;
+ 
+ 	if (alarm->enabled) {
+ 		alarm_data.level = 0;
+@@ -905,6 +909,8 @@ static int power_down_gpo(unsigned long data)
+ #endif
+ static void aml_rtc_shutdown(struct platform_device *pdev)
+ {
++	if (system_state == SYSTEM_POWER_OFF && aml_rtc_alarm_on)
++		return;
+ #if MESON_CPU_TYPE >= MESON_CPU_TYPE_MESON6
+ 	ser_access_write(RTC_GPO_COUNTER_ADDR,0x500000);
+ #else
+diff --git a/drivers/leds/trigger/ledtrig-stbfp.c b/drivers/leds/trigger/ledtrig-stbfp.c
+index 2a881049..70cd5f9d 100644
+--- a/drivers/leds/trigger/ledtrig-stbfp.c
++++ b/drivers/leds/trigger/ledtrig-stbfp.c
+@@ -20,11 +20,12 @@
+  *
+  * Timer wakeup: before it goes to deep standby, Enigma2 writes the time of
+  * its next timer (seconds since 1970, 0 for none) to
+- * /proc/stb/fp/wakeup_time. Deep standby is suspend to RAM on these boxes;
+- * when the system suspends, the RTC alarm is set to that time and the
+- * firmware that runs the sleeping system wakes it on the alarm or on the
+- * power key of the remote. After resume /proc/stb/fp/was_timer_wakeup
+- * tells Enigma2 whether the alarm woke it; Enigma2 clears it with 0.
++ * /proc/stb/fp/wakeup_time. Deep standby is a power off on this box: its
++ * firmware sleeps until the RTC alarm or the power key of the remote and
++ * starts the box anew. When the system goes down, the alarm is set to that
++ * time and the time is left in a register of the RTC, which counts on. After
++ * the start /proc/stb/fp/was_timer_wakeup tells Enigma2 whether it is that
++ * time; Enigma2 clears it with 0.
+  */
+ 
+ #define pr_fmt(fmt) "stbfp: " fmt
+@@ -34,11 +35,12 @@
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/proc_fs.h>
++#include <linux/reboot.h>
+ #include <linux/rtc.h>
+-#include <linux/suspend.h>
+ #include <linux/spinlock.h>
+ #include <linux/timer.h>
+ #include <linux/uaccess.h>
++#include <linux/amlogic/aml_rtc.h>
+ 
+ #include "../../media/dvb-core/e2_compat.h"
+ 
+@@ -237,15 +239,17 @@ static const struct file_operations stbfp_powerled_ops = {
+ 	.llseek = default_llseek,
+ };
+ 
+-#if defined(CONFIG_PM_SLEEP) && defined(CONFIG_RTC_CLASS)
++#ifdef CONFIG_AML_RTC
+ #define STBFP_WAKEUP
+ 
+-/* a wakeup this close before the timer is the alarm, not the user */
+-#define STBFP_WAKEUP_SLACK_S	60
++/* registers 0 and 3 have other uses */
++#define STBFP_RTC_REG		2
++/* a start this close to the time of the timer is the alarm, not the user */
++#define STBFP_WAKEUP_EARLY_S	60
++#define STBFP_WAKEUP_LATE_S	120
+ 
+ static DEFINE_MUTEX(stbfp_wakeup_lock);
+ static u32 stbfp_wakeup_time;
+-static bool stbfp_alarm_set;
+ static bool stbfp_timer_wakeup;
+ 
+ static ssize_t stbfp_wakeup_time_read(struct file *file, char __user *ubuf,
+@@ -324,8 +328,8 @@ static int stbfp_rtc_alarm(unsigned long time, bool enabled)
+ 	return ret;
+ }
+ 
+-static int stbfp_pm_notify(struct notifier_block *nb, unsigned long event,
+-			   void *unused)
++static int stbfp_reboot_notify(struct notifier_block *nb, unsigned long event,
++			       void *unused)
+ {
+ 	unsigned long now = get_seconds();
+ 	unsigned long wakeup;
+@@ -333,36 +337,36 @@ static int stbfp_pm_notify(struct notifier_block *nb, unsigned long event,
+ 
+ 	mutex_lock(&stbfp_wakeup_lock);
+ 	wakeup = stbfp_wakeup_time;
+-	switch (event) {
+-	case PM_SUSPEND_PREPARE:
+-		stbfp_timer_wakeup = false;
+-		if (wakeup <= now)
+-			break;
+-		ret = stbfp_rtc_alarm(wakeup, true);
+-		if (ret) {
+-			pr_warn("cannot set the wakeup alarm: %d\n", ret);
+-			break;
+-		}
+-		stbfp_alarm_set = true;
+-		pr_info("wakeup in %lu s\n", wakeup - now);
+-		break;
+-	case PM_POST_SUSPEND:
+-		if (!stbfp_alarm_set)
+-			break;
+-		stbfp_timer_wakeup = now >= wakeup - STBFP_WAKEUP_SLACK_S;
+-		stbfp_rtc_alarm(wakeup, false);
+-		stbfp_alarm_set = false;
+-		pr_info("woken up by the %s\n",
+-			stbfp_timer_wakeup ? "timer" : "user");
+-		break;
+-	}
+ 	mutex_unlock(&stbfp_wakeup_lock);
++	if (event != SYS_POWER_OFF || wakeup <= now)
++		return NOTIFY_DONE;
++	ret = stbfp_rtc_alarm(wakeup, true);
++	if (ret) {
++		pr_warn("cannot set the wakeup alarm: %d\n", ret);
++		return NOTIFY_DONE;
++	}
++	aml_write_rtc_mem_reg(STBFP_RTC_REG, wakeup);
++	pr_info("wakeup in %lu s\n", wakeup - now);
+ 	return NOTIFY_DONE;
+ }
+ 
+-static struct notifier_block stbfp_pm_nb = {
+-	.notifier_call = stbfp_pm_notify,
++static struct notifier_block stbfp_reboot_nb = {
++	.notifier_call = stbfp_reboot_notify,
+ };
++
++/* why the box was started; the system time comes from the RTC by now */
++static void __init stbfp_start_reason(void)
++{
++	unsigned long wakeup = aml_read_rtc_mem_reg(STBFP_RTC_REG);
++	unsigned long now = get_seconds();
++
++	if (!wakeup)
++		return;
++	aml_write_rtc_mem_reg(STBFP_RTC_REG, 0);
++	stbfp_timer_wakeup = now + STBFP_WAKEUP_EARLY_S >= wakeup &&
++			     now <= wakeup + STBFP_WAKEUP_LATE_S;
++	pr_info("woken up by the %s\n", stbfp_timer_wakeup ? "timer" : "user");
++}
+ #endif
+ 
+ static void stbfp_remove_proc(void)
+@@ -397,7 +401,8 @@ static int __init stbfp_init(void)
+ 		stbfp_remove_proc();
+ 		return -ENOMEM;
+ 	}
+-	register_pm_notifier(&stbfp_pm_nb);
++	stbfp_start_reason();
++	register_reboot_notifier(&stbfp_reboot_nb);
+ #endif
+ 
+ 	setup_timer(&stbfp_timer, stbfp_tick, 0);
+@@ -410,7 +415,7 @@ late_initcall_sync(stbfp_init);
+ static void __exit stbfp_exit(void)
+ {
+ #ifdef STBFP_WAKEUP
+-	unregister_pm_notifier(&stbfp_pm_nb);
++	unregister_reboot_notifier(&stbfp_reboot_nb);
+ #endif
+ 	stbfp_remove_proc();
+ 	led_trigger_unregister_simple(stbfp_trigger);

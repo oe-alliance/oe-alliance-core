@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 07:02:14 +0000
+Subject: [PATCH 33/48] shmem: memfd_create()
+
+Programs packed with UPX 5, OSCam among them, unpack into a file of
+memfd_create() and do not start without it. The call of Linux 3.17, without
+the seals.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/include/asm/unistd.h      |  2 +-
+ arch/arm/include/uapi/asm/unistd.h |  1 +
+ arch/arm/kernel/calls.S            |  8 ++++++
+ include/linux/syscalls.h           |  1 +
+ kernel/sys_ni.c                    |  1 +
+ mm/shmem.c                         | 42 ++++++++++++++++++++++++++++++
+ 6 files changed, 54 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/include/asm/unistd.h b/arch/arm/include/asm/unistd.h
+index cbd61977..2ed963aa 100644
+--- a/arch/arm/include/asm/unistd.h
++++ b/arch/arm/include/asm/unistd.h
+@@ -15,7 +15,7 @@
+ 
+ #include <uapi/asm/unistd.h>
+ 
+-#define __NR_syscalls  (380)
++#define __NR_syscalls  (388)
+ #define __ARM_NR_cmpxchg		(__ARM_NR_BASE+0x00fff0)
+ 
+ #define __ARCH_WANT_STAT64
+diff --git a/arch/arm/include/uapi/asm/unistd.h b/arch/arm/include/uapi/asm/unistd.h
+index af33b449..bf90531a 100644
+--- a/arch/arm/include/uapi/asm/unistd.h
++++ b/arch/arm/include/uapi/asm/unistd.h
+@@ -406,6 +406,7 @@
+ #define __NR_process_vm_writev		(__NR_SYSCALL_BASE+377)
+ #define __NR_kcmp			(__NR_SYSCALL_BASE+378)
+ #define __NR_finit_module		(__NR_SYSCALL_BASE+379)
++#define __NR_memfd_create		(__NR_SYSCALL_BASE+385)
+ 
+ /*
+  * This may need to be greater than __NR_last_syscall+1 in order to
+diff --git a/arch/arm/kernel/calls.S b/arch/arm/kernel/calls.S
+index c6ca7e37..0523f9de 100644
+--- a/arch/arm/kernel/calls.S
++++ b/arch/arm/kernel/calls.S
+@@ -389,6 +389,14 @@
+ 		CALL(sys_process_vm_writev)
+ 		CALL(sys_kcmp)
+ 		CALL(sys_finit_module)
++/* 380 */	CALL(sys_ni_syscall)		/* sched_setattr */
++		CALL(sys_ni_syscall)		/* sched_getattr */
++		CALL(sys_ni_syscall)		/* renameat2 */
++		CALL(sys_ni_syscall)		/* seccomp */
++		CALL(sys_ni_syscall)		/* getrandom */
++/* 385 */	CALL(sys_memfd_create)
++		CALL(sys_ni_syscall)		/* bpf */
++		CALL(sys_ni_syscall)		/* execveat */
+ #ifndef syscalls_counted
+ .equ syscalls_padding, ((NR_syscalls + 3) & ~3) - NR_syscalls
+ #define syscalls_counted
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+index e1bc4301..08ac07d5 100644
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -846,4 +846,5 @@ asmlinkage long sys_process_vm_writev(pid_t pid,
+ asmlinkage long sys_kcmp(pid_t pid1, pid_t pid2, int type,
+ 			 unsigned long idx1, unsigned long idx2);
+ asmlinkage long sys_finit_module(int fd, const char __user *uargs, int flags);
++asmlinkage long sys_memfd_create(const char __user *uname_ptr, unsigned int flags);
+ #endif
+diff --git a/kernel/sys_ni.c b/kernel/sys_ni.c
+index 70780522..a2aa24d8 100644
+--- a/kernel/sys_ni.c
++++ b/kernel/sys_ni.c
+@@ -27,6 +27,7 @@ cond_syscall(sys_kexec_load);
+ cond_syscall(compat_sys_kexec_load);
+ cond_syscall(sys_init_module);
+ cond_syscall(sys_finit_module);
++cond_syscall(sys_memfd_create);
+ cond_syscall(sys_delete_module);
+ cond_syscall(sys_socketpair);
+ cond_syscall(sys_bind);
+diff --git a/mm/shmem.c b/mm/shmem.c
+index 87e496fc..c74a2d45 100644
+--- a/mm/shmem.c
++++ b/mm/shmem.c
+@@ -3091,3 +3091,45 @@ struct page *shmem_read_mapping_page_gfp(struct address_space *mapping,
+ #endif
+ }
+ EXPORT_SYMBOL_GPL(shmem_read_mapping_page_gfp);
++
++#ifdef CONFIG_SHMEM
++#include <linux/syscalls.h>
++
++/*
++ * memfd_create() of Linux 3.17 without the seals: a file in memory without a
++ * name in any directory. Programs packed with UPX 5 unpack into one.
++ */
++#define MFD_CLOEXEC	0x0001U
++#define MFD_NAME_PREFIX	"memfd:"
++#define MFD_NAME_MAX	(NAME_MAX - sizeof(MFD_NAME_PREFIX) + 1)
++
++SYSCALL_DEFINE2(memfd_create, const char __user *, uname, unsigned int, flags)
++{
++	char name[sizeof(MFD_NAME_PREFIX) + MFD_NAME_MAX] = MFD_NAME_PREFIX;
++	size_t prefix = sizeof(MFD_NAME_PREFIX) - 1;
++	struct file *file;
++	long len;
++	int fd;
++
++	if (flags & ~MFD_CLOEXEC)
++		return -EINVAL;
++	len = strncpy_from_user(name + prefix, uname, MFD_NAME_MAX + 1);
++	if (len < 0)
++		return -EFAULT;
++	if (len > MFD_NAME_MAX)
++		return -EINVAL;
++
++	fd = get_unused_fd_flags(flags & MFD_CLOEXEC ? O_CLOEXEC : 0);
++	if (fd < 0)
++		return fd;
++	file = shmem_file_setup(name, 0, VM_NORESERVE);
++	if (IS_ERR(file)) {
++		put_unused_fd(fd);
++		return PTR_ERR(file);
++	}
++	file->f_mode |= FMODE_LSEEK | FMODE_PREAD | FMODE_PWRITE;
++	file->f_flags |= O_RDWR | O_LARGEFILE;
++	fd_install(fd, file);
++	return fd;
++}
++#endif

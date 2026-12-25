@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 22:32:47 +0000
+Subject: [PATCH 28/48] ASoC: aml: m6: AC-3, E-AC-3 and DTS as they are
+
+With digital_codec 2 or 3 the S/PDIF encoder marks the samples of the player
+as IEC 61937 data. It feeds HDMI as well; the I2S output is mute meanwhile.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/aml/m6/aml_pcm.c | 53 +++++++++++++++++++++++++++++---------
+ 1 file changed, 41 insertions(+), 12 deletions(-)
+
+diff --git a/sound/soc/aml/m6/aml_pcm.c b/sound/soc/aml/m6/aml_pcm.c
+index d1ce2c4f..f314c887 100755
+--- a/sound/soc/aml/m6/aml_pcm.c
++++ b/sound/soc/aml/m6/aml_pcm.c
+@@ -711,6 +711,38 @@ special call by the audiodsp,add these code,as there are three cases for 958 s/p
+ 2)PCM  output for  all audio, when pcm mode is selected by user .
+ 3)PCM  output for audios except ac3/dts,when raw output mode is selected by user
+ */
++/*
++ * A bitstream in IEC 61937 bursts, 16 bit stereo, from the player: AC-3 (2,
++ * also E-AC-3 at four times the rate) and DTS (3). The S/PDIF encoder, which
++ * feeds HDMI too, reads the buffer of the I2S output like for PCM and marks
++ * it as no PCM. The I2S output itself is mute, the AV jack would play noise.
++ */
++static bool aml_iec958_bitstream(void)
++{
++	return IEC958_mode_codec == 2 || IEC958_mode_codec == 3;
++}
++
++/* sampling frequency in the channel status, IEC 60958-3 */
++static unsigned aml_iec958_rate(unsigned sr)
++{
++	switch (sr) {
++	case 32000:
++		return 0x300;
++	case 44100:
++		return 0;
++	case 88200:
++		return 0x800;
++	case 96000:
++		return 0xa00;
++	case 176400:
++		return 0xc00;
++	case 192000:
++		return 0xe00;
++	default:
++		return 0x200;
++	}
++}
++
+ static void aml_hw_iec958_init(struct snd_pcm_substream *substream)
+ {
+     _aiu_958_raw_setting_t set;
+@@ -751,6 +783,12 @@ static void aml_hw_iec958_init(struct snd_pcm_substream *substream)
+         start = (aml_pcm_playback_phy_start_addr);
+         size = aml_pcm_playback_phy_end_addr - aml_pcm_playback_phy_start_addr;
+ 		audio_set_958outbuf(start, size, 0);
++	  }else if(aml_iec958_bitstream()){
++		set.chan_stat->chstat0_l = 0x1902;//NONE-PCM
++		set.chan_stat->chstat0_r = 0x1902;
++		start = (aml_pcm_playback_phy_start_addr);
++		size = aml_pcm_playback_phy_end_addr - aml_pcm_playback_phy_start_addr;
++		audio_set_958outbuf(start, size, 0);
+ 	  }else{
+ 		set.chan_stat->chstat0_l = 0x1902;//NONE-PCM
+ 		set.chan_stat->chstat0_r = 0x1902;
+@@ -778,20 +816,11 @@ static void aml_hw_iec958_init(struct snd_pcm_substream *substream)
+ 		}
+ 	}
+ 	else{
+-		if(sr == 32000){
+-			set.chan_stat->chstat1_l = 0x300;
+-			set.chan_stat->chstat1_r = 0x300;
+-		}
+-		else if(sr == 44100){
+-			set.chan_stat->chstat1_l = 0;
+-			set.chan_stat->chstat1_r = 0;
+-		}
+-		else{
+-			set.chan_stat->chstat1_l = 0X200;
+-			set.chan_stat->chstat1_r = 0X200;
+-		}
++		set.chan_stat->chstat1_l = aml_iec958_rate(sr);
++		set.chan_stat->chstat1_r = aml_iec958_rate(sr);
+ 	}
+ 	audio_set_958_mode(IEC958_MODE, &set);
++	WRITE_MPEG_REG_BITS(AIU_I2S_MUTE_SWAP, aml_iec958_bitstream() ? 0xff : 0, 8, 8);
+ 	if(IEC958_mode_codec == 4)  //dd+
+ 		WRITE_MPEG_REG_BITS(AIU_CLK_CTRL, 0, 4, 2); // 4x than i2s
+ 	else

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 07:29:31 +0000
+Subject: [PATCH 36/48] ARM: meson6: invalidate the L1 cache of the second core
+ at its start
+
+The reset of a restart leaves the cache as it was, and __v7_setup cleans it to
+the memory: lines of the kernel before went over the data of the new one. The
+box hung or ran into an oops right after "Booted secondary processor", now and
+then after a restart, never after a cold start.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/mach-meson6/headsmp.S | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/arch/arm/mach-meson6/headsmp.S b/arch/arm/mach-meson6/headsmp.S
+index 58b71f1c..867c6114 100644
+--- a/arch/arm/mach-meson6/headsmp.S
++++ b/arch/arm/mach-meson6/headsmp.S
+@@ -14,6 +14,11 @@
+ 	__CPUINIT
+ 
+ ENTRY(meson_secondary_startup)
++	/*
++	 * A reset leaves the cache as it was: after a restart it holds lines
++	 * of the kernel before. __v7_setup would write them to the memory.
++	 */
++	bl	v7_invalidate_l1
+ 	mrc	p15, 0, r0, c0, c0, 5		@Read MPIDR
+ 	and	r0, r0, #15							@Mask CPUID
+ 	adr	r4, 1f

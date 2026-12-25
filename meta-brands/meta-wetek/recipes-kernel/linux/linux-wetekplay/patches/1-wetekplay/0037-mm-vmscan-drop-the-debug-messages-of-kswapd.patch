@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 11:51:04 +0000
+Subject: [PATCH 45/48] mm: vmscan: drop the debug messages of kswapd
+
+Thousands of lines a minute when the memory is used for the page cache.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ mm/vmscan.c | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 73fdddc3..913ea7d0 100755
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -2797,8 +2797,6 @@ loop_again:
+ 				zone_clear_flag(zone, ZONE_CONGESTED);
+ 			}
+ 		}
+-		printk(KERN_DEBUG"%s end zone=%d, pgdat_is_balanced=%d\n", __func__,
+-			   end_zone, pgdat_is_balanced);
+ 		if (i < 0) {
+ 			pgdat_is_balanced = true;
+ 			goto out;
+@@ -2898,7 +2896,6 @@ loop_again:
+ 				 */
+ 				zone_clear_flag(zone, ZONE_CONGESTED);
+ 		}
+-		printk(KERN_DEBUG"%s, nr_reclaimed=%lu\n",__func__, sc.nr_reclaimed);
+ 		/*
+ 		 * If the low watermark is met there is no need for processes
+ 		 * to be throttled on pfmemalloc_wait as they should not be

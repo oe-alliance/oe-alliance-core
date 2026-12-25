@@ -1,0 +1,318 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 07:29:31 +0000
+Subject: [PATCH 34/48] ASoC: aml: m6: drop the mixer switches that do not tell
+ their state
+
+"switch playback mute" always read off, which is muted, the switches for mono
+and swapped channels always off as well. alsactl stored that at the shutdown
+and restored it at the next start: the box was silent from then on.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/aml/m6/aml_mixer.c | 285 +----------------------------------
+ 1 file changed, 7 insertions(+), 278 deletions(-)
+
+diff --git a/sound/soc/aml/m6/aml_mixer.c b/sound/soc/aml/m6/aml_mixer.c
+index 297800f6..1b74cbee 100644
+--- a/sound/soc/aml/m6/aml_mixer.c
++++ b/sound/soc/aml/m6/aml_mixer.c
+@@ -45,185 +45,6 @@ static int pcm_pb_volume_put(struct snd_kcontrol *kcontrol,
+     return 0;
+ }
+ 
+-static int pcm_pb_mute_info(struct snd_kcontrol *kcontrol,
+-				   struct snd_ctl_elem_info *uinfo)
+-{
+-    uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+-    uinfo->count = 1;
+-    uinfo->value.integer.min = 0;
+-    uinfo->value.integer.max = 1;
+-
+-    return 0;
+-}
+-
+-static int pcm_pb_mute_get(struct snd_kcontrol *kcontrol,
+-				   struct snd_ctl_elem_value *uvalue)
+-{
+-    return 0;
+-}
+-
+-static int pcm_pb_mute_put(struct snd_kcontrol *kcontrol,
+-				    struct snd_ctl_elem_value *uvalue)
+-{
+-     int flag;
+-
+-     flag = uvalue->value.integer.value[0];
+-     if(flag)
+-		audio_i2s_unmute();
+-	 else
+-		audio_i2s_mute();
+-
+-     return 0;
+-}
+-
+-static int pcm_left_mono_info(struct snd_kcontrol *kcontrol,
+-				   struct snd_ctl_elem_info *uinfo)
+-{
+-    uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+-    uinfo->count = 1;
+-    uinfo->value.integer.min = 0;
+-    uinfo->value.integer.max = 1;
+-
+-    return 0;
+-}
+-
+-static int pcm_left_mono_get(struct snd_kcontrol *kcontrol,
+-				   struct snd_ctl_elem_value *uvalue)
+-{
+-    return 0;
+-}
+-
+-static int pcm_left_mono_put(struct snd_kcontrol *kcontrol,
+-				    struct snd_ctl_elem_value *uvalue)
+-{
+-     int flag;
+-
+-     flag = uvalue->value.integer.value[0];
+-     if(flag){
+-		audio_i2s_swap_left_right(1);
+-     }
+-
+-     return 0;
+-}
+-
+-static int pcm_right_mono_info(struct snd_kcontrol *kcontrol,
+-				   struct snd_ctl_elem_info *uinfo)
+-{
+-    uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+-    uinfo->count = 1;
+-    uinfo->value.integer.min = 0;
+-    uinfo->value.integer.max = 1;
+-
+-    return 0;
+-}
+-
+-static int pcm_right_mono_get(struct snd_kcontrol *kcontrol,
+-				   struct snd_ctl_elem_value *uvalue)
+-{
+-    return 0;
+-}
+-
+-static int pcm_right_mono_put(struct snd_kcontrol *kcontrol,
+-				    struct snd_ctl_elem_value *uvalue)
+-{
+-     int flag;
+-
+-     flag = uvalue->value.integer.value[0];
+-     if(flag){
+-		audio_i2s_swap_left_right(2);
+-     }
+-
+-     return 0;
+-}
+-
+-static int pcm_stereo_info(struct snd_kcontrol *kcontrol,
+-				   struct snd_ctl_elem_info *uinfo)
+-{
+-    uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+-    uinfo->count = 1;
+-    uinfo->value.integer.min = 0;
+-    uinfo->value.integer.max = 1;
+-
+-    return 0;
+-}
+-
+-static int pcm_stereo_get(struct snd_kcontrol *kcontrol,
+-				   struct snd_ctl_elem_value *uvalue)
+-{
+-    return 0;
+-}
+-
+-static int pcm_stereo_put(struct snd_kcontrol *kcontrol,
+-				    struct snd_ctl_elem_value *uvalue)
+-{
+-     int flag;
+-
+-     flag = uvalue->value.integer.value[0];
+-     if(flag){
+-		audio_i2s_swap_left_right(0);
+-     }
+-
+-     return 0;
+-}
+-
+-static int pcm_swap_info(struct snd_kcontrol *kcontrol,
+-				   struct snd_ctl_elem_info *uinfo)
+-{
+-    uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+-    uinfo->count = 1;
+-    uinfo->value.integer.min = 0;
+-    uinfo->value.integer.max = 1;
+-
+-    return 0;
+-}
+-
+-static int pcm_swap_get(struct snd_kcontrol *kcontrol,
+-				   struct snd_ctl_elem_value *uvalue)
+-{
+-    return 0;
+-}
+-
+-static int pcm_swap_put(struct snd_kcontrol *kcontrol,
+-				    struct snd_ctl_elem_value *uvalue)
+-{
+-     int flag;
+-     unsigned int reg;
+-
+-     flag = uvalue->value.integer.value[0];
+-     if(flag){
+-		reg = read_i2s_mute_swap_reg();
+-		if((reg & 0x3))
+-			audio_i2s_swap_left_right(0);
+-		else
+-			audio_i2s_swap_left_right(3);
+-     }
+-
+-     return 0;
+-}
+-
+-static int pcm_pb_tone_info(struct snd_kcontrol *kcontrol,
+-						struct snd_ctl_elem_info *uinfo)
+-{
+-    uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+-    uinfo->count = 1;
+-    uinfo->value.integer.min = 0;
+-    uinfo->value.integer.max = 1;
+-
+-    return 0;
+-}
+-
+-static int pcm_pb_tone_put(struct snd_kcontrol *kcontrol,
+-				    struct snd_ctl_elem_value *uvalue)
+-{
+-     audio_tone_control.tone_flag = 1;
+-
+-     return 0;
+-}
+-static int pcm_pb_tone_get(struct snd_kcontrol *kcontrol,
+-				    struct snd_ctl_elem_value *uvalue)
+-{
+-     return 0;
+-}
+ struct snd_kcontrol_new pcm_control_pb_vol = {
+     .iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+     .name = "Master Playback Volume",
+@@ -234,105 +55,13 @@ struct snd_kcontrol_new pcm_control_pb_vol = {
+     .private_value = 0x0,
+ };
+ 
+-struct snd_kcontrol_new pcm_switch_pb_mute = {
+-     .iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+-     .name = "switch playback mute",
+-     .index = 0x00,
+-     .info = pcm_pb_mute_info,
+-     .get = pcm_pb_mute_get,
+-     .put = pcm_pb_mute_put,
+-     .private_value = 0xff,
+-};
+-
+-struct snd_kcontrol_new pcm_pb_left_mono = {
+-     .iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+-     .name = "Playback Left Mono",
+-     .index = 0x00,
+-     .info = pcm_left_mono_info,
+-     .get = pcm_left_mono_get,
+-     .put = pcm_left_mono_put,
+-     .private_value = 0xff,
+-};
+-
+-struct snd_kcontrol_new pcm_pb_right_mono = {
+-     .iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+-     .name = "Playback Right Mono",
+-     .index = 0x00,
+-     .info = pcm_right_mono_info,
+-     .get = pcm_right_mono_get,
+-     .put = pcm_right_mono_put,
+-     .private_value = 0xff,
+-};
+-
+-struct snd_kcontrol_new pcm_pb_stereo = {
+-     .iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+-     .name = "Playback Stereo Out",
+-     .index = 0x00,
+-     .info = pcm_stereo_info,
+-     .get = pcm_stereo_get,
+-     .put = pcm_stereo_put,
+-     .private_value = 0xff,
+-};
+-
+-struct snd_kcontrol_new pcm_pb_swap = {
+-     .iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+-     .name = "Playback Swap Left Right",
+-     .index = 0x00,
+-     .info = pcm_swap_info,
+-     .get = pcm_swap_get,
+-     .put = pcm_swap_put,
+-     .private_value = 0xff,
+-};
+-
+-struct snd_kcontrol_new pcm_tone_play = {
+-	.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+-	.name = "Playback Tone",
+-	.info = pcm_pb_tone_info,
+-	.put = pcm_pb_tone_put,
+-	.get = pcm_pb_tone_get,
+-	.access = (SNDRV_CTL_ELEM_ACCESS_WRITE |
+-	          SNDRV_CTL_ELEM_ACCESS_READ),
+-
+-};
+-
++/*
++ * The driver had switches to mute, swap and mix the channels as well. None of
++ * them told its state, "switch playback mute" always read off, which is
++ * muted: alsactl stored that at the shutdown and the box was silent from the
++ * next start on.
++ */
+ int aml_alsa_create_ctrl(struct snd_card *card, void *p_value)
+ {
+-    int err = 0;
+-
+-    if ((err =
+-         snd_ctl_add(card,
+-                     snd_ctl_new1(&pcm_control_pb_vol, p_value))) < 0)
+-        return err;
+-
+-    if ((err =
+-         snd_ctl_add(card,
+-                     snd_ctl_new1(&pcm_switch_pb_mute, p_value))) < 0)
+-        return err;
+-
+-    if ((err =
+-         snd_ctl_add(card,
+-                     snd_ctl_new1(&pcm_pb_left_mono, p_value))) < 0)
+-        return err;
+-
+-    if ((err =
+-         snd_ctl_add(card,
+-                     snd_ctl_new1(&pcm_pb_right_mono, p_value))) < 0)
+-        return err;
+-
+-    if ((err =
+-         snd_ctl_add(card,
+-                     snd_ctl_new1(&pcm_pb_stereo, p_value))) < 0)
+-        return err;
+-
+-    if ((err =
+-         snd_ctl_add(card,
+-                     snd_ctl_new1(&pcm_pb_swap, p_value))) < 0)
+-        return err;
+-
+-    if ((err =
+-         snd_ctl_add(card,
+-                     snd_ctl_new1(&pcm_tone_play, p_value))) < 0)
+-        return err;
+-
+-    return 0;
++    return snd_ctl_add(card, snd_ctl_new1(&pcm_control_pb_vol, p_value));
+ }
