@@ -1,4 +1,4 @@
-PR .= ".3"
+PR .= ".4"
 
 inherit upx-compress
 
@@ -17,6 +17,7 @@ SRC_URI += " \
         file://wpa_action \
         file://wpa_action.8 \
         file://fix-build-openssl102q.patch \
+        file://sae-offload-pmk.patch \
 "
 
 do_configure:append() {

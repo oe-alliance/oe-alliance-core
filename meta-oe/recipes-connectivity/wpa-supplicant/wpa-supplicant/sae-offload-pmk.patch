@@ -1,0 +1,26 @@
+Subject: [PATCH] Use the PMK of driver-based SAE
+
+A driver that runs SAE itself reports the PMK with the association.
+Without it the 4-way handshake cannot derive the PTK.
+
+Upstream-Status: Inappropriate [oe-alliance specific]
+
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -4826,6 +4826,16 @@
+ 	}
+ 	wpa_sm_notify_assoc(wpa_s->wpa, bssid);
+ 
++#ifdef CONFIG_SAE
++	/* SAE run by the driver: the 4-way handshake needs the PMK it reports */
++	if (data && data->assoc_info.fils_pmk &&
++	    data->assoc_info.fils_pmk_len == PMK_LEN &&
++	    wpa_key_mgmt_sae(wpa_s->key_mgmt) &&
++	    (wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_SAE_OFFLOAD_STA))
++		wpa_sm_set_pmk(wpa_s->wpa, data->assoc_info.fils_pmk, PMK_LEN,
++			       data->assoc_info.fils_pmkid, bssid);
++#endif /* CONFIG_SAE */
++
+ #ifdef CONFIG_PMKSA_PRIVACY
+ 	if (wpa_s->pmkid_anonce_set && wpa_s->pmkid_snonce_set &&
+ 	    wpa_s->assoc_resp_encrypted &&
