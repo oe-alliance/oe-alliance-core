@@ -57,4 +57,7 @@ SRC_URI += " \
     file://patches/1-wetekplay/0049-amlogic-remote-what-it-takes-to-teach-a-remote-contr.patch \
     file://patches/1-wetekplay/0050-ARM-meson6-power-on-by-any-remote-whose-power-key-is.patch \
     file://patches/1-wetekplay/0051-wetek-cxd2837-change-of-the-delivery-system-bandwidt.patch \
+    file://patches/1-wetekplay/0052-wetek-nimdetect-no-satellite-tuner-where-there-is-no.patch \
+    file://patches/1-wetekplay/0053-wetek-mxl603-the-level-at-the-input-as-signal-streng.patch \
+    file://patches/1-wetekplay/0054-amlogic-wetek-swdemux-attach-the-demux-again-after-a.patch \
 "
