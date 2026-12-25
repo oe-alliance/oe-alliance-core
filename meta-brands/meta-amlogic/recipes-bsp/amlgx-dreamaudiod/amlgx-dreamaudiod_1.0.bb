@@ -6,6 +6,7 @@ require conf/license/license-gplv2.inc
 COMPATIBLE_MACHINE = "^amlgx$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
+PR = "r1"
 
 DEPENDS = "alsa-lib faad2 ffmpeg virtual/kernel"
 RDEPENDS:${PN} = "kernel-module-snd-soc-meson-dreamaudio"

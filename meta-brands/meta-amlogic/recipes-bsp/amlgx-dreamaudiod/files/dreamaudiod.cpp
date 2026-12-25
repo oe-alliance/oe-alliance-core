@@ -1143,7 +1143,11 @@ class Stream
 			return false;
 		if (m_hbr)
 			return m_out.open(192000, spdifCodec(codecId, true), 8) == 0;
-		return m_out.open(48000, spdifCodec(codecId, false)) == 0;
+		/* E-AC-3 goes at four times the rate of its audio: a burst takes
+		 * 6144 frames for 1536 samples, and the AIU plays the rate of the
+		 * PCM as it is */
+		return m_out.open(codecId == AV_CODEC_ID_EAC3 ? 192000 : 48000,
+				  spdifCodec(codecId, false)) == 0;
 	}
 
 	/* a frame as IEC 61937 bursts; one burst may take several frames */
