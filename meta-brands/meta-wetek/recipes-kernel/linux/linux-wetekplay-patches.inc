@@ -56,4 +56,5 @@ SRC_URI += " \
     file://patches/1-wetekplay/0048-amlogic-deinterlace-do-not-look-for-a-buffer-in-queu.patch \
     file://patches/1-wetekplay/0049-amlogic-remote-what-it-takes-to-teach-a-remote-contr.patch \
     file://patches/1-wetekplay/0050-ARM-meson6-power-on-by-any-remote-whose-power-key-is.patch \
+    file://patches/1-wetekplay/0051-wetek-cxd2837-change-of-the-delivery-system-bandwidt.patch \
 "
