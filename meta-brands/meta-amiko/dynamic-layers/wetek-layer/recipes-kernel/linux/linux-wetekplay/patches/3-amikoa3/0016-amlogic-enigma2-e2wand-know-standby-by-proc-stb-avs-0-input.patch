@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 17:01:22 +0000
+Subject: [PATCH 16/17] amlogic: enigma2: e2wand: know standby by
+ /proc/stb/avs/0/input
+
+The pattern of the LED is 0 while Enigma2 runs as well.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/dreamvideo.c |  5 ---
+ drivers/amlogic/enigma2/e2stb.h      |  4 +--
+ drivers/amlogic/enigma2/e2wand.c     | 53 +++++++++++++++++++++++++---
+ 3 files changed, 49 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/amlogic/enigma2/dreamvideo.c b/drivers/amlogic/enigma2/dreamvideo.c
+index 11d5d59f..94749816 100644
+--- a/drivers/amlogic/enigma2/dreamvideo.c
++++ b/drivers/amlogic/enigma2/dreamvideo.c
+@@ -664,11 +664,6 @@ static const struct dmxdev_av_sink dreamvideo_sink = {
+ 	.room = dreamvideo_sink_room,
+ };
+ 
+-bool dreamvideo_active(void)
+-{
+-	return ACCESS_ONCE(dreamvideo.players);
+-}
+-
+ static int dreamvideo_open(struct inode *inode, struct file *file)
+ {
+ 	struct dreamvideo_file *f = kzalloc(sizeof(*f), GFP_KERNEL);
+diff --git a/drivers/amlogic/enigma2/e2stb.h b/drivers/amlogic/enigma2/e2stb.h
+index 9fa324e0..b3038c1a 100644
+--- a/drivers/amlogic/enigma2/e2stb.h
++++ b/drivers/amlogic/enigma2/e2stb.h
+@@ -15,11 +15,9 @@ void e2stb_video_rate(unsigned int frame_rate);
+  */
+ void e2stb_video_adjust(int brightness, int contrast, int saturation, int hue);
+ 
+-/* ledtrig-stbfp.c: ~0 while Enigma2 runs, 0 in standby, else it records */
++/* ledtrig-stbfp.c: ~0 on, 0 off, else it blinks: Enigma2 records */
+ u32 stbfp_led_pattern(void);
+ /* e2panel.c: up to four characters in place of what Enigma2 shows, NULL: over */
+ void e2panel_notice(const char *text);
+-/* does somebody play video on the first decoder? */
+-bool dreamvideo_active(void);
+ 
+ #endif
+diff --git a/drivers/amlogic/enigma2/e2wand.c b/drivers/amlogic/enigma2/e2wand.c
+index 7da59cb9..98da8c4e 100644
+--- a/drivers/amlogic/enigma2/e2wand.c
++++ b/drivers/amlogic/enigma2/e2wand.c
+@@ -28,8 +28,10 @@
+ #include <linux/input.h>
+ #include <linux/jiffies.h>
+ #include <linux/module.h>
++#include <linux/proc_fs.h>
+ #include <linux/reboot.h>
+ #include <linux/slab.h>
++#include <linux/uaccess.h>
+ #include <linux/workqueue.h>
+ 
+ #include <mach/ir_wake.h>
+@@ -151,16 +153,45 @@ static void e2wand_set_led(struct e2wand *w, u8 led)
+ 		w->led = led;
+ }
+ 
++/*
++ * Enigma2 writes to /proc/stb/avs/0/input, the switch of a SCART socket, when it
++ * goes to standby and back. The pattern of the LED is the same in both.
++ */
++static bool e2wand_standby;
++
++static ssize_t avs_input_read(struct file *file, char __user *buf, size_t count,
++			      loff_t *offset)
++{
++	const char *text = e2wand_standby ? "off\n" : "encoder\n";
++
++	return simple_read_from_buffer(buf, count, offset, text, strlen(text));
++}
++
++static ssize_t avs_input_write(struct file *file, const char __user *buf,
++			       size_t count, loff_t *offset)
++{
++	char text[8] = "";
++
++	if (copy_from_user(text, buf, min(count, sizeof(text) - 1)))
++		return -EFAULT;
++	e2wand_standby = strncmp(text, "encoder", 7);
++	return count;
++}
++
++static const struct file_operations avs_input_fops = {
++	.owner = THIS_MODULE,
++	.read = avs_input_read,
++	.write = avs_input_write,
++	.llseek = default_llseek,
++};
++
+ static u8 e2wand_led(void)
+ {
+ 	u32 pattern = stbfp_led_pattern();
+ 
+-	if (pattern == ~0U)
+-		return LED_DARK;
+-	if (pattern)
++	if (pattern && pattern != ~0U)
+ 		return LED_BLINKS;
+-	/* standby; the end of a time shift says the same */
+-	return dreamvideo_active() ? LED_DARK : LED_RED;
++	return e2wand_standby ? LED_RED : LED_DARK;
+ }
+ 
+ /* red until the box starts again */
+@@ -497,6 +528,18 @@ static int __init e2wand_init(void)
+ }
+ module_init(e2wand_init);
+ 
++/* /proc/stb comes from e2stb */
++static int __init e2wand_proc_init(void)
++{
++	struct proc_dir_entry *dir = proc_mkdir("stb/avs", NULL);
++
++	dir = dir ? proc_mkdir("0", dir) : NULL;
++	if (!dir || !proc_create("input", 0644, dir, &avs_input_fops))
++		pr_warn("e2wand: no /proc/stb/avs/0/input\n");
++	return 0;
++}
++late_initcall_sync(e2wand_proc_init);
++
+ static void __exit e2wand_exit(void)
+ {
+ 	hid_unregister_driver(&e2wand_driver);

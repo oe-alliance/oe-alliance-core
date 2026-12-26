@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 17:14:40 +0000
+Subject: [PATCH 17/17] amlogic: enigma2: e2wand: time for a new remote control
+ next to the old one
+
+The known one showed up at once and ended the wait.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/e2wand.c | 21 +++++++++++++++++----
+ 1 file changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/amlogic/enigma2/e2wand.c b/drivers/amlogic/enigma2/e2wand.c
+index 98da8c4e..91968d20 100644
+--- a/drivers/amlogic/enigma2/e2wand.c
++++ b/drivers/amlogic/enigma2/e2wand.c
+@@ -46,6 +46,7 @@
+ #define BUTTON_HELD	0x0f8877	/* three times a second */
+ #define PAIR_HELD	9
+ #define PAIR_TIME	(60 * HZ)
++#define PAIR_KNOWN	(10 * HZ)	/* GAME takes five */
+ #define REPORT_MOUSE	1
+ #define REPORT_KEYS	2
+ #define KEYS		6
+@@ -64,6 +65,7 @@ struct e2wand {
+ 	struct delayed_work pair_end;
+ 	unsigned long pair_since;
+ 	bool pairing;
++	u16 remote;		/* number of the one that was there last */
+ 	/* the second one */
+ 	struct input_dev *input;
+ 	u8 pressed[KEYS];
+@@ -335,6 +337,18 @@ static u16 e2wand_down(struct e2wand *w, u8 usage)
+ 	return key;
+ }
+ 
++/*
++ * While the receiver waits for a new remote control the known one shows up as
++ * well, soon after the start. Later it has been made known again.
++ */
++static void e2wand_remote_online(struct e2wand *w, u16 remote)
++{
++	if (w->pairing && (remote != w->remote ||
++			   time_after(jiffies, w->pair_since + PAIR_KNOWN)))
++		mod_delayed_work(system_wq, &w->pair_end, 0);
++	w->remote = remote;
++}
++
+ static int e2wand_raw_event(struct hid_device *hdev, struct hid_report *report,
+ 			    u8 *data, int size)
+ {
+@@ -344,10 +358,9 @@ static int e2wand_raw_event(struct hid_device *hdev, struct hid_report *report,
+ 	int i, old;
+ 
+ 	/* on the first interface: a remote control is there, with its number */
+-	if (w->msg && w->pairing && size > 6 && data[0] == 0x10 &&
+-	    data[4] == 1 && data[6] & 0x10 &&
+-	    time_after(jiffies, w->pair_since + 2 * HZ))
+-		mod_delayed_work(system_wq, &w->pair_end, 0);
++	if (w->msg && size > 8 && data[0] == 0x10 && data[4] == 1 &&
++	    data[6] & 0x10)
++		e2wand_remote_online(w, data[7] | data[8] << 8);
+ 	if (!w->input)
+ 		return 0;
+ 	if (data[0] == REPORT_MOUSE && size >= 5 && data[4])

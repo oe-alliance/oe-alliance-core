@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 13:41:01 +0000
+Subject: [PATCH 09/17] ARM: dts: Amiko A3: the keys that switch the box on
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/amlogic/amikoa3.dts | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/arch/arm/boot/dts/amlogic/amikoa3.dts b/arch/arm/boot/dts/amlogic/amikoa3.dts
+index 48052427..8d7e12c8 100644
+--- a/arch/arm/boot/dts/amlogic/amikoa3.dts
++++ b/arch/arm/boot/dts/amlogic/amikoa3.dts
+@@ -418,6 +418,11 @@
+ 		ao_baseaddr = <0xf3100480>;
+ 		pinctrl-names="default";
+ 		pinctrl-0=<&remote_pins>;
++		/*
++		 * The receiver of the radio remote control sends these on the
++		 * infrared line: the button of the box, power of the remote
++		 */
++		wake-codes = <0x00018877 0x00078877>;
+ 	};
+ 
+ 	spi@cc000000{

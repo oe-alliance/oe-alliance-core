@@ -1,0 +1,472 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 10:28:04 +0000
+Subject: [PATCH 03/17] amlogic: enigma2: e2flash: the U-Boot environment of
+ the Amiko A3 as an MTD device
+
+Nothing else of the boot flash can be reached. Its unique number gives the network a fixed MAC address, the vendor's one is encrypted.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/amlogic/amikoa3.dts |  10 +
+ drivers/amlogic/enigma2/Kconfig       |   9 +-
+ drivers/amlogic/enigma2/Makefile      |   2 +-
+ drivers/amlogic/enigma2/e2flash.c     | 368 ++++++++++++++++++++++++++
+ drivers/amlogic/ethernet/am_net8218.c |   7 +
+ 5 files changed, 391 insertions(+), 5 deletions(-)
+ create mode 100644 drivers/amlogic/enigma2/e2flash.c
+
+diff --git a/arch/arm/boot/dts/amlogic/amikoa3.dts b/arch/arm/boot/dts/amlogic/amikoa3.dts
+index 543bada7..6a43b250 100644
+--- a/arch/arm/boot/dts/amlogic/amikoa3.dts
++++ b/arch/arm/boot/dts/amlogic/amikoa3.dts
+@@ -864,6 +864,16 @@
+ 		on = "GPIOD_7", "GPIOD_9", "GPIOC_6", "GPIOC_7";
+ 	};
+ 
++	/* W25Q16: the environment of the U-Boot in it, nothing else */
++	boot-flash{
++		compatible = "amiko,a3-flash";
++		cs = "BOOT_17";
++		clk = "BOOT_14";
++		do = "BOOT_12";
++		di = "BOOT_13";
++		environment = <0x80000 0x8000>;
++	};
++
+ 	/* CH455 */
+ 	front-panel{
+ 		compatible = "amiko,a3-panel";
+diff --git a/drivers/amlogic/enigma2/Kconfig b/drivers/amlogic/enigma2/Kconfig
+index 3d25e985..c461f380 100644
+--- a/drivers/amlogic/enigma2/Kconfig
++++ b/drivers/amlogic/enigma2/Kconfig
+@@ -27,11 +27,12 @@ config WETEK_E2STB
+ 	  dreamaudiod.
+ 
+ config AMIKO_A3
+-	bool "Display and power switches of the Amiko A3"
+-	depends on WETEK_E2STB && ARCH_MESON6
++	bool "Display, power switches and boot settings of the Amiko A3"
++	depends on WETEK_E2STB && ARCH_MESON6 && MTD
+ 	help
+-	  The four digit display (CH455) as /dev/dbox/lcd0 and the power of the
+-	  USB sockets, the SATA bridge and WLAN.
++	  The four digit display (CH455) as /dev/dbox/lcd0, the power of the
++	  USB sockets, the SATA bridge and WLAN, and the environment of the
++	  U-Boot as an MTD device.
+ 
+ config DVB_M3501C
+ 	tristate "ALi M3501C with AV2012 tuner (Amiko A3)"
+diff --git a/drivers/amlogic/enigma2/Makefile b/drivers/amlogic/enigma2/Makefile
+index 6f2b9072..b1115824 100644
+--- a/drivers/amlogic/enigma2/Makefile
++++ b/drivers/amlogic/enigma2/Makefile
+@@ -4,7 +4,7 @@ ccflags-y += -Idrivers/media/dvb-core
+ 
+ obj-$(CONFIG_WETEK_SWDEMUX) += wetek-swdemux.o
+ obj-$(CONFIG_WETEK_E2STB) += e2stb.o e2osd.o e2cec.o dreamvideo.o dreamaudio.o
+-obj-$(CONFIG_AMIKO_A3) += e2panel.o e2power.o
++obj-$(CONFIG_AMIKO_A3) += e2panel.o e2power.o e2flash.o
+ obj-$(CONFIG_DVB_M3501C) += m3501.o
+ 
+ wetek-swdemux-y := swdmx.o vtuner.o csa.o
+diff --git a/drivers/amlogic/enigma2/e2flash.c b/drivers/amlogic/enigma2/e2flash.c
+new file mode 100644
+index 00000000..a1c99a8f
+--- /dev/null
++++ b/drivers/amlogic/enigma2/e2flash.c
+@@ -0,0 +1,368 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The SPI flash with the boot loader of the Amiko A3 (Winbond W25Q16), on
++ * pins that are set by hand
++ *
++ * Only the environment of the U-Boot can be reached, as an MTD device: a slip
++ * in the boot loader next to it would be the end of the box.
++ *
++ * The vendor keeps the MAC address of the box encrypted in the chip. In place
++ * of it the network driver gets one made of the unique number of the chip.
++ */
++#include <linux/delay.h>
++#include <linux/etherdevice.h>
++#include <linux/jhash.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/mtd/mtd.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/amlogic/aml_gpio_consumer.h>
++
++#define OWNER		"e2flash"
++#define PAGE_LEN	256
++#define SECTOR_LEN	4096
++
++#define CMD_WRITE_ENABLE	0x06
++#define CMD_READ_STATUS		0x05
++#define  STATUS_BUSY		0x01
++#define  STATUS_PROTECT		0x7c
++#define CMD_READ_STATUS2	0x35
++#define CMD_WRITE_STATUS	0x01
++#define CMD_VOLATILE_STATUS	0x50	/* enables the next one */
++#define CMD_READ		0x03
++#define CMD_PROGRAM		0x02
++#define CMD_ERASE_4K		0x20
++#define CMD_READ_ID		0x9f
++#define CMD_READ_UNIQUE	0x4b
++
++enum { CS, CLK, DO, DI, PINS };		/* DO goes to the flash */
++static const char * const pin_names[PINS] = { "cs", "clk", "do", "di" };
++
++struct e2flash {
++	struct device *dev;
++	struct mtd_info mtd;
++	struct mutex lock;
++	int pin[PINS];
++	u32 start;
++	u8 status[2];
++};
++
++static struct e2flash *e2flash;
++static u8 e2flash_mac[ETH_ALEN];
++
++/* for the network driver: true with the address of the box */
++bool e2flash_get_mac(u8 *mac)
++{
++	if (!is_valid_ether_addr(e2flash_mac))
++		return false;
++	memcpy(mac, e2flash_mac, ETH_ALEN);
++	return true;
++}
++
++static void set(struct e2flash *f, int pin, int value)
++{
++	amlogic_set_value(f->pin[pin], value, OWNER);
++}
++
++/* mode 0, the highest bit first */
++static u8 e2flash_byte(struct e2flash *f, u8 out)
++{
++	u8 in = 0;
++	int i;
++
++	for (i = 7; i >= 0; i--) {
++		set(f, DO, out >> i & 1);
++		set(f, CLK, 1);
++		in = in << 1 | !!amlogic_get_value(f->pin[DI], OWNER);
++		set(f, CLK, 0);
++	}
++	return in;
++}
++
++static void e2flash_transfer(struct e2flash *f, const u8 *cmd, int cmd_len,
++			     const u8 *out, u8 *in, size_t len)
++{
++	size_t i;
++
++	set(f, CS, 0);
++	for (i = 0; i < cmd_len; i++)
++		e2flash_byte(f, cmd[i]);
++	for (i = 0; i < len; i++) {
++		u8 val = e2flash_byte(f, out ? out[i] : 0);
++
++		if (in)
++			in[i] = val;
++	}
++	set(f, CS, 1);
++	udelay(1);
++}
++
++static void e2flash_command(struct e2flash *f, u8 cmd, u32 addr,
++			    const u8 *out, u8 *in, size_t len)
++{
++	const u8 c[4] = { cmd, addr >> 16, addr >> 8, addr };
++
++	e2flash_transfer(f, c, 4, out, in, len);
++}
++
++static int e2flash_wait(struct e2flash *f)
++{
++	const u8 cmd = CMD_READ_STATUS;
++	unsigned long end = jiffies + HZ;
++	u8 status;
++
++	do {
++		e2flash_transfer(f, &cmd, 1, NULL, &status, 1);
++		if (!(status & STATUS_BUSY))
++			return 0;
++		usleep_range(200, 1000);
++	} while (time_before(jiffies, end));
++	dev_err(f->dev, "the flash stays busy, status %02x\n", status);
++	return -ETIMEDOUT;
++}
++
++static void e2flash_write_enable(struct e2flash *f)
++{
++	const u8 cmd = CMD_WRITE_ENABLE;
++
++	e2flash_transfer(f, &cmd, 1, NULL, NULL, 0);
++}
++
++static u8 e2flash_get_status(struct e2flash *f, u8 cmd)
++{
++	u8 status;
++
++	e2flash_transfer(f, &cmd, 1, NULL, &status, 1);
++	return status;
++}
++
++/*
++ * The vendor leaves the whole chip write protected. The protection goes off for
++ * the time of a write only, and only in the volatile copy of the status: after
++ * a power failure in between it is there again.
++ */
++static int e2flash_unlock(struct e2flash *f, bool unlock)
++{
++	const u8 enable = CMD_VOLATILE_STATUS;
++	const u8 cmd[3] = {
++		CMD_WRITE_STATUS,
++		unlock ? f->status[0] & ~STATUS_PROTECT : f->status[0],
++		f->status[1],
++	};
++	u8 status;
++
++	e2flash_transfer(f, &enable, 1, NULL, NULL, 0);
++	e2flash_transfer(f, cmd, sizeof(cmd), NULL, NULL, 0);
++	udelay(10);
++	status = e2flash_get_status(f, CMD_READ_STATUS);
++	if (status == cmd[1])
++		return 0;
++	dev_err(f->dev, "write protection: status %02x, not %02x\n", status,
++		cmd[1]);
++	return -EROFS;
++}
++
++static int e2flash_read(struct mtd_info *mtd, loff_t from, size_t len,
++			size_t *retlen, u_char *buf)
++{
++	struct e2flash *f = mtd->priv;
++	size_t n;
++
++	mutex_lock(&f->lock);
++	for (*retlen = 0; *retlen < len; *retlen += n) {
++		n = min_t(size_t, len - *retlen, PAGE_LEN);
++		e2flash_command(f, CMD_READ, f->start + from + *retlen, NULL,
++				buf + *retlen, n);
++		cond_resched();
++	}
++	mutex_unlock(&f->lock);
++	return 0;
++}
++
++static int e2flash_write(struct mtd_info *mtd, loff_t to, size_t len,
++			 size_t *retlen, const u_char *buf)
++{
++	struct e2flash *f = mtd->priv;
++	size_t n;
++	int ret = 0;
++
++	*retlen = 0;
++	mutex_lock(&f->lock);
++	ret = e2flash_unlock(f, true);
++	for (; !ret && *retlen < len; *retlen += n) {
++		u32 addr = f->start + to + *retlen;
++
++		n = min_t(size_t, len - *retlen,
++			  PAGE_LEN - (addr & (PAGE_LEN - 1)));
++		e2flash_write_enable(f);
++		e2flash_command(f, CMD_PROGRAM, addr, buf + *retlen, NULL, n);
++		ret = e2flash_wait(f);
++		if (ret)
++			break;
++	}
++	e2flash_unlock(f, false);
++	mutex_unlock(&f->lock);
++	return ret;
++}
++
++static int e2flash_erase(struct mtd_info *mtd, struct erase_info *instr)
++{
++	struct e2flash *f = mtd->priv;
++	u32 at;
++	int ret = 0;
++
++	if (instr->addr & (SECTOR_LEN - 1) || instr->len & (SECTOR_LEN - 1))
++		return -EINVAL;
++	mutex_lock(&f->lock);
++	ret = e2flash_unlock(f, true);
++	if (ret)
++		instr->fail_addr = instr->addr;
++	for (at = 0; !ret && at < instr->len; at += SECTOR_LEN) {
++		e2flash_write_enable(f);
++		e2flash_command(f, CMD_ERASE_4K, f->start + instr->addr + at,
++				NULL, NULL, 0);
++		ret = e2flash_wait(f);
++		if (ret) {
++			instr->fail_addr = instr->addr + at;
++			break;
++		}
++	}
++	e2flash_unlock(f, false);
++	mutex_unlock(&f->lock);
++	instr->state = ret ? MTD_ERASE_FAILED : MTD_ERASE_DONE;
++	mtd_erase_callback(instr);
++	return ret;
++}
++
++static void e2flash_make_mac(struct e2flash *f)
++{
++	const u8 cmd[5] = { CMD_READ_UNIQUE };
++	u8 unique[8];
++	u32 a, b;
++
++	e2flash_transfer(f, cmd, sizeof(cmd), NULL, unique, sizeof(unique));
++	if (!memchr_inv(unique, 0x00, sizeof(unique)) ||
++	    !memchr_inv(unique, 0xff, sizeof(unique)))
++		return;
++	a = jhash(unique, sizeof(unique), 0);
++	b = jhash(unique, sizeof(unique), a);
++	/* administered locally, not a group */
++	e2flash_mac[0] = 0x02;
++	e2flash_mac[1] = b;
++	memcpy(&e2flash_mac[2], &a, sizeof(a));
++}
++
++static int e2flash_probe(struct platform_device *pdev)
++{
++	const u8 cmd = CMD_READ_ID;
++	struct e2flash *f;
++	u32 reg[2];
++	bool writable;
++	u8 id[3];
++	int i, ret;
++
++	f = devm_kzalloc(&pdev->dev, sizeof(*f), GFP_KERNEL);
++	if (!f)
++		return -ENOMEM;
++	f->dev = &pdev->dev;
++	mutex_init(&f->lock);
++	platform_set_drvdata(pdev, f);
++	if (of_property_read_u32_array(pdev->dev.of_node, "environment", reg, 2))
++		return -EINVAL;
++
++	for (i = 0; i < PINS; i++) {
++		const char *name;
++
++		ret = of_property_read_string(pdev->dev.of_node, pin_names[i],
++					      &name);
++		if (ret)
++			goto err;
++		f->pin[i] = amlogic_gpio_name_map_num(name);
++		ret = f->pin[i] < 0 ? -EINVAL :
++				      amlogic_gpio_request(f->pin[i], OWNER);
++		if (ret)
++			goto err;
++		if (i == DI)
++			amlogic_gpio_direction_input(f->pin[i], OWNER);
++		else
++			amlogic_gpio_direction_output(f->pin[i], i == CS,
++						      OWNER);
++	}
++
++	e2flash_transfer(f, &cmd, 1, NULL, id, 3);
++	/* 2 MB or more, with sectors of 4 KB */
++	if (!id[0] || id[0] == 0xff || id[2] < 0x15 || id[2] > 0x18) {
++		dev_err(&pdev->dev, "unknown flash %02x %02x %02x\n", id[0],
++			id[1], id[2]);
++		ret = -ENODEV;
++		goto err;
++	}
++	f->status[0] = e2flash_get_status(f, CMD_READ_STATUS);
++	f->status[1] = e2flash_get_status(f, CMD_READ_STATUS2);
++	/* nothing is written here, this is to know it before somebody asks */
++	writable = !e2flash_unlock(f, true);
++	writable &= !e2flash_unlock(f, false);
++	dev_info(&pdev->dev, "flash %02x %02x %02x, status %02x %02x, %s\n",
++		 id[0], id[1], id[2], f->status[0], f->status[1],
++		 writable ? "can be written" : "read only");
++
++	f->start = reg[0];
++	f->mtd.name = "ubootenv";
++	f->mtd.type = MTD_NORFLASH;
++	f->mtd.flags = writable ? MTD_CAP_NORFLASH : MTD_CAP_ROM;
++	f->mtd.size = reg[1];
++	f->mtd.erasesize = SECTOR_LEN;
++	f->mtd.writesize = 1;
++	f->mtd.writebufsize = PAGE_LEN;
++	f->mtd._read = e2flash_read;
++	f->mtd._write = e2flash_write;
++	f->mtd._erase = e2flash_erase;
++	f->mtd.owner = THIS_MODULE;
++	f->mtd.dev.parent = &pdev->dev;
++	f->mtd.priv = f;
++	e2flash_make_mac(f);
++	e2flash = f;
++	return 0;
++
++err:
++	dev_err(&pdev->dev, "pin %d: %d\n", i, ret);
++	while (i--)
++		amlogic_gpio_free(f->pin[i], OWNER);
++	return ret;
++}
++
++static const struct of_device_id e2flash_match[] = {
++	{ .compatible = "amiko,a3-flash" },
++	{ },
++};
++
++static struct platform_driver e2flash_driver = {
++	.probe = e2flash_probe,
++	.driver = {
++		.name = "e2flash",
++		.owner = THIS_MODULE,
++		.of_match_table = e2flash_match,
++	},
++};
++
++/* before the network driver, which asks for the address */
++static int __init e2flash_init(void)
++{
++	return platform_driver_register(&e2flash_driver);
++}
++fs_initcall(e2flash_init);
++
++static int __init e2flash_mtd_init(void)
++{
++	int ret;
++
++	if (!e2flash)
++		return 0;
++	ret = mtd_device_register(&e2flash->mtd, NULL, 0);
++	if (ret)
++		dev_err(e2flash->dev, "no MTD device: %d\n", ret);
++	return ret;
++}
++late_initcall(e2flash_mtd_init);
+diff --git a/drivers/amlogic/ethernet/am_net8218.c b/drivers/amlogic/ethernet/am_net8218.c
+index c3611e46..eba9b96a 100755
+--- a/drivers/amlogic/ethernet/am_net8218.c
++++ b/drivers/amlogic/ethernet/am_net8218.c
+@@ -116,6 +116,9 @@ static struct net_device *my_ndev = NULL;
+ static struct aml_eth_platdata *eth_pdata = NULL;
+ static unsigned int g_ethernet_registered = 0;
+ static unsigned int g_mac_addr_setup = 0;
++#ifdef CONFIG_AMIKO_A3
++extern bool e2flash_get_mac(u8 *mac);
++#endif
+ static unsigned int g_mac_pmt_enable = 0;
+ static char DEFMAC[] = "\x00\x01\x23\xcd\xee\xaf";
+ 
+@@ -1668,6 +1671,10 @@ static void config_mac_addr(struct net_device *dev, void *mac)
+ {
+ 	if(g_mac_addr_setup)
+ 		memcpy(dev->dev_addr, mac, 6);
++#ifdef CONFIG_AMIKO_A3
++	else if (e2flash_get_mac(dev->dev_addr))
++		;	/* made of the unique number of the boot flash */
++#endif
+ 	else
+ 		random_ether_addr(dev->dev_addr);
+ 
