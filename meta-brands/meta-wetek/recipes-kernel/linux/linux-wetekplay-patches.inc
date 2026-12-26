@@ -60,4 +60,27 @@ SRC_URI += " \
     file://patches/1-wetekplay/0052-wetek-nimdetect-no-satellite-tuner-where-there-is-no.patch \
     file://patches/1-wetekplay/0053-wetek-mxl603-the-level-at-the-input-as-signal-streng.patch \
     file://patches/1-wetekplay/0054-amlogic-wetek-swdemux-attach-the-demux-again-after-a.patch \
+    file://patches/2-wetekcore/0001-LibreELEC-9.0-WeTek_Core-010-meson8_emulate_poweroff.patch \
+    file://patches/2-wetekcore/0002-meson8-hdmitx-long-delays-with-mdelay.patch \
+    file://patches/2-wetekcore/0003-ASoC-aml-m8-play-by-the-time-stamps-of-Enigma2.patch \
+    file://patches/2-wetekcore/0004-amlogic-enigma2-for-the-Meson8.patch \
+    file://patches/2-wetekcore/0005-amlogic-remote-am_remote-for-the-Meson8.patch \
+    file://patches/2-wetekcore/0006-ARM-meson8-ramoops.patch \
+    file://patches/2-wetekcore/0007-ARM-dts-meson8m2-add-the-WeTek-Core-for-Enigma2.patch \
+    file://patches/2-wetekcore/0008-media-DVBSky-USB-tuners-from-Linux-4.0.patch \
+    file://patches/2-wetekcore/0009-ASoC-aml-m8-codec-another-name-for-its-volume.patch \
+    file://patches/2-wetekcore/0010-ARM-dts-wetekcore-memory-for-screenshots.patch \
+    file://patches/2-wetekcore/0011-amlogic-enigma2-e2cec-for-the-Meson8.patch \
+    file://patches/2-wetekcore/0012-ARM-meson8-start-anew-after-deep-standby.patch \
+    file://patches/2-wetekcore/0013-amlogic-hdmitx-switch-the-output-off-and-on.patch \
+    file://patches/2-wetekcore/0014-amlogic-enigma2-e2stb-name-and-chip-of-the-WeTek-Core.patch \
+    file://patches/2-wetekcore/0015-amlogic-hdmitx-tell-how-much-was-written-to-the-sysfs-files.patch \
+    file://patches/2-wetekcore/0016-amlogic-display-build-without-CONFIG_VSYNC_RDMA.patch \
+    file://patches/2-wetekcore/0017-amlogic-enigma2-e2cec-read-the-messages-in-a-thread.patch \
+    file://patches/2-wetekcore/0018-media-m88ds3103-signal-to-noise-ratio-in-dB.patch \
+    file://patches/2-wetekcore/0019-usb-dwc_otg-a-CPU-for-each-port-on-the-Meson8.patch \
+    file://patches/2-wetekcore/0020-amlogic-enigma2-e2cec-leave-the-interrupts-on-while-a-register-is-read.patch \
+    file://patches/2-wetekcore/0021-amlogic-enigma2-e2cec-wait-for-the-address-when-somebody-asks-for-it.patch \
+    file://patches/2-wetekcore/0022-ASoC-aml-the-I2S-output-has-two-channels-at-least.patch \
+    file://patches/2-wetekcore/0023-amlogic-h265-room-for-whole-blocks-at-the-end-of-the-chroma-plane.patch \
 "

@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 20:45:22 +0000
+Subject: [PATCH 01/23] LibreELEC 9.0 WeTek_Core: 010-meson8_emulate_poweroff
+
+---
+ arch/arm/mach-meson8/pm.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm/mach-meson8/pm.c b/arch/arm/mach-meson8/pm.c
+index 754f7274..9bda172c 100755
+--- a/arch/arm/mach-meson8/pm.c
++++ b/arch/arm/mach-meson8/pm.c
+@@ -421,6 +421,7 @@ static struct platform_driver meson_pm_driver = {
+ static int __init meson_pm_init(void)
+ {
+ 	printk("enter %s\n",__func__);
++	pm_power_off = meson_pm_suspend;
+ 	return platform_driver_probe(&meson_pm_driver, meson_pm_probe);
+ }
+ late_initcall(meson_pm_init);

@@ -1,24 +1,29 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: MIT
 #
-# Deep standby with a remote control taught in the recovery: the standby
-# firmware knows only the remote of the box. The system stays on, picture and
+# Deep standby with a remote control taught in the recovery or the boot menu: the
+# standby firmware knows only the remote of the box. The system stays on, picture and
 # LED off, until the power key of either remote or the next timer. Follows
 # enigma2-deepstandby of the GX boxes (amlgx-deepstandby, Mutant Legend).
 #
-# Run by wetek-deepstandby, which has unmounted and switched off USB before.
+# Run by wetek-deepstandby, which has unmounted and switched off USB before, or
+# by wetekcore-deepstandby.
 
 from array import array
 from fcntl import ioctl
 from glob import glob
 from os import O_NONBLOCK, O_RDONLY, O_RDWR, close, open as osOpen, read
-from os.path import basename
+from os.path import basename, exists
 from select import select
 from struct import Struct, pack, pack_into, unpack_from
 from sys import exit
 from time import sleep, time
 
 BLANK = "/sys/class/graphics/fb0/blank"
+# the Amlogic kernel of the first Core: HDMI transmitter, highest clock of the CPU
+HDMITX = "/sys/class/amhdmitx/amhdmitx0/config"
+CPU_MAX = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+CPU_SLOW = "312000"
 LED = "/proc/stb/fp/led0_pattern"
 WAKEUP = "/proc/stb/fp/wakeup_time"
 WAS_TIMER = "/proc/stb/fp/was_timer_wakeup"
@@ -103,10 +108,19 @@ def main():
 	write(WAS_TIMER, "0")
 	write(BLANK, "1")
 	write(LED, "0")
-	display = hdmiOff()
-	reason = wait(wakeup)
-	if display is not None:
-		close(display)
+	if exists(HDMITX):
+		with open(CPU_MAX) as source:
+			fast = source.read()
+		write(HDMITX, "output_off")
+		write(CPU_MAX, CPU_SLOW)
+		reason = wait(wakeup)
+		write(CPU_MAX, fast)
+		write(HDMITX, "output_on")
+	else:
+		display = hdmiOff()
+		reason = wait(wakeup)
+		if display is not None:
+			close(display)
 	# Enigma2 records in standby after a timer wakeup
 	write(WAS_TIMER, "1" if reason == "timer" else "0")
 	write(LED, "ffffffff")

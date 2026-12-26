@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 23:48:26 +0000
+Subject: [PATCH 15/23] amlogic: hdmitx: tell how much was written to the sysfs
+ files
+
+The answer was always 16, which Python takes for an error: Enigma2 logged one at
+each start.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
+index 109e2a1b..d32a88de 100755
+--- a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
++++ b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
+@@ -539,7 +539,7 @@ static ssize_t show_disp_mode(struct device * dev, struct device_attribute *attr
+ static ssize_t store_disp_mode(struct device * dev, struct device_attribute *attr, const char * buf, size_t count)
+ {
+     set_disp_mode(buf);
+-    return 16;
++    return count;
+ }
+ 
+ /*cec attr*/
+@@ -666,7 +666,7 @@ static ssize_t store_edid(struct device * dev, struct device_attribute *attr, co
+             printk("\n");
+         }
+     }
+-    return 16;
++    return count;
+ }
+ 
+ /*config attr*/
+@@ -755,14 +755,14 @@ static ssize_t store_config(struct device * dev, struct device_attribute *attr,
+             hdmi_print(ERR, AUD "configure error\n");
+         }
+     }
+-    return 16;
++    return count;
+ }
+ 
+ 
+ static ssize_t store_debug(struct device * dev, struct device_attribute *attr, const char * buf, size_t count)
+ {
+     hdmitx_device.HWOp.DebugFun(&hdmitx_device, buf);
+-    return 16;
++    return count;
+ }
+ 
+ // support format lists

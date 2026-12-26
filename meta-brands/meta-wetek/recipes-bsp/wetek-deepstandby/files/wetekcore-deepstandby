@@ -1,0 +1,17 @@
+#!/bin/sh
+# Deep standby of Enigma2 on the first WeTek Core.
+#
+# enigma2.sh runs this when Enigma2 quits for deep standby. A non-zero exit
+# status makes it go on with /sbin/halt: the firmware of the box sleeps until
+# the alarm of the RTC, which the kernel sets from /proc/stb/fp/wakeup_time, or
+# the power key of the remote of the box, and then the box starts anew.
+#
+# That firmware lies in the secure part of the memory, it cannot learn another
+# power key. With a remote taught in the boot menu the system stays on instead
+# and waits for the power key of both (wetek-waitstandby), then init starts
+# Enigma2 again.
+
+grep -q '^[[:space:]]*0x[0-9A-Fa-f]*[[:space:]][[:space:]]*116\b' /dev/.remote.conf 2>/dev/null || exit 1
+
+sync
+exec /usr/bin/wetek-waitstandby

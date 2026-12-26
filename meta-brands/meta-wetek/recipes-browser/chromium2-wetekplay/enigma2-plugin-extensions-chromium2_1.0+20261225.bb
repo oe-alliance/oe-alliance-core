@@ -1,23 +1,24 @@
-SUMMARY = "Chromium2 framebuffer browser and YouTube TV for the first WeTek Play"
+SUMMARY = "Chromium2 framebuffer browser and YouTube TV for the first WeTek Play and WeTek Core"
 DESCRIPTION = "Chromium 92 for 32-bit ARM (the build of the HiSilicon \
 receivers: ozone platform egl on the framebuffer window of the Mali library, \
 ARMv7 with VFPv3-D16). H.264 up to 1080 lines goes to the hardware decoder of \
 the box, through the DVB video device, and lies below the page."
 require conf/license/license-close.inc
-COMPATIBLE_MACHINE = "^wetekplay$"
+COMPATIBLE_MACHINE = "^wetek-linux310$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
+PR = "r1"
 require conf/python/python3-compileall.inc
 
 # chromium2-clean-20261208 (target hisi) with the external video plane of the VU
 # variant, the runtime files are those of the archive for the Dreamboxes. The
 # library between Chromium and the video device is built here.
-SRC_URI = "${AMLOGIC_SOURCE_MIRROR}/chromium2-fb-wetekplay-20261225.tar.gz \
+SRC_URI = "${AMLOGIC_SOURCE_MIRROR}/chromium2-fb-wetekplay-20261226.tar.gz \
            file://0001-wetekplay-hardware-video.patch \
            file://h264-only.js \
            file://chromium-dvb-video.c \
            file://chromium_bcm_media_bridge.h \
 "
-SRC_URI[sha256sum] = "e569a47360ac500369742cc60783a079437ccad9eb69332bae345fc659e03cbd"
+SRC_URI[sha256sum] = "980b0ba83c614607463b55d569084ec3277c2132ba86f0fbd86079cba8bd7826"
 S = "${UNPACKDIR}"
 
 RDEPENDS:${PN} = "wetekplay-mali nss nspr alsa-lib expat fontconfig \

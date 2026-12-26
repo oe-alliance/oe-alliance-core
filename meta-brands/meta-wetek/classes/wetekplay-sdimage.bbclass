@@ -1,4 +1,4 @@
-# SD card image and multiboot ZIP for the first WeTek Play (Meson6).
+# SD card image and multiboot ZIP for the first WeTek Play and WeTek Core.
 #
 #   0 .. 4 MiB    MBR, the rest stays free
 #   p1 FAT16      WETEKBOOT: kernel.img, which the vendor U-Boot loads and
@@ -11,7 +11,7 @@
 #                 (linuxrootfs1 .. linuxrootfsN), grows to the card size
 #
 # The partition numbers and the STARTUP records are those of the Play2.
-# <image>_multiboot.zip holds wetekplay/kernel.bin, rootfs.tar.bz2 and
+# <image>_multiboot.zip holds <machine>/kernel.bin, rootfs.tar.bz2 and
 # imageversion for the Enigma2 FlashManager.
 
 WETEKPLAY_SD_BOOT_START_MIB ?= "4"

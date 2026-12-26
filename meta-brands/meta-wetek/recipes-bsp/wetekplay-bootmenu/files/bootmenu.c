@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
- * Boot menu of the first WeTek Play, a program of the initramfs in kernel.img
- * (slot-init.sh). It looks like that of the WeTek Play2 (wetek-bootmenu), which
+ * Boot menu of the first WeTek Play and WeTek Core, a program of the initramfs
+ * in kernel.img (slot-init.sh). It looks like that of the WeTek Play2 (wetek-bootmenu), which
  * runs under its U-Boot: the wheel of oe-alliance/gtx-bootmenu with the drawing
  * and the font of oe-alliance/dreambox-bootmenu, here for a frame buffer of
  * 1280x720 with 32 bits.
@@ -45,6 +45,10 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 typedef int16_t s16;
+
+#ifndef RECEIVER_NAME
+#define RECEIVER_NAME	"WeTek Play"
+#endif
 
 #define WIDTH		1280
 #define HEIGHT		720
@@ -986,7 +990,7 @@ int main(int argc, char **argv)
 		selected = preset;
 
 	fill(0, 0, WIDTH, HEIGHT, 0);
-	centered(&menu_active, 123, "WeTek Play", ACTIVE);
+	centered(&menu_active, 123, RECEIVER_NAME, ACTIVE);
 	centered(&menu_hint, 634, "Arrows to select     OK to start     EXIT for the default",
 		 RGB(150, 151, 149));
 	draw_wheel(selected);

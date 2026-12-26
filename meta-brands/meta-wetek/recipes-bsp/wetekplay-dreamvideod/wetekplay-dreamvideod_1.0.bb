@@ -1,9 +1,10 @@
-SUMMARY = "Video decoding service for the first WeTek Play"
-DESCRIPTION = "The kernel offers the DVB video decoder of Enigma2 and dvbmediasink as /dev/dvb/adapter0/video0 (dreamvideo). This service takes the elementary stream from it and feeds the hardware decoder of the Meson6 (amstream). The pictures stay in the kernel: decoder, deinterlacer and video layer, timed by the DVB system time clock."
+SUMMARY = "Video decoding service for the first WeTek Play and WeTek Core"
+DESCRIPTION = "The kernel offers the DVB video decoder of Enigma2 and dvbmediasink as /dev/dvb/adapter0/video0 (dreamvideo). This service takes the elementary stream from it and feeds the hardware decoder of the Meson6 or Meson8 (amstream). The pictures stay in the kernel: decoder, deinterlacer and video layer, timed by the DVB system time clock."
 require conf/license/license-gplv2.inc
 
-COMPATIBLE_MACHINE = "^wetekplay$"
+COMPATIBLE_MACHINE = "^wetek-linux310$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
+PR = "r1"
 
 DEPENDS = "virtual/kernel"
 

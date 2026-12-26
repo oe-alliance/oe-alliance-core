@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 22:34:55 +0000
+Subject: [PATCH 05/23] amlogic: remote: am_remote for the Meson8
+
+The device trees still have the address of the Meson6.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/input/remote/am_remote.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/amlogic/input/remote/am_remote.c b/drivers/amlogic/input/remote/am_remote.c
+index b2d2839c..0ded950e 100755
+--- a/drivers/amlogic/input/remote/am_remote.c
++++ b/drivers/amlogic/input/remote/am_remote.c
+@@ -47,7 +47,9 @@
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/of_platform.h>
+ //#include "plat/remote.h"
++#ifdef CONFIG_ARCH_MESON6
+ #include <mach/ir_wake.h>
++#endif
+ #include "am_remote.h"
+ 
+ #undef NEW_BOARD_LEARNING_MODE
+@@ -414,7 +416,9 @@ static void remote_fiq_interrupt(void)
+ 	} else {
+ 		remote_sw_reprot_key((unsigned long)gp_remote);
+ 	}
++#ifdef IRQ_CLR_REG
+ 	WRITE_MPEG_REG(IRQ_CLR_REG(NEC_REMOTE_IRQ_NO), 1 << IRQ_BIT(NEC_REMOTE_IRQ_NO));
++#endif
+ }
+ 
+ static inline int remote_hw_reprot_key(struct remote *remote_data)
+@@ -1074,7 +1078,11 @@ static int remote_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	g_remote_base = ao_baseaddr;
+-	printk("Remote platform_data g_remote_base=%x\n",ao_baseaddr);
++#ifdef CONFIG_ARCH_MESON8
++	/* the device trees still have the mapping of the Meson6 */
++	g_remote_base = P_AO_IR_DEC_LDR_ACTIVE;
++#endif
++	printk("Remote platform_data g_remote_base=%x\n",g_remote_base);
+ 
+ 	remote_enable = 1;
+ 	remote = kzalloc(sizeof(struct remote), GFP_KERNEL);

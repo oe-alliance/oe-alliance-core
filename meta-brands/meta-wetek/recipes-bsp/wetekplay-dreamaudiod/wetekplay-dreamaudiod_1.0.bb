@@ -1,9 +1,9 @@
-SUMMARY = "Audio decoding service for the first WeTek Play"
-DESCRIPTION = "The kernel offers one audio decoder per audio decoder of the DVB API (dreamaudio). This service decodes the audio for it and writes it with its PTS to the I2S output of the Meson6, whose PCM paces the output by the DVB system time clock. HDMI, the AV jack and S/PDIF play the same output."
+SUMMARY = "Audio decoding service for the first WeTek Play and WeTek Core"
+DESCRIPTION = "The kernel offers one audio decoder per audio decoder of the DVB API (dreamaudio). This service decodes the audio for it and writes it with its PTS to the I2S output of the SoC, whose PCM paces the output by the DVB system time clock. HDMI, the AV jack and S/PDIF play the same output."
 require conf/license/license-gplv2.inc
 
 # A variant of wetek-dreamaudiod: keep both in step.
-COMPATIBLE_MACHINE = "^wetekplay$"
+COMPATIBLE_MACHINE = "^wetek-linux310$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 DEPENDS = "alsa-lib faad2 ffmpeg virtual/kernel"

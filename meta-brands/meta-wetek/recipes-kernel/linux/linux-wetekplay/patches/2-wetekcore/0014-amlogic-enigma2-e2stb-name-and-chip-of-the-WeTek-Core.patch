@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 23:40:04 +0000
+Subject: [PATCH 14/23] amlogic: enigma2: e2stb: name and chip of the WeTek
+ Core
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/e2stb.c | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/amlogic/enigma2/e2stb.c b/drivers/amlogic/enigma2/e2stb.c
+index d6d33c21..242869fe 100644
+--- a/drivers/amlogic/enigma2/e2stb.c
++++ b/drivers/amlogic/enigma2/e2stb.c
+@@ -39,6 +39,14 @@ extern bool hdmitx_sink_known(void);
+ extern bool hdmitx_sink_has_mode(const char *name);
+ extern const char *hdmitx_sink_native_mode(void);
+ 
++#ifdef CONFIG_ARCH_MESON8
++#define BOX_NAME	"wetekcore"
++#define BOX_CHIP	"s812"
++#else
++#define BOX_NAME	"wetekplay"
++#define BOX_CHIP	"aml8726-mx"
++#endif
++
+ #define MODE_NAME_LEN	16
+ #define SETTING_LEN	24
+ 
+@@ -614,9 +622,9 @@ static int __init e2stb_init(void)
+ 		return -ENOMEM;
+ 	}
+ 
+-	proc_create_data("model", 0444, info, &e2stb_str_ops, "wetekplay");
+-	proc_create_data("boxtype", 0444, info, &e2stb_str_ops, "wetekplay");
+-	proc_create_data("chipset", 0444, info, &e2stb_str_ops, "aml8726-mx");
++	proc_create_data("model", 0444, info, &e2stb_str_ops, BOX_NAME);
++	proc_create_data("boxtype", 0444, info, &e2stb_str_ops, BOX_NAME);
++	proc_create_data("chipset", 0444, info, &e2stb_str_ops, BOX_CHIP);
+ 
+ 	proc_create("videomode", 0644, video, &e2stb_videomode_ops);
+ 	proc_create("videomode_choices", 0444, video, &e2stb_choices_ops);

@@ -1,13 +1,13 @@
-SUMMARY = "Remote controls of the first WeTek Play"
+SUMMARY = "Remote controls of the first WeTek Play and WeTek Core"
 DESCRIPTION = "remoteload puts the key tables of the remotes into the IR \
 receiver driver of the kernel: that of the Play and that of the Play2, both \
 at the same time. The tables have the key codes of Enigma2."
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-only;md5=801f80980d171dd6425610833a22dbe6"
 
-COMPATIBLE_MACHINE = "^wetekplay$"
+COMPATIBLE_MACHINE = "^wetek-linux310$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r1"
+PR = "r2"
 
 SRC_URI = " \
     file://remoteload.c \

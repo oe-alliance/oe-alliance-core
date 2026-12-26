@@ -1,6 +1,7 @@
 #!/bin/sh
 #
-# Bluetooth part of the AP6210 (BCM20702A1) on the UART ttyS1. It comes up
+# Bluetooth part of the AP6210 (BCM20702A1) or AP6330 (BCM4330) on the UART
+# ttyS1. It comes up
 # with 115200 baud and the same address on every box.
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin

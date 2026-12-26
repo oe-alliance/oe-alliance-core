@@ -1,6 +1,6 @@
 SUMMARY = "Chromium2 HbbTV extension for the first WeTek Play"
 require conf/license/license-close.inc
-COMPATIBLE_MACHINE = "^wetekplay$"
+COMPATIBLE_MACHINE = "^wetek-linux310$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 require conf/python/python3-compileall.inc
 

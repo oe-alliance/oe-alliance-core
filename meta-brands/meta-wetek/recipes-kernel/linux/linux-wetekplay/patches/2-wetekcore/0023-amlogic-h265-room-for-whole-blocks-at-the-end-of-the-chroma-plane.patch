@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 05:54:06 +0000
+Subject: [PATCH 23/23] amlogic: h265: room for whole blocks at the end of the
+ chroma plane
+
+The decoder stores its pictures in blocks of 64x32, but the size of the
+buffers came from the coding tree units alone. A field of 1080i has 544
+lines and with it 272 lines of chroma, 8.5 rows of blocks: with units of
+32x32 the driver took 512 KB for them, 540 KB are needed. The end of the
+last row went into the luma of the next picture, which gave a green
+corner at the bottom right (from pixel 1024 on) and stray blocks at the
+top left. Seen on EUROPE 1 TV on Astra 19.2E.
+
+Round both planes up to whole blocks. The buffers of 1080p and 2160p
+keep their size.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/amports/vh265.c | 37 ++++++++++++++++++++-------------
+ 1 file changed, 22 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/amlogic/amports/vh265.c b/drivers/amlogic/amports/vh265.c
+index e74b32ec..434fd380 100755
+--- a/drivers/amlogic/amports/vh265.c
++++ b/drivers/amlogic/amports/vh265.c
+@@ -882,6 +882,24 @@ typedef struct hevc_state_{
+     int pic_num;
+ }hevc_stru_t;
+ 
++/*
++ * Size of the chroma plane of a picture in units of 64 KB, the luma plane has
++ * twice as much.
++ *
++ * The planes are stored in blocks of 64x32 (MEM_MAP_MODE) and need whole ones.
++ * A field of 1080i has 544 lines and with it 272 lines of chroma, that is 8.5
++ * rows of blocks. With a size from the coding tree units alone the end of the
++ * last row went into the next picture: a green corner at the bottom right and
++ * stray blocks at the top left.
++ */
++static int mc_buffer_size_u_v_64k(int pic_width, int pic_height, int lcu_size)
++{
++	int width = ALIGN(ALIGN(pic_width, lcu_size), 64);
++	int height = ALIGN(ALIGN(pic_height, lcu_size) >> 1, 32);
++
++	return (width * height + 0xffff) >> 16;
++}
++
+ static void set_canvas(PIC_t* pic);
+ 
+ static void hevc_init_stru(hevc_stru_t* hevc, BuffInfo_t* buf_spec_i, buff_t* mc_buf_i)
+@@ -1072,11 +1090,7 @@ static void init_buf_list(hevc_stru_t* hevc)
+     	int pic_width = buf_alloc_width?buf_alloc_width:hevc->pic_w;
+     	int pic_height = buf_alloc_height?buf_alloc_height:hevc->pic_h;
+     	int lcu_size = hevc->lcu_size ;
+-            int pic_width_lcu  = ( pic_width %lcu_size  ) ? pic_width /lcu_size  + 1 : pic_width /lcu_size; 
+-            int pic_height_lcu = ( pic_height %lcu_size ) ? pic_height/lcu_size + 1 : pic_height/lcu_size; 
+-            int lcu_total       =pic_width_lcu*pic_height_lcu;
+-    	int mc_buffer_size_u_v = lcu_total*lcu_size*lcu_size/2; 
+-    	int mc_buffer_size_u_v_h = (mc_buffer_size_u_v + 0xffff)>>16; //64k alignment
++    	int mc_buffer_size_u_v_h = mc_buffer_size_u_v_64k(pic_width, pic_height, lcu_size);
+ 
+       buf_size = (mc_buffer_size_u_v_h<<16)*3;
+ 	    if(debug)printk("[Buffer Management] init_buf_list (width %d height %d):\n", pic_width, pic_height);	
+@@ -1153,8 +1167,7 @@ static int config_pic(hevc_stru_t* hevc, PIC_t* pic)
+         int lcu_size_log2 = hevc->lcu_size_log2;
+ 	//int MV_MEM_UNIT=lcu_size_log2==6 ? 0x100 : lcu_size_log2==5 ? 0x40 : 0x10;
+ 	int MV_MEM_UNIT=lcu_size_log2==6 ? 0x200 : lcu_size_log2==5 ? 0x80 : 0x20;
+-	int mc_buffer_size_u_v = lcu_total*lcu_size*lcu_size/2;
+-	int mc_buffer_size_u_v_h = (mc_buffer_size_u_v + 0xffff)>>16; //64k alignment
++	int mc_buffer_size_u_v_h = mc_buffer_size_u_v_64k(pic_width, pic_height, lcu_size);
+ 	int mpred_mv_end = hevc->work_space_buf->mpred_mv.buf_start + hevc->work_space_buf->mpred_mv.buf_size;
+   int y_adr = 0;
+   
+@@ -1285,14 +1298,9 @@ static void init_pic_list(hevc_stru_t* hevc)
+         int lcu_size_log2 = hevc->lcu_size_log2;
+ 	//int MV_MEM_UNIT=lcu_size_log2==6 ? 0x100 : lcu_size_log2==5 ? 0x40 : 0x10;
+ 	int MV_MEM_UNIT=lcu_size_log2==6 ? 0x200 : lcu_size_log2==5 ? 0x80 : 0x20;
+-	int mc_buffer_size_u_v = lcu_total*lcu_size*lcu_size/2;
+-	int mc_buffer_size_u_v_h = (mc_buffer_size_u_v + 0xffff)>>16;
++	int mc_buffer_size_u_v_h = mc_buffer_size_u_v_64k(pic_width, pic_height, lcu_size);
+ 	int mpred_mv_end = hevc->work_space_buf->mpred_mv.buf_start + hevc->work_space_buf->mpred_mv.buf_size;
+ 	int mc_buffer_end = hevc->mc_buf->buf_start + hevc->mc_buf->buf_size;
+-	if(mc_buffer_size_u_v&0xffff){ //64k alignment
+-		mc_buffer_size_u_v_h+=1;
+-	}
+-
+ 	if(debug)printk("[Buffer Management] init_pic_list (%d %d):\n", pic_width, pic_height);	
+ 
+ 	//WRITE_VREG(HEVCD_MPP_ANC2AXI_TBL_CONF_ADDR, 0x0);
+@@ -2435,8 +2443,7 @@ static void config_sao_hw(hevc_stru_t* hevc, param_t* params)
+     int misc_flag0 = hevc->misc_flag0;
+     int slice_deblocking_filter_disabled_flag = 0;
+ 
+-    int mc_buffer_size_u_v = hevc->lcu_total*hevc->lcu_size*hevc->lcu_size/2;
+-    int mc_buffer_size_u_v_h = (mc_buffer_size_u_v + 0xffff)>>16;
++    int mc_buffer_size_u_v_h = mc_buffer_size_u_v_64k(hevc->pic_w, hevc->pic_h, hevc->lcu_size);
+     PIC_t* cur_pic = hevc->cur_pic;
+ 
+     data32 = READ_VREG(HEVC_SAO_CTRL0);

@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 01:45:58 +0000
+Subject: [PATCH 20/23] amlogic: enigma2: e2cec: leave the interrupts on while
+ a register is read
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/e2cec.c | 55 +++++++++++++++++++++++++++------
+ 1 file changed, 46 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/amlogic/enigma2/e2cec.c b/drivers/amlogic/enigma2/e2cec.c
+index 24a02d44..a419220e 100644
+--- a/drivers/amlogic/enigma2/e2cec.c
++++ b/drivers/amlogic/enigma2/e2cec.c
+@@ -30,17 +30,51 @@
+ #include <linux/workqueue.h>
+ #include <mach/am_regs.h>
+ #include <mach/irqs.h>
++#ifdef CONFIG_ARCH_MESON8
++#include <mach/hdmi_parameter.h>
++#endif
+ #include <mach/hdmi_tx_reg.h>
+ #include <linux/amlogic/hdmi_tx/hdmi_info_global.h>
+ #include <linux/amlogic/hdmi_tx/hdmi_tx_module.h>
+ 
+ #ifdef CONFIG_ARCH_MESON8
+-/* the block in the always-on domain, a new output mode does not touch it */
+-extern unsigned long aocec_rd_reg(unsigned long addr);
+-extern void aocec_wr_reg(unsigned long addr, unsigned long data);
+-extern void cec_arbit_bit_time_set(unsigned bit_set, unsigned time_set, unsigned flag);
+-#define cec_rd(reg)		aocec_rd_reg(reg)
+-#define cec_wr(reg, val)	aocec_wr_reg(reg, val)
++/*
++ * The block in the always-on domain, a new output mode does not touch it. Its
++ * registers lie behind one, for 100 us each. The functions of the vendor
++ * (aocec_rd_reg()) switch the interrupts off meanwhile, and a USB tuner on the
++ * same CPU loses data then.
++ */
++static DEFINE_MUTEX(cec_reg_lock);
++
++static void cec_reg_wait(void)
++{
++	unsigned int i;
++
++	for (i = 0; i < 1000 && aml_read_reg32(P_AO_CEC_RW_REG) & (1 << 23); i++)
++		udelay(1);
++}
++
++static unsigned int cec_rd(unsigned int reg)
++{
++	unsigned int val;
++
++	mutex_lock(&cec_reg_lock);
++	cec_reg_wait();
++	aml_write_reg32(P_AO_CEC_RW_REG, reg);
++	cec_reg_wait();
++	val = aml_read_reg32(P_AO_CEC_RW_REG) >> 24;
++	mutex_unlock(&cec_reg_lock);
++	return val;
++}
++
++static void cec_wr(unsigned int reg, unsigned int val)
++{
++	mutex_lock(&cec_reg_lock);
++	cec_reg_wait();
++	aml_write_reg32(P_AO_CEC_RW_REG, 1 << 16 | (val & 0xff) << 8 | reg);
++	mutex_unlock(&cec_reg_lock);
++}
++
+ #define CEC_IRQ			INT_AO_CEC
+ /* of the interrupt registers: a message has come */
+ #define CEC_RX_BIT		(1 << 2)
+@@ -145,9 +179,12 @@ static void e2cec_reset(void)
+ 	cec_wr(CEC_RX_CLEAR_BUF, 0);
+ 	cec_wr(CEC_LOGICAL_ADDR0, 0x10 | cec.logical);
+ 	/* the quiet time ahead of a frame: 3, 5 and 7 bits */
+-	cec_arbit_bit_time_set(3, 0x118, 0);
+-	cec_arbit_bit_time_set(5, 0x000, 0);
+-	cec_arbit_bit_time_set(7, 0x2aa, 0);
++	cec_wr(AO_CEC_TXTIME_4BIT_BIT7_0, 0x18);
++	cec_wr(AO_CEC_TXTIME_4BIT_BIT10_8, 0x1);
++	cec_wr(AO_CEC_TXTIME_2BIT_BIT7_0, 0);
++	cec_wr(AO_CEC_TXTIME_2BIT_BIT10_8, 0);
++	cec_wr(AO_CEC_TXTIME_17MS_BIT7_0, 0xaa);
++	cec_wr(AO_CEC_TXTIME_17MS_BIT10_8, 0x2);
+ }
+ 
+ static bool e2cec_lost(void)

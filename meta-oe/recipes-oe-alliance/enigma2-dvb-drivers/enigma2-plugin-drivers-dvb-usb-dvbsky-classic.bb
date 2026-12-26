@@ -20,6 +20,8 @@ RRECOMMENDS:${PN} = " \
     ${DVBSKYPROVIDER}-module-si2168 \
     ${DVBSKYPROVIDER}-module-si2157 \
     ${DVBSKYPROVIDER}-module-ts2020 \
+    ${DVBSKYPROVIDER}-module-m88ts2022 \
+    ${DVBSKYPROVIDER}-module-sp2 \
     firmware-dvb-usb-s660 \
     firmware-dvb-fe-ds3000 \
     firmware-dvb-fe-ds3xxx \
@@ -27,6 +29,6 @@ RRECOMMENDS:${PN} = " \
     ", d)}"
 
 PV = "2.0"
-PR = "r2"
+PR = "r3"
 
 ALLOW_EMPTY:${PN} = "1"

@@ -1,11 +1,13 @@
 /*
- * dreamvideod - video decoding service of the WeTek Play (Meson6)
+ * dreamvideod - video decoding service of the WeTek Play (Meson6) and the
+ * WeTek Core (Meson8)
  *
  * The kernel offers the DVB video decoder of Enigma2 and dvbmediasink as
  * /dev/dvb/adapter0/video0 (dreamvideo). This service reads the transport
  * stream packets of the selected programme from it, or the PES of a player
  * the kernel wraps into them, takes the elementary stream out and writes it
- * with its time stamps to the hardware decoder (/dev/amstream_vbuf). The
+ * with its time stamps to the hardware decoder (/dev/amstream_vbuf, for
+ * HEVC the one of its own of the Meson8, /dev/amstream_hevc). The
  * pictures go straight from the decoder through the deinterlacer to the
  * screen; the kernel puts each one up when it is due by the DVB system time
  * clock.
@@ -39,6 +41,7 @@
 #define TS_SIZE		188
 #define DEVICE		"/dev/dvb/adapter0/video0"
 #define DECODER		"/dev/amstream_vbuf"
+#define DECODER_HEVC	"/dev/amstream_hevc"
 /* the data in front of the first header, kept for the start of the decoder */
 #define HOLD_MAX	(2 * 1024 * 1024)
 
@@ -51,7 +54,8 @@
 
 enum {
 	VFORMAT_MPEG12, VFORMAT_MPEG4, VFORMAT_H264, VFORMAT_MJPEG,
-	VFORMAT_REAL, VFORMAT_JPEG, VFORMAT_VC1, VFORMAT_AVS
+	VFORMAT_REAL, VFORMAT_JPEG, VFORMAT_VC1, VFORMAT_AVS, VFORMAT_YUV,
+	VFORMAT_H264MVC, VFORMAT_H264_4K2K, VFORMAT_HEVC
 };
 enum {
 	VIDEO_DEC_FORMAT_UNKNOW, VIDEO_DEC_FORMAT_MPEG4_3,
@@ -96,8 +100,9 @@ struct am_io_param {
 enum {
 	STREAMTYPE_MPEG2 = 0, STREAMTYPE_H264 = 1, STREAMTYPE_H263 = 2,
 	STREAMTYPE_VC1 = 3, STREAMTYPE_MPEG4_PART2 = 4, STREAMTYPE_VC1_SM = 5,
-	STREAMTYPE_MPEG1 = 6, STREAMTYPE_XVID = 10, STREAMTYPE_DIVX3 = 13,
+	STREAMTYPE_MPEG1 = 6, STREAMTYPE_H265 = 7, STREAMTYPE_XVID = 10, STREAMTYPE_DIVX3 = 13,
 	STREAMTYPE_DIVX4 = 14, STREAMTYPE_DIVX5 = 15, STREAMTYPE_AVS = 16,
+	STREAMTYPE_H265_DREAM = 22,
 };
 
 static bool g_debug;
@@ -160,23 +165,24 @@ public:
 
 	bool open(int vformat, int format, const StreamInfo &info)
 	{
+		const char *device = vformat == VFORMAT_HEVC ? DECODER_HEVC : DECODER;
 		close();
 		/* the last user may still be on its way out */
 		for (int i = 0; m_fd < 0 && i < 50; i++) {
-			m_fd = ::open(DECODER, O_WRONLY | O_CLOEXEC | O_NONBLOCK);
+			m_fd = ::open(device, O_WRONLY | O_CLOEXEC | O_NONBLOCK);
 			if (m_fd >= 0 || errno != EBUSY)
 				break;
 			usleep(20000);
 		}
 		if (m_fd < 0) {
-			LOG("open " DECODER ": %m");
+			LOG("open %s: %m", device);
 			return false;
 		}
 		struct dec_sysinfo si = {};
 		si.format = format;
 		si.width = info.width;
-		si.height = info.height;
-		si.rate = info.rate ? 96000000ULL / info.rate : 0;
+		si.height = info.fields ? info.height / 2 : info.height;
+		si.rate = info.rate ? 96000000ULL / (info.fields ? info.rate * 2 : info.rate) : 0;
 		if (ioctl(m_fd, AMSTREAM_IOC_VFORMAT, vformat) < 0 ||
 		    ioctl(m_fd, AMSTREAM_IOC_SYSINFO, &si) < 0 ||
 		    ioctl(m_fd, AMSTREAM_IOC_PORT_INIT, 0) < 0) {
@@ -226,6 +232,8 @@ class Service
 	EsScanner::Codec m_scan = EsScanner::NONE;
 	int m_vformat = -1;
 	int m_decFormat = 0;
+	/* HEVC, and H.264 up to 3840x2160 */
+	const bool m_meson8 = !access(DECODER_HEVC, F_OK);
 
 	/* PES out of the packets */
 	std::vector<uint8_t> m_header;
@@ -294,8 +302,14 @@ class Service
 		case STREAMTYPE_AVS:
 			m_vformat = VFORMAT_AVS;
 			break;
+		case STREAMTYPE_H265:
+		case STREAMTYPE_H265_DREAM:
+			/* the Meson6 has no decoder for it */
+			m_vformat = m_meson8 ? VFORMAT_HEVC : -1;
+			m_scan = EsScanner::HEVC;
+			break;
 		default:
-			/* HEVC, VP8, VP9: the Meson6 has no decoder for them */
+			/* VP8, VP9: neither has a decoder for them */
 			m_vformat = -1;
 			break;
 		}
@@ -450,9 +464,16 @@ class Service
 			return false;
 		}
 		const StreamInfo &i = m_scanner.info();
-		if (!m_decoder.open(m_vformat, m_decFormat, i))
+		int vformat = m_vformat;
+		if (vformat == VFORMAT_H264 && (i.width > 1920 || i.height > 1088)) {
+			if (!m_meson8)
+				LOG("%ux%u is more than the decoder can do", i.width, i.height);
+			else
+				vformat = VFORMAT_H264_4K2K;
+		}
+		if (!m_decoder.open(vformat, m_decFormat, i))
 			return false;
-		LOG("decoder started, format %d", m_vformat);
+		LOG("decoder started, format %d, %ux%u, %u bits", vformat, i.width, i.height, i.depth);
 		m_esPos = 0;
 		m_mark = 0;
 		m_bytes = 0;

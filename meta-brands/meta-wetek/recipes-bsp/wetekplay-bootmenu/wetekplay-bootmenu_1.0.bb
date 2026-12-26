@@ -1,4 +1,4 @@
-SUMMARY = "Boot menu of the first WeTek Play"
+SUMMARY = "Boot menu of the first WeTek Play and WeTek Core"
 DESCRIPTION = "bootmenu, a program for the initramfs in kernel.img, shows the \
 images in the slots of the SD card with a countdown on the default one. It has \
 the look of the menu of the WeTek Play2 (wetek-bootmenu): the wheel of \
@@ -7,7 +7,7 @@ It also teaches other remote controls."
 LICENSE = "GPL-3.0-only AND Apache-2.0"
 LIC_FILES_CHKSUM = "file://${UNPACKDIR}/dream/LICENSE;md5=c79ff39f19dfec6d293b95dea7b07891 \
     file://${UNPACKDIR}/dream/fonts/LICENSE;md5=89aea4e17d99a7cacdbeed46a0096b10"
-COMPATIBLE_MACHINE = "^wetekplay$"
+COMPATIBLE_MACHINE = "^wetek-linux310$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 PR = "r2"
 
@@ -26,7 +26,7 @@ do_configure[noexec] = "1"
 do_compile() {
     ${PYTHON} ${S}/dream/mkfont.py --ascii ${S}/dream/fonts/Roboto-Regular.ttf ${B}/bootmenu-fonts.h \
         menu_active:40 menu_near:24 menu_far:20 menu_hint:16
-    ${CC} ${CFLAGS} -std=gnu11 -Wall -I${B} ${LDFLAGS} -o bootmenu ${S}/bootmenu.c
+    ${CC} ${CFLAGS} -std=gnu11 -Wall -I${B} -DRECEIVER_NAME='"${WETEK_NAME}"' ${LDFLAGS} -o bootmenu ${S}/bootmenu.c
 }
 
 do_install() {

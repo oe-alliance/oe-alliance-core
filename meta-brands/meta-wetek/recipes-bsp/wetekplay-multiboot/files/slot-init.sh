@@ -1,5 +1,5 @@
 #!/bin/sh
-# Initramfs in kernel.img of the WeTek Play.
+# Initramfs in kernel.img of the first WeTek Play and WeTek Core.
 #
 # The vendor U-Boot loads kernel.img from the first FAT partition of the SD
 # card and starts it with arguments of its own. Which slot to start stands in
@@ -93,30 +93,41 @@ if wait_device LABEL=WETEKBOOT; then
 		if [ -b "$raw" ] && [ -f /boot/kernel.img ]; then
 			have=$(dd if=/boot/kernel.img bs=64 count=1 2>/dev/null | hexdump -v -e '64/1 "%02x"')
 			want=$(dd if="$raw" bs=64 count=1 2>/dev/null | hexdump -v -e '64/1 "%02x"')
+			size=0
 			case "$want" in
 			27051956*)
+				# uImage (Play): the size of the data is in the header
 				size=$((0x$(echo "$want" | cut -c25-32) + 64))
-				if [ "$have" != "$want" ] && [ $size -gt 1048576 ] && [ $size -le 16777216 ]; then
-					log "new kernel in $raw, $size bytes, going to kernel.img"
-					head -c $size "$raw" > /boot/kernel.new && sync
-					if head -c $size "$raw" | cmp -s - /boot/kernel.new; then
-						mv /boot/kernel.img /boot/kernel.old
-						mv /boot/kernel.new /boot/kernel.img
-						sync
-						# the start with the reset button
-						[ -f /boot/recovery.img ] && cp /boot/kernel.img /boot/recovery.img
-						sync
-						umount /boot
-						log "kernel.img updated, restarting"
-						sleep 1
-						echo b > /proc/sysrq-trigger
-						sleep 10
-					fi
-					rm -f /boot/kernel.new
-					log "copy of the kernel failed"
-				fi
+				;;
+			414e44524f494421*)
+				# Android boot image (Core): header, kernel, ramdisk and
+				# device tree, each in whole pages
+				size=2048
+				for at in 17 33 49; do
+					part=$(echo "$want" | cut -c$at-$((at + 7)) | sed 's/\(..\)\(..\)\(..\)\(..\)/\4\3\2\1/')
+					size=$((size + (0x$part + 2047) / 2048 * 2048))
+				done
 				;;
 			esac
+			if [ "$have" != "$want" ] && [ $size -gt 1048576 ] && [ $size -le 16777216 ]; then
+				log "new kernel in $raw, $size bytes, going to kernel.img"
+				head -c $size "$raw" > /boot/kernel.new && sync
+				if head -c $size "$raw" | cmp -s - /boot/kernel.new; then
+					mv /boot/kernel.img /boot/kernel.old
+					mv /boot/kernel.new /boot/kernel.img
+					sync
+					# the start with the reset button
+					[ -f /boot/recovery.img ] && cp /boot/kernel.img /boot/recovery.img
+					sync
+					umount /boot
+					log "kernel.img updated, restarting"
+					sleep 1
+					echo b > /proc/sysrq-trigger
+					sleep 10
+				fi
+				rm -f /boot/kernel.new
+				log "copy of the kernel failed"
+			fi
 		fi
 		if [ -s /boot/STARTUP_ONCE ]; then
 			startup=$(tr -s ' \r\n' '   ' < /boot/STARTUP_ONCE)

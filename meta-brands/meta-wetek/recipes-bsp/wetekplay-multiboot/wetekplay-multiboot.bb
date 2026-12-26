@@ -1,13 +1,13 @@
-SUMMARY = "Multiboot support for the WeTek Play: slot initramfs init and slot detection"
+SUMMARY = "Multiboot support for the first WeTek Play and WeTek Core: slot initramfs init and slot detection"
 DESCRIPTION = "wetekplay-slot-init is the /init of the initramfs in \
 kernel.img: it picks the slot from the STARTUP files of the boot partition, \
 since the vendor U-Boot knows nothing of them, and starts it. \
 wetekplay-multiboot tells Enigma2 the running slot (cmdline.txt)."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
-COMPATIBLE_MACHINE = "^wetekplay$"
+COMPATIBLE_MACHINE = "^wetek-linux310$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r6"
+PR = "r7"
 
 DEPENDS += "python3-pillow-native"
 SRC_URI = "file://slot-init.sh file://wetekplay-multiboot file://make-splash.py"

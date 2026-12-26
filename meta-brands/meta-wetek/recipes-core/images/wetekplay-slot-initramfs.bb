@@ -1,6 +1,6 @@
-SUMMARY = "Initramfs in the kernel image of the WeTek Play (kernel.img)"
+SUMMARY = "Initramfs in the kernel image of the first WeTek Play and WeTek Core (kernel.img)"
 LICENSE = "MIT"
-COMPATIBLE_MACHINE = "^wetekplay$"
+COMPATIBLE_MACHINE = "^wetek-linux310$"
 inherit image
 
 # The distro uses one rootfs directory per machine; this image is built

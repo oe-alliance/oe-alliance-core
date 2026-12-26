@@ -1,11 +1,11 @@
-SUMMARY = "Mali-400 EGL and OpenGL ES 2.0 of the first WeTek Play"
-DESCRIPTION = "The library of ARM for the Mali-400 MP2 of the AML8726-MX, \
-release r5p1 for the framebuffer, from LibreELEC 9.0. It fits the mali module \
+SUMMARY = "Mali EGL and OpenGL ES 2.0 of the first WeTek Play and WeTek Core"
+DESCRIPTION = "The library of ARM for the Mali-400 MP2 of the AML8726-MX or the \
+Mali-450 of the S812, release r5p1 for the framebuffer, from LibreELEC 9.0. It fits the mali module \
 of the kernel. Programs draw into /dev/fb0."
 require conf/license/license-close.inc
-COMPATIBLE_MACHINE = "^wetekplay$"
+COMPATIBLE_MACHINE = "^wetek-linux310$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r1"
+PR = "r2"
 
 DEPENDS = "patchelf-native"
 PROVIDES += "virtual/egl virtual/libgles1 virtual/libgles2"
@@ -13,13 +13,16 @@ RPROVIDES:${PN} += "libegl libegl1 libgles1 libglesv1-cm1 libgles2 libglesv2-2 v
 RDEPENDS:${PN} += "kernel-module-mali"
 
 LIB = "opengl-meson-6-r5p1-02rel0-armhf"
+LIB:wetek-meson8 = "opengl-meson-8-r5p1-02rel0-armhf"
+LIB_SHA256 = "de38a1fa23191bd5de5c85c66627d4537775ee4634b71baa8d0e241b8b9d4ba2"
+LIB_SHA256:wetek-meson8 = "717739c9f65f6782e3185aad09d01f228873315f70f9a58c0526b9e63a6e386f"
 # the headers and pkg-config files that come with the library are too old for
 # Kodi. Those of the later boxes fit, without GLES3, which the GPU does not have
 GPU_REV = "8bfb8ebe38f615907852ada7ff375a04f53f3e81"
 SRC_URI = "https://sources.libreelec.tv/mirror/opengl-meson/${LIB}.tar.xz;name=lib \
     ${AMLOGIC_SOURCE_MIRROR}/opengl-meson-${GPU_REV}.tar.gz;name=headers \
 "
-SRC_URI[lib.sha256sum] = "de38a1fa23191bd5de5c85c66627d4537775ee4634b71baa8d0e241b8b9d4ba2"
+SRC_URI[lib.sha256sum] = "${LIB_SHA256}"
 SRC_URI[headers.sha256sum] = "9468dad254ef7b2486f738f594c5a78fbb1926a6661923ae10054d9960978ec7"
 S = "${UNPACKDIR}"
 

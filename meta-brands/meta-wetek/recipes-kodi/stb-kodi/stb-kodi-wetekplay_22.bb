@@ -1,7 +1,7 @@
 require recipes-mediacenter/kodi/stb-kodi_${PV}.bb
 
-SUMMARY:append = " for the first WeTek Play"
-COMPATIBLE_MACHINE = "^wetekplay$"
+SUMMARY:append = " for the first WeTek Play and WeTek Core"
+COMPATIBLE_MACHINE = "^wetek-linux310$"
 PROVIDES += "virtual/kodi kodi"
 RPROVIDES:${PN} += "virtual-kodi kodi"
 
