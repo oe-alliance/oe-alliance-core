@@ -11,9 +11,10 @@ SRC_URI = "git://github.com/oe-alliance-kernels/linux-amlogic.git;protocol=https
 SRCREV = "${AUTOREV}"
 PKGV = "${PV}+git${GITPKGV}"
 # r5 (gtcombo r7, gtxcombo r6): an update puts the kernel into the shared boot image
-PR = "r5"
-PR:gtcombo = "r7"
-PR:gtxcombo = "r6"
+# r6 (gtcombo r8, gtxcombo r7): an old wake-up time is cleared at power-off (0029)
+PR = "r6"
+PR:gtcombo = "r8"
+PR:gtxcombo = "r7"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
@@ -35,6 +36,9 @@ SRC_URI += "file://0026-media-dw2102-SU3000-with-an-M88DS3103B-Geniatech-HD-Star
 # All boxes: the lock of a slow frontend (m88ds3103: DVBSky S960CI, HD Star) is reported
 # when it comes instead of after its min_delay of 3 s, zaps about 2 s faster
 SRC_URI += "file://0028-media-dvb_frontend-report-the-lock-of-a-slow-frontend-when-it-comes.patch"
+
+# All boxes: without a timer the firmware got the wake-up time of the last one again
+SRC_URI += "file://0029-rtc-meson-vrtc-clear-an-old-alarm-at-power-off.patch"
 
 # Generic SD images (amlx3sd S905X3, amlx4sd S905X4): board files of the boxes and of
 # CoreELEC (SM1, SC2) plus board detection.
