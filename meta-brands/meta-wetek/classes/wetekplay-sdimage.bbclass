@@ -22,6 +22,9 @@ WETEKPLAY_SD_ROOT_MIB ?= "1280"
 # The SD card is the only MMC medium of the box
 WETEKPLAY_SD_LINUX_DISK ?= "mmcblk0"
 WETEKPLAY_SD_SLOTS ?= "4"
+# More for the boot partition, below DEPLOY_DIR_IMAGE, and the tasks that make it
+WETEKPLAY_SD_BOOT_FILES ?= ""
+WETEKPLAY_SD_BOOT_DEPENDS ?= ""
 
 IMAGE_FSTYPES += "tar.bz2"
 OPENATV_IMAGE_INFO_EXCLUDE:remove:openatv = "${IMAGE_NAME}_multiboot.zip"
@@ -31,7 +34,7 @@ PSEUDO_INCLUDE_PATHS .= ",${WORKDIR}/wetekplay-sdimage/slots"
 do_wetekplay_sdimage[depends] += "wetekplay-kernel-bin:do_deploy \
     util-linux-native:do_populate_sysroot mtools-native:do_populate_sysroot \
     dosfstools-native:do_populate_sysroot e2fsprogs-native:do_populate_sysroot \
-    zip-native:do_populate_sysroot"
+    zip-native:do_populate_sysroot ${WETEKPLAY_SD_BOOT_DEPENDS}"
 do_wetekplay_sdimage[cleandirs] = "${WORKDIR}/wetekplay-sdimage"
 do_wetekplay_sdimage[dirs] = "${WORKDIR}/wetekplay-sdimage"
 
@@ -58,6 +61,9 @@ fakeroot do_wetekplay_sdimage() {
     cp "$kernel" bootfs/kernel.img
     # with the reset button held the U-Boot loads this name instead
     cp "$kernel" bootfs/recovery.img
+    for file in ${WETEKPLAY_SD_BOOT_FILES}; do
+        cp "${DEPLOY_DIR_IMAGE}/$file" bootfs/
+    done
     for slot in $(seq 1 ${WETEKPLAY_SD_SLOTS}); do
         echo "root=UUID=$uuid rootsubdir=linuxrootfs$slot kernel=/dev/${WETEKPLAY_SD_LINUX_DISK}p2 kernelpolicy=slot1 rootfstype=ext4 rw rootwait" > bootfs/STARTUP_$slot
     done

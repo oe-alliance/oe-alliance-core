@@ -241,6 +241,80 @@ teach_remote() {
 	cp /startup/remote.conf /dev/.remote.conf
 }
 
+# Start from the SD card after every power on, for boxes whose U-Boot does not do
+# that by itself (Amiko A3, amikoa3-sdboot): a command in its environment, that
+# sdboot writes. The start command of the vendor stays behind it, so the box
+# starts Android without the card.
+sdboot_dev=/dev/$(sed -n 's/^\(mtd[0-9]*\):.*"ubootenv"$/\1/p' /proc/mtd 2>/dev/null)
+sdboot_state() {
+	[ -x /usr/bin/sdboot ] && [ -c "$sdboot_dev" ] &&
+		sdboot "$sdboot_dev" status 2>/dev/null
+}
+
+# the box, by its environment as it came: the card may go from one to another
+sdboot_box() {
+	md5sum < "$sdboot_dev" | cut -c1-8
+}
+
+# a line on the screen until a key
+sdboot_say() {
+	printf 'ok\t%s\n' "$1" > /startup/say
+	bootmenu -d ok -t 20 /startup/say > /dev/null
+}
+
+sdboot_switch() {
+	if [ "$1" = off ]; then
+		sdboot "$sdboot_dev" off && [ "$(sdboot_state)" = off ]
+		rc=$?
+	else
+		mkdir -p /boot
+		rc=1
+		if mount -t vfat -o rw "$boot" /boot; then
+			if [ -s /boot/openatv.scr ] && [ -s /boot/kernel.img ]; then
+				sdboot "$sdboot_dev" on "/boot/ubootenv-$(sdboot_box).bin" &&
+					[ "$(sdboot_state)" = on ]
+				rc=$?
+			else
+				log "no openatv.scr on the card"
+			fi
+			sync
+			umount /boot
+		fi
+	fi
+	log "start from the SD card $1: result $rc"
+	if [ $rc -ne 0 ]; then
+		sdboot_say "That did not work, the box starts as before"
+	elif [ "$1" = on ]; then
+		sdboot_say "Done: with this card the box starts openATV"
+	else
+		sdboot_say "Done: the box starts Android again"
+	fi
+}
+
+# $1 on or off, $2 options of the menu
+sdboot_ask() {
+	if [ "$1" = on ]; then
+		printf 'no\tNot now\nyes\tYes, start openATV after every power on\n'
+	else
+		printf 'no\tBack, leave it\nyes\tYes, start Android after power on\n'
+	fi > /startup/ask
+	# shellcheck disable=SC2086
+	[ "$(bootmenu $2 /startup/ask)" = yes ] && sdboot_switch "$1"
+}
+
+# at the first start of the card in this box, once
+sdboot_first() {
+	[ "$(sdboot_state)" = off ] && [ -n "$boot" ] || return
+	mount -t vfat -o rw "$boot" /boot || return
+	asked=1
+	box=$(sdboot_box)
+	[ -e "/boot/sdboot-asked-$box" ] || { asked=; : > "/boot/sdboot-asked-$box"; }
+	sync
+	umount /boot
+	[ -n "$asked" ] && return
+	sdboot_ask on "-d no -t 45"
+}
+
 # The slots with an image on the mounted partition. Sets startup and returns 0
 # for another one than that of STARTUP.
 choose_slot() {
@@ -264,17 +338,31 @@ choose_slot() {
 	parse "$startup"
 	[ $slots -gt 0 ] || return 1
 	load_remotes
+	sdboot_first
 	[ $slots -gt 1 ] || bootmenu -w 2 || return 1
 	log "menu with $slots images"
 	while :; do
 		cp /startup/slots /startup/list
-		printf 'teach\tTeach the remote control\n' >> /startup/list
+		[ -e /proc/device-tree/meson-remote/no-receiver ] ||
+			printf 'teach\tTeach the remote control\n' >> /startup/list
 		[ -s /dev/.remote.conf ] &&
 			printf 'forget\tForget the taught remote control\n' >> /startup/list
+		sd=$(sdboot_state)
+		case "$sd" in
+		on) printf 'sdboot\tStart from the SD card after power on: is on\n' ;;
+		off) printf 'sdboot\tStart from the SD card after power on: is off\n' ;;
+		esac >> /startup/list
 		# without an image in the slot of STARTUP the first one gets the countdown
 		number=$(bootmenu -d "${usual:-$first}" /startup/list) || return 1
 		case "$number" in
 		teach) teach_remote ;;
+		sdboot)
+			if [ "$sd" = on ]; then
+				sdboot_ask off
+			else
+				sdboot_ask on
+			fi
+			;;
 		forget)
 			save_remote || log "cannot delete remote.conf"
 			rm -f /dev/.remote.conf
