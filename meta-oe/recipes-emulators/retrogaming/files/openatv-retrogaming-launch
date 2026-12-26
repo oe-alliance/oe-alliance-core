@@ -53,6 +53,23 @@ if [ -d /usr/share/libretro/scummvm ]; then
     done
 fi
 
+# The 2048 core saves its memory as it is, 556 bytes on a 32-bit system and 688 on
+# a 64-bit one, and crashes with the save of the other kind. A USB drive may have
+# been in another receiver: put that save aside and take back the own one.
+own_2048_save() {
+    RETRO_2048_SAVE="${RETRO_SAVE_DIR}/2048/2048.srm"
+    case "$(dd if=/usr/bin/retroarch bs=1 skip=4 count=1 2>/dev/null | hexdump -e '1/1 "%d"')" in
+        1) RETRO_2048_OWN=32bit; RETRO_2048_OTHER=64bit; RETRO_2048_SIZE=556 ;;
+        2) RETRO_2048_OWN=64bit; RETRO_2048_OTHER=32bit; RETRO_2048_SIZE=688 ;;
+        *) return 0 ;;
+    esac
+    [ -f "${RETRO_2048_SAVE}" ] || return 0
+    [ "$(wc -c < "${RETRO_2048_SAVE}")" -eq "${RETRO_2048_SIZE}" ] && return 0
+    mv -f "${RETRO_2048_SAVE}" "${RETRO_2048_SAVE}.${RETRO_2048_OTHER}"
+    [ ! -f "${RETRO_2048_SAVE}.${RETRO_2048_OWN}" ] || \
+        mv -f "${RETRO_2048_SAVE}.${RETRO_2048_OWN}" "${RETRO_2048_SAVE}"
+}
+
 RETRO_USER_CONFIG="${RETRO_CONFIG_DIR}/retroarch.cfg"
 RETRO_RUNTIME_CONFIG="${RETRO_CONFIG_DIR}/runtime.cfg"
 RETRO_N64_OPTIONS="${RETRO_CONFIG_DIR}/mupen64plus-next-lowpower.opt"
@@ -354,6 +371,7 @@ case "${1:-}" in
     --core)
         case "${2:-}" in
             2048|mrboom)
+                [ "${2:-}" = 2048 ] && own_2048_save
                 [ "$#" -eq 2 ] || {
                     echo "The selected core does not accept content." >&2
                     exit 64
