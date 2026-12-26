@@ -12,9 +12,10 @@ SRCREV = "${AUTOREV}"
 PKGV = "${PV}+git${GITPKGV}"
 # r5 (gtcombo r7, gtxcombo r6): an update puts the kernel into the shared boot image
 # r6 (gtcombo r8, gtxcombo r7): an old wake-up time is cleared at power-off (0029)
-PR = "r6"
-PR:gtcombo = "r8"
-PR:gtxcombo = "r7"
+# r7 (gtcombo r9, gtxcombo r8): PiP no longer stops for good (0032)
+PR = "r7"
+PR:gtcombo = "r9"
+PR:gtxcombo = "r8"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
@@ -40,6 +41,9 @@ SRC_URI += "file://0028-media-dvb_frontend-report-the-lock-of-a-slow-frontend-wh
 # All boxes: without a timer the firmware got the wake-up time of the last one again
 SRC_URI += "file://0029-rtc-meson-vrtc-clear-an-old-alarm-at-power-off.patch"
 
+# All boxes: the PiP stopped for good when its queue overflowed (by FARES3NZI, X5M image)
+SRC_URI += "file://0032-media-videosync-keep-within-the-queue.patch"
+
 # Generic SD images (amlx3sd S905X3, amlx4sd S905X4): board files of the boxes and of
 # CoreELEC (SM1, SC2) plus board detection.
 SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
@@ -64,6 +68,15 @@ SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
     file://0023-amlx4sd-s7d-boards-x88-pro-x5m.patch \
     file://0025-amlx3sd-beacon-uca-bi60r-board.patch \
     file://0027-amlx3sd-mutant-inferno-se-board.patch"
+
+# Found by FARES3NZI on the S905X5M (X5M image). SC2 demux: a stream or recording of the
+# channel on TV, files on every demux. HDMI: Enigma2 sees the real state of the output,
+# and a colour the mode cannot have is replaced. S7D: size of a 2160p channel in the PiP.
+SRC_URI:append:amlsd = " file://0030-media-sc2-demux-share-a-pid-between-the-feeds.patch \
+    file://0031-media-sc2-demux-play-files-on-every-demux.patch \
+    file://0033-media-hdmitx21-tell-the-state-of-the-phy.patch \
+    file://0034-drm-meson-hdmi-a-colour-that-fits-the-mode.patch \
+    file://0035-media-video_sink-size-of-a-2160p-second-picture-on-s7d.patch"
 
 DEPENDS += "flex-native openssl-native"
 

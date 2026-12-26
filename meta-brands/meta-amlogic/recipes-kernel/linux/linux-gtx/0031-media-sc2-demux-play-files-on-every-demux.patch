@@ -1,0 +1,47 @@
+From: FARES3NZI
+Date: Sat, 26 Dec 2026 05:00:00 +0300
+Subject: [PATCH] media: sc2 demux: play files on every demux
+
+Enigma2 plays recordings and timeshift on the last demux. The device trees give
+17 demuxes, the hardware has eight memory inputs: demux 16 got the input DMA_16,
+which does not exist, kept the stream number 0x10 of the tuner and showed live TV
+instead of the file.
+
+Copyright 2026 FARES3NZI (this change).
+Signed-off-by: FARES3NZI
+Origin: https://github.com/3bdlios/x5m-images
+Upstream-Status: Inappropriate [vendor driver]
+---
+--- a/common_drivers/drivers/dvb/demux/aml_dmx.c
++++ b/common_drivers/drivers/dvb/demux/aml_dmx.c
+@@ -2179,6 +2179,16 @@
+ static int _dmx_set_hw_source(struct dmx_demux *dmx, int hw_source);
+ 
+ /*
++ * The memory inputs are DMA_0..DMA_7. A box with more demuxes than that plays
++ * files on the last one; the number has to stay in range, or the demux keeps
++ * the stream of the tuner and shows live TV instead of the file.
++ */
++static int _dmx_memory_source(struct aml_dmx *demux)
++{
++	return DMA_0 + demux->id % (DMA_7 - DMA_0 + 1);
++}
++
++/*
+  * Software using the plain DVB API (Enigma2) opens the dvr device for writing and
+  * expects the demux to filter that data. It does not know DMX_SET_INPUT and
+  * DMX_SET_HW_SOURCE, and as long as the demux is on a frontend the data is dropped.
+@@ -2197,11 +2207,11 @@
+ 		demux->memory_input = 1;
+ 		if (demux->source == INPUT_DEMOD)
+ 			_dmx_set_input(dmx, INPUT_LOCAL);
+-		_dmx_set_hw_source(dmx, DMA_0 + demux->id);
++		_dmx_set_hw_source(dmx, _dmx_memory_source(demux));
+ 	} else if (demux->memory_input) {
+ 		demux->memory_input = 0;
+ 		/* not if it was set to something else meanwhile */
+-		if (demux->hw_source == DMA_0 + demux->id)
++		if (demux->hw_source == _dmx_memory_source(demux))
+ 			_dmx_set_hw_source(dmx, demux->saved_hw_source);
+ 		if (demux->source == INPUT_LOCAL)
+ 			_dmx_set_input(dmx, demux->saved_source);
