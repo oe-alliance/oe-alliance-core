@@ -32,6 +32,7 @@
 #include <fstream>
 #include <map>
 #include <poll.h>
+#include <sched.h>
 #include <string>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -95,6 +96,13 @@ static void logMsg(int prio, const char *fmt, ...)
 
 #define LOG(...) logMsg(LOG_INFO, __VA_ARGS__)
 #define DBG(...) do { if (g_debug) logMsg(LOG_DEBUG, __VA_ARGS__); } while (0)
+
+static int64_t nowMs()
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
 
 static std::string readFile(const char *path)
 {
@@ -380,9 +388,16 @@ public:
 	 * only decides whose capabilities count. 2: Bluetooth, PCM only */
 	static int port()
 	{
-		if (bluetoothSource())
-			return 2;
-		return hdmiConnected() && !spdifSource() ? 0 : 1;
+		/* raw PCM comes here with every TS packet, a thousand times a
+		 * second, and the answer takes three files */
+		static int64_t checked = -1000;
+		static int last;
+		int64_t now = nowMs();
+		if (now - checked >= 250) {
+			checked = now;
+			last = bluetoothSource() ? 2 : hdmiConnected() && !spdifSource() ? 0 : 1;
+		}
+		return last;
 	}
 
 	int open(unsigned int rate, int format, unsigned int channels = 2)
@@ -1152,13 +1167,6 @@ class Stream
 			av_opt_set_int(m_dec, "heavy_compr", 1, AV_OPT_SEARCH_CHILDREN);
 		}
 		return avcodec_open2(m_dec, codec, nullptr) == 0;
-	}
-
-	static int64_t nowMs()
-	{
-		struct timespec now;
-		clock_gettime(CLOCK_MONOTONIC, &now);
-		return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 	}
 
 	bool start(AVCodecID codecId)
@@ -2166,6 +2174,15 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	LOG("serving %s", path);
+
+	/* the demux of these SoCs runs in the kernel, with a real-time priority
+	 * of 10. While it descrambles a channel this service would wait for the
+	 * CPU longer than the 100 ms that broadcast audio is ahead of the
+	 * picture, and the output would run dry */
+	struct sched_param sched = {};
+	sched.sched_priority = 20;
+	if (sched_setscheduler(0, SCHED_FIFO, &sched) < 0)
+		LOG("no real-time priority: %m");
 
 	Output out;
 	Stream stream(out);

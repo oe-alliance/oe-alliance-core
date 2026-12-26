@@ -5,6 +5,7 @@ require conf/license/license-gplv2.inc
 # A variant of wetek-dreamaudiod: keep both in step.
 COMPATIBLE_MACHINE = "^wetek-linux310$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
+PR = "r2"
 
 DEPENDS = "alsa-lib faad2 ffmpeg virtual/kernel"
 
