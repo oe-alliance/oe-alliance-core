@@ -69,6 +69,8 @@ ENIGMA2_CORE_EXTENDED_PLUGINS = "\
     ${@bb.utils.contains("MACHINE_FEATURES", "himedia", "enigma2-plugin-systemplugins-servicehisilicon", "", d)} \
     "
 
+RDEPENDS:${PN}:remove:openvix = "enigma2-plugin-systemplugins-servicehisilicon"
+
 RRECOMMENDS:${PN} = "\
     ${@bb.utils.contains("DISTRO_NAME", "openatv", "${ENIGMA2_CORE_PLUGINS}", "", d)} \
     ${@bb.utils.contains("DISTRO_NAME", "openvix", "" , "enigma2-locale-de", d)} \ 
