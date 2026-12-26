@@ -55,6 +55,8 @@ amlx3sd, S905X2:
   g12a_s905x2_4g.dtb, _4g_1gbit.dtb     generic S905X2, 4 GB RAM
 amlx4sd, S905X4:
   sc2_s905x4_octagon_spirit_pro_max.dtb Octagon Spirit Pro Max (tested)
+  sc2_s905x4_mecool_kt1_s2x.dtb         Mecool KT1 with satellite tuner
+  sc2_s905x4_mecool_kt1.dtb             Mecool KT1 with antenna and cable tuner
   sc2_s905x4_2g.dtb, _2g_1gbit.dtb      generic S905X4, 2 GB RAM
   sc2_s905x4_4g.dtb, _4g_1gbit.dtb      generic S905X4, 4 GB RAM
 amlx4sd, S905Y4:

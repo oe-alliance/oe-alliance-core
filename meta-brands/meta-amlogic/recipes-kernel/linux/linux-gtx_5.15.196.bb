@@ -13,7 +13,7 @@ PKGV = "${PV}+git${GITPKGV}"
 # r5 (gtcombo r7, gtxcombo r6): an update puts the kernel into the shared boot image
 # r6 (gtcombo r8, gtxcombo r7): an old wake-up time is cleared at power-off (0029)
 # r7 (gtcombo r9, gtxcombo r8): PiP no longer stops for good (0032)
-PR = "r7"
+PR = "r8"
 PR:gtcombo = "r9"
 PR:gtxcombo = "r8"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
@@ -76,7 +76,8 @@ SRC_URI:append:amlsd = " file://0030-media-sc2-demux-share-a-pid-between-the-fee
     file://0031-media-sc2-demux-play-files-on-every-demux.patch \
     file://0033-media-hdmitx21-tell-the-state-of-the-phy.patch \
     file://0034-drm-meson-hdmi-a-colour-that-fits-the-mode.patch \
-    file://0035-media-video_sink-size-of-a-2160p-second-picture-on-s7d.patch"
+    file://0035-media-video_sink-size-of-a-2160p-second-picture-on-s7d.patch \
+    file://0036-amlx4sd-mecool-kt1-boards.patch"
 
 DEPENDS += "flex-native openssl-native"
 

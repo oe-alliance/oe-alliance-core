@@ -4,7 +4,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda
 # SD images on the vendor kernel (amlsd) and on the mainline kernel (amlgx)
 COMPATIBLE_MACHINE = "^(amlsd|amlgx)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r7"
+PR = "r8"
 inherit deploy nopackages
 
 SRC_URI = "file://aml_autoscript.cmd.in file://README.txt"
