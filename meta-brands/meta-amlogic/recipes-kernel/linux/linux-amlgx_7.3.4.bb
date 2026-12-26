@@ -14,7 +14,8 @@ COMPATIBLE_MACHINE = "^amlgx$"
 # r1: the lock of a slow frontend (m88ds3103, DVBSky S960CI) reported when it comes, zaps
 #     about 2 s faster (0028)
 # r2: GTMedia GTS (cxd2841er + AV2018) and beoutQ B9S2X (M88RS6060), device trees (0029-0032)
-PR = "r3"
+# r4: SEN5 SH6B5A with its pins, Ferguson Ariva 4K (0034), Magicsee C400 Plus (0035)
+PR = "r4"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -126,6 +127,8 @@ SRC_URI += "file://patches/4-amlgx/0001-drm-meson-e2osd-box-model-for-boards-wit
             file://patches/4-amlgx/0031-media-meson-demux-attach-the-GTMedia-GTS-and-the-beoutQ-B9S2X.patch \
             file://patches/4-amlgx/0032-arm64-dts-amlogic-add-the-GTMedia-GTS-and-the-beoutQ-B9S2X.patch \
             file://patches/4-amlgx/0033-ASoC-meson-aiu-avsync-set-the-clock-with-33-bits.patch \
+            file://patches/4-amlgx/0034-arm64-dts-meson-gxbb-SEN5-SH6B5A-with-its-pins-add-the-Ferguson-Ariva-4K.patch \
+            file://patches/4-amlgx/0035-arm64-dts-meson-gxm-add-the-Magicsee-C400-Plus.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"
