@@ -153,13 +153,15 @@ fakeroot do_amlx3sd_image() {
     dataStart=$(expr $kernelStart + $kernelCount)
     dataSectors=$(expr $(stat -c %s data.ext4) / 512)
     truncate -s $(expr \( $dataStart + $dataSectors \) \* 512) "$disk"
+    # Type da for the data partition too: some Android boxes (Amiko A5 Combo, Android 7) mount a
+    # Linux partition (83) on their start and give all its files to their own user.
     sfdisk "$disk" <<END
 label: dos
 unit: sectors
 
 start=2048, size=$(expr ${AMLX3SD_BOOT_MIB} \* 2048), type=c, bootable
 start=$kernelStart, size=$kernelCount, type=da
-start=$dataStart, size=$dataSectors, type=83
+start=$dataStart, size=$dataSectors, type=da
 END
     dd if=boot.fat of="$disk" bs=1M seek=1 conv=notrunc,sparse status=none
     dd if=kernel.bin of="$disk" bs=1M seek=$(expr $kernelStart / 2048) conv=notrunc,sparse status=none

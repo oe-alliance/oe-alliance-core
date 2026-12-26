@@ -56,6 +56,20 @@ if [ -f "$android" ] && [ -n "$cid" ] && [ "$(value cid)" = "$cid" ]; then
         model=$oemModel
     fi
 fi
+# An Android built for a reference board of Amlogic (p230) does not know the name of the box:
+# take the one in the device tree, where that is made for the box ("Amiko A5 Combo").
+case "$model" in
+    [pq][0-9][0-9][0-9])
+        name=$(tr -d '\000' < /proc/device-tree/model | tr -cd "A-Za-z0-9 ._+()-")
+        case "$name" in
+            *Amlogic*|*"Development Board"*) ;;
+            ?*" "?*)
+                brand=${name%% *}
+                model=${name#* }
+                ;;
+        esac
+        ;;
+esac
 if [ -f "$info" ]; then
     new=$(mktemp)
     sed -e "s/^displaybrand=.*/displaybrand='$brand'/" -e "s/^displaymodel=.*/displaymodel='$model'/" -e "s/^displaytype=.*/displaytype='$display'/" \

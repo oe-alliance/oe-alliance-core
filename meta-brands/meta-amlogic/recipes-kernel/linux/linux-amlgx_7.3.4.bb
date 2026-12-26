@@ -15,7 +15,7 @@ COMPATIBLE_MACHINE = "^amlgx$"
 #     about 2 s faster (0028)
 # r2: GTMedia GTS (cxd2841er + AV2018) and beoutQ B9S2X (M88RS6060), device trees (0029-0032)
 # r4: SEN5 SH6B5A with its pins, Ferguson Ariva 4K (0034), Magicsee C400 Plus (0035)
-PR = "r4"
+PR = "r5"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -129,6 +129,13 @@ SRC_URI += "file://patches/4-amlgx/0001-drm-meson-e2osd-box-model-for-boards-wit
             file://patches/4-amlgx/0033-ASoC-meson-aiu-avsync-set-the-clock-with-33-bits.patch \
             file://patches/4-amlgx/0034-arm64-dts-meson-gxbb-SEN5-SH6B5A-with-its-pins-add-the-Ferguson-Ariva-4K.patch \
             file://patches/4-amlgx/0035-arm64-dts-meson-gxm-add-the-Magicsee-C400-Plus.patch \
+            file://patches/4-amlgx/0036-media-tuners-mxl60x-the-signal-level.patch \
+            file://patches/4-amlgx/0037-media-dvb-frontends-add-the-Montage-M88DM6000.patch \
+            file://patches/4-amlgx/0038-media-meson-demux-attach-the-tuners-of-the-Amiko-A5-.patch \
+            file://patches/4-amlgx/0039-arm64-dts-meson-gxl-add-the-Amiko-A5-Combo.patch \
+            file://patches/4-amlgx/0040-mmc-meson-gx-let-the-controller-send-the-stop-comman.patch \
+            file://patches/4-amlgx/0041-char-add-the-card-reader-of-the-Amlogic-SoCs-dev-sci.patch \
+            file://patches/4-amlgx/0042-arm64-dts-Amiko-A5-Combo-the-card-reader.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"

@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 19:59:35 +0000
+Subject: [PATCH] mmc: meson-gx: let the controller send the stop command of a
+ read
+
+SD cards without CMD23 (most from before 2011) send blocks until the stop command. The driver sent it from the interrupt thread, some blocks late. About one in 10000 reads of 4 KiB then began with a stale block, without an error: the data were 512 bytes off (Amiko A5 Combo, S905D, SDHC card of 2007 at 50 MHz). Put the stop command behind the data in the chain of descriptors, as the vendor driver does.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/mmc/host/meson-gx-mmc.c | 41 +++++++++++++++++++++++++++++----
+ 1 file changed, 37 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/mmc/host/meson-gx-mmc.c b/drivers/mmc/host/meson-gx-mmc.c
+index 7f18dce..d81d1ca 100644
+--- a/drivers/mmc/host/meson-gx-mmc.c
++++ b/drivers/mmc/host/meson-gx-mmc.c
+@@ -176,6 +176,7 @@ struct meson_host {
+ 	dma_addr_t bounce_dma_addr;
+ 	struct sd_emmc_desc *descs;
+ 	dma_addr_t descs_dma_addr;
++	bool stop_in_chain;	/* the descriptors end with the stop command */
+ 
+ 	int irq;
+ 
+@@ -819,6 +820,7 @@ static void meson_mmc_desc_chain_transfer(struct mmc_host *mmc, u32 cmd_cfg)
+ 	struct meson_host *host = mmc_priv(mmc);
+ 	struct sd_emmc_desc *desc = host->descs;
+ 	struct mmc_data *data = host->cmd->data;
++	struct mmc_command *stop = host->cmd->mrq->stop;
+ 	struct scatterlist *sg;
+ 	u32 start;
+ 	int i;
+@@ -845,7 +847,29 @@ static void meson_mmc_desc_chain_transfer(struct mmc_host *mmc, u32 cmd_cfg)
+ 		desc[i].cmd_resp = 0;
+ 		desc[i].cmd_data = sg_dma_address(sg);
+ 	}
+-	desc[data->sg_count - 1].cmd_cfg |= CMD_CFG_END_OF_CHAIN;
++
++	/*
++	 * A card without CMD23 goes on sending until the stop command. Sent by
++	 * the interrupt thread it comes some blocks late, and what the
++	 * controller has begun to receive by then can turn up as the first
++	 * block of the next read, with no error: the data are 512 bytes off.
++	 * Let the controller send it right behind the last block.
++	 */
++	if (data->flags & MMC_DATA_READ && stop && !host->cmd->mrq->sbc &&
++	    mmc_op_multi(host->cmd->opcode)) {
++		desc[i].cmd_cfg = FIELD_PREP(CMD_CFG_CMD_INDEX_MASK,
++					     stop->opcode) |
++				  FIELD_PREP(CMD_CFG_TIMEOUT_MASK,
++					     ilog2(meson_mmc_get_cmd_timeout_msecs(stop))) |
++				  CMD_CFG_OWNER;
++		meson_mmc_set_response_bits(stop, &desc[i].cmd_cfg);
++		desc[i].cmd_arg = stop->arg;
++		desc[i].cmd_resp = 0;
++		desc[i].cmd_data = 0;
++		host->stop_in_chain = true;
++		i++;
++	}
++	desc[i - 1].cmd_cfg |= CMD_CFG_END_OF_CHAIN;
+ 
+ 	dma_wmb(); /* ensure descriptor is written before kicked */
+ 	start = host->descs_dma_addr | START_DESC_BUSY;
+@@ -910,6 +934,7 @@ static void meson_mmc_start_cmd(struct mmc_host *mmc, struct mmc_command *cmd)
+ 	dma_rmb();
+ 
+ 	host->cmd = cmd;
++	host->stop_in_chain = false;
+ 
+ 	cmd_cfg |= FIELD_PREP(CMD_CFG_CMD_INDEX_MASK, cmd->opcode);
+ 	cmd_cfg |= CMD_CFG_OWNER;  /* owned by CPU */
+@@ -1092,7 +1117,14 @@ static irqreturn_t meson_mmc_irq(int irq, void *dev_id)
+ 		goto out;
+ 	}
+ 
+-	meson_mmc_read_resp(host->mmc, cmd);
++	if (host->stop_in_chain) {
++		/* the register has the response of the last command */
++		meson_mmc_read_resp(host->mmc, cmd->mrq->stop);
++		cmd->mrq->stop->error = 0;
++		cmd->resp[0] = host->descs[0].cmd_resp;
++	} else {
++		meson_mmc_read_resp(host->mmc, cmd);
++	}
+ 
+ 	if (status & (IRQ_END_OF_CHAIN | IRQ_RESP_STATUS)) {
+ 		struct mmc_data *data = cmd->data;
+@@ -1160,7 +1192,7 @@ static irqreturn_t meson_mmc_irq_thread(int irq, void *dev_id)
+ 					    host->bounce_buf, xfer_bytes);
+ 	}
+ 
+-	next_cmd = meson_mmc_get_next_command(cmd);
++	next_cmd = host->stop_in_chain ? NULL : meson_mmc_get_next_command(cmd);
+ 	if (next_cmd)
+ 		meson_mmc_start_cmd(host->mmc, next_cmd);
+ 	else
+@@ -1350,8 +1382,9 @@ static int meson_mmc_probe(struct platform_device *pdev)
+ 				     mmc->max_blk_size;
+ 	} else {
+ 		mmc->max_blk_count = CMD_CFG_LENGTH_MASK;
++		/* one descriptor is for the stop command */
+ 		mmc->max_segs = SD_EMMC_DESC_BUF_LEN /
+-				sizeof(struct sd_emmc_desc);
++				sizeof(struct sd_emmc_desc) - 1;
+ 	}
+ 	mmc->max_req_size = mmc->max_blk_count * mmc->max_blk_size;
+ 	mmc->max_seg_size = mmc->max_req_size;

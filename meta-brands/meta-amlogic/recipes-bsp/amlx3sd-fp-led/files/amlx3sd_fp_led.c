@@ -30,8 +30,15 @@
  * In PWM mode "color-gain" (<red green blue>, 0..255 each, default 255) scales
  * the channels against each other, for a LED whose white is off-white with all
  * three at full (Mecool KM9 Pro: green and blue at 0xa0 for white).
+ *
+ * FD650 mode (Amiko A5 Combo): the LEDs hang on the segments of an FD650, a chip for
+ * a four digit display, on two GPIOs ("fd650-clk-gpios", "fd650-dio-gpios").
+ * "<colour>-segments" has the segments of a colour, one byte for each digit, the first
+ * digit in the top byte. As in GPIO mode a colour is on or off; led_brightness has the
+ * eight steps of the chip.
  */
 #include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
@@ -67,10 +74,17 @@ static const char *const attr_names[ATTRS] = {
 	"led_color", "led_brightness", "led_blink", "led_fade"
 };
 
+#define FD650_DIGITS	4
+#define FD650_SYSTEM	0x48	/* second byte: intensity << 4 | display on */
+#define FD650_DIGIT0	0x68	/* digits at 0x68, 0x6a, 0x6c, 0x6e */
+
 struct fp_led {
 	struct device *dev;
 	struct pwm_device *pwm[CHANNELS];	/* PWM mode (KM1) */
 	struct gpio_desc *gpio[CHANNELS];	/* GPIO mode, any channel may be missing */
+	struct gpio_desc *clk, *dio;		/* FD650 mode */
+	u32 segments[CHANNELS];			/* FD650 mode, 0: no such channel */
+	bool panel_changed;			/* FD650 mode: to be written */
 	struct delayed_work work;
 	struct mutex lock;
 	u32 value[ATTRS];
@@ -91,6 +105,68 @@ struct fp_led {
 
 static struct fp_led *the_led;
 
+static void bus_delay(void)
+{
+	usleep_range(5, 15);
+}
+
+/* MSB first; the ninth clock is the acknowledge of the FD650 (not checked). */
+static void bus_byte(struct fp_led *led, u8 byte)
+{
+	int i;
+
+	for (i = 8; i >= 0; i--) {
+		gpiod_set_value_cansleep(led->dio, !i || (byte & BIT(i - 1)));
+		bus_delay();
+		gpiod_set_value_cansleep(led->clk, 1);
+		bus_delay();
+		gpiod_set_value_cansleep(led->clk, 0);
+	}
+}
+
+static void fd650_cmd(struct fp_led *led, u8 a, u8 b)
+{
+	gpiod_set_value_cansleep(led->dio, 1);
+	gpiod_set_value_cansleep(led->clk, 1);
+	bus_delay();
+	gpiod_set_value_cansleep(led->dio, 0);
+	bus_delay();
+	gpiod_set_value_cansleep(led->clk, 0);
+	bus_byte(led, a);
+	bus_byte(led, b);
+	gpiod_set_value_cansleep(led->dio, 0);
+	bus_delay();
+	gpiod_set_value_cansleep(led->clk, 1);
+	bus_delay();
+	gpiod_set_value_cansleep(led->dio, 1);
+	bus_delay();
+}
+
+/* FD650 mode: the segments of all channels that are on. */
+static void fd650_write(struct fp_led *led)
+{
+	unsigned int level = led->value[ATTR_BRIGHTNESS] >> 5;	/* 0..7 */
+	u32 segments = 0;
+	int i;
+
+	if (!led->panel_changed)
+		return;
+	led->panel_changed = false;
+	for (i = 0; i < CHANNELS; i++)
+		if (led->written[i])
+			segments |= led->segments[i];
+	/* intensity 1..7, and 0 for the brightest */
+	fd650_cmd(led, FD650_SYSTEM, (level == 7 ? 0 : (level + 1) << 4) | 0x01);
+	for (i = 0; i < FD650_DIGITS; i++)
+		fd650_cmd(led, FD650_DIGIT0 + 2 * i, segments >> (8 * (FD650_DIGITS - 1 - i)));
+}
+
+/* GPIO and FD650 mode: is there a LED of this colour? */
+static bool has_channel(struct fp_led *led, int ch)
+{
+	return led->clk ? led->segments[ch] : !!led->gpio[ch];
+}
+
 static void apply(struct fp_led *led, int ch, unsigned int level)
 {
 	struct pwm_state state;
@@ -99,7 +175,9 @@ static void apply(struct fp_led *led, int ch, unsigned int level)
 	if (value == led->written[ch])
 		return;
 	if (!led->pwm[ch]) {
-		if (led->gpio[ch])
+		if (led->clk)
+			led->panel_changed = true;
+		else if (led->gpio[ch])
 			gpiod_set_value_cansleep(led->gpio[ch], value > 0);
 		led->written[ch] = value;
 		return;
@@ -118,7 +196,7 @@ static unsigned int on_level(struct fp_led *led, int ch)
 	unsigned int colour = (led->value[ATTR_COLOR] >> (8 * (2 - ch))) & 0xff;
 
 	if (led->off_is_dark && led->value[ATTR_COLOR] == led->off_color)
-		return led->blinking && led->gpio[ch] ? 255 * 255 : 0;
+		return led->blinking && has_channel(led, ch) ? 255 * 255 : 0;
 	return colour * led->value[ATTR_BRIGHTNESS];	/* 0..255*255 */
 }
 
@@ -153,6 +231,7 @@ static bool step(struct fp_led *led)
 		if (level != target)
 			moving = true;
 	}
+	fd650_write(led);
 
 	if (led->blinking) {
 		unsigned int period = ((led->value[ATTR_BLINK] >> 8) & 0xff) * BLINK_UNIT_MS;
@@ -240,7 +319,7 @@ static const struct proc_ops attr_ops = {
 	.proc_write = attr_write,
 };
 
-/* GPIO mode: every mix of the colours present, each fully on or off. */
+/* GPIO and FD650 mode: every mix of the colours present, each fully on or off. */
 static int colors_show(struct seq_file *m, void *v)
 {
 	struct fp_led *led = m->private;
@@ -261,7 +340,7 @@ static int colors_show(struct seq_file *m, void *v)
 		for (ch = 0; ch < CHANNELS; ch++) {
 			if (!(mask & BIT(ch)))
 				continue;
-			if (!led->gpio[ch])
+			if (!has_channel(led, ch))
 				break;
 			color |= 0xff << (8 * (2 - ch));
 		}
@@ -348,7 +427,22 @@ static int fp_led_probe(struct platform_device *pdev)
 	if (!of_find_property(pdev->dev.of_node, "pwms", NULL)) {
 		bool any = false;
 
-		for (ch = 0; ch < CHANNELS; ch++) {
+		led->clk = devm_gpiod_get_optional(&pdev->dev, "fd650-clk", GPIOD_OUT_HIGH);
+		if (IS_ERR(led->clk))
+			return dev_err_probe(&pdev->dev, PTR_ERR(led->clk), "FD650 clock GPIO\n");
+		if (led->clk) {
+			led->dio = devm_gpiod_get(&pdev->dev, "fd650-dio", GPIOD_OUT_HIGH);
+			if (IS_ERR(led->dio))
+				return dev_err_probe(&pdev->dev, PTR_ERR(led->dio), "FD650 data GPIO\n");
+		}
+		for (ch = 0; ch < CHANNELS && led->clk; ch++) {
+			char name[16];
+
+			snprintf(name, sizeof(name), "%s-segments", channel_names[ch]);
+			of_property_read_u32(pdev->dev.of_node, name, &led->segments[ch]);
+			any |= !!led->segments[ch];
+		}
+		for (ch = 0; ch < CHANNELS && !led->clk; ch++) {
 			led->gpio[ch] = devm_gpiod_get_optional(&pdev->dev, channel_names[ch], GPIOD_OUT_LOW);
 			if (IS_ERR(led->gpio[ch]))
 				return dev_err_probe(&pdev->dev, PTR_ERR(led->gpio[ch]),
@@ -356,7 +450,7 @@ static int fp_led_probe(struct platform_device *pdev)
 			any |= !!led->gpio[ch];
 		}
 		if (!any)
-			return dev_err_probe(&pdev->dev, -ENODEV, "neither PWMs nor GPIOs\n");
+			return dev_err_probe(&pdev->dev, -ENODEV, "neither PWMs, GPIOs nor segments\n");
 		led->has_off_color = !of_property_read_u32(pdev->dev.of_node, "off-color",
 							   &led->off_color);
 		led->off_is_dark = led->has_off_color &&
@@ -369,7 +463,7 @@ static int fp_led_probe(struct platform_device *pdev)
 	if (!of_property_read_u32_array(pdev->dev.of_node, "color-gain", led->gain, CHANNELS))
 		for (ch = 0; ch < CHANNELS; ch++)
 			led->gain[ch] = min_t(u32, led->gain[ch], 255);
-	for (ch = 0; ch < CHANNELS && !led->gpio[0] && !led->gpio[1] && !led->gpio[2]; ch++) {
+	for (ch = 0; ch < CHANNELS && !led->clk && !led->gpio[0] && !led->gpio[1] && !led->gpio[2]; ch++) {
 		struct pwm_state state;
 
 		led->pwm[ch] = devm_pwm_get(&pdev->dev, channel_names[ch]);
@@ -424,6 +518,8 @@ static int fp_led_remove(struct platform_device *pdev)
 		else if (led->gpio[ch])
 			gpiod_set_value_cansleep(led->gpio[ch], 0);
 	}
+	if (led->clk)
+		fd650_cmd(led, FD650_SYSTEM, 0x00);
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
 	return 0;
 #endif
@@ -440,6 +536,7 @@ static void fp_led_shutdown(struct platform_device *pdev)
 	led->blinking = false;
 	for (ch = 0; ch < CHANNELS; ch++)
 		apply(led, ch, on_level(led, ch));
+	fd650_write(led);
 	mutex_unlock(&led->lock);
 }
 
@@ -460,7 +557,7 @@ static struct platform_driver fp_led_driver = {
 };
 module_platform_driver(fp_led_driver);
 
-MODULE_DESCRIPTION("amlx3sd front panel RGB LED (PWM or GPIO) for Enigma2 (/proc/stb/fp/led_*)");
+MODULE_DESCRIPTION("amlx3sd front panel RGB LED (PWM, GPIO or FD650) for Enigma2 (/proc/stb/fp/led_*)");
 MODULE_LICENSE("GPL");
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0) && LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0)

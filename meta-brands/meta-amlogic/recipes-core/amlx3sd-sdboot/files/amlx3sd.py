@@ -958,7 +958,8 @@ def growDataPartition(layout, bootRoot):
 		size = size // 2048 * 2048
 		if size > sectors(data):
 			log(f"growing {data} to {size // 2048} MiB")
-			run(["sfdisk", "--no-reread", "--no-tell-kernel", "-N", "3", device(layout.disk)], input=f"start={start}, size={size}, type=83\n", text=True, check=True)
+			# type da: Android mounts a Linux partition (83) and makes all files its own
+			run(["sfdisk", "--no-reread", "--no-tell-kernel", "-N", "3", device(layout.disk)], input=f"start={start}, size={size}, type=da\n", text=True, check=True)
 			run(["partx", "--update", "--nr", "3", device(layout.disk)], check=True)
 		remove(marker)
 		sync()

@@ -1,0 +1,2113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 18:26:32 +0000
+Subject: [PATCH 37/39] media: dvb-frontends: add the Montage M88DM6000
+
+DVB-S/S2, DVB-T/T2 and DVB-C demodulator of the Amiko A5 Combo: a control part, a relative of the M88DS3103 for satellite, and one part each for DVB-T, DVB-T2 and DVB-C, with two tuners behind its repeater. The sequences are those of the driver in its old kernel, which only existed as an object file.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/dvb-frontends/Kconfig     |    8 +
+ drivers/media/dvb-frontends/Makefile    |    1 +
+ drivers/media/dvb-frontends/m88dm6000.c | 1997 +++++++++++++++++++++++
+ drivers/media/dvb-frontends/m88dm6000.h |   56 +
+ 4 files changed, 2062 insertions(+)
+ create mode 100644 drivers/media/dvb-frontends/m88dm6000.c
+ create mode 100644 drivers/media/dvb-frontends/m88dm6000.h
+
+diff --git a/drivers/media/dvb-frontends/Kconfig b/drivers/media/dvb-frontends/Kconfig
+index a94d5a9..a28a547 100644
+--- a/drivers/media/dvb-frontends/Kconfig
++++ b/drivers/media/dvb-frontends/Kconfig
+@@ -19,6 +19,14 @@ config DVB_M88DS3103
+ 	help
+ 	  Say Y when you want to support this frontend.
+ 
++config DVB_M88DM6000
++	tristate "Montage M88DM6000"
++	depends on DVB_CORE && I2C && I2C_MUX
++	default m if !MEDIA_SUBDRV_AUTOSELECT
++	help
++	  DVB-S/S2, DVB-T/T2 and DVB-C demodulator (Amiko A5 Combo). Say Y
++	  when you want to support this frontend.
++
+ config DVB_M88RS6060
+ 	tristate "Montage Technology M88RS6060 demodulator and tuner"
+ 	depends on DVB_CORE && I2C
+diff --git a/drivers/media/dvb-frontends/Makefile b/drivers/media/dvb-frontends/Makefile
+index 48966d6..2f3bebd 100644
+--- a/drivers/media/dvb-frontends/Makefile
++++ b/drivers/media/dvb-frontends/Makefile
+@@ -76,6 +76,7 @@ obj-$(CONFIG_DVB_LNBH29) += lnbh29.o
+ obj-$(CONFIG_DVB_LNBP21) += lnbp21.o
+ obj-$(CONFIG_DVB_LNBP22) += lnbp22.o
+ obj-$(CONFIG_DVB_M88DS3103) += m88ds3103.o
++obj-$(CONFIG_DVB_M88DM6000) += m88dm6000.o
+ obj-$(CONFIG_DVB_M88RS6060) += m88rs6060.o
+ obj-$(CONFIG_DVB_M88RS2000) += m88rs2000.o
+ obj-$(CONFIG_DVB_MB86A16) += mb86a16.o
+diff --git a/drivers/media/dvb-frontends/m88dm6000.c b/drivers/media/dvb-frontends/m88dm6000.c
+new file mode 100644
+index 0000000..a15ad08
+--- /dev/null
++++ b/drivers/media/dvb-frontends/m88dm6000.c
+@@ -0,0 +1,1997 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Montage M88DM6000 DVB-S/S2, DVB-T/T2 and DVB-C demodulator
++ *
++ * Several demodulators in one chip, one at a time feeds the transport stream:
++ *
++ *  - the control part at 0x0c (0x0d, 0x0e or 0x0f by its straps): switches the
++ *    others on and off, makes their clocks, has the repeater to the tuners. The
++ *    DVB-T2 demodulator is at the same address
++ *  - DVB-S/S2 at 0x68, a relative of the M88DS3103 with its registers
++ *  - DVB-T and DVB-C at 0x1c or 0x1d
++ *
++ * The sequences and values are those of the driver of the Amiko A5 Combo
++ * (Linux 3.14), whose source was never published.
++ */
++
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/i2c-mux.h>
++#include <linux/int_log.h>
++#include <linux/math64.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++
++#include "m88dm6000.h"
++
++#define M88DM6000_FW_S2		"dvb-demod-m88dm6000-s2.fw"
++#define M88DM6000_FW_T		"dvb-demod-m88dm6000-t.fw"
++#define M88DM6000_FW_T2		"dvb-demod-m88dm6000-t2.fw"
++
++#define FW_SIZE_S2		0x2000
++#define FW_SIZE_T		0x2000
++#define FW_SIZE_T2		0x6698
++
++/* registers of the control part */
++#define SYS_RESET		0x03
++#define  SYS_RESET_S2_A		BIT(0)
++#define  SYS_RESET_S2_B		BIT(3)
++#define  SYS_REPEATER		BIT(4)
++#define SYS_CLOCK		0x04
++#define  SYS_CLOCK_C		BIT(0)
++#define  SYS_CLOCK_T		BIT(1)
++#define  SYS_CLOCK_S		BIT(2)
++#define  SYS_CLOCK_S2		BIT(3)
++#define  SYS_CLOCK_T2		BIT(4)
++#define SYS_TS_PINS		0x06
++#define SYS_ENABLE		0x07
++#define  SYS_ENABLE_T2		BIT(0)
++#define  SYS_ENABLE_S2		BIT(1)
++#define  SYS_ENABLE_T		BIT(2)
++#define  SYS_ENABLE_C		BIT(3)
++#define SYS_TS_SOURCE		0x08
++#define  SYS_TS_T2		0x00
++#define  SYS_TS_S2		0x10
++#define  SYS_TS_T		0x20
++#define  SYS_TS_C		0x30
++#define SYS_INDEX		0x1e
++#define SYS_DATA		0x1f
++
++/* registers behind SYS_INDEX */
++#define PLL_S2_POWER		0x01
++#define PLL_S2_0		0x0e
++#define PLL_S2_1		0x0f
++#define PLL_S2_2		0x10
++#define PLL_TS_DRIVE		0x17
++
++/* what the chip works as */
++enum m88dm6000_mode {
++	MODE_NONE,
++	MODE_S,
++	MODE_S2,
++	MODE_T,
++	MODE_T2,
++	MODE_C,
++};
++
++struct m88dm6000_reg {
++	u8 reg;
++	u8 val;
++};
++
++struct m88dm6000_shadow {
++	struct dvb_tuner_ops ops;
++	void *priv;
++};
++
++struct m88dm6000 {
++	struct i2c_client *client;
++	struct i2c_mux_core *muxc;
++	struct dvb_frontend fe;
++	struct gpio_desc *antenna_power;
++	bool ts_serial;
++
++	u8 addr_s2;
++	u8 addr_tc;
++	u8 sys_reset;		/* a copy of SYS_RESET, with the repeater off */
++
++	struct m88dm6000_shadow tuner[2];
++	int tuner_now;
++
++	enum m88dm6000_mode mode;
++	bool fw_s2, fw_t, fw_t2;
++	bool initialized;
++
++	/* satellite */
++	u32 mclk_khz;
++	u32 symbol_rate_ks;
++	int carrier_offset_khz;
++	bool cci_check;
++	bool ts_clock_check;
++	bool eq_checked;
++	bool tone;
++
++	enum fe_status status;
++	unsigned long stats_time;	/* jiffies of the last measurement */
++	bool t_reset;		/* DVB-T: no lock since the reset yet */
++};
++
++/* DVB-S/S2, by mode; the demodulator takes them at every tune */
++static const struct m88dm6000_reg m88dm6000_init_dvbs[] = {
++	{ 0x23, 0x07 }, { 0x08, 0x03 }, { 0x0c, 0x02 }, { 0x21, 0x54 },
++	{ 0x25, 0x82 }, { 0x27, 0x31 }, { 0x30, 0x08 }, { 0x31, 0x40 },
++	{ 0x32, 0x32 }, { 0x33, 0x35 }, { 0x35, 0xff }, { 0x3a, 0x00 },
++	{ 0x37, 0x10 }, { 0x38, 0x10 }, { 0x39, 0x02 }, { 0x42, 0x60 },
++	{ 0x4a, 0x80 }, { 0x4b, 0x04 }, { 0x4d, 0x91 }, { 0x5d, 0xc8 },
++	{ 0x50, 0x36 }, { 0x51, 0x36 }, { 0x52, 0x36 }, { 0x53, 0x36 },
++	{ 0x63, 0x0f }, { 0x64, 0x30 }, { 0x65, 0x40 }, { 0x68, 0x26 },
++	{ 0x69, 0x4c }, { 0x70, 0x20 }, { 0x71, 0x70 }, { 0x72, 0x04 },
++	{ 0x73, 0x00 }, { 0x70, 0x40 }, { 0x71, 0x70 }, { 0x72, 0x04 },
++	{ 0x73, 0x00 }, { 0x70, 0x60 }, { 0x71, 0x70 }, { 0x72, 0x04 },
++	{ 0x73, 0x00 }, { 0x70, 0x80 }, { 0x71, 0x70 }, { 0x72, 0x04 },
++	{ 0x73, 0x00 }, { 0x70, 0xa0 }, { 0x71, 0x70 }, { 0x72, 0x04 },
++	{ 0x73, 0x00 }, { 0x70, 0x1f }, { 0x76, 0x38 }, { 0x77, 0xa6 },
++	{ 0x78, 0x0c }, { 0x79, 0x80 }, { 0x7f, 0x14 }, { 0x7c, 0x00 },
++	{ 0xae, 0x82 }, { 0x80, 0x64 }, { 0x81, 0x66 }, { 0x82, 0x44 },
++	{ 0x85, 0x04 }, { 0xcd, 0xf4 }, { 0x90, 0x33 }, { 0xa0, 0x44 },
++	{ 0xbe, 0x00 }, { 0xc0, 0x08 }, { 0xc3, 0x10 }, { 0xc4, 0x08 },
++	{ 0xc5, 0xf0 }, { 0xc6, 0xff }, { 0xc7, 0x00 }, { 0xc8, 0x1a },
++	{ 0xc9, 0x80 }, { 0xe0, 0xf8 }, { 0xe6, 0x8b }, { 0xd0, 0x40 },
++	{ 0xf8, 0x20 }, { 0xfa, 0x0f }, { 0x00, 0x00 }, { 0xbd, 0x01 },
++	{ 0xb8, 0x00 },
++};
++
++static const struct m88dm6000_reg m88dm6000_init_dvbs2[] = {
++	{ 0x23, 0x07 }, { 0x08, 0x07 }, { 0x0c, 0x02 }, { 0x21, 0x54 },
++	{ 0x25, 0x82 }, { 0x27, 0x31 }, { 0x30, 0x08 }, { 0x32, 0x32 },
++	{ 0x33, 0x35 }, { 0x35, 0xff }, { 0x3a, 0x00 }, { 0x37, 0x10 },
++	{ 0x38, 0x10 }, { 0x39, 0x02 }, { 0x42, 0x60 }, { 0x4a, 0x80 },
++	{ 0x4b, 0x04 }, { 0x4d, 0x91 }, { 0x5d, 0xc8 }, { 0x50, 0x36 },
++	{ 0x51, 0x36 }, { 0x52, 0x36 }, { 0x53, 0x36 }, { 0x63, 0x0f },
++	{ 0x64, 0x10 }, { 0x65, 0x20 }, { 0x68, 0x46 }, { 0x69, 0xcd },
++	{ 0x70, 0x20 }, { 0x71, 0x70 }, { 0x72, 0x04 }, { 0x73, 0x00 },
++	{ 0x70, 0x40 }, { 0x71, 0x70 }, { 0x72, 0x04 }, { 0x73, 0x00 },
++	{ 0x70, 0x60 }, { 0x71, 0x70 }, { 0x72, 0x04 }, { 0x73, 0x00 },
++	{ 0x70, 0x80 }, { 0x71, 0x70 }, { 0x72, 0x04 }, { 0x73, 0x00 },
++	{ 0x70, 0xa0 }, { 0x71, 0x70 }, { 0x72, 0x04 }, { 0x73, 0x00 },
++	{ 0x70, 0x1f }, { 0x76, 0x38 }, { 0x77, 0xa6 }, { 0x78, 0x0c },
++	{ 0x79, 0x80 }, { 0x7f, 0x14 }, { 0x85, 0x08 }, { 0xcd, 0xf4 },
++	{ 0x90, 0x33 }, { 0x86, 0x00 }, { 0x87, 0x0f }, { 0x89, 0x00 },
++	{ 0x8b, 0x44 }, { 0x8c, 0x66 }, { 0x9d, 0xc1 }, { 0x8a, 0x10 },
++	{ 0xad, 0x40 }, { 0xa0, 0x44 }, { 0xbe, 0x00 }, { 0xc0, 0x08 },
++	{ 0xc1, 0x10 }, { 0xc2, 0x08 }, { 0xc3, 0x10 }, { 0xc4, 0x08 },
++	{ 0xc5, 0xf0 }, { 0xc6, 0xff }, { 0xc7, 0x00 }, { 0xc8, 0x1a },
++	{ 0xc9, 0x80 }, { 0xca, 0x23 }, { 0xcb, 0x24 }, { 0xcc, 0xf4 },
++	{ 0xce, 0x74 }, { 0x00, 0x00 }, { 0xbd, 0x01 }, { 0xb8, 0x00 },
++};
++
++static const struct m88dm6000_reg m88dm6000_init_dvbt[] = {
++	{ 0x07, 0x03 }, { 0x04, 0x02 }, { 0x20, 0x02 }, { 0x29, 0xe4 },
++	{ 0x30, 0x3f }, { 0x31, 0xcc }, { 0x32, 0xcc }, { 0x33, 0xff },
++	{ 0x34, 0x00 }, { 0x35, 0x0f }, { 0x36, 0x0f }, { 0x37, 0x10 },
++	{ 0x38, 0xff }, { 0x39, 0x10 }, { 0x3a, 0xff }, { 0x3b, 0xd0 },
++	{ 0x3c, 0xe0 }, { 0x3d, 0x70 }, { 0x3e, 0x70 }, { 0x3f, 0x00 },
++	{ 0x48, 0x45 }, { 0x49, 0xb5 }, { 0x80, 0x08 }, { 0x81, 0x80 },
++	{ 0x74, 0x0a }, { 0xac, 0x36 }, { 0xb2, 0x00 }, { 0xdd, 0x2f },
++	{ 0x53, 0x07 }, { 0xa8, 0x01 }, { 0x54, 0x08 }, { 0x62, 0x14 },
++	{ 0x63, 0x14 }, { 0x99, 0x0f }, { 0x50, 0x01 }, { 0x87, 0x33 },
++	{ 0x8a, 0x74 }, { 0x29, 0xe4 }, { 0x84, 0x00 }, { 0x85, 0x55 },
++	{ 0x88, 0x8c }, { 0x8b, 0x59 }, { 0x83, 0x43 }, { 0x8a, 0x84 },
++	{ 0xc1, 0x00 }, { 0x70, 0x01 },
++};
++
++/*
++ * Registers. An error is kept in *err and the calls after it do nothing, so a
++ * sequence is checked once at its end.
++ */
++static void dm_write(struct m88dm6000 *dev, u8 addr, u8 reg, u8 val, int *err)
++{
++	u8 buf[2] = { reg, val };
++	struct i2c_msg msg = { .addr = addr, .len = 2, .buf = buf };
++	int ret;
++
++	if (*err)
++		return;
++	ret = i2c_transfer(dev->client->adapter, &msg, 1);
++	if (ret != 1) {
++		dev_dbg(&dev->client->dev, "%02x: write %02x=%02x: %d\n", addr,
++			reg, val, ret);
++		*err = ret < 0 ? ret : -EREMOTEIO;
++	}
++}
++
++static u8 dm_read(struct m88dm6000 *dev, u8 addr, u8 reg, int *err)
++{
++	u8 val = 0;
++	struct i2c_msg msg[2] = {
++		{ .addr = addr, .len = 1, .buf = &reg },
++		{ .addr = addr, .flags = I2C_M_RD, .len = 1, .buf = &val },
++	};
++	int ret;
++
++	if (*err)
++		return 0;
++	ret = i2c_transfer(dev->client->adapter, msg, 2);
++	if (ret != 2) {
++		dev_dbg(&dev->client->dev, "%02x: read %02x: %d\n", addr, reg,
++			ret);
++		*err = ret < 0 ? ret : -EREMOTEIO;
++	}
++	return val;
++}
++
++static void dm_update(struct m88dm6000 *dev, u8 addr, u8 reg, u8 mask, u8 val,
++		      int *err)
++{
++	u8 old = dm_read(dev, addr, reg, err);
++
++	dm_write(dev, addr, reg, (old & ~mask) | val, err);
++}
++
++/* one block of a firmware: the register, then the data */
++static void dm_write_block(struct m88dm6000 *dev, u8 addr, u8 reg,
++			   const u8 *data, int len, int *err)
++{
++	u8 buf[65];
++	struct i2c_msg msg = { .addr = addr, .len = len + 1, .buf = buf };
++	int ret;
++
++	if (*err)
++		return;
++	buf[0] = reg;
++	memcpy(buf + 1, data, len);
++	ret = i2c_transfer(dev->client->adapter, &msg, 1);
++	if (ret != 1)
++		*err = ret < 0 ? ret : -EREMOTEIO;
++}
++
++static void dm_write_table(struct m88dm6000 *dev, u8 addr,
++			   const struct m88dm6000_reg *table, int count,
++			   int *err)
++{
++	while (count--) {
++		dm_write(dev, addr, table->reg, table->val, err);
++		table++;
++	}
++}
++
++/* the control part, which the DVB-T2 demodulator shares */
++#define sys_write(dev, reg, val, err) \
++	dm_write(dev, (dev)->client->addr, reg, val, err)
++#define sys_read(dev, reg, err) \
++	dm_read(dev, (dev)->client->addr, reg, err)
++#define sys_update(dev, reg, mask, val, err) \
++	dm_update(dev, (dev)->client->addr, reg, mask, val, err)
++
++static void pll_write(struct m88dm6000 *dev, u8 index, u8 val, int *err)
++{
++	sys_write(dev, SYS_INDEX, index, err);
++	sys_write(dev, SYS_DATA, val, err);
++}
++
++static u8 pll_read(struct m88dm6000 *dev, u8 index, int *err)
++{
++	sys_write(dev, SYS_INDEX, index, err);
++	return sys_read(dev, SYS_DATA, err);
++}
++
++/* SYS_RESET has the repeater too, which the bus of the tuners switches */
++static void sys_set_reset(struct m88dm6000 *dev, u8 mask, u8 val, int *err)
++{
++	dev->sys_reset = (dev->sys_reset & ~mask) | val;
++	sys_write(dev, SYS_RESET, dev->sys_reset, err);
++}
++
++/* the bus of the tuners: with the lock of the parent held */
++static int m88dm6000_repeater(struct m88dm6000 *dev, bool on)
++{
++	u8 buf[2] = { SYS_RESET, dev->sys_reset | (on ? SYS_REPEATER : 0) };
++	struct i2c_msg msg = {
++		.addr = dev->client->addr, .len = 2, .buf = buf,
++	};
++	int ret = __i2c_transfer(dev->client->adapter, &msg, 1);
++
++	return ret == 1 ? 0 : ret < 0 ? ret : -EREMOTEIO;
++}
++
++static int m88dm6000_select(struct i2c_mux_core *muxc, u32 chan)
++{
++	return m88dm6000_repeater(i2c_mux_priv(muxc), true);
++}
++
++static int m88dm6000_deselect(struct i2c_mux_core *muxc, u32 chan)
++{
++	return m88dm6000_repeater(i2c_mux_priv(muxc), false);
++}
++
++static const struct firmware *m88dm6000_firmware(struct m88dm6000 *dev,
++						 const char *name, size_t size)
++{
++	const struct firmware *fw;
++
++	if (request_firmware(&fw, name, &dev->client->dev)) {
++		dev_err(&dev->client->dev, "no firmware %s\n", name);
++		return NULL;
++	}
++	if (fw->size != size) {
++		dev_err(&dev->client->dev, "%s has %zu bytes, not %zu\n", name,
++			fw->size, size);
++		release_firmware(fw);
++		return NULL;
++	}
++	return fw;
++}
++
++/* The functions of the tuner in use for the core and for us */
++void m88dm6000_take_tuner(struct dvb_frontend *fe, enum m88dm6000_tuner which)
++{
++	struct m88dm6000 *dev = fe->demodulator_priv;
++
++	/*
++	 * The core checks a frequency before it is known here which tuner it
++	 * is for: only the limits of the frontend count.
++	 */
++	fe->ops.tuner_ops.info.frequency_min_hz = 0;
++	fe->ops.tuner_ops.info.frequency_max_hz = 0;
++	dev->tuner[which].ops = fe->ops.tuner_ops;
++	dev->tuner[which].priv = fe->tuner_priv;
++	dev->tuner_now = which;
++}
++EXPORT_SYMBOL_GPL(m88dm6000_take_tuner);
++
++void m88dm6000_set_delsys(struct dvb_frontend *fe, bool sat, bool terr)
++{
++	static const u8 all[] = {
++		SYS_DVBS, SYS_DVBS2, SYS_DVBT, SYS_DVBT2, SYS_DVBC_ANNEX_A,
++	};
++	int i, count = 0;
++
++	memset(fe->ops.delsys, 0, sizeof(fe->ops.delsys));
++	for (i = 0; i < ARRAY_SIZE(all); i++)
++		if (i < 2 ? sat : terr)
++			fe->ops.delsys[count++] = all[i];
++}
++EXPORT_SYMBOL_GPL(m88dm6000_set_delsys);
++
++static void m88dm6000_use_tuner(struct m88dm6000 *dev,
++				enum m88dm6000_tuner which)
++{
++	struct dvb_frontend *fe = &dev->fe;
++
++	if (dev->tuner_now == which)
++		return;
++	if (fe->ops.tuner_ops.sleep)
++		fe->ops.tuner_ops.sleep(fe);
++	fe->ops.tuner_ops = dev->tuner[which].ops;
++	fe->tuner_priv = dev->tuner[which].priv;
++	dev->tuner_now = which;
++}
++
++/*
++ * DVB-S/S2
++ */
++#define s2_write(dev, reg, val, err) dm_write(dev, (dev)->addr_s2, reg, val, err)
++#define s2_read(dev, reg, err) dm_read(dev, (dev)->addr_s2, reg, err)
++#define s2_update(dev, reg, mask, val, err) \
++	dm_update(dev, (dev)->addr_s2, reg, mask, val, err)
++
++#define S2_CLOCK_KHZ		96000	/* for symbol rate and frequency */
++
++static void s2_set_standard(struct m88dm6000 *dev, enum m88dm6000_mode mode,
++			    int *err)
++{
++	sys_update(dev, SYS_CLOCK, SYS_CLOCK_S | SYS_CLOCK_S2,
++		   mode == MODE_S2 ? SYS_CLOCK_S2 : SYS_CLOCK_S, err);
++	sys_update(dev, SYS_ENABLE, SYS_ENABLE_S2, SYS_ENABLE_S2, err);
++}
++
++static void s2_set_mclk(struct m88dm6000 *dev, u32 khz, int *err)
++{
++	static const struct {
++		u32 khz;
++		u8 val[3];
++	} clocks[] = {
++		{ 72000, { 0x27, 0xcc, 0xcc } },
++		{ 96000, { 0x27, 0x99, 0x99 } },
++		{ 115200, { 0x26, 0x0a, 0xaa } },
++		{ 144000, { 0x24, 0x0c, 0xc0 } },
++		{ 192000, { 0x24, 0x09, 0x90 } },
++	};
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(clocks) - 1; i++)
++		if (clocks[i].khz >= khz)
++			break;
++	pll_write(dev, PLL_S2_2, clocks[i].val[0], err);
++	pll_write(dev, PLL_S2_1, clocks[i].val[1], err);
++	pll_write(dev, PLL_S2_0, clocks[i].val[2], err);
++	dev->mclk_khz = clocks[i].khz;
++	usleep_range(5000, 6000);
++}
++
++/* the clock of the transport stream: high and low time in clocks */
++static void s2_set_ts_clock(struct m88dm6000 *dev, u32 ratio, int *err)
++{
++	u8 high, low;
++
++	ratio = clamp(ratio, 2U, 128U);
++	high = ratio / 2;
++	low = ratio - high;
++	high = (high - 1) & 0x3f;
++	low = (low - 1) & 0x3f;
++	s2_update(dev, 0xfe, 0x0f, high >> 2, err);
++	s2_write(dev, 0xea, high << 6 | low, err);
++}
++
++static void s2_set_ts_mode(struct m88dm6000 *dev, int *err)
++{
++	u8 mode = s2_read(dev, 0x08, err);
++
++	s2_update(dev, 0x29, 0x01, 0, err);
++	s2_write(dev, 0x08, mode & ~0x04, err);
++	s2_set_standard(dev, MODE_S, err);
++	s2_set_ts_clock(dev, 4, err);
++	s2_write(dev, 0x08, mode | 0x04, err);
++	s2_set_standard(dev, MODE_S2, err);
++	s2_set_ts_clock(dev, 4, err);
++	s2_write(dev, 0xfd, dev->ts_serial ? 0x46 : 0x42, err);
++	s2_write(dev, 0x08, mode, err);
++	s2_set_standard(dev, MODE_S, err);
++	if (dev->ts_serial) {
++		sys_write(dev, SYS_TS_PINS, 0x02, err);
++		sys_write(dev, SYS_TS_SOURCE, SYS_TS_S2 | 0x01, err);
++		pll_write(dev, PLL_TS_DRIVE, 0x40, err);
++	}
++	s2_write(dev, 0x20, 0x00, err);
++	s2_update(dev, 0x29, 0x21, 0x01, err);
++}
++
++static void s2_global_reset(struct m88dm6000 *dev, int *err)
++{
++	sys_set_reset(dev, SYS_RESET_S2_B, SYS_RESET_S2_B, err);
++	sys_set_reset(dev, SYS_RESET_S2_B, 0, err);
++	s2_write(dev, 0xb2, 0x00, err);
++}
++
++static int s2_load_firmware(struct m88dm6000 *dev)
++{
++	const struct firmware *fw;
++	int i, err = 0;
++
++	if (dev->fw_s2)
++		return 0;
++	fw = m88dm6000_firmware(dev, M88DM6000_FW_S2, FW_SIZE_S2);
++	if (!fw)
++		return -ENOENT;
++	s2_write(dev, 0xb2, 0x01, &err);
++	for (i = 0; i < FW_SIZE_S2; i += 64)
++		dm_write_block(dev, dev->addr_s2, 0xb0, fw->data + i, 64, &err);
++	s2_write(dev, 0xb2, 0x00, &err);
++	release_firmware(fw);
++	dev->fw_s2 = !err;
++	return err;
++}
++
++static int s2_open(struct m88dm6000 *dev)
++{
++	int ret, err = 0;
++
++	sys_set_reset(dev, SYS_RESET_S2_A, SYS_RESET_S2_A, &err);
++	sys_set_reset(dev, SYS_RESET_S2_A, 0, &err);
++	sys_update(dev, SYS_CLOCK, 0, SYS_CLOCK_S2, &err);
++	sys_update(dev, SYS_ENABLE, 0, SYS_ENABLE_S2, &err);
++	sys_update(dev, SYS_TS_SOURCE, 0xf0, SYS_TS_S2, &err);
++	sys_update(dev, SYS_TS_PINS, 0x07, 0x01, &err);
++	pll_write(dev, PLL_S2_POWER, pll_read(dev, PLL_S2_POWER, &err) & ~0x01,
++		  &err);
++
++	s2_set_standard(dev, MODE_S, &err);
++	if (s2_read(dev, 0xb2, &err) == 0x01) {
++		s2_write(dev, 0x00, 0x00, &err);
++		s2_write(dev, 0xb2, 0x00, &err);
++	}
++	s2_global_reset(dev, &err);
++	usleep_range(1000, 2000);
++	s2_update(dev, 0x08, 0x01, 0x01, &err);
++	usleep_range(1000, 2000);
++	s2_update(dev, 0x11, 0x01, 0x01, &err);
++	if (err)
++		return err;
++	ret = s2_load_firmware(dev);
++	if (ret)
++		return ret;
++	s2_set_ts_mode(dev, &err);
++	s2_update(dev, 0x11, 0x80, 0, &err);
++	s2_update(dev, 0x25, 0x08, 0x08, &err);
++	s2_update(dev, 0x4d, 0x02, 0, &err);	/* spectrum not inverted */
++	s2_update(dev, 0x30, 0x10, 0, &err);	/* polarity of the AGC */
++	s2_write(dev, 0xf1, 0x01, &err);
++	s2_update(dev, 0x29, 0x40, 0, &err);
++	s2_update(dev, 0x9d, 0x08, 0x08, &err);
++	pll_write(dev, 0x18, 0x55, &err);
++	s2_update(dev, 0x08, 0x07, 0x07, &err);
++	s2_write(dev, 0xf1, 0x01, &err);
++	return err;
++}
++
++static void s2_close(struct m88dm6000 *dev, int *err)
++{
++	sys_set_reset(dev, SYS_RESET_S2_A, SYS_RESET_S2_A, err);
++	sys_update(dev, SYS_ENABLE, SYS_ENABLE_S2, 0, err);
++	sys_update(dev, SYS_CLOCK, SYS_CLOCK_S | SYS_CLOCK_S2, 0, err);
++	sys_update(dev, SYS_TS_PINS, 0x07, 0, err);
++	pll_write(dev, PLL_S2_POWER, 0x01, err);
++}
++
++static void s2_set_carrier_offset(struct m88dm6000 *dev, int khz, int *err)
++{
++	s32 val = div_s64((s64)khz * 0x20000 + S2_CLOCK_KHZ, 2 * S2_CLOCK_KHZ);
++
++	s2_write(dev, 0x5f, (val >> 8) & 0xff, err);
++	s2_write(dev, 0x5e, val & 0xff, err);
++	dev->carrier_offset_khz = khz;
++}
++
++static void s2_set_demod(struct m88dm6000 *dev, bool s2, int *err)
++{
++	u32 rate = dev->symbol_rate_ks, mclk = 96000, val;
++
++	s2_update(dev, 0x08, 0x04, s2 ? 0x04 : 0, err);
++	s2_set_standard(dev, s2 ? MODE_S2 : MODE_S, err);
++	if (s2)
++		dm_write_table(dev, dev->addr_s2, m88dm6000_init_dvbs2,
++			       ARRAY_SIZE(m88dm6000_init_dvbs2), err);
++	else
++		dm_write_table(dev, dev->addr_s2, m88dm6000_init_dvbs,
++			       ARRAY_SIZE(m88dm6000_init_dvbs), err);
++	s2_update(dev, 0x4d, 0x02, 0, err);
++	s2_update(dev, 0x30, 0x10, 0, err);
++	if (s2) {
++		if (dev->ts_serial)
++			mclk = rate > 18000 ? 144000 : 96000;
++		else if (rate > 28000)
++			mclk = 192000;
++		else if (rate > 18000)
++			mclk = 144000;
++	}
++	s2_update(dev, 0x29, 0x10, s2 ? 0 : 0x10, err);
++	if (s2 && rate <= 5000) {
++		s2_write(dev, 0xc0, 0x04, err);
++		s2_write(dev, 0x8a, 0x09, err);
++		s2_write(dev, 0x8b, 0x22, err);
++		s2_write(dev, 0x8c, 0x88, err);
++	}
++	s2_update(dev, 0x9d, 0x08, 0x08, err);
++	s2_update(dev, 0x30, 0x80, 0, err);
++	/* 24 MHz until the code rate is known, see s2_match_ts_clock() */
++	if (dev->ts_serial) {
++		s2_update(dev, 0xfe, 0x0f, 0x0f, err);
++		s2_write(dev, 0xea, 0xff, err);
++	} else {
++		s2_set_ts_clock(dev, DIV_ROUND_UP(mclk, 24000), err);
++	}
++	s2_set_mclk(dev, mclk, err);
++	val = s2_read(dev, 0xfd, err);
++	s2_update(dev, 0xca, 0x01, val >> 3 & 0x01, err);
++	s2_write(dev, 0x33, 0x99, err);
++	s2_update(dev, 0xc9, 0x08, 0x08, err);
++	s2_write(dev, 0xc3, 0x08, err);
++	s2_write(dev, 0xc8, rate <= 3000 ? 0x20 : rate <= 10000 ? 0x10 : 0x06,
++		 err);
++	s2_write(dev, 0xc4, 0x08, err);
++	s2_write(dev, 0xc7, 0x00, err);
++
++	val = ((rate << 15) + S2_CLOCK_KHZ / 4) / (S2_CLOCK_KHZ / 2);
++	s2_write(dev, 0x61, val & 0xff, err);
++	s2_write(dev, 0x62, val >> 8 & 0xff, err);
++	s2_update(dev, 0x56, 0x01, 0, err);	/* the filter for interference */
++	s2_update(dev, 0x76, 0x80, 0, err);
++}
++
++static int s2_tune(struct m88dm6000 *dev)
++{
++	struct dvb_frontend *fe = &dev->fe;
++	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
++	u32 frequency = c->frequency, tuned = 0;
++	int ret = 0, err = 0;
++
++	dev->symbol_rate_ks = c->symbol_rate / 1000;
++	dev->cci_check = true;
++	dev->ts_clock_check = true;
++	dev->eq_checked = false;
++	if (s2_read(dev, 0xb2, &err) == 0x01) {
++		s2_write(dev, 0x00, 0x00, &err);
++		s2_write(dev, 0xb2, 0x00, &err);
++	}
++	/* narrow channels not at 0 Hz, where the tuner has its offset */
++	if (dev->symbol_rate_ks < 5000)
++		c->frequency += 3000;
++	if (fe->ops.tuner_ops.set_params)
++		ret = fe->ops.tuner_ops.set_params(fe);
++	c->frequency = frequency;
++	if (ret)
++		return ret;
++	if (!fe->ops.tuner_ops.get_frequency ||
++	    fe->ops.tuner_ops.get_frequency(fe, &tuned))
++		tuned = frequency;
++
++	s2_write(dev, 0xb2, 0x01, &err);
++	s2_write(dev, 0x00, 0x01, &err);
++	s2_set_demod(dev, c->delivery_system == SYS_DVBS2, &err);
++	s2_set_carrier_offset(dev, (int)tuned - (int)frequency, &err);
++	s2_write(dev, 0x00, 0x00, &err);
++	s2_write(dev, 0xb2, 0x00, &err);
++	return err;
++}
++
++/* A carrier in the channel: the filter stays on only where there is one */
++static bool s2_check_interference(struct m88dm6000 *dev, int *err)
++{
++	int i, hits = 0;
++	u8 val;
++
++	for (i = 0; ; i++) {
++		val = s2_read(dev, 0xb3, err);
++		if (*err || (val > 3 && val != 0x38))
++			break;
++		if (i == 10)
++			return false;
++		usleep_range(10000, 11000);
++	}
++	for (i = 0; i < 15; i++) {
++		val = s2_read(dev, 0x59, err);
++		if (val & 0x80) {
++			hits = 0;
++			break;
++		}
++		if (val >= 3)
++			hits++;
++	}
++	if (hits < 10)
++		s2_update(dev, 0x56, 0x01, 0x01, err);
++	usleep_range(1000, 2000);
++	return true;
++}
++
++struct m88dm6000_code {
++	enum fe_code_rate fec;
++	u8 num, den;
++};
++
++static const struct m88dm6000_code m88dm6000_codes_s[] = {
++	{ FEC_7_8, 7, 8 }, { FEC_5_6, 5, 6 }, { FEC_3_4, 3, 4 },
++	{ FEC_2_3, 2, 3 }, { FEC_1_2, 1, 2 },
++};
++
++static const struct m88dm6000_code m88dm6000_codes_s2[] = {
++	{ FEC_AUTO, 1, 4 }, { FEC_AUTO, 1, 3 }, { FEC_2_5, 2, 5 },
++	{ FEC_1_2, 1, 2 }, { FEC_3_5, 3, 5 }, { FEC_2_3, 2, 3 },
++	{ FEC_3_4, 3, 4 }, { FEC_4_5, 4, 5 }, { FEC_5_6, 5, 6 },
++	{ FEC_8_9, 8, 9 }, { FEC_9_10, 9, 10 },
++};
++
++static const struct m88dm6000_code *s2_code(struct m88dm6000 *dev, u8 *modcod,
++					    int *err)
++{
++	static const struct m88dm6000_code unknown = { FEC_AUTO, 3, 4 };
++	u8 val;
++
++	if (dev->fe.dtv_property_cache.delivery_system == SYS_DVBS2) {
++		*modcod = s2_read(dev, 0x7e, err);
++		val = *modcod & 0x0f;
++		return val < ARRAY_SIZE(m88dm6000_codes_s2) ?
++			&m88dm6000_codes_s2[val] : &unknown;
++	}
++	*modcod = 0;
++	val = s2_read(dev, 0xe6, err) >> 5;
++	return val < ARRAY_SIZE(m88dm6000_codes_s) ?
++		&m88dm6000_codes_s[val] : &unknown;
++}
++
++/* Once locked: a clock for the transport stream that suits the channel */
++static void s2_match_ts_clock(struct m88dm6000 *dev, int *err)
++{
++	const struct m88dm6000_code *code;
++	u32 rate, bytes, mclk;
++	u8 modcod;
++
++	rate = s2_read(dev, 0x6d, err);
++	rate |= s2_read(dev, 0x6e, err) << 8;
++	rate = (u64)rate * S2_CLOCK_KHZ >> 16;
++	if (*err || !rate)
++		return;
++	s2_update(dev, 0x9d, 0x08, 0x08, err);
++	code = s2_code(dev, &modcod, err);
++	/* 1000 bytes a second, with QPSK to 32APSK 2 to 5 bits a symbol */
++	bytes = rate * ((modcod >> 6) + 2) * code->num / (code->den * 8);
++
++	if (!dev->ts_serial) {
++		s2_set_ts_clock(dev, dev->mclk_khz /
++				max(bytes * 105 / 100, 6000U), err);
++		return;
++	}
++	bytes = bytes * 49 / 5;
++	mclk = bytes > 115200 ? 144000 : bytes > 96000 ? 115200 :
++	       bytes > 72000 ? 96000 : 72000;
++	if (dev->fe.dtv_property_cache.delivery_system != SYS_DVBS2)
++		mclk = min(mclk, 96000U);
++	if (mclk != dev->mclk_khz) {
++		s2_write(dev, 0x06, 0xe0, err);
++		s2_set_mclk(dev, mclk, err);
++		s2_write(dev, 0x06, 0x00, err);
++	}
++	pll_write(dev, PLL_TS_DRIVE, mclk > 115200 ? 0x70 : 0x40, err);
++}
++
++/* DVB-S2: a strong echo needs other settings of the equalizer */
++static void s2_check_equalizer(struct m88dm6000 *dev, int *err)
++{
++	u32 power[21], sum = 0;
++	int i, re, im;
++
++	if (dev->eq_checked || s2_read(dev, 0x76, err) & 0x40 ||
++	    (s2_read(dev, 0xb3, err) & 0x3f) <= 0x20 ||
++	    s2_read(dev, 0x7e, err) & 0x20 || *err)
++		return;
++	for (i = 0; i < 21; i++) {
++		s2_write(dev, 0x7a, i * 4, err);
++		re = s2_read(dev, 0x7a, err) & 0x03;
++		re |= s2_read(dev, 0x7b, err) << 2;
++		s2_write(dev, 0x7a, i * 4 + 0x54, err);
++		im = s2_read(dev, 0x7a, err) & 0x03;
++		im |= s2_read(dev, 0x7b, err) << 2;
++		re = sign_extend32(re, 9);
++		im = sign_extend32(im, 9);
++		power[i] = re * re + im * im;
++	}
++	for (i = 0; i < 21; i++)
++		if (i != 10)
++			sum += power[i];
++	if (*err || !power[10] ||
++	    DIV_ROUND_UP_ULL((u64)sum * 100, power[10]) <= 5)
++		return;
++	s2_write(dev, 0xbd, 0x03, err);
++	s2_write(dev, 0xb2, 0x01, err);
++	s2_write(dev, 0x00, 0x01, err);
++	usleep_range(1000, 2000);
++	s2_write(dev, 0x00, 0x00, err);
++	s2_write(dev, 0xb2, 0x00, err);
++	dev->eq_checked = true;
++}
++
++static bool s2_locked(struct m88dm6000 *dev, int *err)
++{
++	if (s2_read(dev, 0xb2, err) == 0x01)
++		return false;
++	if (dev->cci_check) {
++		if (!s2_check_interference(dev, err))
++			return false;
++		dev->cci_check = false;
++	}
++	if (dev->fe.dtv_property_cache.delivery_system == SYS_DVBS2) {
++		s2_check_equalizer(dev, err);
++		if ((s2_read(dev, 0x0d, err) & 0x8f) != 0x8f)
++			goto unlocked;
++	} else if ((s2_read(dev, 0xd1, err) & 0x07) != 0x07 ||
++		   (s2_read(dev, 0x0d, err) & 0x07) != 0x07) {
++		goto unlocked;
++	}
++	if (*err)
++		return false;
++	if (dev->ts_clock_check) {
++		dev->ts_clock_check = false;
++		s2_match_ts_clock(dev, err);
++	}
++	return true;
++unlocked:
++	dev->ts_clock_check = true;
++	return false;
++}
++
++/* 0.001 dB */
++static int s2_cnr(struct m88dm6000 *dev, int *err)
++{
++	u32 noise = 0, signal = 0, val;
++	int i;
++
++	if (dev->fe.dtv_property_cache.delivery_system == SYS_DVBS2) {
++		for (i = 0; i < 10; i++) {
++			val = s2_read(dev, 0x8c, err) & 0x3f;
++			val |= s2_read(dev, 0x8d, err) << 6;
++			noise += val >> 2;
++			val = s2_read(dev, 0x8e, err);
++			signal += val * val >> 1;
++		}
++		if (!noise || signal <= noise)
++			return 0;
++		return div_u64((u64)10000 * (intlog10(signal) -
++					     intlog10(noise)), 1 << 24);
++	}
++	for (i = 0; i < 10; i++)
++		signal += s2_read(dev, 0xff, err);
++	signal = DIV_ROUND_CLOSEST(signal, 80);
++	return signal ? div_u64((u64)10000 * intlog10(signal), 1 << 24) : 0;
++}
++
++/*
++ * DVB-T and DVB-C share an address, only one of them is on
++ */
++#define tc_write(dev, reg, val, err) dm_write(dev, (dev)->addr_tc, reg, val, err)
++#define tc_read(dev, reg, err) dm_read(dev, (dev)->addr_tc, reg, err)
++#define tc_update(dev, reg, mask, val, err) \
++	dm_update(dev, (dev)->addr_tc, reg, mask, val, err)
++
++#define TC_CLOCK_KHZ		28800
++#define TC_IF_KHZ		5000
++
++/* bits for the three terrestrial and cable demodulators */
++static void tc_power(struct m88dm6000 *dev, enum m88dm6000_mode mode, bool on,
++		     int *err)
++{
++	u8 reset, clock, enable, source;
++
++	switch (mode) {
++	case MODE_T:
++		reset = 0x90;
++		clock = SYS_CLOCK_T;
++		enable = SYS_ENABLE_T;
++		source = SYS_TS_T;
++		break;
++	case MODE_C:
++		reset = 0x60;
++		clock = SYS_CLOCK_C;
++		enable = SYS_ENABLE_C;
++		source = SYS_TS_C;
++		break;
++	default:
++		reset = 0;
++		clock = SYS_CLOCK_T2;
++		enable = SYS_ENABLE_T2;
++		source = SYS_TS_T2;
++		break;
++	}
++	if (reset)
++		sys_update(dev, SYS_ENABLE, reset, reset, err);
++	if (!on) {
++		sys_update(dev, SYS_ENABLE, enable, 0, err);
++		sys_update(dev, SYS_CLOCK, clock, 0, err);
++		sys_update(dev, SYS_TS_PINS, 0x07, 0, err);
++		return;
++	}
++	if (reset)
++		sys_update(dev, SYS_ENABLE, reset, 0, err);
++	else
++		sys_update(dev, SYS_ENABLE, enable, 0, err);
++	sys_update(dev, SYS_CLOCK, clock, clock, err);
++	sys_update(dev, SYS_ENABLE, enable, enable, err);
++	sys_update(dev, SYS_TS_SOURCE, 0xf0, source, err);
++	sys_update(dev, SYS_TS_PINS, 0x07, 0x01, err);
++	pll_write(dev, PLL_TS_DRIVE, 0xa0, err);
++}
++
++static int t_load_firmware(struct m88dm6000 *dev)
++{
++	const struct firmware *fw;
++	int i, err = 0;
++
++	if (dev->fw_t)
++		return 0;
++	fw = m88dm6000_firmware(dev, M88DM6000_FW_T, FW_SIZE_T);
++	if (!fw)
++		return -ENOENT;
++	tc_write(dev, 0xb2, 0x01, &err);
++	usleep_range(1000, 2000);
++	for (i = 0; i < FW_SIZE_T; i += 16)
++		dm_write_block(dev, dev->addr_tc, 0xb0, fw->data + i, 16, &err);
++	tc_write(dev, 0xb2, 0x00, &err);
++	release_firmware(fw);
++	dev->fw_t = !err;
++	return err;
++}
++
++static void t_set_bandwidth(struct m88dm6000 *dev, u32 hz, int *err)
++{
++	static const struct m88dm6000_reg bw6[] = {
++		{ 0xf4, 0x3d }, { 0xf5, 0xcf }, { 0xf6, 0x13 }, { 0xf7, 0xcd },
++		{ 0xf8, 0xcc }, { 0xf9, 0xcc }, { 0xfa, 0x0c },
++	}, bw7[] = {
++		{ 0xf4, 0xc7 }, { 0xf5, 0x71 }, { 0xf6, 0x04 }, { 0xf7, 0x66 },
++		{ 0xf8, 0x66 }, { 0xf9, 0x66 }, { 0xfa, 0xe6 }, { 0xc0, 0x55 },
++		{ 0xc1, 0x00 }, { 0xc2, 0x81 },
++	}, bw8[] = {
++		{ 0xf4, 0x51 }, { 0xf5, 0x14 }, { 0xf6, 0x05 }, { 0xf7, 0x9a },
++		{ 0xf8, 0x99 }, { 0xf9, 0x99 }, { 0xfa, 0xc9 }, { 0xc0, 0x54 },
++		{ 0xc1, 0x00 }, { 0xc2, 0x41 },
++	};
++	bool running;
++
++	if (hz == 6000000) {
++		dm_write_table(dev, dev->addr_tc, bw6, ARRAY_SIZE(bw6), err);
++	} else if (hz == 7000000) {
++		dm_write_table(dev, dev->addr_tc, bw7, ARRAY_SIZE(bw7), err);
++	} else {
++		dm_write_table(dev, dev->addr_tc, bw8, ARRAY_SIZE(bw8), err);
++		running = tc_read(dev, 0xb3, err) & 0x80;
++		tc_write(dev, 0x8a, running ? 0x80 : 0x84, err);
++		tc_write(dev, 0x97, running ? 0x60 : 0x87, err);
++	}
++}
++
++static int t_open(struct m88dm6000 *dev)
++{
++	int ret, err = 0;
++	u32 val;
++
++	tc_power(dev, MODE_T, true, &err);
++	dm_write_table(dev, dev->addr_tc, m88dm6000_init_dvbt,
++		       ARRAY_SIZE(m88dm6000_init_dvbt), &err);
++	tc_write(dev, 0x19, 0x32, &err);
++	tc_write(dev, 0x1d, 0xb8, &err);
++	if (err)
++		return err;
++	ret = t_load_firmware(dev);
++	if (ret)
++		return ret;
++	tc_update(dev, 0xaa, 0x04, dev->ts_serial ? 0x04 : 0, &err);
++	tc_update(dev, 0xab, 0x40, 0, &err);
++	val = TC_IF_KHZ * 0x2469;
++	tc_write(dev, 0xf0, val & 0xff, &err);
++	tc_write(dev, 0xf1, val >> 8 & 0xff, &err);
++	tc_write(dev, 0xf2, val >> 16 & 0xff, &err);
++	tc_write(dev, 0xf3, val >> 24 & 0x0f, &err);
++	return err;
++}
++
++static int t_tune(struct m88dm6000 *dev)
++{
++	struct dvb_frontend *fe = &dev->fe;
++	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
++	int ret, err = 0;
++	u8 val;
++
++	tc_update(dev, 0xbe, 0x80, 0, &err);	/* the high priority stream */
++	if (fe->ops.tuner_ops.set_params) {
++		ret = fe->ops.tuner_ops.set_params(fe);
++		if (ret)
++			return ret;
++	}
++	t_set_bandwidth(dev, c->bandwidth_hz, &err);
++	val = tc_read(dev, 0x8a, &err);
++	if (val & 0x40)
++		tc_write(dev, 0x8a, (val & 0x0f) | 0x80, &err);
++
++	tc_write(dev, 0xad, 0x52, &err);
++	tc_write(dev, 0xdd, 0x2f, &err);
++	tc_write(dev, 0xb2, 0x01, &err);
++	tc_write(dev, 0x00, 0x01, &err);
++	tc_write(dev, 0x00, 0x00, &err);
++	usleep_range(5000, 6000);
++	tc_write(dev, 0xb2, 0x00, &err);
++	dev->t_reset = true;
++	return err;
++}
++
++static bool t_locked(struct m88dm6000 *dev, int *err)
++{
++	u8 val = tc_read(dev, 0xb7, err);
++
++	if (dev->t_reset && !(val & 0x80)) {
++		val = tc_read(dev, 0xb3, err);
++		if (!(val >= 0xf0 && val <= 0xf9) && val != 0xfb &&
++		    val != 0x0b && val != 0x0c && val != 0x8c)
++			return false;
++		dev->t_reset = false;
++	}
++	return !*err && (tc_read(dev, 0xb3, err) == 0x0c ||
++			 tc_read(dev, 0xac, err) & 0x80);
++}
++
++/*
++ * 0.001 dB, from the errors in the constellation: a count from 0 to 9 for each
++ * bit of a symbol
++ */
++static int t_cnr(struct m88dm6000 *dev, int *err)
++{
++	int qam, i, bit, sum = 0, val;
++
++	if (!(tc_read(dev, 0x95, err) & 0x04))
++		return 0;
++	qam = tc_read(dev, 0x91, err) >> 2 & 0x03;	/* QPSK, 16QAM, 64QAM */
++	for (i = 0; i < 8; i++) {
++		for (bit = 0; bit < (qam + 1) * 2; bit++) {
++			/* the bits of the last one stay: so it was measured */
++			tc_write(dev, 0xd0, (tc_read(dev, 0xd0, err) & 0x07) |
++				 bit, err);
++			val = tc_read(dev, 0xd4, err);
++			sum += val < 10 ? val * 100 : 900;
++		}
++	}
++	sum /= (qam + 1) * 16;
++	switch (qam) {
++	case 0:
++		return sum > 429 ? 3000 : 9000 - sum * 14;
++	case 1:
++		return sum > 609 ? 6500 : sum < 460 ? 16000 - sum * 131 / 10 :
++			20730 - sum * 233 / 10;
++	case 2:
++		return sum > 609 ? 13000 : sum < 520 ? 24000 - sum * 154 / 10 :
++			35500 - sum * 375 / 10;
++	}
++	return 0;
++}
++
++/*
++ * DVB-T2, at the address of the control part
++ */
++static void t2_write_indexed(struct m88dm6000 *dev, u8 index, u8 val, int *err)
++{
++	sys_write(dev, 0xb3, index, err);
++	sys_write(dev, 0xb4, val, err);
++}
++
++static void t2_reset(struct m88dm6000 *dev, int *err)
++{
++	sys_write(dev, 0x00, 0x01, err);
++	usleep_range(5000, 6000);
++	sys_write(dev, 0x00, 0x00, err);
++}
++
++static int t2_load_firmware(struct m88dm6000 *dev)
++{
++	const struct firmware *fw;
++	int i, err = 0;
++	u8 sum[2];
++
++	if (dev->fw_t2)
++		return 0;
++	fw = m88dm6000_firmware(dev, M88DM6000_FW_T2, FW_SIZE_T2);
++	if (!fw)
++		return -ENOENT;
++	sys_write(dev, 0xf2, 0x00, &err);
++	sys_write(dev, 0xf3, 0x00, &err);
++	sys_write(dev, 0xf9, 0xff, &err);
++	sys_write(dev, 0xfa, 0x00, &err);
++	sys_write(dev, 0xf0, 0x03, &err);
++	usleep_range(1000, 2000);
++	for (i = 0; i < FW_SIZE_T2; i += 16)
++		dm_write_block(dev, dev->client->addr, 0xf1, fw->data + i,
++			       min(FW_SIZE_T2 - i, 16), &err);
++	release_firmware(fw);
++	sys_write(dev, 0xf0, 0x04, &err);
++	sum[0] = sys_read(dev, 0xf9, &err);
++	sum[1] = sys_read(dev, 0xfa, &err);
++	if (err)
++		return err;
++	if (sum[0] != 0x5f || sum[1] != 0xc7) {
++		dev_err(&dev->client->dev, "DVB-T2 firmware: checksum %02x%02x\n",
++			sum[0], sum[1]);
++		return -EIO;
++	}
++	t2_reset(dev, &err);
++	dev->fw_t2 = !err;
++	return err;
++}
++
++static void t2_set_bandwidth(struct m88dm6000 *dev, u32 hz, int *err)
++{
++	static const u8 regs[] = {
++		0x24, 0x31, 0x32, 0x35, 0x36, 0x2f, 0x2e, 0x2d, 0x85, 0x86, 0x60,
++	};
++	static const u8 vals[][ARRAY_SIZE(regs)] = {
++		{ 0x00, 0xca, 0x00, 0x8a, 0x22, 0x22, 0x66, 0x66, 0x28, 0xa2, 0xd2 },
++		{ 0x01, 0xe6, 0x00, 0x39, 0x22, 0x29, 0x99, 0x9a, 0x23, 0x8e, 0xd0 },
++		{ 0x02, 0x0d, 0x01, 0xcf, 0x33, 0x33, 0x33, 0x33, 0x1e, 0x7a, 0xd0 },
++		{ 0x03, 0xca, 0x00, 0x2c, 0x33, 0x40, 0xa3, 0xd7, 0x19, 0x66, 0xd0 },
++		{ 0x04, 0xca, 0x00, 0xe7, 0x73, 0xe9, 0xbf, 0x1f, 0x08, 0x33, 0xd0 },
++	};
++	int i, bw = hz == 7000000 ? 1 : hz == 6000000 ? 2 : hz == 5000000 ? 3 :
++		    hz == 1712000 ? 4 : 0;
++
++	for (i = 0; i < ARRAY_SIZE(regs); i++)
++		sys_write(dev, regs[i], vals[bw][i], err);
++}
++
++static int t2_open(struct m88dm6000 *dev)
++{
++	static const struct m88dm6000_reg init[] = {
++		{ 0x1e, 0x13 }, { 0x1f, 0x10 }, { 0x5f, 0x50 }, { 0x51, 0xdd },
++		{ 0x53, 0x40 }, { 0x55, 0xf7 }, { 0x50, 0x50 }, { 0xf0, 0x00 },
++		{ 0x20, 0x23 }, { 0x2f, 0x22 }, { 0x2e, 0x66 }, { 0x2d, 0xad },
++		{ 0x29, 0x2c }, { 0x28, 0x71 }, { 0x27, 0xc7 }, { 0x32, 0x00 },
++		{ 0x31, 0xca }, { 0x35, 0x8a }, { 0x36, 0x22 }, { 0x85, 0x25 },
++		{ 0x86, 0xc6 }, { 0x87, 0x16 }, { 0x88, 0x39 }, { 0x30, 0x00 },
++		{ 0x33, 0x00 }, { 0x9d, 0x00 }, { 0xb1, 0xff }, { 0x80, 0x10 },
++		{ 0x81, 0x40 }, { 0x7f, 0x2b }, { 0xbf, 0x1f }, { 0x87, 0x16 },
++		{ 0x88, 0x39 }, { 0x8c, 0x20 }, { 0x8d, 0x16 }, { 0x8e, 0x70 },
++		{ 0x8f, 0x70 }, { 0x61, 0x30 }, { 0x62, 0x30 }, { 0x6e, 0x80 },
++		{ 0xe8, 0x30 }, { 0x49, 0x82 }, { 0x72, 0x00 }, { 0xd0, 0x32 },
++		{ 0xf0, 0x04 }, { 0x74, 0x04 }, { 0x89, 0x19 }, { 0x84, 0xb4 },
++		{ 0x82, 0x2f },
++	}, indexed[] = {
++		{ 0x49, 0x06 }, { 0x48, 0x02 },
++	}, indexed2[] = {
++		{ 0x66, 0x88 }, { 0x67, 0x02 }, { 0x68, 0xf1 }, { 0x6a, 0x88 },
++		{ 0x6b, 0x01 }, { 0x6c, 0x1d }, { 0x6d, 0x02 }, { 0x6e, 0xcb },
++		{ 0x6f, 0x00 }, { 0x70, 0x1a }, { 0x71, 0x01 }, { 0x72, 0xd8 },
++		{ 0x73, 0x02 }, { 0x74, 0x58 }, { 0x75, 0x07 }, { 0x76, 0xd2 },
++		{ 0x77, 0x02 }, { 0x78, 0x88 }, { 0x79, 0x01 }, { 0x7a, 0x97 },
++		{ 0x7b, 0x07 }, { 0x7c, 0xb2 },
++	}, init2[] = {
++		{ 0x7a, 0x04 }, { 0xec, 0x41 }, { 0x76, 0x11 }, { 0x77, 0x94 },
++	}, indexed3[] = {
++		{ 0x24, 0x7f }, { 0x40, 0x07 }, { 0x41, 0x07 }, { 0x42, 0x07 },
++		{ 0x27, 0xdc },
++	};
++	u32 val;
++	int i, ret, err = 0;
++
++	tc_power(dev, MODE_T2, true, &err);
++	if (err)
++		return err;
++	ret = t2_load_firmware(dev);
++	if (ret)
++		return ret;
++	dm_write_table(dev, dev->client->addr, init, ARRAY_SIZE(init), &err);
++	for (i = 0; i < ARRAY_SIZE(indexed); i++)
++		t2_write_indexed(dev, indexed[i].reg, indexed[i].val, &err);
++	sys_write(dev, 0x73, 0x00, &err);
++	for (i = 0; i < ARRAY_SIZE(indexed2); i++)
++		t2_write_indexed(dev, indexed2[i].reg, indexed2[i].val, &err);
++	dm_write_table(dev, dev->client->addr, init2, ARRAY_SIZE(init2), &err);
++	for (i = 0; i < ARRAY_SIZE(indexed3); i++)
++		t2_write_indexed(dev, indexed3[i].reg, indexed3[i].val, &err);
++
++	sys_update(dev, 0xec, 0x04, dev->ts_serial ? 0 : 0x04, &err);
++	if (!dev->ts_serial)
++		sys_write(dev, SYS_TS_PINS, 0x01, &err);
++
++	val = div_u64((u64)TC_IF_KHZ << 17, 225);
++	sys_write(dev, 0x27, val & 0xff, &err);
++	sys_write(dev, 0x28, val >> 8 & 0xff, &err);
++	sys_write(dev, 0x29, val >> 16 & 0xff, &err);
++	val = (TC_IF_KHZ << 15) / TC_CLOCK_KHZ;
++	sys_write(dev, 0x87, val >> 8 & 0x7f, &err);
++	sys_write(dev, 0x88, val & 0xff, &err);
++	return err;
++}
++
++static int t2_tune(struct m88dm6000 *dev)
++{
++	struct dvb_frontend *fe = &dev->fe;
++	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
++	int ret, err = 0;
++
++	/* the lower 8 bits: Enigma2 has more in the others */
++	sys_write(dev, 0x9d, c->stream_id == NO_STREAM_ID_FILTER ? 0 :
++		  c->stream_id & 0xff, &err);
++	if (fe->ops.tuner_ops.set_params) {
++		ret = fe->ops.tuner_ops.set_params(fe);
++		if (ret)
++			return ret;
++	}
++	t2_set_bandwidth(dev, c->bandwidth_hz, &err);
++	t2_reset(dev, &err);
++	return err;
++}
++
++static bool t2_locked(struct m88dm6000 *dev, int *err)
++{
++	if ((sys_read(dev, 0x6b, err) & 0xf0) != 0xb0 || *err)
++		return false;
++	return sys_read(dev, 0xe0, err) & 0x01 || sys_read(dev, 0x99, err) & 0x80;
++}
++
++/* 0.001 dB */
++static int t2_cnr(struct m88dm6000 *dev, int *err)
++{
++	u32 sum = 0;
++	int i, cnr;
++
++	for (i = 0; i < 20; i++) {
++		sum += sys_read(dev, 0x97, err);
++		sum += (sys_read(dev, 0x96, err) & 0x0f) << 8;
++	}
++	sum /= 20;
++	if (!sum)
++		return 0;
++	cnr = div_u64((u64)10000 * intlog10(sum), 1 << 24);
++	switch (sys_read(dev, 0xa1, err) >> 5) {
++	case 0:
++		cnr -= 2500;
++		break;
++	case 1:
++		cnr -= 4900;
++		break;
++	default:
++		cnr -= 7400;
++	}
++	return max(cnr, 0);
++}
++
++/*
++ * DVB-C
++ */
++static u32 c_qam(struct m88dm6000 *dev)
++{
++	switch (dev->fe.dtv_property_cache.modulation) {
++	case QAM_16:
++		return 16;
++	case QAM_32:
++		return 32;
++	case QAM_64:
++		return 64;
++	case QAM_128:
++		return 128;
++	default:
++		return 256;
++	}
++}
++
++static void c_set_symbol_rate(struct m88dm6000 *dev, u32 rate, int *err)
++{
++	bool agc = tc_read(dev, 0xe3, err) & 0x80 && tc_read(dev, 0xe4, err) & 0x80;
++	u32 val;
++	u8 taps, filter = 0x30;
++
++	val = div_u64((u64)(rate + 10) << 32, TC_CLOCK_KHZ);
++	tc_write(dev, 0x58, val >> 24, err);
++	tc_write(dev, 0x57, val >> 16 & 0xff, err);
++	tc_write(dev, 0x56, val >> 8 & 0xff, err);
++	tc_write(dev, 0x55, val & 0xff, err);
++	val = TC_CLOCK_KHZ * 2048 / rate;
++	tc_write(dev, 0x5d, val >> 8 & 0xff, err);
++	tc_write(dev, 0x5c, val & 0xff, err);
++	tc_update(dev, 0x5a, 0x80, val & 0x10000 ? 0x80 : 0, err);
++	tc_update(dev, 0x89, 0x01, rate <= 1800 ? 0x01 : 0, err);
++
++	if (rate >= 6700) {
++		taps = 0x0d;
++	} else if (rate >= 4000) {
++		taps = 0x16000 / rate;
++	} else if (rate >= 2000) {
++		filter = 0x20;
++		taps = 0xe000 / rate;
++	} else {
++		filter = 0x10;
++		taps = 0x7000 / rate;
++	}
++	tc_write(dev, 0x6f, taps, err);
++	tc_write(dev, 0x12, filter, err);
++	agc = agc && rate >= 3000;
++	tc_write(dev, 0x6c, agc ? 0x14 : 0x16, err);
++	tc_write(dev, 0x6d, agc ? 0x0e : 0x10, err);
++	tc_write(dev, 0x6e, agc ? 0x36 : 0x18, err);
++}
++
++static void c_set_qam(struct m88dm6000 *dev, u32 qam, int *err)
++{
++	/* 0x00, 0x4a, 0x44, 0x4c, 0x4d, 0x74 */
++	static const u8 vals[5][6] = {
++		{ 0x08, 0x0f, 0xaa, 0x0c, 0xf7, 0x0e },
++		{ 0x18, 0xfb, 0xaa, 0x0c, 0xf7, 0x0e },
++		{ 0x48, 0xcd, 0xaa, 0x0c, 0xf7, 0x0e },
++		{ 0x28, 0xff, 0xa9, 0x08, 0xf5, 0x0e },
++		{ 0x38, 0xcd, 0xa9, 0x08, 0xf5, 0x12 },
++	};
++	const u8 *val = vals[ilog2(qam) - 4];
++	bool agc = tc_read(dev, 0xe3, err) & 0x80 && tc_read(dev, 0xe4, err) & 0x80;
++	u8 ts = tc_read(dev, 0xc2, err) & 0xf8;
++
++	ts |= qam == 256 && !agc ? 0x01 : 0x02;
++	if (qam == 16 || qam == 32)
++		tc_write(dev, 0x6e, 0x18, err);
++	tc_write(dev, 0x00, val[0], err);
++	tc_update(dev, 0x88, 0x08, 0x08, err);
++	tc_write(dev, 0x4b, 0xff, err);
++	tc_write(dev, 0x4a, val[1], err);
++	tc_update(dev, 0x88, 0x08, 0, err);
++	tc_write(dev, 0xc2, ts, err);
++	tc_write(dev, 0x44, val[2], err);
++	tc_write(dev, 0x4c, val[3], err);
++	tc_write(dev, 0x4d, val[4], err);
++	tc_write(dev, 0x74, val[5], err);
++}
++
++static int c_open(struct m88dm6000 *dev)
++{
++	int err = 0;
++
++	tc_power(dev, MODE_C, true, &err);
++	return err;
++}
++
++static int c_tune(struct m88dm6000 *dev)
++{
++	static const struct m88dm6000_reg init[] = {
++		{ 0x00, 0x48 }, { 0x01, 0x09 }, { 0xfb, 0x0a }, { 0xfc, 0x0b },
++		{ 0x02, 0x0b }, { 0x03, 0x18 }, { 0x05, 0x0d }, { 0x36, 0x80 },
++		{ 0x43, 0x40 }, { 0x55, 0x7a }, { 0x56, 0xd9 }, { 0x57, 0xdf },
++		{ 0x58, 0x39 }, { 0x5a, 0x00 }, { 0x5c, 0x71 }, { 0x5d, 0x23 },
++		{ 0xf9, 0x08 }, { 0x61, 0x40 }, { 0x62, 0x0a }, { 0xde, 0x00 },
++		{ 0xa0, 0x03 }, { 0xdf, 0x81 }, { 0xfa, 0x40 }, { 0x37, 0x10 },
++		{ 0xf0, 0x40 }, { 0xf2, 0x9c }, { 0xf3, 0x40 }, { 0x30, 0xff },
++		{ 0x31, 0x00 }, { 0x32, 0x00 }, { 0x33, 0x00 }, { 0x35, 0x32 },
++		{ 0x39, 0x00 }, { 0x3a, 0x00 }, { 0xf1, 0xff }, { 0xf4, 0x00 },
++		{ 0xf5, 0x40 }, { 0x42, 0x24 }, { 0x92, 0x7f }, { 0x93, 0x91 },
++		{ 0x95, 0x00 }, { 0x2b, 0x33 }, { 0x2a, 0x2a }, { 0x2e, 0x80 },
++		{ 0x25, 0x25 }, { 0x2d, 0xff }, { 0x26, 0xff }, { 0x27, 0x00 },
++		{ 0x24, 0x25 }, { 0xa4, 0xff }, { 0xf6, 0x4e }, { 0xf7, 0x20 },
++		{ 0x89, 0x02 }, { 0x14, 0x08 }, { 0x6f, 0x0d }, { 0x10, 0xff },
++		{ 0x11, 0x00 }, { 0x12, 0x30 }, { 0x13, 0x23 }, { 0x60, 0x00 },
++		{ 0x69, 0x00 }, { 0x6a, 0x03 }, { 0xe0, 0x75 }, { 0x4e, 0xd8 },
++		{ 0x88, 0x80 }, { 0x52, 0x79 }, { 0x53, 0x03 }, { 0x59, 0x30 },
++		{ 0x5e, 0x02 }, { 0x5f, 0x0f }, { 0x71, 0x03 }, { 0x72, 0x12 },
++		{ 0x73, 0x12 },
++	}, tail[] = {
++		{ 0x6d, 0xa3 }, { 0x6f, 0x00 }, { 0x75, 0x18 }, { 0x7f, 0x71 },
++	}, tail2[] = {
++		{ 0xe5, 0xa6 }, { 0xe8, 0x3b }, { 0xf0, 0x83 }, { 0xf4, 0x0f },
++	}, tail3[] = {
++		{ 0xfc, 0xc1 }, { 0xfd, 0x13 }, { 0xfe, 0x50 },
++	};
++	struct dvb_frontend *fe = &dev->fe;
++	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
++	u32 qam = c_qam(dev), rate = c->symbol_rate / 1000;
++	bool inverted = c->inversion == INVERSION_ON;
++	int ret, err = 0;
++
++	if (rate < 870 || rate > 9000)
++		return -EINVAL;
++	tc_write(dev, 0x84, 0x00, &err);
++	tc_write(dev, 0x84, 0x40, &err);
++	if (fe->ops.tuner_ops.set_params) {
++		ret = fe->ops.tuner_ops.set_params(fe);
++		if (ret)
++			return ret;
++	}
++	dm_write_table(dev, dev->addr_tc, init, ARRAY_SIZE(init), &err);
++	tc_write(dev, 0x90, qam == 256 ? 0x07 : 0x06, &err);
++	tc_write(dev, 0xa3, qam == 256 ? 0x8b : 0x0d, &err);
++	c_set_symbol_rate(dev, rate, &err);
++	c_set_qam(dev, qam, &err);
++	tc_write(dev, 0x83, inverted ? 0x08 : 0x00, &err);
++	tc_write(dev, 0xc0, dev->ts_serial ? 0x47 : 0x43, &err);
++	tc_write(dev, 0xe2, dev->ts_serial ? 0x02 : 0x06, &err);
++	tc_update(dev, 0xc2, 0x38, 0, &err);
++	tc_write(dev, 0xc1, 0x00, &err);
++
++	/* what the later revision of the core has other */
++	tc_update(dev, 0x00, 0x80, 0x80, &err);
++	tc_write(dev, 0x01, 0x42, &err);
++	tc_write(dev, 0x01, 0x62, &err);
++	tc_write(dev, 0x02, qam >= 128 ? 0x10 : 0x60, &err);
++	tc_update(dev, 0x03, 0x30, 0x30, &err);
++	tc_write(dev, 0x04, 0x88, &err);
++	tc_write(dev, 0x24, 0xff, &err);
++	tc_write(dev, 0x25, 0x00, &err);
++	tc_write(dev, 0x26, 0xfa, &err);
++	tc_write(dev, 0x27, 0x80, &err);
++	tc_update(dev, 0x5f, 0xc0, 0, &err);
++	tc_write(dev, 0x62, qam == 16 ? 0x18 : 0x28, &err);
++	tc_write(dev, 0x6c, qam <= 128 && qam != 64 ? 0x52 : 0x62, &err);
++	dm_write_table(dev, dev->addr_tc, tail, ARRAY_SIZE(tail), &err);
++	tc_update(dev, 0x93, 0x80, 0, &err);
++	dm_write_table(dev, dev->addr_tc, tail2, ARRAY_SIZE(tail2), &err);
++	tc_update(dev, 0xf9, 0x07, 0x02, &err);
++	tc_write(dev, 0xfb, qam <= 32 ? 0x24 : 0x44, &err);
++	dm_write_table(dev, dev->addr_tc, tail3, ARRAY_SIZE(tail3), &err);
++	tc_write(dev, 0x2a, qam <= 32 ? 0x2a : 0x2c, &err);
++	/* the 5 MHz of the tuner */
++	tc_write(dev, 0x16, inverted ? 0x13 : 0xec, &err);
++	tc_write(dev, 0x17, inverted ? 0x8e : 0x72, &err);
++
++	tc_write(dev, 0x80, 0x01, &err);
++	tc_write(dev, 0x82, 0x00, &err);
++	usleep_range(1000, 2000);
++	tc_write(dev, 0x80, 0x00, &err);
++	usleep_range(10000, 11000);
++	return err;
++}
++
++static bool c_locked(struct m88dm6000 *dev, int *err)
++{
++	int i;
++
++	if (tc_read(dev, 0x80, err) < 6)
++		return tc_read(dev, 0xdf, err) & 0x80 &&
++		       (tc_read(dev, 0x91, err) & 0x23) == 0x03 &&
++		       tc_read(dev, 0x43, err) & 0x08 && !*err;
++	for (i = 0; i < 10; i++)
++		if ((tc_read(dev, 0x85, err) & 0x11) != 0x11)
++			return false;
++	return !*err;
++}
++
++/* 0.001 dB */
++static int c_cnr(struct m88dm6000 *dev, int *err)
++{
++	static const int max_cnr[] = { 34080, 37600, 40310, 43720, 46390 };
++	static const int min_cnr[] = { 15000, 18000, 21000, 24000, 27000 };
++	int i, qam = ilog2(c_qam(dev)) - 4;
++	u32 noise = 0;
++
++	if ((tc_read(dev, 0x91, err) & 0x23) != 0x03)
++		return 0;
++	for (i = 0; i < 30; i++) {
++		noise += tc_read(dev, 0x08, err) << 8;
++		noise += tc_read(dev, 0x07, err);
++	}
++	noise /= 30;
++	if (!noise)
++		return max_cnr[qam];
++	if (noise > 80)
++		return min_cnr[qam];
++	return max_cnr[qam] - div_u64((u64)10000 * intlog10(noise), 1 << 24);
++}
++
++/*
++ * One of them at a time
++ */
++static enum m88dm6000_mode m88dm6000_wanted(struct dvb_frontend *fe)
++{
++	switch (fe->dtv_property_cache.delivery_system) {
++	case SYS_DVBS:
++	case SYS_DVBS2:
++		return MODE_S2;		/* both in the same demodulator */
++	case SYS_DVBT:
++		return MODE_T;
++	case SYS_DVBT2:
++		return MODE_T2;
++	case SYS_DVBC_ANNEX_A:
++	case SYS_DVBC_ANNEX_C:
++		return MODE_C;
++	default:
++		return MODE_NONE;
++	}
++}
++
++static int m88dm6000_close(struct m88dm6000 *dev)
++{
++	int err = 0;
++
++	if (dev->mode == MODE_S2)
++		s2_close(dev, &err);
++	else if (dev->mode != MODE_NONE)
++		tc_power(dev, dev->mode, false, &err);
++	dev->mode = MODE_NONE;
++	dev->status = 0;
++	return err;
++}
++
++static int m88dm6000_open(struct m88dm6000 *dev, enum m88dm6000_mode mode)
++{
++	struct dvb_frontend *fe = &dev->fe;
++	int ret;
++
++	if (mode == MODE_NONE)
++		return -EINVAL;
++	if (dev->mode == mode)
++		return 0;
++	ret = m88dm6000_close(dev);
++	if (ret)
++		return ret;
++	m88dm6000_use_tuner(dev, mode == MODE_S2 ? M88DM6000_TUNER_SAT :
++			    M88DM6000_TUNER_TERR);
++	switch (mode) {
++	case MODE_T:
++		ret = t_open(dev);
++		break;
++	case MODE_T2:
++		ret = t2_open(dev);
++		break;
++	case MODE_C:
++		ret = c_open(dev);
++		break;
++	default:
++		ret = s2_open(dev);
++	}
++	dev->mode = mode;
++	if (!ret && fe->ops.tuner_ops.init)
++		ret = fe->ops.tuner_ops.init(fe);
++	if (ret) {
++		dev_err(&dev->client->dev, "switching to %d failed: %d\n", mode,
++			ret);
++		m88dm6000_close(dev);
++	}
++	return ret;
++}
++
++static int m88dm6000_set_frontend(struct dvb_frontend *fe)
++{
++	struct m88dm6000 *dev = fe->demodulator_priv;
++	int ret;
++
++	ret = m88dm6000_open(dev, m88dm6000_wanted(fe));
++	if (ret)
++		return ret;
++	dev->status = 0;
++	switch (dev->mode) {
++	case MODE_T:
++		return t_tune(dev);
++	case MODE_T2:
++		return t2_tune(dev);
++	case MODE_C:
++		return c_tune(dev);
++	default:
++		return s2_tune(dev);
++	}
++}
++
++/* Signal to noise ratio and level for the statistics */
++static int m88dm6000_measure(struct m88dm6000 *dev, bool locked)
++{
++	struct dvb_frontend *fe = &dev->fe;
++	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
++	int cnr = 0, err = 0;
++	u16 level;
++
++	if (locked) {
++		switch (dev->mode) {
++		case MODE_T:
++			cnr = t_cnr(dev, &err);
++			break;
++		case MODE_T2:
++			cnr = t2_cnr(dev, &err);
++			break;
++		case MODE_C:
++			cnr = c_cnr(dev, &err);
++			break;
++		default:
++			cnr = s2_cnr(dev, &err);
++		}
++	}
++	if (err)
++		return err;
++	dev->stats_time = jiffies;
++	c->cnr.len = 1;
++	c->cnr.stat[0].scale = locked ? FE_SCALE_DECIBEL :
++					FE_SCALE_NOT_AVAILABLE;
++	c->cnr.stat[0].svalue = cnr;
++	c->strength.len = 1;
++	c->strength.stat[0].scale = FE_SCALE_NOT_AVAILABLE;
++	if (fe->ops.tuner_ops.get_rf_strength &&
++	    !fe->ops.tuner_ops.get_rf_strength(fe, &level)) {
++		c->strength.stat[0].scale = FE_SCALE_RELATIVE;
++		c->strength.stat[0].uvalue = level;
++	}
++	return 0;
++}
++
++/*
++ * The core asks for the status of a locked channel every few seconds only, and
++ * the values right after the lock are not settled: measure when asked for them.
++ */
++static void m88dm6000_refresh(struct m88dm6000 *dev)
++{
++	if (dev->status & FE_HAS_LOCK &&
++	    dev->mode == m88dm6000_wanted(&dev->fe) &&
++	    time_after(jiffies, dev->stats_time + HZ / 2))
++		m88dm6000_measure(dev, true);
++}
++
++static int m88dm6000_read_status(struct dvb_frontend *fe,
++				 enum fe_status *status)
++{
++	struct m88dm6000 *dev = fe->demodulator_priv;
++	bool locked = false;
++	int err = 0;
++
++	*status = 0;
++	if (dev->mode == MODE_NONE || dev->mode != m88dm6000_wanted(fe))
++		return 0;
++	switch (dev->mode) {
++	case MODE_T:
++		locked = t_locked(dev, &err);
++		break;
++	case MODE_T2:
++		locked = t2_locked(dev, &err);
++		break;
++	case MODE_C:
++		locked = c_locked(dev, &err);
++		break;
++	default:
++		locked = s2_locked(dev, &err);
++	}
++	if (err)
++		return err;
++	if (locked)
++		*status = FE_HAS_SIGNAL | FE_HAS_CARRIER | FE_HAS_VITERBI |
++			  FE_HAS_SYNC | FE_HAS_LOCK;
++	dev->status = *status;
++	return m88dm6000_measure(dev, locked);
++}
++
++static int m88dm6000_read_snr(struct dvb_frontend *fe, u16 *snr)
++{
++	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
++
++	m88dm6000_refresh(fe->demodulator_priv);
++	/* 0.1 dB, as the m88ds3103 */
++	*snr = c->cnr.stat[0].scale == FE_SCALE_DECIBEL ?
++		div_s64(c->cnr.stat[0].svalue, 100) : 0;
++	return 0;
++}
++
++static int m88dm6000_read_signal_strength(struct dvb_frontend *fe, u16 *level)
++{
++	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
++
++	m88dm6000_refresh(fe->demodulator_priv);
++	*level = c->strength.stat[0].scale == FE_SCALE_RELATIVE ?
++		c->strength.stat[0].uvalue : 0;
++	return 0;
++}
++
++static int m88dm6000_read_ber(struct dvb_frontend *fe, u32 *ber)
++{
++	*ber = 0;
++	return 0;
++}
++
++static int m88dm6000_get_frontend(struct dvb_frontend *fe,
++				  struct dtv_frontend_properties *c)
++{
++	static const enum fe_modulation modulations[] = {
++		QPSK, PSK_8, APSK_16, APSK_32,
++	};
++	struct m88dm6000 *dev = fe->demodulator_priv;
++	const struct m88dm6000_code *code;
++	int err = 0;
++	u8 modcod;
++
++	m88dm6000_refresh(dev);
++	if (!(dev->status & FE_HAS_LOCK) || dev->mode != MODE_S2)
++		return 0;
++	code = s2_code(dev, &modcod, &err);
++	if (err)
++		return err;
++	c->fec_inner = code->fec;
++	if (c->delivery_system == SYS_DVBS2) {
++		c->modulation = modulations[modcod >> 6];
++		c->pilot = modcod & 0x20 ? PILOT_ON : PILOT_OFF;
++		switch (s2_read(dev, 0xf2, &err) & 0x03) {
++		case 0:
++			c->rolloff = ROLLOFF_35;
++			break;
++		case 1:
++			c->rolloff = ROLLOFF_25;
++			break;
++		case 2:
++			c->rolloff = ROLLOFF_20;
++			break;
++		}
++		c->inversion = s2_read(dev, 0x89, &err) & 0x80 ? INVERSION_ON :
++								 INVERSION_OFF;
++	} else {
++		c->modulation = QPSK;
++		c->rolloff = ROLLOFF_35;
++		c->inversion = s2_read(dev, 0xe0, &err) & 0x04 ? INVERSION_ON :
++								 INVERSION_OFF;
++	}
++	return err;
++}
++
++static int m88dm6000_get_tune_settings(struct dvb_frontend *fe,
++				       struct dvb_frontend_tune_settings *s)
++{
++	s->min_delay_ms = 3000;
++	return 0;
++}
++
++/*
++ * The dish: the lines of the LNB supply and the 22 kHz come from the DVB-S/S2
++ * demodulator, which is on for them
++ */
++static int m88dm6000_dish(struct m88dm6000 *dev)
++{
++	return m88dm6000_open(dev, MODE_S2);
++}
++
++static int m88dm6000_set_voltage(struct dvb_frontend *fe,
++				 enum fe_sec_voltage voltage)
++{
++	struct m88dm6000 *dev = fe->demodulator_priv;
++	int ret, err = 0;
++	u8 val;
++
++	if (m88dm6000_wanted(fe) != MODE_S2) {
++		/* 5 V for an active antenna */
++		gpiod_set_value_cansleep(dev->antenna_power,
++					 voltage != SEC_VOLTAGE_OFF);
++		return 0;
++	}
++	gpiod_set_value_cansleep(dev->antenna_power, 0);
++	if (voltage == SEC_VOLTAGE_OFF && dev->mode != MODE_S2)
++		return 0;
++	ret = m88dm6000_dish(dev);
++	if (ret)
++		return ret;
++	val = s2_read(dev, 0xa2, &err);
++	if (voltage == SEC_VOLTAGE_OFF) {
++		s2_write(dev, 0xa2, (val & 0x1c) | 0x81, &err);
++		s2_update(dev, 0xa1, 0x40, 0x40, &err);
++		return err;
++	}
++	val = (val & 0x1c) | 0x02 | (voltage == SEC_VOLTAGE_18 ? 0x01 : 0);
++	if (!dev->tone)
++		val |= 0x80;
++	s2_write(dev, 0xa2, val, &err);
++	return err;
++}
++
++static int m88dm6000_set_tone(struct dvb_frontend *fe,
++			      enum fe_sec_tone_mode tone)
++{
++	struct m88dm6000 *dev = fe->demodulator_priv;
++	int ret, err = 0;
++
++	if (m88dm6000_wanted(fe) != MODE_S2)
++		return 0;
++	ret = m88dm6000_dish(dev);
++	if (ret)
++		return ret;
++	dev->tone = tone == SEC_TONE_ON;
++	s2_update(dev, 0xa2, 0xe0, dev->tone ? 0 : 0x80, &err);
++	if (dev->tone)
++		s2_update(dev, 0xa1, 0x47, 0x04, &err);
++	return err;
++}
++
++/* the end of a message or burst */
++static int m88dm6000_diseqc_wait(struct m88dm6000 *dev, int ms)
++{
++	unsigned long timeout = jiffies + msecs_to_jiffies(ms);
++	int err = 0;
++
++	while (s2_read(dev, 0xa1, &err) & 0x40 && !err) {
++		if (time_after(jiffies, timeout)) {
++			s2_update(dev, 0xa1, 0xc0, 0x40, &err);
++			err = err ? err : -ETIMEDOUT;
++			break;
++		}
++		usleep_range(5000, 6000);
++	}
++	/* no tone after it */
++	if (!err || err == -ETIMEDOUT) {
++		int ret = 0;
++
++		s2_update(dev, 0xa2, 0xc0, 0x80, &ret);
++		err = err ? err : ret;
++	}
++	dev->tone = false;
++	return err;
++}
++
++static int m88dm6000_diseqc_send_master_cmd(struct dvb_frontend *fe,
++					    struct dvb_diseqc_master_cmd *cmd)
++{
++	struct m88dm6000 *dev = fe->demodulator_priv;
++	int i, ret, err = 0;
++
++	if (cmd->msg_len < 3 || cmd->msg_len > 6)
++		return -EINVAL;
++	ret = m88dm6000_dish(dev);
++	if (ret)
++		return ret;
++	s2_update(dev, 0xa2, 0xe0, 0, &err);
++	for (i = 0; i < cmd->msg_len; i++)
++		s2_write(dev, 0xa3 + i, cmd->msg[i], &err);
++	s2_write(dev, 0xa1, (cmd->msg_len - 1) << 3 | 0x07, &err);
++	if (err)
++		return err;
++	/* 13.5 ms a byte */
++	msleep(cmd->msg_len * 27 / 2);
++	return m88dm6000_diseqc_wait(dev, 100);
++}
++
++static int m88dm6000_diseqc_send_burst(struct dvb_frontend *fe,
++				       enum fe_sec_mini_cmd burst)
++{
++	struct m88dm6000 *dev = fe->demodulator_priv;
++	int ret, err = 0;
++
++	ret = m88dm6000_dish(dev);
++	if (ret)
++		return ret;
++	s2_update(dev, 0xa2, 0xe0, 0, &err);
++	s2_write(dev, 0xa1, burst == SEC_MINI_B ? 0x01 : 0x02, &err);
++	if (err)
++		return err;
++	usleep_range(13000, 14000);
++	return m88dm6000_diseqc_wait(dev, 40);
++}
++
++static int m88dm6000_init_fe(struct dvb_frontend *fe)
++{
++	/* what is needed is only known with the delivery system */
++	return 0;
++}
++
++static int m88dm6000_sleep(struct dvb_frontend *fe)
++{
++	struct m88dm6000 *dev = fe->demodulator_priv;
++
++	gpiod_set_value_cansleep(dev->antenna_power, 0);
++	return m88dm6000_close(dev);
++}
++
++/* for the signal level in ts2020 */
++int m88dm6000_get_agc_pwm(struct dvb_frontend *fe, u8 *pwm)
++{
++	struct m88dm6000 *dev = fe->demodulator_priv;
++	int err = 0;
++
++	*pwm = 0;
++	if (dev->mode == MODE_S2)
++		*pwm = s2_read(dev, 0x3f, &err);
++	return err;
++}
++EXPORT_SYMBOL_GPL(m88dm6000_get_agc_pwm);
++
++static void m88dm6000_release(struct dvb_frontend *fe)
++{
++	struct m88dm6000 *dev = fe->demodulator_priv;
++	int i;
++
++	/* the core has released the tuner in use */
++	for (i = 0; i < ARRAY_SIZE(dev->tuner); i++) {
++		if (i == dev->tuner_now || !dev->tuner[i].ops.release)
++			continue;
++		fe->tuner_priv = dev->tuner[i].priv;
++		dev->tuner[i].ops.release(fe);
++	}
++}
++
++static const struct dvb_frontend_ops m88dm6000_ops = {
++	.delsys = { SYS_DVBS, SYS_DVBS2, SYS_DVBT, SYS_DVBT2,
++		    SYS_DVBC_ANNEX_A },	/* m88dm6000_set_delsys() */
++	.info = {
++		.name = "Montage M88DM6000",
++		.frequency_min_hz = 42 * MHz,
++		.frequency_max_hz = 2150 * MHz,
++		.frequency_stepsize_hz = 0,
++		.symbol_rate_min = 870000,
++		.symbol_rate_max = 45000000,
++		.caps = FE_CAN_INVERSION_AUTO | FE_CAN_FEC_1_2 |
++			FE_CAN_FEC_2_3 | FE_CAN_FEC_3_4 | FE_CAN_FEC_4_5 |
++			FE_CAN_FEC_5_6 | FE_CAN_FEC_6_7 | FE_CAN_FEC_7_8 |
++			FE_CAN_FEC_8_9 | FE_CAN_FEC_AUTO | FE_CAN_QPSK |
++			FE_CAN_QAM_16 | FE_CAN_QAM_32 | FE_CAN_QAM_64 |
++			FE_CAN_QAM_128 | FE_CAN_QAM_256 | FE_CAN_QAM_AUTO |
++			FE_CAN_TRANSMISSION_MODE_AUTO |
++			FE_CAN_GUARD_INTERVAL_AUTO | FE_CAN_HIERARCHY_AUTO |
++			FE_CAN_MUTE_TS | FE_CAN_2G_MODULATION |
++			FE_CAN_MULTISTREAM,
++	},
++	.release = m88dm6000_release,
++	.init = m88dm6000_init_fe,
++	.sleep = m88dm6000_sleep,
++	.get_tune_settings = m88dm6000_get_tune_settings,
++	.set_frontend = m88dm6000_set_frontend,
++	.get_frontend = m88dm6000_get_frontend,
++	.read_status = m88dm6000_read_status,
++	.read_ber = m88dm6000_read_ber,
++	.read_snr = m88dm6000_read_snr,
++	.read_signal_strength = m88dm6000_read_signal_strength,
++	.set_voltage = m88dm6000_set_voltage,
++	.set_tone = m88dm6000_set_tone,
++	.diseqc_send_master_cmd = m88dm6000_diseqc_send_master_cmd,
++	.diseqc_send_burst = m88dm6000_diseqc_send_burst,
++};
++
++/* after the reset: all demodulators off, the clocks of a 27 MHz crystal */
++static int m88dm6000_start(struct m88dm6000 *dev)
++{
++	int reg, err = 0;
++
++	for (reg = SYS_CLOCK; reg <= SYS_TS_SOURCE; reg++)
++		sys_write(dev, reg, 0x00, &err);
++	sys_write(dev, 0x09, 0x04, &err);
++	pll_write(dev, 0x1c, 0x46, &err);
++	pll_write(dev, 0x18, 0x4a, &err);
++	pll_write(dev, PLL_TS_DRIVE, 0xa0, &err);
++	pll_write(dev, PLL_S2_POWER, 0x01, &err);
++	pll_write(dev, 0x08, 0xa0, &err);
++	dev->sys_reset = sys_read(dev, SYS_RESET, &err) & 0xe0;
++	sys_set_reset(dev, 0x0f, 0x0f, &err);
++	sys_set_reset(dev, 0x0f, 0x00, &err);
++	return err;
++}
++
++static int m88dm6000_probe(struct i2c_client *client)
++{
++	struct m88dm6000_config *config = client->dev.platform_data;
++	struct m88dm6000 *dev;
++	int ret, err = 0;
++	u8 id, rev, id_s2 = 0;
++
++	if (!config || !config->fe || !config->tuner_i2c)
++		return -EINVAL;
++	dev = devm_kzalloc(&client->dev, sizeof(*dev), GFP_KERNEL);
++	if (!dev)
++		return -ENOMEM;
++	dev->client = client;
++	dev->antenna_power = config->antenna_power;
++	dev->ts_serial = config->ts_serial;
++	/* the strap of the control part moves DVB-T and DVB-C as well */
++	dev->addr_tc = client->addr >= 0x0e ? 0x1d : 0x1c;
++
++	id = sys_read(dev, 0x00, &err);
++	rev = sys_read(dev, 0x01, &err);
++	if (err)
++		return -ENODEV;
++	err = m88dm6000_start(dev);
++	if (err)
++		return err;
++	/* the DVB-S/S2 demodulator answers once it has its clock */
++	sys_update(dev, SYS_CLOCK, 0, SYS_CLOCK_S2, &err);
++	sys_update(dev, SYS_ENABLE, 0, SYS_ENABLE_S2, &err);
++	pll_write(dev, PLL_S2_POWER, 0x00, &err);
++	usleep_range(5000, 6000);
++	if (err)
++		return err;
++	for (dev->addr_s2 = 0x68; dev->addr_s2 <= 0x6b; dev->addr_s2++) {
++		err = 0;
++		id_s2 = s2_read(dev, 0x00, &err);
++		if (!err && id_s2 >> 1 == 0x70)
++			break;
++	}
++	if (dev->addr_s2 > 0x6b) {
++		dev_info(&client->dev, "id %02x %02x, no DVB-S/S2 part\n", id,
++			 rev);
++		return -ENODEV;
++	}
++	err = 0;
++	s2_close(dev, &err);
++	if (err)
++		return err;
++
++	dev->muxc = i2c_mux_alloc(client->adapter, &client->dev, 1, 0, 0,
++				  m88dm6000_select, m88dm6000_deselect);
++	if (!dev->muxc)
++		return -ENOMEM;
++	dev->muxc->priv = dev;
++	ret = i2c_mux_add_adapter(dev->muxc, 0, 0);
++	if (ret)
++		return ret;
++
++	dev->fe.ops = m88dm6000_ops;
++	dev->fe.demodulator_priv = dev;
++	i2c_set_clientdata(client, dev);
++	*config->fe = &dev->fe;
++	*config->tuner_i2c = dev->muxc->adapter[0];
++	dev_info(&client->dev,
++		 "Montage M88DM6000, id %02x %02x, DVB-S/S2 at 0x%02x, DVB-T/C at 0x%02x\n",
++		 id, rev, dev->addr_s2, dev->addr_tc);
++	return 0;
++}
++
++static void m88dm6000_remove(struct i2c_client *client)
++{
++	struct m88dm6000 *dev = i2c_get_clientdata(client);
++
++	i2c_mux_del_adapters(dev->muxc);
++}
++
++static const struct i2c_device_id m88dm6000_id[] = {
++	{ "m88dm6000" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, m88dm6000_id);
++
++static struct i2c_driver m88dm6000_driver = {
++	.driver = {
++		.name = "m88dm6000",
++		.suppress_bind_attrs = true,
++	},
++	.probe = m88dm6000_probe,
++	.remove = m88dm6000_remove,
++	.id_table = m88dm6000_id,
++};
++module_i2c_driver(m88dm6000_driver);
++
++MODULE_DESCRIPTION("Montage M88DM6000 DVB-S/S2, DVB-T/T2 and DVB-C demodulator");
++MODULE_LICENSE("GPL");
++MODULE_FIRMWARE(M88DM6000_FW_S2);
++MODULE_FIRMWARE(M88DM6000_FW_T);
++MODULE_FIRMWARE(M88DM6000_FW_T2);
+diff --git a/drivers/media/dvb-frontends/m88dm6000.h b/drivers/media/dvb-frontends/m88dm6000.h
+new file mode 100644
+index 0000000..a447248
+--- /dev/null
++++ b/drivers/media/dvb-frontends/m88dm6000.h
+@@ -0,0 +1,56 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Montage M88DM6000 DVB-S/S2, DVB-T/T2 and DVB-C demodulator
++ */
++#ifndef __M88DM6000_H__
++#define __M88DM6000_H__
++
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <media/dvb_frontend.h>
++
++/*
++ * The platform data of the I2C client "m88dm6000", which sits at the address
++ * of the control part of the chip (0x0c to 0x0f).
++ */
++struct m88dm6000_config {
++	/* gets the frontend */
++	struct dvb_frontend **fe;
++	/* gets the bus of the tuners, behind the repeater of the chip */
++	struct i2c_adapter **tuner_i2c;
++	/* 5 V for an active antenna on the DVB-T input, may be NULL */
++	struct gpio_desc *antenna_power;
++	bool ts_serial;
++};
++
++/*
++ * A tuner driver leaves its functions in fe->ops.tuner_ops. The chip has two
++ * tuners, for satellite and for antenna or cable: call this after each one.
++ */
++enum m88dm6000_tuner {
++	M88DM6000_TUNER_SAT,
++	M88DM6000_TUNER_TERR,
++};
++
++#if IS_REACHABLE(CONFIG_DVB_M88DM6000)
++void m88dm6000_take_tuner(struct dvb_frontend *fe, enum m88dm6000_tuner which);
++/* what is left without one of the tuners */
++void m88dm6000_set_delsys(struct dvb_frontend *fe, bool sat, bool terr);
++/* for struct ts2020_config */
++int m88dm6000_get_agc_pwm(struct dvb_frontend *fe, u8 *pwm);
++#else
++static inline void m88dm6000_take_tuner(struct dvb_frontend *fe,
++					enum m88dm6000_tuner which)
++{
++}
++static inline void m88dm6000_set_delsys(struct dvb_frontend *fe, bool sat,
++					bool terr)
++{
++}
++static inline int m88dm6000_get_agc_pwm(struct dvb_frontend *fe, u8 *pwm)
++{
++	return -ENODEV;
++}
++#endif
++
++#endif

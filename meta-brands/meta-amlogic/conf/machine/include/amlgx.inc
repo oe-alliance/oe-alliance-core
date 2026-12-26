@@ -61,6 +61,8 @@ MACHINE_EXTRA_RDEPENDS += "amlgx-dvb-usb"
 # Realtek RTL8189FS/RTL8189FTV (SDIO WLAN), e.g. Mutant Legend: mainline has no driver for it;
 # udev loads the module only where the card is. As on amlx3sd/amlx4sd (amlsd.inc).
 MACHINE_EXTRA_RRECOMMENDS += "rtl8189fs"
+# Realtek RTL8189ES (SDIO 024c:8179), e.g. Amiko A5 Combo: the same way
+MACHINE_EXTRA_RRECOMMENDS += "rtl8189es"
 # Qualcomm QCA9377 (SDIO 0271:0701), e.g. Mecool KII Pro: mainline ath10k_sdio, loaded by
 # udev only where the card is. The firmware (firmware-sdio-5.bin) is in linux-firmware.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-ath10k-sdio linux-firmware-ath10k-qca9377"
@@ -81,6 +83,12 @@ MACHINE_EXTRA_RRECOMMENDS += "kernel-module-r912 kernel-module-avl6211"
 # ("beoutq,m88rs6060"): M88RS6060 with its firmware dvb-demod-m88rs6060.fw.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-cxd2841er kernel-module-av201x \
     kernel-module-m88rs6060 firmware-dvb-demod-m88rs6060"
+# Amiko A5 Combo ("amiko,a5-combo"): M88DM6000 with its three firmware files, TS2022 for
+# satellite and MxL603 for antenna and cable
+MACHINE_EXTRA_RRECOMMENDS += "kernel-module-m88dm6000 kernel-module-ts2020 kernel-module-mxl603 \
+    firmware-dvb-demod-m88dm6000"
+# Card reader of the SoC as /dev/sci0, for softcams (Amiko A5 Combo)
+MACHINE_EXTRA_RRECOMMENDS += "kernel-module-meson-sci"
 # GPU, RTC for wakeup
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-lima kernel-module-panfrost kernel-module-rtc-meson-vrtc"
 # Power button of the device as gpio-keys-polled (Mecool KII Pro, Phicomm N1, P230, Khadas VIM,

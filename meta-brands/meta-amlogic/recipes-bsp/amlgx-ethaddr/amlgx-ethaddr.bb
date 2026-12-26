@@ -1,9 +1,10 @@
 SUMMARY = "Factory MAC address of eth0 on the generic GXL SD image"
-DESCRIPTION = "Sets the MAC address the vendor U-Boot reads from its key storage (ethaddr) and the SD boot script passes as mac= on eth0, which the mainline stmmac driver would otherwise give a random address. A copy of wetek-ethaddr (meta-wetek)."
+DESCRIPTION = "Sets the MAC address the vendor U-Boot reads from its key storage (ethaddr) and the SD boot script passes as mac= on eth0, which the mainline stmmac driver would otherwise give a random address, or a fixed one made from the eMMC number where there is none. A copy of wetek-ethaddr (meta-wetek)."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
 COMPATIBLE_MACHINE = "^amlgx$"
+PR = "r1"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 INHIBIT_DEFAULT_DEPS = "1"
 

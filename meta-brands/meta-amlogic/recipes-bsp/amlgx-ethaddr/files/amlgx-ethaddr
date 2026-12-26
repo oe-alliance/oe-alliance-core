@@ -5,6 +5,10 @@
 # driver does not look there, so set it on the interface given (eth0).
 #
 # udev calls this when the interface appears, before anything brings it up.
+# Without an address in its key storage U-Boot makes up another one at every start (Amiko A5
+# Combo), and the box gets another IP address each time. Such an address is marked as locally
+# administered. Take a fixed one then, made from the number of the eMMC.
+#
 # An interface that is up already goes down for the change and comes back
 # up: taking it down and leaving it there stranded the DHCP client of the
 # network hotplug, which then held the network lock for good.
@@ -18,6 +22,19 @@ for x in $(cat /proc/cmdline); do
 		;;
 	esac
 done
+case "$mac" in
+''|?[2367abefABEF]:*)
+	for card in /sys/block/mmcblk*/device; do
+		[ "$(cat "$card/type" 2>/dev/null)" = MMC ] || continue
+		hash=$(md5sum < "$card/cid")
+		mac=02
+		for i in 1 3 5 7 9; do
+			mac=$mac:$(echo "$hash" | cut -c$i-$((i + 1)))
+		done
+		break
+	done
+	;;
+esac
 [ -n "$mac" ] && [ -e "/sys/class/net/$iface" ] || exit 0
 
 lower=$(echo "$mac" | tr 'A-F' 'a-f')
@@ -27,7 +44,7 @@ up=
 ip link show dev "$iface" | grep -q '[<,]UP[,>]' && up=1
 [ -n "$up" ] && ip link set dev "$iface" down
 if ip link set dev "$iface" address "$mac"; then
-	echo "amlgx-ethaddr: $iface: factory MAC $mac" > /dev/kmsg
+	echo "amlgx-ethaddr: $iface: MAC $mac" > /dev/kmsg
 fi
 [ -n "$up" ] && ip link set dev "$iface" up
 exit 0
