@@ -6,11 +6,14 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 inherit gitpkgv python3native
 
-SRC_URI = "git://github.com/oe-alliance-kernels/gtx-u-boot.git;protocol=https;branch=2015.01 \
-           file://gtx-uboot-install"
-SRCREV = "${AUTOREV}"
+# gtx-uboot-install is gtxuboot.py of gtx-recovery, which also uses it for the boot command.
+SRC_URI = "git://github.com/oe-alliance-kernels/gtx-u-boot.git;protocol=https;branch=2015.01;name=uboot \
+           git://github.com/oe-alliance/gtx-recovery.git;protocol=https;branch=master;name=recovery;destsuffix=gtx-recovery"
+SRCREV_uboot = "${AUTOREV}"
+SRCREV_recovery = "${AUTOREV}"
+SRCREV_FORMAT = "uboot+recovery"
 PKGV = "${PV}+git${GITPKGV}"
-PR = "r0"
+PR = "r1"
 
 DEPENDS = "bison-native flex-native"
 
@@ -31,7 +34,7 @@ do_compile() {
 
 do_install() {
     install -Dm0644 ${B}/build/u-boot.img ${D}${datadir}/gtx-uboot/u-boot.img
-    install -Dm0755 ${UNPACKDIR}/gtx-uboot-install ${D}${sbindir}/gtx-uboot-install
+    install -Dm0755 ${UNPACKDIR}/gtx-recovery/gtxuboot.py ${D}${sbindir}/gtx-uboot-install
 }
 
 FILES:${PN} = "${datadir}/gtx-uboot ${sbindir}/gtx-uboot-install"
