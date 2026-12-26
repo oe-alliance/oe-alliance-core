@@ -9,7 +9,7 @@ LIC_FILES_CHKSUM = "file://${UNPACKDIR}/dream/LICENSE;md5=c79ff39f19dfec6d293b95
     file://${UNPACKDIR}/dream/fonts/LICENSE;md5=89aea4e17d99a7cacdbeed46a0096b10"
 COMPATIBLE_MACHINE = "^wetekplay$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r1"
+PR = "r2"
 
 inherit python3native
 DEPENDS = "python3-pillow-native"

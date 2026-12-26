@@ -877,6 +877,7 @@ static int offer_menu(int seconds)
 {
 	int64_t end = now_ms() + seconds * 1000, looked = 0;
 	int digit, x, y;
+	u32 frame;
 
 	if (!before)
 		return 1;
@@ -892,7 +893,9 @@ static int offer_menu(int seconds)
 			looked = now_ms();
 		}
 		wait_key(50, &digit);
-		if (FRAME_VALID(next_frame()))
+		/* once: the macro takes its argument twice */
+		frame = next_frame();
+		if (FRAME_VALID(frame))
 			any_key = 1;
 	}
 	show(before);
