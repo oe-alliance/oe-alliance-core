@@ -4,7 +4,7 @@ HOMEPAGE = "https://github.com/sferhah/boxdeck"
 MAINTAINER = "sferhah"
 SECTION = "extra"
 # BoxDeck is MIT; the video player it includes (web/vendor/mpegts.js) is Apache-2.0
-LICENSE = "MIT & Apache-2.0"
+LICENSE = "Apache-2.0 AND MIT"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=4329b13c609a08ee3a1311ccd9c86382 \
                     file://plugin/BoxDeck/web/vendor/mpegts.js.LICENSE;md5=175792518e4ac015ab6696d16c4f607e"
 
