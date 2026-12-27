@@ -4,7 +4,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec
 # SD images on the vendor kernel (amlsd) and on the mainline kernel (amlgx)
 COMPATIBLE_MACHINE = "^(amlsd|amlgx)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r7"
+PR = "r9"
 SRC_URI = "file://amlx3sd-multiboot file://amlx3sd-reboot"
 S = "${UNPACKDIR}"
 RDEPENDS:${PN} = "ofgwrite python3-ctypes"

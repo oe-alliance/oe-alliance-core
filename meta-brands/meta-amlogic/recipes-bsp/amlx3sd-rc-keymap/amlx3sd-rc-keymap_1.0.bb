@@ -4,7 +4,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec
 # SD images on the vendor kernel (amlsd) and on the mainline kernel (amlgx)
 COMPATIBLE_MACHINE = "^(amlsd|amlgx)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR = "r1"
+PR = "r2"
 
 SRC_URI = "file://amlx3sd-ir-keymap file://81-amlx3sd-remote.rules"
 S = "${UNPACKDIR}"
