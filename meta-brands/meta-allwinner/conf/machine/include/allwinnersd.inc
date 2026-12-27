@@ -12,9 +12,10 @@
 
 MACHINE_BRAND = "Allwinner"
 BRAND_OEM = "allwinner"
-# Remote control pictures and key layout of the Amlogic SD images until the remote control of
-# the box is taught.
-RCNAME = "amlx3sd"
+# Pictures of the box and its remote control: those of the box where remotes.xml has it
+# (box-pictures of oe-alliance-remote), else a neutral remote control.
+RCNAME = "allwinnersd"
+UNIVERSAL_IMAGE = "1"
 
 DEFAULTTUNE = "aarch64"
 # Not "aml..."/"meson...": Enigma2 takes such a SoC family for the Amlogic vendor kernel.
