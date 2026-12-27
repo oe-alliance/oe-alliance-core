@@ -1,0 +1,26 @@
+#!/bin/sh
+# The VL715 USB-SATA bridge of the internal bay links at 6 Gb/s, where drives get
+# CRC errors over the bay's ribbon cable. The bridge sits on USB 2.0, so 3 Gb/s
+# costs nothing. Lower the bridge's speed limit and let its firmware reset the
+# link, before anything else uses the drive. The limit stays until the bridge resets.
+dev=$1
+[ -b "$dev" ] || exit 1
+
+getReg() {
+	sg_raw -r 1 -b -t 5 "$dev" ee 01 00 00 00 $1 04 00 01 00 00 00 00 00 00 00 2>/dev/null | hexdump -v -e '1/1 "%02x"'
+}
+
+setReg() {
+	printf "\\$(printf %03o 0x$2)" | sg_raw -s 1 -i /dev/stdin -t 5 "$dev" ee 01 00 00 00 $1 05 00 01 00 00 00 00 00 00 00 >/dev/null 2>&1
+}
+
+# 0xc0: bits 7:6 link speed (0x80 = 6 Gb/s).
+status=$(getReg c0)
+[ -n "$status" ] && [ $((0x$status & 0xc0)) -eq 128 ] || exit 0
+# 0xc8: bits 7:4 speed limit (0x20 = 3 Gb/s), bit 0 holds COMRESET.
+limit=$(getReg c8)
+[ -n "$limit" ] || exit 0
+setReg c8 $(printf %02x $(((0x$limit & 0x0e) | 0x20)))
+# ATA PASS-THROUGH hardware reset: the firmware renegotiates the link.
+sg_raw -t 20 "$dev" a1 00 00 00 00 00 00 00 00 00 00 00 >/dev/null 2>&1
+echo "gtx-sata-speed: $dev link $(getReg c0)" > /dev/kmsg
