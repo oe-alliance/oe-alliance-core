@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 27 Dec 2026 13:00:00 +0100
+Subject: [PATCH] aml_dvb_extern_wrappers: attach the Montage M88RS6060
+
+The driver was renamed to gtx-m88rs6060, the wrapper still asked for m88rs6060: no driver was
+bound and no frontend appeared (Starsat SR-X77). A second try failed with -EBUSY, because the
+client of the first one stayed. platform_data was on the stack, the driver uses it on removal.
+Done as in gtx-frontend.c.
+
+Upstream-Status: Pending
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+diff --git a/aml_dvb_extern_wrappers.c b/aml_dvb_extern_wrappers.c
+index 45850cd..604e63f 100644
+--- a/aml_dvb_extern_wrappers.c
++++ b/aml_dvb_extern_wrappers.c
+@@ -193,41 +193,50 @@ struct dvb_frontend *aml_r912_attach(struct dvb_frontend *fe,
+ 	return r912_attach(fe, &r912cfg, cfg->i2c_adap);
+ }
+ 
++static DEFINE_MUTEX(aml_m88rs6060_lock);
++
+ struct dvb_frontend *aml_m88dm6k_attach(const struct demod_config *cfg)
+ {
++	/* The I2C client keeps platform_data, the driver writes *fe again when it is removed. */
++	static struct dvb_frontend *frontend;
++	static struct m88rs6060_cfg config = {
++		.fe = &frontend,
++		.clk = 27000000,
++		.i2c_wr_max = 33,
++		.tuner_adr = 0x2c,
++		.repeater_value = 0x11,
++	};
++	struct i2c_board_info info = {
++		/* the name in the id table of m88rs6060.c */
++		I2C_BOARD_INFO("gtx-m88rs6060", cfg->i2c_addr),
++		.platform_data = &config,
++	};
+ 	struct i2c_client *client;
+-	struct i2c_board_info info;
+-	struct m88rs6060_cfg m88rs6060_config;
+ 	struct dvb_frontend *fe;
+ 
+-/* settings taken from tbs5930_frontend_m88rs6060_attach */
+-	memset(&m88rs6060_config,0,sizeof(m88rs6060_config));
+-	m88rs6060_config.fe = &fe;
+-	m88rs6060_config.clk = 27000000;
+-	m88rs6060_config.i2c_wr_max = 33;
+-	m88rs6060_config.ts_mode = cfg->ts_out_mode ? MtFeTsOutMode_Parallel : MtFeTsOutMode_Serial;
+-	m88rs6060_config.demod_adr = cfg->i2c_addr;
+-	m88rs6060_config.tuner_adr = 0x2c;
+-	m88rs6060_config.repeater_value = 0x11;
++	mutex_lock(&aml_m88rs6060_lock);
++	if (READ_ONCE(frontend))
++		goto out;
+ 
++	config.demod_adr = cfg->i2c_addr;
++	config.ts_mode = cfg->ts_out_mode ? MtFeTsOutMode_Parallel : MtFeTsOutMode_Serial;
+ 	aml_dvb_extern_reset(&cfg->reset);
+-	memset(&info, 0, sizeof(struct i2c_board_info));
+-	strscpy(info.type, "m88rs6060", I2C_NAME_SIZE);
+-	info.addr = cfg->i2c_addr;
+-	info.platform_data = &m88rs6060_config;
+-	request_module(info.type);
+ 	client = i2c_new_client_device(cfg->i2c_adap, &info);
+-	if(IS_ERR_OR_NULL(client) || IS_ERR_OR_NULL(client->dev.driver)) {
+-		pr_err("M88RS6060: failed to attach i2c client\n");
+-		return NULL;
++	if (IS_ERR(client)) {
++		pr_err("M88RS6060: no i2c client (%ld)\n", PTR_ERR(client));
++		goto out;
+ 	}
+-	if (!try_module_get(client->dev.driver->owner)) {
++	if (!client->dev.driver || !READ_ONCE(frontend)) {
++		pr_err("M88RS6060: no answer at 0x%02x\n", cfg->i2c_addr);
++		/* free the address for the next try */
+ 		i2c_unregister_device(client);
+-		pr_err("M88RS6060: failed to load module?\n");
+-		return NULL;
++		WRITE_ONCE(frontend, NULL);
++		goto out;
+ 	}
+-
+ 	pr_info("M88RS6060: demod attached\n");
++out:
++	fe = READ_ONCE(frontend);
++	mutex_unlock(&aml_m88rs6060_lock);
+ 	return fe;
+ }
+ 

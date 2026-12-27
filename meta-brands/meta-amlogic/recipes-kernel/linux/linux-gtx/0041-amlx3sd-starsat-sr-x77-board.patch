@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 27 Dec 2026 12:30:00 +0100
+Subject: [PATCH] amlx3sd: Starsat SR-X77 board
+
+S905X3 with 4 GB, a Montage M88RS6060 and an RTL8822CS. Values of the device tree of the XCONN
+X-Cyber, which starts this box and finds its tuner; sm1_s905x3_4g does not start it.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+diff --git a/arch/arm64/boot/dts/amlogic/sm1_s905x3_starsat_x77_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/sm1_s905x3_starsat_x77_amlx3sd.dts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_starsat_x77_amlx3sd.dts
+@@ -0,0 +1,130 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/*
++ * Starsat SR-X77 (board S0068AB) in the amlx3sd image; the XCONN X-Cyber is nearly the same
++ * box. S905X3, 4 GB RAM, 100 Mbit LAN, RTL8822CS, Montage M88RS6060.
++ * The CPU supply is that of the GTMedia GTX Combo, not of the generic S905X3 boards.
++ */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Starsat SR-X77";
++	compatible = "starsat,sr-x77", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_starsat_x77";
++
++	/*
++	 * Memory and framebuffer as on the X-Cyber: the box starts with these values, it did not
++	 * with sm1_s905x3_4g.
++	 */
++	memory@00000000 {
++		linux,usable-memory = <0x0 0x0 0x0 0xf5000000>;
++	};
++
++	reserved-memory {
++		linux,meson-fb {
++			reg = <0x0 0x3d800000 0x0 0x800000>;
++		};
++
++		heap-fb {
++			alloc-ranges = <0x0 0x0 0x0 0x80000000>;
++		};
++	};
++
++	auge_sound {
++		/delete-property/ avout_mute-gpios;
++	};
++
++	/delete-node/ sdcard-1v8_3v3;
++
++	/* No OP-TEE in this box: the decoder takes its firmware from the image. */
++	firmware {
++		/delete-node/ optee;
++	};
++
++	gpioleds {
++		sys_led {
++			/delete-property/ linux,default-trigger;
++			gpios = <&gpio_ao GPIOAO_11 GPIO_ACTIVE_HIGH>;
++			default-state = "off";
++			retain-state-shutdown;
++		};
++	};
++
++	openvfd {
++		status = "disabled";
++	};
++
++	/* Montage M88RS6060 (27 MHz) on TS input 1, parallel. */
++	dvb-extern {
++		compatible = "amlogic, dvb-extern";
++		dev_name = "dvb-extern";
++		status = "okay";
++
++		fe_num = <1>;
++		fe0_demod = "m88dm6k";
++		fe0_i2c_adap_id = <&i2c2>;
++		fe0_demod_i2c_addr = <0x69>;
++		fe0_ts_out_mode = <1>;
++		fe0_reset_value = <0>;
++		fe0_reset_gpio = <&gpio GPIOZ_1 GPIO_ACTIVE_HIGH>;
++		fe0_ts = <1>;
++		/delete-property/ fe0_ant_poweron_value;
++		/delete-property/ fe0_ant_power_gpio;
++		/delete-property/ fe0_tuner0;
++		/delete-property/ fe0_tuner1;
++		/delete-property/ tuner_num;
++		/delete-property/ tuner0_name;
++		/delete-property/ tuner1_name;
++	};
++
++	/* TS input 1 (amlx3sd.dtsi removes it). */
++	dvb-demux {
++		ts1 = "parallel";
++		ts1_control = <0>;
++		ts1_invert = <0>;
++		pinctrl-names = "p_ts1";
++		pinctrl-0 = <&dvb_p_ts1_pins>;
++	};
++};
++
++&i2c2 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c2_master_pins2>;
++	clock-frequency = <300000>;
++};
++
++/* VDDCPU: PWM AO D, 1250 ns, table of the GTX Combo. */
++&vddcpu0 {
++	pwms = <&pwm_AO_cd MESON_PWM_1 1250 0>;
++	max-duty-cycle = <1250>;
++	regulator-min-microvolt = <720000>;
++	regulator-max-microvolt = <1020000>;
++	voltage-table = <1020000 0>, <1010000 3>, <1000000 6>, <990000 10>, <980000 13>,
++		<970000 16>, <960000 20>, <950000 23>, <940000 26>, <930000 30>,
++		<920000 33>, <910000 36>, <900000 40>, <890000 43>, <880000 46>,
++		<870000 50>, <860000 53>, <850000 56>, <840000 60>, <830000 63>,
++		<820000 67>, <810000 70>, <800000 73>, <790000 76>, <780000 80>,
++		<770000 83>, <760000 86>, <750000 90>, <740000 93>, <730000 96>,
++		<720000 100>;
++};
++
++&CPU0 {
++	/delete-property/ multi_tables_available;
++	operating-points-v2 = <&cpu_opp_table0>;
++};
++
++&CPU1 {
++	/delete-property/ multi_tables_available;
++	operating-points-v2 = <&cpu_opp_table0>;
++};
++
++&CPU2 {
++	/delete-property/ multi_tables_available;
++	operating-points-v2 = <&cpu_opp_table0>;
++};
++
++&CPU3 {
++	/delete-property/ multi_tables_available;
++	operating-points-v2 = <&cpu_opp_table0>;
++};

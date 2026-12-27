@@ -9,6 +9,7 @@ COMPATIBLE_MACHINE = "^amlsd$"
 
 SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH} \
     file://0001-aml_dvb_extern_wrappers-add-the-mxl248.patch \
+    file://0002-aml_dvb_extern_wrappers-attach-the-m88rs6060.patch \
     file://mxl248.c \
     file://mxl248.h \
     file://Kbuild.amlx3sd \
@@ -18,7 +19,7 @@ SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=h
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
-PR = "r1"
+PR = "r2"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 inherit gitpkgv module
