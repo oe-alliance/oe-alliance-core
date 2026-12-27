@@ -13,9 +13,9 @@ PKGV = "${PV}+git${GITPKGV}"
 # r5 (gtcombo r7, gtxcombo r6): an update puts the kernel into the shared boot image
 # r6 (gtcombo r8, gtxcombo r7): an old wake-up time is cleared at power-off (0029)
 # r7 (gtcombo r9, gtxcombo r8): PiP no longer stops for good (0032)
-PR = "r12"
-PR:gtcombo = "r9"
-PR:gtxcombo = "r8"
+PR = "r13"
+PR:gtcombo = "r10"
+PR:gtxcombo = "r9"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
@@ -43,6 +43,9 @@ SRC_URI += "file://0029-rtc-meson-vrtc-clear-an-old-alarm-at-power-off.patch"
 
 # All boxes: the PiP stopped for good when its queue overflowed (by FARES3NZI, X5M image)
 SRC_URI += "file://0032-media-videosync-keep-within-the-queue.patch"
+
+# All boxes: SDR channels in BT.2020 went to the TV as HLG, too dark and red (found on a STARNET Twin 4000)
+SRC_URI += "file://0042-media-amdolby_vision-do-not-take-BT.2020-SDR-for-HLG.patch"
 
 # Generic SD images (amlx3sd S905X3, amlx4sd S905X4): board files of the boxes and of
 # CoreELEC (SM1, SC2) plus board detection.
