@@ -1,6 +1,6 @@
 SUMMARY = "Allwinner XR819 WLAN of allwinnersd boxes"
 DESCRIPTION = "The out-of-tree mac80211 driver xradio (fifteenhex/xradio, the vendor driver \
-ported to current kernels) for the WLAN chip on SDIO (T95 Max), 2.4 GHz only. The firmware is \
+ported to current kernels) for the WLAN chip on SDIO (T95 Max, X96Q), 2.4 GHz only. The firmware is \
 not in the image: allwinnersd-boxinfo copies it from the box's own Android. The init script \
 loads the driver after that."
 LICENSE = "GPL-2.0-only"
