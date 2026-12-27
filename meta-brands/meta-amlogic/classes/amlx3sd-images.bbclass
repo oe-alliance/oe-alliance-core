@@ -30,20 +30,28 @@ AMLSD_KERNEL_DEVICE ?= "/dev/mmcblk1p2"
 # Kernel in the boot images: gzip (the vendor U-Boots unpack it) or none (an uncompressed Image,
 # for U-Boots that do not unpack the kernel of an Android boot image).
 AMLSD_KERNEL_COMPRESS ?= "gzip"
+# Cards for boards that need their own U-Boot: <board>=<file in device_trees/>, see amlx3sd.conf.
+AMLSD_BOARD_CARDS ?= ""
 # command line in the header of the boot image
 AMLSD_KERNEL_CMDLINE ?= "fbcon=map:9 amlx3sd.sd=1"
+
+# For a board card with boot.cmd.in (U-Boot without Android boot images): the address the card loads
+# the kernel image to. Then its header has a text for "env import" at byte 1792 with the addresses of
+# the kernel and the ramdisk, the size of the ramdisk and the kernel arguments.
+AMLSD_KERNEL_ENV ?= ""
 
 do_amlx3sd_image[depends] += "amlx3sd-initramfs-image:do_image_complete amlx3sd-bootscript:do_deploy virtual/kernel:do_deploy \
     u-boot-tools-native:do_populate_sysroot util-linux-native:do_populate_sysroot mtools-native:do_populate_sysroot \
     dosfstools-native:do_populate_sysroot e2fsprogs-native:do_populate_sysroot zip-native:do_populate_sysroot \
     python3-native:do_populate_sysroot bzip2-native:do_populate_sysroot unzip-native:do_populate_sysroot"
+do_amlx3sd_image[depends] += "${@' '.join('amlx3sd-%s:do_deploy' % x.split('=')[0] for x in (d.getVar('AMLSD_BOARD_CARDS') or '').split())}"
 do_amlx3sd_image[cleandirs] = "${WORKDIR}/amlx3sd-image"
 do_amlx3sd_image[dirs] = "${WORKDIR}/amlx3sd-image"
 
 amlx3sd_boot_image() {
     # Android v0 boot image as the vendor BL33 expects it (layout of gtx-recovery's bootimage.py).
-    # $4, $5: load addresses of the kernel and the ramdisk.
-    ${PYTHON} - "$1" "$2" "$3" "$4" "$5" "${AMLSD_KERNEL_COMPRESS}" "${AMLSD_KERNEL_CMDLINE}" <<'PY'
+    # $4, $5: load addresses of the kernel and the ramdisk. $6: see AMLSD_KERNEL_ENV.
+    ${PYTHON} - "$1" "$2" "$3" "$4" "$5" "${AMLSD_KERNEL_COMPRESS}" "${AMLSD_KERNEL_CMDLINE}" "$6" <<'PY'
 from gzip import compress
 from hashlib import sha1
 from struct import pack, pack_into
@@ -71,6 +79,14 @@ for data in (kernel, ram, b""):
     digest.update(data)
     digest.update(pack("<I", len(data)))
 header[576:596] = digest.digest()
+if argv[8]:
+    # behind the fields of all versions of the header
+    kernelPos = int(argv[8], 16) + PAGE
+    ramPos = kernelPos + (len(kernel) + PAGE - 1) // PAGE * PAGE
+    text = f"block_kernel={kernelPos:#x}\nblock_ramdisk={ramPos:#x}\nblock_size={len(ram):#x}\nblock_args={argv[7]}\n".encode()
+    if len(text) >= 256:
+        raise SystemExit("AMLSD_KERNEL_ENV: longer than the 256 bytes of its place")
+    header[1792:1792 + len(text)] = text
 data = bytes(header) + b"".join(x.ljust((len(x) + PAGE - 1) // PAGE * PAGE, b"\0") for x in (kernel, ram))
 if len(data) > 64 * 1024 * 1024:
     raise SystemExit("Kernel and initramfs exceed the 64 MiB kernel partition")
@@ -89,6 +105,40 @@ amlx3sd_startup_files() {
     printf '# Boot menu of the amlx3sd SD card. timeout=0 starts the default slot without menu.\ntimeout=5\n' > "$dir/bootconfig.txt"
 }
 
+# The card of a board with its own U-Boot: that of $disk plus U-Boot (from sector 1 on, before the
+# first partition), its start file and dtb.img. $1: board, $2: device tree
+# Files of the board: u-boot.bin, bootcode.bin (S905: code in the first sector, in front of the
+# partition table) and boot.ini.in (U-Boot of Hardkernel) or boot.cmd.in (U-Boot from source).
+amlx3sd_board_card() {
+    local board=$1 dtb=$2 card="$name-$1-sdcard.img" boardFiles="${DEPLOY_DIR_IMAGE}/amlx3sd-boot-$1" file
+    test "$(stat -L -c %s "$boardFiles/u-boot.bin")" -le 1048064
+    cp --reflink=auto --sparse=always "$disk" "$card"
+    dd if="$boardFiles/u-boot.bin" of="$card" bs=512 seek=1 conv=notrunc status=none
+    if [ -e "$boardFiles/bootcode.bin" ]; then
+        test "$(stat -L -c %s "$boardFiles/bootcode.bin")" -le 440
+        dd if="$boardFiles/bootcode.bin" of="$card" bs=440 count=1 conv=notrunc status=none
+    fi
+    for file in boot.ini boot.cmd; do
+        [ -e "$boardFiles/$file.in" ] || continue
+        sed -e "s/@KERNEL_START@/$(printf '%x' $kernelStart)/g" -e "s/@KERNEL_COUNT@/$(printf '%x' $kernelCount)/g" \
+            -e "s/@KERNEL_LAST@/$(printf '%x' $(expr $kernelStart + $kernelCount - 8))/g" \
+            -e "s/@LOADADDR@/${AMLSD_BOOT_LOADADDR}/g" -e "s/@CONSOLE@/${AMLSD_CONSOLE}/g" \
+            -e "s/@ENVADDR@/$(printf '0x%x' $(expr $(printf '%d' ${AMLSD_BOOT_LOADADDR}) + 1792))/g" \
+            "$boardFiles/$file.in" > "$file.$board"
+        if [ $file = boot.cmd ]; then
+            test -n "${AMLSD_KERNEL_ENV}"
+            mkimage -A arm64 -O linux -T script -C none -n "$board" -d "$file.$board" "boot.scr.$board"
+            mcopy -oi "$card@@1048576" "boot.scr.$board" ::/boot.scr
+        else
+            mcopy -oi "$card@@1048576" "$file.$board" "::/$file"
+        fi
+    done
+    mcopy -oi "$card@@1048576" "boot/device_trees/$dtb" ::/dtb.img
+    sfdisk --verify "$card"
+    zip -q -6 "release/$card.zip" "$card"
+    rm "$card"
+}
+
 fakeroot do_amlx3sd_image() {
     export LC_ALL=C MTOOLS_SKIP_CHECK=1 PYTHONDONTWRITEBYTECODE=1
     name="${IMAGE_NAME}"
@@ -98,7 +148,7 @@ fakeroot do_amlx3sd_image() {
     ramdisk="${DEPLOY_DIR_IMAGE}/amlx3sd-initramfs-${MACHINE}.cpio.gz"
 
     # Shared kernel with the boot menu initramfs.
-    amlx3sd_boot_image "${DEPLOY_DIR_IMAGE}/${KERNEL_IMAGETYPE}" "$ramdisk" kernel.bin 0x02000000 0x01000000
+    amlx3sd_boot_image "${DEPLOY_DIR_IMAGE}/${KERNEL_IMAGETYPE}" "$ramdisk" kernel.bin 0x02000000 0x01000000 "${AMLSD_KERNEL_ENV}"
     # recovery.img: some U-Boots (S905Y5, HS86 Pro 16) do not run aml_autoscript, but start a
     # recovery.img with dtb.img from the card. They load it to their own address (0x03000000
     # there, 0x01080000 elsewhere), so the unpacked kernel must go to other free RAM.
@@ -168,15 +218,18 @@ END
     dd if=data.ext4 of="$disk" bs=1M seek=$(expr $dataStart / 2048) conv=notrunc,sparse status=none
     sfdisk --verify "$disk"
     zip -q -6 "release/$disk.zip" "$disk"
+    for card in ${AMLSD_BOARD_CARDS}; do
+        amlx3sd_board_card "${card%%=*}" "${card#*=}"
+    done
     install -m 0644 release/*.zip "$output/"
 }
 addtask amlx3sd_image after do_image_tar before do_image_complete
 
 amlx3sd_image_finalize() {
     cd "${IMGDEPLOYDIR}"
-    for file in "${IMAGE_NAME}_multiboot.zip" "${IMAGE_NAME}-sdcard.img.zip"; do
+    for file in "${IMAGE_NAME}_multiboot.zip" "${IMAGE_NAME}"-*sdcard.img.zip; do
         unzip -tq "$file"
     done
-    sha256sum "${IMAGE_NAME}_multiboot.zip" "${IMAGE_NAME}-sdcard.img.zip" > "${IMAGE_NAME}.sha256"
+    sha256sum "${IMAGE_NAME}_multiboot.zip" "${IMAGE_NAME}"-*sdcard.img.zip > "${IMAGE_NAME}.sha256"
 }
 IMAGE_POSTPROCESS_COMMAND:append = " amlx3sd_image_finalize"

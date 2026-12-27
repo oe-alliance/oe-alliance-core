@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 27 Dec 2026 08:00:00 +0100
+Subject: [PATCH] amlx3sd: Hardkernel ODROID-N2 and N2+ boards
+
+The S922X (G12B) runs the driver stack of the S905X2 and S905X3. The board files are those of
+CoreELEC. The boards have no secure OS: no OP-TEE node, the decoder driver loads its firmware
+by itself. Tried on an ODROID-N2 (4 GB): picture, sound, Ethernet, infrared, USB tuner.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+diff --git a/arch/arm64/boot/dts/amlogic/g12b_s922x_odroid_n2_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/g12b_s922x_odroid_n2_amlx3sd.dts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/g12b_s922x_odroid_n2_amlx3sd.dts
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* Hardkernel ODROID-N2 (S922X, G12B) in the amlx3sd image: the driver stack of S905X2 and S905X3. */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/g12b_s922x_odroid_n2.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Hardkernel ODROID-N2";
++	compatible = "hardkernel,odroid-n2", "oe-alliance,amlx3sd", "amlogic, g12b";
++	coreelec-dt-id = "g12b_s922x_odroid_n2";
++};
++
++/* No secure OS on this board: the decoder driver loads its firmware by itself. */
++/ {
++	firmware {
++		/delete-node/ optee;
++	};
++};
+diff --git a/arch/arm64/boot/dts/amlogic/g12b_s922x_odroid_n2plus_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/g12b_s922x_odroid_n2plus_amlx3sd.dts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/g12b_s922x_odroid_n2plus_amlx3sd.dts
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* Hardkernel ODROID-N2+ (S922X, G12B) in the amlx3sd image: the driver stack of S905X2 and S905X3. */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/g12b_s922x_odroid_n2plus.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Hardkernel ODROID-N2+";
++	compatible = "hardkernel,odroid-n2-plus", "oe-alliance,amlx3sd", "amlogic, g12b";
++	coreelec-dt-id = "g12b_s922x_odroid_n2plus";
++};
++
++/* No secure OS on this board: the decoder driver loads its firmware by itself. */
++/ {
++	firmware {
++		/delete-node/ optee;
++	};
++};

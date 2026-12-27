@@ -67,6 +67,14 @@ amlx4sd, S905Y5:
   s7_s905y5_hs86_pro_16.dtb             HS86 Pro 16 (tested)
   s7_s905y5_2g.dtb, s7_s905y5_4g.dtb    generic S905Y5, 2 or 4 GB RAM
 
+amlx3sd, S922X:
+  g12b_s922x_beelink_gt_king_rev_a.dtb  Beelink GT-King, first series (not tested)
+  g12b_s922x_beelink_gt_king.dtb        Beelink GT-King, later series (not tested)
+
+ODROID-N2 (S922X): use the image with "odroid-n2" in its name, it has the U-Boot of the board
+  and the device tree already. N2+: copy device_trees/g12b_s922x_odroid_n2plus.dtb to dtb.img.
+  Slide switch to MMC. The card starts before the eMMC module.
+
 amlx4sd, S905X5M and S905A:
   s7d_s905a_x88_pro_x5m.dtb             X88 Pro X5M, S905A, 2 GB RAM (tested)
   s7d_s905x5m_2g.dtb, s7d_s905x5m_4g.dtb
