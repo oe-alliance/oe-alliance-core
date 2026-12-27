@@ -28,6 +28,7 @@ do_install() {
     echo "distro=${DISTRO_NAME}" >> ${D}/etc/image-version
     echo "compile-date=${DATE}" >> ${D}/etc/image-version
     echo "compile-datetime=${DATETIME}" >> ${D}/etc/image-version	
+    echo "imageversion=${IMAGE_VERSION}.${IMAGE_BUILD}" >> ${D}/etc/image-version
 }
 do_install[vardepsexclude] += "DATE DATETIME"
 
