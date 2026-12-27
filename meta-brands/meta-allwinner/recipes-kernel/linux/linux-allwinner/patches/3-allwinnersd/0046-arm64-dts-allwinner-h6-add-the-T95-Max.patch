@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 17:47:53 +0000
+Subject: [PATCH] arm64: dts: allwinner: h6: add the T95 Max
+
+Allwinner H6 TV box with DDR3 and fixed voltages, the board layout of the Tanix TX6. Different are the XR819 WLAN with its own power switch (PH4) and interrupt (PM0), the supply of the USB 3.0 port (PL5) and the front LED. Pins from the Android device tree of the box, not tried on it yet.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/allwinner/Makefile        |  1 +
+ .../boot/dts/allwinner/sun50i-h6-t95-max.dts  | 84 +++++++++++++++++++
+ 2 files changed, 85 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/allwinner/sun50i-h6-t95-max.dts
+
+diff --git a/arch/arm64/boot/dts/allwinner/Makefile b/arch/arm64/boot/dts/allwinner/Makefile
+index e19bebd..7b13342 100644
+--- a/arch/arm64/boot/dts/allwinner/Makefile
++++ b/arch/arm64/boot/dts/allwinner/Makefile
+@@ -48,6 +48,7 @@ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-orangepi-one-plus.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-pine-h64.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-pine-h64-model-b.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-taiqicat-a01.dtb
++dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-t95-max.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-tanix-tx6.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-tanix-tx6-mini.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h313-tanix-tx1.dtb
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h6-t95-max.dts b/arch/arm64/boot/dts/allwinner/sun50i-h6-t95-max.dts
+new file mode 100644
+index 0000000..4610083
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h6-t95-max.dts
+@@ -0,0 +1,84 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * T95 Max: Allwinner H6 (sun50iw6p1) TV box, board AW-H6 V4.0 (2019-02-15),
++ * DDR3, 64 GB eMMC, microSD, 100 Mbit/s LAN on the AC200 EPHY, XR819 WLAN
++ * (SDIO, mmc1), one front LED (red and blue), IR receiver, S/PDIF, HDMI.
++ * No display and no Bluetooth.
++ *
++ * The same board layout as the Tanix TX6, with fixed voltages: its Android
++ * runs it as "petrel-p1-axpdummy". The pins come from the Android device tree
++ * of the box.
++ */
++
++#include "sun50i-h6-tanix.dtsi"
++
++#include <dt-bindings/interrupt-controller/irq.h>
++
++/ {
++	model = "T95 Max";
++	compatible = "t95,t95-max", "allwinner,sun50i-h6";
++	/* ro.product.model of the box's Android (allwinnersd-boxinfo) */
++	oe-alliance,android-model = "MBOX";
++
++	aliases {
++		ethernet1 = &xr819;
++		/* SD card first: mmcblk0 is the card the image runs from */
++		mmc0 = &mmc0;
++		mmc1 = &mmc1;
++		mmc2 = &mmc2;
++	};
++
++	/* blue in operation ("normal_led"), red in standby ("standby_led") */
++	frontled {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		red-gpios = <&r_pio 0 4 GPIO_ACTIVE_HIGH>; /* PL4 */
++		blue-gpios = <&r_pio 0 7 GPIO_ACTIVE_HIGH>; /* PL7 */
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++
++	reg_usb_vbus: regulator-usb-vbus {
++		/* usbc1 drv_vbus: the USB 3.0 port */
++		compatible = "regulator-fixed";
++		regulator-name = "usb-vbus";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		enable-active-high;
++		gpio = <&r_pio 0 5 GPIO_ACTIVE_HIGH>; /* PL5 */
++	};
++
++	reg_vcc_wifi: regulator-vcc-wifi {
++		/* wlan power_en */
++		compatible = "regulator-fixed";
++		regulator-name = "vcc-wifi";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		startup-delay-us = <70000>;
++		enable-active-high;
++		gpio = <&pio 7 4 GPIO_ACTIVE_HIGH>; /* PH4 */
++	};
++};
++
++/* XR819, wake to the host on PM0: its interrupt, SDIO has none here */
++&mmc1 {
++	vmmc-supply = <&reg_vcc_wifi>;
++	max-frequency = <50000000>;
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	xr819: wifi@1 {
++		reg = <1>;
++		compatible = "xradio,xr819";
++		interrupt-parent = <&r_pio>;
++		interrupts = <1 0 IRQ_TYPE_EDGE_RISING>; /* PM0, wlan_hostwake */
++		interrupt-names = "host-wake";
++	};
++};
++
++&usb3phy {
++	phy-supply = <&reg_usb_vbus>;
++};
++
++&wifi_pwrseq {
++	post-power-on-delay-ms = <50>;
++};

@@ -50,9 +50,11 @@ SRC_URI += " \
 # r1: power off through PSCI before the AXP805 (0040)
 SRC_URI:append:allwinnerh6 = " \
     file://patches/3-allwinnersd/0040-mfd-axp20x-power-off-after-the-firmware.patch \
+    file://patches/3-allwinnersd/0046-arm64-dts-allwinner-h6-add-the-T95-Max.patch \
     "
 # r2: the clock with 33 bits (0045)
-PR:allwinnerh6 = "r2"
+# r3: the T95 Max (0046)
+PR:allwinnerh6 = "r3"
 
 # The H616 boxes (machine allwinnerh616)
 SRC_URI:append:allwinnerh616 = " \

@@ -9,6 +9,8 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda
 COMPATIBLE_MACHINE = "^allwinnersd$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 INHIBIT_DEFAULT_DEPS = "1"
+# r1: -n prints the address (for allwinnersd-xr819)
+PR = "r1"
 
 SRC_URI = " \
     file://allwinnersd-ethaddr \
