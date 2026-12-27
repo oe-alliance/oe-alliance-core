@@ -1599,6 +1599,10 @@ class Decoder
 	/* access units sent since the last picture came out */
 	unsigned int m_sinceFrame = 0;
 	unsigned int m_ioErrors = 0;
+	/* the hardware refused something since the last access unit */
+	bool m_hwError = false;
+	/* DREAMVIDEOD_LOSS: every n-th packet goes, to test the recovery */
+	unsigned int m_loss = 0, m_lossCount = 0;
 
 	/* what the player was told */
 	bool m_infoSent = false;
@@ -1885,15 +1889,35 @@ class Decoder
 		output(f);
 	}
 
+	/*
+	 * After an aborted session FFmpeg fails with EIO or EINVAL, from either
+	 * call, and still puts out the pictures it could not decode. Damaged
+	 * stream data are AVERROR_INVALIDDATA.
+	 */
+	void noteError(int ret)
+	{
+		if (ret == AVERROR(EIO) || ret == AVERROR(EINVAL) || ret == AVERROR(ENODEV))
+			m_hwError = true;
+	}
+
 	void receive()
 	{
 		for (;;) {
 			int ret = avcodec_receive_frame(m_ctx, m_frame);
-			if (ret < 0)
+			if (ret < 0) {
+				noteError(ret);
 				break;
+			}
 			if ((m_frame->flags & AV_FRAME_FLAG_CORRUPT) ||
 			    m_frame->decode_error_flags)
 				m_corrupt++;
+			/* the driver gave it back undecoded, with an old
+			 * picture in the buffer: the last one stays up */
+			if (m_frame->format == AV_PIX_FMT_DRM_PRIME &&
+			    (m_frame->decode_error_flags & FF_DECODE_ERROR_INVALID_BITSTREAM)) {
+				av_frame_unref(m_frame);
+				continue;
+			}
 			if (m_frame->format == AV_PIX_FMT_DRM_PRIME) {
 				output(m_frame);
 			} else if (m_software) {
@@ -1961,6 +1985,7 @@ class Decoder
 		m_pkt->pts = pts;
 		m_pkt->dts = NOPTS;
 		int ret;
+		m_hwError = false;
 		do {
 			ret = avcodec_send_packet(m_ctx, m_pkt);
 			if (ret == AVERROR(EAGAIN))
@@ -1968,12 +1993,13 @@ class Decoder
 		} while (ret == AVERROR(EAGAIN) && !g_quit);
 		if (ret < 0 && ret != AVERROR(EAGAIN))
 			DBG("decode: %s", avErr(ret).c_str());
-		if (ret == AVERROR(EIO))
+		noteError(ret);
+		m_sinceFrame++;
+		receive();
+		if (m_hwError)
 			m_ioErrors++;
 		else if (ret >= 0)
 			m_ioErrors = 0;
-		m_sinceFrame++;
-		receive();
 		av_packet_unref(m_pkt);
 	}
 
@@ -2095,6 +2121,8 @@ public:
 	{
 		m_pkt = av_packet_alloc();
 		m_frame = av_frame_alloc();
+		if (const char *v = getenv("DREAMVIDEOD_LOSS"))
+			m_loss = strtoul(v, nullptr, 10);
 	}
 
 	~Decoder()
@@ -2167,6 +2195,8 @@ public:
 				continue;
 			int afc = (ts[3] >> 4) & 3;
 			if (!(afc & 1))
+				continue;
+			if (m_loss && ++m_lossCount % m_loss == 0)
 				continue;
 			int cc = ts[3] & 0x0f;
 			if (m_cc >= 0 && cc != ((m_cc + 1) & 0x0f) && cc != m_cc) {

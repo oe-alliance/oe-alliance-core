@@ -1,0 +1,93 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 27 Dec 2026 13:30:00 +0000
+Subject: [PATCH] arm64: dts: meson-gxbb: add the demux for USB tuners on every board
+
+meson-demux registers adapter 0 with its demuxes only for a dvb-demux
+node in the device tree. The GXL boards got one for all of them, of the
+GXBB boards only those with a built-in tuner had it. On an ODROID-C2 a
+USB tuner (DVBSky S960CI) became adapter 0 itself, with a single demux:
+the tuner locked, the scan found the channels, but Enigma2 had no demux
+left for the decoder ("no free demux found") and showed no picture.
+
+Add the demux to meson-gxbb.dtsi, without a TS input or frontend. Boards
+with a built-in tuner (kii-pro, sen5-sh6b5a, wetek-play2) use the same
+node paths and labels and add their TS input and frontend to it.
+
+Reserve 640 MiB of CMA on the ODROID-C2, which always has 2 GiB, as on
+the other boxes with 2 GiB.
+
+Upstream-Status: Inappropriate [oe-specific]
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+--- a/arch/arm64/boot/dts/amlogic/meson-gxbb-odroidc2.dts
++++ b/arch/arm64/boot/dts/amlogic/meson-gxbb-odroidc2.dts
+@@ -14,6 +14,16 @@
+ 	compatible = "hardkernel,odroid-c2", "amlogic,meson-gxbb";
+ 	model = "Hardkernel ODROID-C2";
+ 
++	/*
++	 * 2160p HEVC with 10-bit references takes up to 500 MiB of CMA in
++	 * Kodi: the board has 2 GiB, reserve 640 MiB as on the Mutant Legend.
++	 */
++	reserved-memory {
++		linux,cma {
++			size = <0x0 0x28000000>;
++		};
++	};
++
+ 	sound {
+ 		compatible = "amlogic,gx-sound-card";
+ 		model = "ODROID-C2";
+--- a/arch/arm64/boot/dts/amlogic/meson-gxbb.dtsi
++++ b/arch/arm64/boot/dts/amlogic/meson-gxbb.dtsi
+@@ -932,6 +932,49 @@
+ 			amlogic,canvas = <&canvas>;
+ 			amlogic,hhi-sysctrl = <&sysctrl>;
+ 		};
++
++		/* interrupts of the demux below (meson-demux) */
++		demux: demux {
++			compatible = "amlogic,dmx";
++			interrupts = <GIC_SPI 23 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 5  IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 53 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 19 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 25 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "demux0_irq", "demux1_irq",
++					  "demux2_irq", "dvr0_irq",
++					  "dvr1_irq";
++		};
++	};
++
++	/*
++	 * The demux of every GXBB, without a TS input: Enigma2 feeds USB
++	 * tuners and SAT>IP clients into it through meson-vtuner. Boards with
++	 * a built-in tuner add their TS input and frontend to this node.
++	 */
++	dvb_demux: dvb-demux {
++		compatible = "amlogic,dvb-demux";
++		reg = <0x0 0xc1105800 0x0 0x2000 0x0 0xc1108c40 0x0 0x100>;
++		dmx = <&demux>;
++
++		clocks = <&clkc CLKID_DEMUX
++			  &clkc CLKID_ASYNC_FIFO
++			  &clkc CLKID_AHB_ARB0
++			  &clkc CLKID_HIU_IFACE>;
++		clock-names = "demux", "asyncfifo",
++			      "ahbarb0", "uparsertop";
++
++		resets = <&reset RESET_DEMUX>,
++			 <&reset RESET_DEMUX_DES>,
++			 <&reset RESET_DEMUX_RESET_0>,
++			 <&reset RESET_DEMUX_RESET_1>,
++			 <&reset RESET_DEMUX_RESET_2>,
++			 <&reset RESET_PERIPHS_ASYNC_0>,
++			 <&reset RESET_PERIPHS_ASYNC_1>;
++		reset-names = "demux_rst", "des_rst", "demux0_rst",
++			      "demux1_rst", "demux2_rst",
++			      "async0_rst", "async1_rst";
++		status = "okay";
+ 	};
+ };
+ 

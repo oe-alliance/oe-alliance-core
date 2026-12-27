@@ -5,7 +5,7 @@ require conf/license/license-gplv2.inc
 # the private ffmpeg is LGPL-2.1+
 LICENSE = "GPL-2.0-or-later AND LGPL-2.1-or-later"
 LIC_FILES_CHKSUM += "file://${FFMPEG_DIR}/COPYING.LGPLv2.1;md5=eed22b3456132611e3d4aa7a7ec64dac"
-PR = "r2"
+PR = "r3"
 
 # A copy of wetek-dreamvideod (meta-wetek): keep both in step.
 COMPATIBLE_MACHINE = "^amlgx$"

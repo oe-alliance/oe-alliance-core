@@ -15,7 +15,7 @@ COMPATIBLE_MACHINE = "^amlgx$"
 #     about 2 s faster (0028)
 # r2: GTMedia GTS (cxd2841er + AV2018) and beoutQ B9S2X (M88RS6060), device trees (0029-0032)
 # r4: SEN5 SH6B5A with its pins, Ferguson Ariva 4K (0034), Magicsee C400 Plus (0035)
-PR = "r5"
+PR = "r6"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -136,6 +136,10 @@ SRC_URI += "file://patches/4-amlgx/0001-drm-meson-e2osd-box-model-for-boards-wit
             file://patches/4-amlgx/0040-mmc-meson-gx-let-the-controller-send-the-stop-comman.patch \
             file://patches/4-amlgx/0041-char-add-the-card-reader-of-the-Amlogic-SoCs-dev-sci.patch \
             file://patches/4-amlgx/0042-arm64-dts-Amiko-A5-Combo-the-card-reader.patch \
+            file://patches/4-amlgx/0043-arm64-dts-meson-gxbb-the-demux-for-USB-tuners.patch \
+            file://patches/4-amlgx/0044-media-meson-di-GX-switch-the-clock-of-the-deinterlacer-on.patch \
+            file://patches/4-amlgx/0045-media-meson-amvdec-hevc-skip-a-damaged-picture-and-g.patch \
+            file://patches/4-amlgx/0046-usb-dwc2-Amlogic-serve-the-interrupt-on-the-last-CPU.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"
