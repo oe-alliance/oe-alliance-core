@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 27 Dec 2026 09:30:00 +0100
+Subject: [PATCH] platform: gtx-stb-info: name the chip of the box
+
+/proc/stb/info/chipset said s905x3 on every box, also on the S905X2, S905X4, S905X5M and S922X
+of the SD images. Take it from the chip id.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+--- a/drivers/platform/gtx-stb-info.c
++++ b/drivers/platform/gtx-stb-info.c
+@@ -3,6 +3,7 @@
+ #include <linux/of.h>
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
++#include <linux/amlogic/media/registers/cpu_version.h>
+ 
+ static int gtx_info_show(struct seq_file *seq, void *unused)
+ {
+@@ -10,6 +11,29 @@
+ 	return 0;
+ }
+ 
++/* Read when asked: the chip id is not known yet when this file is made. */
++static int gtx_chipset_show(struct seq_file *seq, void *unused)
++{
++	const char *name = "s905x3";
++
++	switch (get_meson_cpu_version(MESON_CPU_VERSION_LVL_MAJOR)) {
++	case MESON_CPU_MAJOR_ID_G12A:
++		name = "s905x2";
++		break;
++	case MESON_CPU_MAJOR_ID_G12B:
++		name = "s922x";
++		break;
++	case MESON_CPU_MAJOR_ID_SC2:
++		name = "s905x4";
++		break;
++	case MESON_CPU_MAJOR_ID_S7D:
++		name = "s905x5m";
++		break;
++	}
++	seq_printf(seq, "%s\n", name);
++	return 0;
++}
++
+ static int __init gtx_stb_info_init(void)
+ {
+ 	struct proc_dir_entry *stb, *info;
+@@ -32,7 +56,7 @@
+ 	if (!info || !proc_mkdir("audio", stb) || !proc_mkdir("fp", stb) || !proc_mkdir("power", stb) ||
+ 	    !proc_create_single_data("model", 0444, info, gtx_info_show, (void *)model) ||
+ 	    !proc_create_single_data("boxtype", 0444, info, gtx_info_show, (void *)model) ||
+-	    !proc_create_single_data("chipset", 0444, info, gtx_info_show, "s905x3")) {
++	    !proc_create_single_data("chipset", 0444, info, gtx_chipset_show, NULL)) {
+ 		proc_remove(stb);
+ 		return -ENOMEM;
+ 	}
