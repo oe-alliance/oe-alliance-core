@@ -2,6 +2,7 @@ inherit upx-compress
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 SRC_URI:append = " file://localoptions.h \
+        file://blank-password-only-from-local-addresses.patch \
         ${@bb.utils.contains("MACHINE_FEATURES", "legacykernel", "file://add-missing-GRND-NONBLOCK-def.patch", "",d)} \
 "
 
