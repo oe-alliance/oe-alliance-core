@@ -8,10 +8,10 @@ PACKAGE_ARCH:amlsd = "${MACHINE_ARCH}"
 
 UNISOC_REV = "08165b5d56f46b569ee6461d7082ff795efafb2e"
 SRC_URI = "${AMLOGIC_SOURCE_MIRROR}/uwe5631-aml-${UNISOC_REV}.tar.gz"
-SRC_URI += "file://0001-unisoc-amlogic-irq-trigger.patch file://0002-gtx-sdio-firmware-crc.patch file://gtx-wireless"
+SRC_URI += "file://0001-unisoc-amlogic-irq-trigger.patch file://0002-gtx-sdio-firmware-crc.patch file://0003-gtx-addba-debug.patch file://gtx-wireless"
 SRC_URI[sha256sum] = "104b06b7e21df7b5c23531186fd8f3564c34d2b1f06e61ad3acc4f5ac8b0a4d0"
 S = "${UNPACKDIR}/uwe5631-aml-${UNISOC_REV}"
-PR = "r2"
+PR = "r3"
 
 inherit module update-rc.d
 INITSCRIPT_NAME = "gtx-wireless"

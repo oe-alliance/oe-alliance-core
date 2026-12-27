@@ -1,0 +1,12 @@
+--- a/WIFI/wl_intf.c
++++ b/WIFI/wl_intf.c
+@@ -1624,7 +1624,8 @@
+ 		tid = addba->addba_param.tid;
+ 		if (!test_and_clear_bit(tid, &peer_entry->ba_tx_done_map))
+ 			goto out;
+-		wl_err("%s, %d, tx_addba failed, reason=%d, lut_index=%d, tid=%d, map=%lu\n",
++		/* The peer may not answer in time; the driver asks again after 3 s. */
++		wl_debug("%s, %d, tx_addba failed, reason=%d, lut_index=%d, tid=%d, map=%lu\n",
+ 		       __func__, __LINE__,
+ 		       rbuf[0],
+ 		       addba->lut_index,
