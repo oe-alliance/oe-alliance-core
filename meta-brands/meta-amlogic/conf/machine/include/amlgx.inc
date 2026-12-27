@@ -178,6 +178,8 @@ PREFERRED_RPROVIDER_virtual-kodi = "stb-kodi-amlgx"
 
 # Boot menu slots, reboot policy and the remote control taught in the boot menu.
 MACHINE_EXTRA_RDEPENDS += "amlx3sd-multiboot amlx3sd-rc-keymap"
+# Grows the root file system to the end of the SD card or USB stick; slots: the boot menu does it.
+MACHINE_EXTRA_RDEPENDS += "resizerootfs"
 # Front display and LED; the modules bind only to their device tree nodes (Mutant Legend).
 MACHINE_EXTRA_RDEPENDS += "amlx3sd-fp-led"
 # Deep standby: the boot firmware of the GX boxes tried (Mutant Legend, Mecool KII Pro and

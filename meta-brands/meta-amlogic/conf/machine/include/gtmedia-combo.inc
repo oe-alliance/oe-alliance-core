@@ -23,6 +23,8 @@ VIRTUAL-RUNTIME_blindscan_dvbs = "blindscan-s2"
 DVBSKYPROVIDER = "kernel"
 
 MACHINE_EXTRA_RDEPENDS += "gtx-media-modules gtx-dvb-frontends kernel-module-amsmc"
+# Grows the root file system to the end of the SD card or USB stick; slots: the boot menu does it.
+MACHINE_EXTRA_RDEPENDS += "resizerootfs"
 KERNEL_MODULE_AUTOLOAD += "amsmc"
 MACHINE_EXTRA_RRECOMMENDS += "gtx-unisoc bluez5 kernel-module-hci-uart enigma2-plugin-extensions-btdevicesmanager"
 MACHINE_EXTRA_RRECOMMENDS += "gtx-mali-fbdev gtx-mosaic gtx-player-video enigma2-plugin-extensions-quadpip"

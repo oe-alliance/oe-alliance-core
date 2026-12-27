@@ -54,6 +54,8 @@ ALLWINNERSD_IMAGE_CLASS = "allwinnersd-images"
 ALLWINNERSD_KERNEL_CMDLINE = "fbcon=map:9 consoleblank=0 vt.global_cursor_default=0 loglevel=4 video=HDMI-A-1:1920x1080@60"
 # Boot menu slots for Enigma2 MultiBoot and ofgwrite.
 MACHINE_EXTRA_RDEPENDS += "allwinnersd-multiboot"
+# Grows the root file system to the end of the SD card or USB stick; slots: the boot menu does it.
+MACHINE_EXTRA_RDEPENDS += "resizerootfs"
 
 # GPU (Mali-T720 on the H6, Mali-G31 on the H616) through Panfrost. GLES for Enigma2 comes with
 # 8.1; Mesa serves Kodi and RetroArch.
