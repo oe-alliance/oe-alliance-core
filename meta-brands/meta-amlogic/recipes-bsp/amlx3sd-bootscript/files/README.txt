@@ -72,6 +72,12 @@ amlx3sd, S922X:
   g12b_s922x_beelink_gt_king_rev_a.dtb  Beelink GT-King, first series (not tested)
   g12b_s922x_beelink_gt_king.dtb        Beelink GT-King, later series (not tested)
 
+ODROID-C2 (S905): use the image with "odroid-c2" in its name, it has the U-Boot of the board and
+  the device tree already. The screen stays black until the boot menu appears. An eMMC module
+  starts before the card: take it out.
+  Recovery > Storage installs LibreELEC and Ubuntu from their servers, next to the slots. They
+  start from the boot menu, once: a restart of them leads back to openATV.
+
 ODROID-N2 (S922X): use the image with "odroid-n2" in its name, it has the U-Boot of the board
   and the device tree already. N2+: copy device_trees/g12b_s922x_odroid_n2plus.dtb to dtb.img.
   Slide switch to MMC. The card starts before the eMMC module.
