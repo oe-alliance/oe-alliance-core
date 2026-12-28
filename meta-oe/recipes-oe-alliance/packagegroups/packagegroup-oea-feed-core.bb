@@ -15,7 +15,6 @@ RDEPENDS:${PN} = "\
     extrahw-drivers-meta \
     network-usb-drivers-meta \
     picons-enigma2-meta \
-    ${@bb.utils.contains("MACHINE_FEATURES", "skins1080", "dreamplex-skins-meta", "", d)} \
     meta-enigma2-dvdburn \
     enigma2-plugin-drivers-exfat \
     enigma2-plugin-drivers-iptables \
