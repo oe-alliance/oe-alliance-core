@@ -13,4 +13,4 @@ PKGV = "${GITPKGVTAG}"
 
 inherit setuptools3-openplugins
 
-SRC_URI = "git://github.com/oe-alliance/SkyMultiview.git;protocol=https;branch=main"
+SRC_URI = "git://github.com/oe-alliance-plugins/SkyMultiview.git;protocol=https;branch=main"
