@@ -1,26 +1,23 @@
-SUMMARY = "Enigma2 plugin to play Blu-ray discs"
-DESCRIPTION = "Small plugin to to play Blu-ray discs"
-HOMEPAGE = "https://github.com/Taapat/enigma2-plugin-blurayplayer"
-SECTION = "multimedia"
-LICENSE = "GPL-2.0-only"
-LIC_FILES_CHKSUM = "file://COPYING.GPLv2;md5=b234ee4d69f5fce4486a80fdaf4a4263"
+DESCRIPTION = "Plays Blu-ray discs, folders and ISO images"
+require conf/license/license-gplv2.inc
 require conf/python/python3-compileall.inc
 
-inherit gitpkgv python3native
-SRCREV = "${AUTOREV}"
-PV = "1+git"
-PKGV = "1+git${GITPKGV}"
-BRANCH = "master"
-PR = "r4"
+DEPENDS = "libbluray libudfread"
+RDEPENDS:${PN} = "libbluray libaacs python3-html"
 
-SRC_URI = "git://github.com/oe-alliance-mirrors/enigma2-plugin-blurayplayer.git;protocol=https;branch=${BRANCH} \
-    file://aacs/README.openatv \
-"
+inherit gittag
+
+S = "${UNPACKDIR}/${BP}/src"
+
+SRCREV = "${AUTOREV}"
+PV = "git"
+PKGV = "V${GITPKGVTAG}"
 
 inherit setuptools3-openplugins
 
-DEPENDS += "python3  libbluray libudfread"
-RDEPENDS:${PN} = "libbluray libaacs"
+SRC_URI = "git://github.com/oe-alliance-plugins/BlurayPlayer.git;protocol=https;branch=main \
+    file://aacs/README.openatv \
+"
 
 do_install:append() {
 	install -d ${D}${sysconfdir}/xdg/aacs
@@ -28,5 +25,3 @@ do_install:append() {
 }
 
 FILES:${PN} += "${sysconfdir}/xdg/aacs/README.openatv"
-
-FILES:${PN}-dbg += "/usr/lib/enigma2/python/Plugins/Extensions/BlurayPlayer/.debug"
