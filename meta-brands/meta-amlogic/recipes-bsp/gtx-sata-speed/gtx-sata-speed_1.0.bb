@@ -4,6 +4,8 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-only;md5=801f80980d171d
 COMPATIBLE_MACHINE = "^gtxcombo$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
+PR = "r1"
+
 SRC_URI = "file://gtx-sata-speed file://59-gtx-sata-speed.rules"
 S = "${UNPACKDIR}"
 
