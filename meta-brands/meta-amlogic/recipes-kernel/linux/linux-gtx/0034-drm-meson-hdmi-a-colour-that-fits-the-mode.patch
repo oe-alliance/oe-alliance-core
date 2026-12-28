@@ -1,0 +1,124 @@
+From: FARES3NZI
+Date: Sat, 26 Dec 2026 05:00:00 +0300
+Subject: [PATCH] drm: meson_hdmi: a colour that fits the mode
+
+The colour of the boot loader's 2160p mode was used for every mode. 4:2:0 exists
+for 2160p50/60 only, and those have no room for 444,10bit: the TV shows nothing.
+Choose the colour as without a boot loader in the first case, and the first one
+that passes the mode check in the second.
+
+Copyright 2026 FARES3NZI (this change).
+Signed-off-by: FARES3NZI
+[atvcaptain: two patches in one, for all SoCs: both only replace a colour the mode cannot have]
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Origin: https://github.com/3bdlios/x5m-images
+Upstream-Status: Inappropriate [vendor driver]
+---
+--- a/common_drivers/drivers/drm/meson_hdmi.c
++++ b/common_drivers/drivers/drm/meson_hdmi.c
+@@ -303,6 +303,39 @@ static bool meson_hdmitx_y420_only(const
+ 	return (unsigned int)vic < 256 && test_bit(vic, cap->y420_only);
+ }
+ 
++/*
++ * The boot loader's colour ("444,10bit") is meant for the mode it was set with.
++ * 2160p50/60 has no room for some of them, or the TV does not take it, and the
++ * screen stays black.
++ */
++static void meson_hdmitx_fit_color(char *outputmode, struct hdmitx_color_attr *attr)
++{
++	static const struct {
++		enum hdmi_colorspace format;
++		u32 depth;
++	} fits[] = {
++		{ HDMI_COLORSPACE_YUV420, 10 }, { HDMI_COLORSPACE_YUV422, 12 },
++		{ HDMI_COLORSPACE_YUV422, 10 }, { HDMI_COLORSPACE_YUV420, 8 },
++		{ HDMI_COLORSPACE_YUV444, 8 }, { HDMI_COLORSPACE_RGB, 8 },
++	};
++	char attr_str[HDMITX_ATTR_LEN_MAX];
++	int i;
++
++	build_hdmitx_attr_str(attr_str, attr->colorformat, attr->bitdepth);
++	if (hdmitx_common_chk_mode_attr_sup(outputmode, attr_str))
++		return;
++	for (i = 0; i < ARRAY_SIZE(fits); i++) {
++		build_hdmitx_attr_str(attr_str, fits[i].format, fits[i].depth);
++		if (!hdmitx_common_chk_mode_attr_sup(outputmode, attr_str))
++			continue;
++		attr->colorformat = fits[i].format;
++		attr->bitdepth = fits[i].depth;
++		DRM_INFO("[%s]: %s: the boot loader's colour does not fit, using %s\n", __func__,
++			outputmode, attr_str);
++		return;
++	}
++}
++
+ static int meson_hdmitx_decide_color_attr
+ 	(struct hdmitx_common *common, struct am_meson_crtc_state *crtc_state,
+ 	struct hdmitx_color_attr *attr, u64 sequence_id)
+@@ -312,6 +345,7 @@ static int meson_hdmitx_decide_color_att
+ 	enum hdmi_vic vic;
+ 	char* colour_sampling[] = {"RGB","YUV422","YUV444","YUV420"};
+ 	struct hdmitx_color_attr fmt_attr = {};
++	const char *boot_attr = common->fmt_attr;
+ 
+ 	if (!outputmode) {
+ 		DRM_ERROR("%s current mode empty.\n", __func__);
+@@ -333,6 +367,11 @@ static int meson_hdmitx_decide_color_att
+ 	hdmitx_parse_color_attr(common->fmt_attr, &fmt_attr.colorformat, &fmt_attr.bitdepth, &fmt_attr.colorrange);
+ 	fmt_attr.bitdepth = colordepth_to_bitdepth(fmt_attr.bitdepth);
+ 
++	/* The boot loader names the colour of its own 2160p mode. 4:2:0 exists for
++	 * 2160p50/60 only, a TV shows nothing with it in the other modes: choose there. */
++	if (strstr(boot_attr, "420") && !is_hdmi4k_support_420(vic & 0xff))
++		boot_attr = "";
++
+ 	// try autoselect
+ 	// check if any colour subsampling is set
+ 	// force colour subsampling when DV mode
+@@ -347,10 +386,10 @@ static int meson_hdmitx_decide_color_att
+ 			DRM_INFO("[%s]: display colour subsampling is forced to %s by Dolby Vision tunneling\n", __func__,
+ 				colour_sampling[attr->colorformat]);
+ 	} else {
+-		if (strstr(common->fmt_attr, "rgb") == NULL &&
+-		    strstr(common->fmt_attr, "420") == NULL &&
+-		    strstr(common->fmt_attr, "422") == NULL &&
+-		    strstr(common->fmt_attr, "444") == NULL) {
++		if (strstr(boot_attr, "rgb") == NULL &&
++		    strstr(boot_attr, "420") == NULL &&
++		    strstr(boot_attr, "422") == NULL &&
++		    strstr(boot_attr, "444") == NULL) {
+ 			if (is_hdmi4k_support_420(vic & 0xff)) {
+ 				if (!meson_hdmitx_y420_only(&common->rxcap, vic) &&
+ 				    is_support_y422(&common->rxcap))
+@@ -368,7 +407,7 @@ static int meson_hdmitx_decide_color_att
+ 		else
+ 		{
+ 			DRM_INFO("[%s]: display colour subsampling is forced by attr to %s: %s\n", __func__,
+-				colour_sampling[fmt_attr.colorformat], common->fmt_attr);
++				colour_sampling[fmt_attr.colorformat], boot_attr);
+ 				attr->colorformat = fmt_attr.colorformat;
+ 		}
+ 	}
+@@ -387,9 +426,9 @@ static int meson_hdmitx_decide_color_att
+ 				attr->bitdepth);
+ 	} else {
+ 		// check colourdepth
+-		if (strstr(common->fmt_attr, "bit") != NULL) {
++		if (strstr(boot_attr, "bit") != NULL) {
+ 			DRM_INFO("[%s]: display colourdepth is forced by attr to %d bits: %s\n", __func__,
+-				fmt_attr.bitdepth, common->fmt_attr);
++				fmt_attr.bitdepth, boot_attr);
+ 				attr->bitdepth = fmt_attr.bitdepth;
+ 		} else {
+ 			if (common->rxcap.ColorDeepSupport & 0x78 && attr->colorformat != HDMI_COLORSPACE_YUV420) {
+@@ -424,6 +463,9 @@ static int meson_hdmitx_decide_color_att
+ 		}
+ 	}
+ 
++	if (boot_attr[0] && !is_amdv_output_dv())
++		meson_hdmitx_fit_color(outputmode, attr);
++
+ 	DRM_INFO("[%s]:[%s,eotf:%d,vic:%d]=>attr[%s,%dbit]\n", __func__,
+ 		outputmode, common->hdmi_current_eotf_type, vic,
+ 		colour_sampling[attr->colorformat], attr->bitdepth);

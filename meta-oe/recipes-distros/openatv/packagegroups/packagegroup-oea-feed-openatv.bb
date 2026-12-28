@@ -82,14 +82,10 @@ RRECOMMENDS:${PN} = "\
     enigma2-plugin-extensions-imdb \
     enigma2-plugin-extensions-jukebox \
     enigma2-plugin-extensions-netzkino \
-    enigma2-plugin-extensions-schiffe \
     enigma2-plugin-extensions-shoutcast \
     enigma2-plugin-extensions-simplerss \
     enigma2-plugin-extensions-srfmediathek \
-    enigma2-plugin-extensions-sudoku \
-    enigma2-plugin-extensions-tetris \
     enigma2-plugin-extensions-werbezapper \
-    enigma2-plugin-extensions-vierg \
     enigma2-plugin-extensions-weatherplugin \
     enigma2-plugin-extensions-zdfmediathek \
     enigma2-plugin-extensions-bmediacenter \
@@ -100,7 +96,6 @@ RRECOMMENDS:${PN} = "\
     enigma2-plugin-extensions-cdinfo \
     enigma2-plugin-extensions-epgbackup \
     enigma2-plugin-extensions-epgexport \
-    enigma2-plugin-extensions-esame \
     enigma2-plugin-extensions-partnerbox \
     enigma2-plugin-extensions-netatmo \
     enigma2-plugin-systemplugins-aspectratioswitch \

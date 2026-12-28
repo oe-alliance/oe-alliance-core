@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 22:14:35 +0000
+Subject: [PATCH 21/48] amports: amvideo: let another driver time the pictures
+
+A driver may register to say at each vsync whether the next picture of the
+decoder is due, and learns which one is on the screen.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/amports/video.c             | 61 ++++++++++++++++++++-
+ include/linux/amlogic/amports/amvideo_ext.h | 53 ++++++++++++++++++
+ 2 files changed, 113 insertions(+), 1 deletion(-)
+ create mode 100644 include/linux/amlogic/amports/amvideo_ext.h
+
+diff --git a/drivers/amlogic/amports/video.c b/drivers/amlogic/amports/video.c
+index bb7ff937..566f57d9 100644
+--- a/drivers/amlogic/amports/video.c
++++ b/drivers/amlogic/amports/video.c
+@@ -117,6 +117,11 @@ static struct vframe_receiver_s video4osd_vf_recv;
+ 
+ static struct vframe_provider_s * osd_prov = NULL;
+ 
++#include <linux/amlogic/amports/amvideo_ext.h>
++
++/* the DVB video decoder device of Enigma2, see amvideo_ext.h */
++static const struct amvideo_ext_ops *amvideo_ext;
++
+ #define DRIVER_NAME "amvideo"
+ #define MODULE_NAME "amvideo"
+ #define DEVICE_NAME "amvideo"
+@@ -2546,6 +2551,9 @@ static inline bool vpts_expire(vframe_t *cur_vf, vframe_t *next_vf)
+     u32 systime;
+     u32 adjust_pts, org_vpts;
+ 
++    if (amvideo_ext)
++        return amvideo_ext->due(cur_vf == &vf_local ? NULL : cur_vf, next_vf);
++
+     if (timestamp_pcrscr_enable_state() == 0 && tsync_get_mode() == TSYNC_MODE_PCRMASTER) {
+         return false;
+     }
+@@ -2956,6 +2964,11 @@ static irqreturn_t vsync_isr(int irq, void *dev_id)
+ #endif
+     vout_type = detect_vout_type();
+     hold_line = calc_hold_line();
++    if (amvideo_ext && vsync_pts_inc_scale_base)
++        amvideo_ext->vsync(ktime_get(),
++                           (u32)div_u64((u64)vsync_pts_inc_scale * NSEC_PER_SEC,
++                                        vsync_pts_inc_scale_base),
++                           vinfo);
+     if (vsync_pts_inc_upint) {
+         if (vsync_pts_inc_adj) {
+             //printk("adj %d, org %d\n", vsync_pts_inc_adj, vsync_pts_inc);
+@@ -3070,7 +3083,7 @@ static irqreturn_t vsync_isr(int irq, void *dev_id)
+                 tsync_avevent_locked(VIDEO_START,
+                           (vf->pts) ? vf->pts : timestamp_vpts_get());
+ 
+-	     if(show_first_frame_nosync)
++	     if(show_first_frame_nosync && !amvideo_ext)
+ 		  show_nosync=true;
+ 
+             if(slowsync_repeat_enable)
+@@ -3164,6 +3177,8 @@ static irqreturn_t vsync_isr(int irq, void *dev_id)
+ #endif
+ 
+             vsync_toggle_frame(vf);
++            if (amvideo_ext)
++                amvideo_ext->shown(vf);
+             if (trickmode_fffb == 1) {
+                 trickmode_vpts = vf->pts;
+ #ifdef CONFIG_VSYNC_RDMA
+@@ -3888,6 +3903,8 @@ static void video_vf_unreg_provider(void)
+         tsync_avevent(VIDEO_STOP, 0);
+     }
+  #endif
++    if (amvideo_ext)
++        amvideo_ext->gone();
+     atomic_set(&video_unreg_flag, 0);
+     enable_video_discontinue_report = 1;
+ }
+@@ -4254,6 +4271,48 @@ int _video_set_disable(u32 val)
+     return 0;
+ }
+ 
++int amvideo_ext_register(const struct amvideo_ext_ops *ops)
++{
++    if (amvideo_ext)
++        return -EBUSY;
++    smp_wmb();
++    amvideo_ext = ops;
++    return 0;
++}
++EXPORT_SYMBOL(amvideo_ext_register);
++
++void amvideo_ext_unregister(const struct amvideo_ext_ops *ops)
++{
++    if (amvideo_ext != ops)
++        return;
++    amvideo_ext = NULL;
++    /* the vsync interrupt may still be in it */
++    synchronize_irq(INT_VIU_VSYNC);
++}
++EXPORT_SYMBOL(amvideo_ext_unregister);
++
++void amvideo_ext_window(int x, int y, int w, int h)
++{
++    wide_setting = VIDEO_WIDEOPTION_FULL_STRETCH;
++    vpp_set_video_layer_position(x, y, w, h);
++    video_property_changed = true;
++}
++EXPORT_SYMBOL(amvideo_ext_window);
++
++void amvideo_ext_show(bool on)
++{
++    mutex_lock(&video_module_mutex);
++    _video_set_disable(on ? VIDEO_DISABLE_NONE : VIDEO_DISABLE_NORMAL);
++    mutex_unlock(&video_module_mutex);
++}
++EXPORT_SYMBOL(amvideo_ext_show);
++
++void amvideo_ext_keep(bool on)
++{
++    blackout = !on;
++}
++EXPORT_SYMBOL(amvideo_ext_keep);
++
+ static void _set_video_crop(int *p)
+ {
+     vpp_set_video_source_crop(p[0], p[1], p[2], p[3]);
+diff --git a/include/linux/amlogic/amports/amvideo_ext.h b/include/linux/amlogic/amports/amvideo_ext.h
+new file mode 100644
+index 00000000..3368ac79
+--- /dev/null
++++ b/include/linux/amlogic/amports/amvideo_ext.h
+@@ -0,0 +1,53 @@
++/*
++ * amvideo_ext.h - a driver that decides when amvideo shows which picture
++ *
++ * amvideo takes the decoded pictures from the frame provider and shows them
++ * by its own clock (tsync). For Enigma2 the DVB system time clock paces
++ * picture and sound: the DVB video decoder device registers here, and from
++ * then on amvideo asks it at every vsync.
++ */
++#ifndef _AMVIDEO_EXT_H_
++#define _AMVIDEO_EXT_H_
++
++#include <linux/ktime.h>
++#include <linux/types.h>
++
++#include <linux/amlogic/vout/vinfo.h>
++
++struct vframe_s;
++
++/* the callbacks run in the vsync interrupt, but for the last */
++struct amvideo_ext_ops {
++	/*
++	 * The output starts its next field or frame, period_ns after the last,
++	 * in this mode; get_current_vinfo() sleeps.
++	 */
++	void (*vsync)(ktime_t now, u32 period_ns, const vinfo_t *mode);
++	/*
++	 * Put next, the oldest picture waiting, on the screen now in place of
++	 * cur (NULL: none yet)? Asked again for the picture after it, until
++	 * the answer is no.
++	 */
++	bool (*due)(const struct vframe_s *cur, const struct vframe_s *next);
++	/* vf goes on the screen */
++	void (*shown)(const struct vframe_s *vf);
++	/* process context: the decoder has stopped, its pictures are gone but
++	 * for the last one
++	 */
++	void (*gone)(void);
++};
++
++int amvideo_ext_register(const struct amvideo_ext_ops *ops);
++void amvideo_ext_unregister(const struct amvideo_ext_ops *ops);
++
++/*
++ * Where the whole picture goes, in pixels of the output mode, whatever its
++ * aspect; parts outside of the screen are cut off. Any context.
++ */
++void amvideo_ext_window(int x, int y, int w, int h);
++/* show or hide the video layer; process context */
++void amvideo_ext_show(bool on);
++/* keep the last picture when the decoder stops, or go black */
++void amvideo_ext_keep(bool on);
++
++#endif

@@ -1,0 +1,29 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 08:00:00 +0000
+Subject: [PATCH] rtc: meson-vrtc: clear an old alarm at power-off
+
+The driver writes the seconds until the alarm to a register of the always-on
+domain, where the firmware finds them after the power-off. Only a resume
+clears it. With a power-off without an alarm the value of the last one
+stayed there.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+--- a/common_drivers/drivers/rtc/rtc-meson-vrtc.c
++++ b/common_drivers/drivers/rtc/rtc-meson-vrtc.c
+@@ -261,6 +261,13 @@
+ 			       &now.tv_sec, sizeof(now.tv_sec),
+ 			       NULL, 0, MBOX_SYNC);
+ 
++	/*
++	 * The register keeps its value over a power-off. Without this the
++	 * firmware took the time of an earlier alarm again and started the
++	 * box at some time without a timer.
++	 */
++	writel_relaxed(0, vrtc->io_alarm);
++
+ 	if (vrtc->rtc->aie_timer.enabled) {
+ 		vrtc->alarm_time = vrtc->alarm_time
+ 			   - div64_u64(jiffies - last_jiffies, HZ);

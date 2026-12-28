@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 08:03:17 +0000
+Subject: [PATCH 40/48] amlogic: ethernet: do not log every multicast group
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/ethernet/am_net8218.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/amlogic/ethernet/am_net8218.c b/drivers/amlogic/ethernet/am_net8218.c
+index cc8cf723..c3611e46 100755
+--- a/drivers/amlogic/ethernet/am_net8218.c
++++ b/drivers/amlogic/ethernet/am_net8218.c
+@@ -1763,11 +1763,11 @@ static void set_multicast_list(struct net_device *dev)
+ 		char * addr;
+ 		hash[0] = 0;
+ 		hash[1] = 0;
+-		printk("changed the Multicast,mcount=%d\n", netdev_mc_count(dev));
++		pr_debug("changed the Multicast,mcount=%d\n", netdev_mc_count(dev));
+ 		netdev_for_each_mc_addr(ha, dev) {
+ 			addr = ha->addr;
+ 			hash_id = phy_mc_hash(addr);
+-			printk("add mac address:%02x:%02x:%02x:%02x:%02x:%02x,bit=%d\n",
++			pr_debug("add mac address:%02x:%02x:%02x:%02x:%02x:%02x,bit=%d\n",
+ 			       addr[0], addr[1], addr[2], addr[3], addr[4], addr[5],
+ 			       hash_id);
+ 
+@@ -1780,13 +1780,13 @@ static void set_multicast_list(struct net_device *dev)
+ 		if((dev_hash[0]==hash[0]) && (dev_hash[1]==hash[1])) return;
+ 		dev_hash[0]=hash[0] ;
+ 		dev_hash[1]=hash[1];
+-		printk("set hash low=%x,high=%x\n", hash[0], hash[1]);
++		pr_debug("set hash low=%x,high=%x\n", hash[0], hash[1]);
+ 		writel(hash[1],(void*)(np->base_addr + ETH_MAC_2_Hash_Table_High));
+ 		writel(hash[0], (void*)(np->base_addr + ETH_MAC_3_Hash_Table_Low));
+ 		tmp = readl((void*)(np->base_addr + ETH_MAC_1_Frame_Filter));
+ 		tmp |= (1 << 2) | 	//hash filter
+ 		       0;
+-		printk("changed the filter setting to :%x\n", tmp);
++		pr_debug("changed the filter setting to :%x\n", tmp);
+ 		writel(tmp, (void*)(np->base_addr + ETH_MAC_1_Frame_Filter));//hash muticast
+ 	}
+ }

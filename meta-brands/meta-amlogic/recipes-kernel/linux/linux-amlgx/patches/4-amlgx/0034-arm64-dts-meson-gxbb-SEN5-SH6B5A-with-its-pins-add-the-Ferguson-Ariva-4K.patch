@@ -1,0 +1,264 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 07:30:00 +0000
+Subject: [PATCH] arm64: dts: meson-gxbb: SEN5 SH6B5A with its pins, add the
+ Ferguson Ariva 4K
+
+The device tree of the SEN5 SH6B5A was guessed from the P200. The vendor
+one of the Ferguson Ariva 4K shows the pins of that board: it has the
+drivers of SEN5 and the AVL6211 at the same place (I2C B, 0x0c, reset on
+GPIOAO_5). Four things were wrong for it:
+
+- Ethernet is RMII (100 Mbit), so it is a P201 and not a P200
+- the TS is serial on TSIN A, the parallel pins belong to the card reader
+- the mux node of the dtsi took the TS pins away again
+- the power of the WLAN module is on GPIOX_11
+
+New are the FD650 display and the LEDs. The AVL6211 gets an entry with a
+serial TS; which of its data pins carries it is a module parameter of
+meson-demux (avl6211_serial_pin), as the vendor tree does not tell.
+
+Upstream-Status: Inappropriate [oe-alliance specific, untested]
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -40,6 +40,7 @@
+ dtb-$(CONFIG_ARCH_MESON) += meson-g12b-s922x-bananapi-m2s.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-g12b-s922x-khadas-vim3.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-g12b-ugoos-am6.dtb
++dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-ferguson-ariva-4k.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-kii-pro.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-nanopi-k2.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-nexbox-a95x.dtb
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/meson-gxbb-ferguson-ariva-4k.dts
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Ferguson Ariva 4K: Amlogic S905 (GXBB), 1 GiB, 100 Mbit Ethernet, DVB-S2
++ * (Availink AVL6211), card reader. The board is that of SEN5.
++ */
++
++#include "meson-gxbb-sen5-sh6b5a.dts"
++
++/ {
++	compatible = "ferguson,ariva-4k", "sen5,sh6b5a", "amlogic,p201",
++		     "amlogic,meson-gxbb";
++	model = "Ferguson Ariva 4K";
++};
+--- a/arch/arm64/boot/dts/amlogic/meson-gxbb-sen5-sh6b5a.dts
++++ b/arch/arm64/boot/dts/amlogic/meson-gxbb-sen5-sh6b5a.dts
+@@ -1,25 +1,28 @@
+ // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+ /*
+- * SEN5 SH6B5A: Amlogic S905 (GXBB) on the P200 reference design, 1 GiB,
++ * SEN5 SH6B5A: Amlogic S905 (GXBB) on the P201 reference design, 1 GiB,
+  * DVB-S2 NIM Eardatek EDS-11270FNPVA (Availink AVL6211, Airoha AV2026).
+  *
+- * The demodulator sits on I2C B at 0x0c, its reset on GPIOAO_5 (CoreELEC
+- * gxbb_p200_1G_sen5). The DVB part follows the WeTek Play 2 with its
+- * DVB-S2 NIM (parallel TS on TSIN A); the rest stays the P200 until the
+- * box has been tested.
++ * Pins as in the vendor device tree of the Ferguson Ariva 4K, which has the
++ * drivers of SEN5 (sen5_remote, sen5led, sen5_fd650) and the demodulator at
++ * the same place: I2C B at 0x0c, reset on GPIOAO_5.
++ *
++ * Not described yet: the power button on GPIOAO_3 (its polarity is unknown) and
++ * the card reader.
+  */
+ 
+ /dts-v1/;
+ 
+-#include "meson-gxbb-p200.dts"
++#include "meson-gxbb-p201.dts"
+ 
+ / {
+-	compatible = "sen5,sh6b5a", "amlogic,p200", "amlogic,meson-gxbb";
++	compatible = "sen5,sh6b5a", "amlogic,p201", "amlogic,meson-gxbb";
+ 	model = "SEN5 SH6B5A";
+ 
+ 	/*
+ 	 * GPIOAO_5 switches the SD card I/O between 3.3 V and 1.8 V on the
+-	 * P200, here it resets the demodulator: the card I/O stays at 3.3 V.
++	 * reference design, here it resets the demodulator: the card I/O
++	 * stays at 3.3 V.
+ 	 */
+ 	vddio_card_3v3: regulator-vddio-card-3v3 {
+ 		compatible = "regulator-fixed";
+@@ -28,6 +31,38 @@
+ 		regulator-max-microvolt = <3300000>;
+ 	};
+ 
++	/* four digits on an FD650: clock GPIOZ_13, data GPIOZ_6 */
++	front-display {
++		compatible = "oe-alliance,amlx3sd-fd650";
++		clk-gpios = <&gpio GPIOZ_13 GPIO_ACTIVE_HIGH>;
++		dio-gpios = <&gpio GPIOZ_6 GPIO_ACTIVE_HIGH>;
++	};
++
++	/* the vendor names them power_led and power_led2, not their colours */
++	leds {
++		compatible = "gpio-leds";
++
++		led-power {
++			label = "sen5:power";
++			gpios = <&gpio GPIOZ_12 GPIO_ACTIVE_HIGH>;
++			default-state = "on";
++		};
++
++		led-status {
++			label = "sen5:status";
++			gpios = <&gpio GPIOZ_7 GPIO_ACTIVE_HIGH>;
++			default-state = "off";
++			/* Enigma2 shows standby and recordings on it (ledtrig-stbfp) */
++			linux,default-trigger = "stbfp";
++		};
++
++		led-bluetooth {
++			label = "sen5:bluetooth";
++			gpios = <&gpio GPIOY_10 GPIO_ACTIVE_HIGH>;
++			default-state = "off";
++		};
++	};
++
+ 	soc {
+ 		demux: demux {
+ 			compatible = "amlogic,dmx";
+@@ -42,17 +77,20 @@
+ 		};
+ 	};
+ 
++	/*
++	 * Serial TS on TSIN A (GPIOY_0..3). GPIOY_4 and GPIOY_5 of the
++	 * parallel port are clock and data of the card reader.
++	 */
+ 	dvb_demux: dvb-demux {
+ 		compatible = "amlogic,dvb-demux";
+ 		reg = <0x0 0xc1105800 0x0 0x2000 0x0 0xc1108c40 0x0 0x100>;
+ 
+ 		status = "okay";
+-		ts0 = "parallel";
++		ts0 = "serial";
+ 		ts0_control = <0x0>;
+ 		ts0_invert = <0x0>;
+-		pinctrl-names = "p_ts0", "s_ts0";
+-		pinctrl-0 = <&dvb_p_ts0_pins>;
+-		pinctrl-1 = <&dvb_s_ts0_pins>;
++		pinctrl-names = "s_ts0";
++		pinctrl-0 = <&dvb_s_ts0_pins>;
+ 		dmx = <&demux>;
+ 
+ 		clocks = <&clkc CLKID_DEMUX
+@@ -73,9 +111,8 @@
+ 			      "demux1_rst", "demux2_rst",
+ 			      "async0_rst", "async1_rst";
+ 
+-		/* AVL6211 at 0x0c with its tuner, as the WeTek DVB-S2 NIM */
+ 		frontend@0 {
+-			compatible = "wetek,dvb-s";
++			compatible = "sen5,avl6211-serial";
+ 			i2c-bus = <&i2c_B>;
+ 			fec-reset-gpios = <&gpio_ao GPIOAO_5 GPIO_ACTIVE_HIGH>;
+ 		};
+@@ -84,19 +121,18 @@
+ 
+ /delete-node/ &vddio_card;
+ 
+-&pinctrl_periphs {
+-	dvb_p_ts0_pins: dvb_p_ts0_pins {
+-		tsin_a {
+-			groups = "tsin_a_d0",
+-				 "tsin_a_dp",
+-				 "tsin_a_clk",
+-				 "tsin_a_sop",
+-				 "tsin_a_d_valid";
+-			function = "tsin_a";
+-		};
+-	};
++&i2c_B {
++	status = "okay";
++	pinctrl-0 = <&i2c_b_pins>;
++	pinctrl-names = "default";
++	clock-frequency = <100000>;
++};
+ 
++/* the mux node of the dtsi selects groups with the wrong bits, see the KII Pro */
++&pinctrl_periphs {
+ 	dvb_s_ts0_pins: dvb_s_ts0_pins {
++		/delete-node/ mux;
++
+ 		tsin_a {
+ 			groups = "tsin_a_d0",
+ 				 "tsin_a_clk",
+@@ -107,6 +143,11 @@
+ 	};
+ };
+ 
++/* the WLAN module has its power on GPIOX_11, not on GPIOX_6 */
++&sdio_pwrseq {
++	reset-gpios = <&gpio GPIOX_11 GPIO_ACTIVE_LOW>;
++};
++
+ &sd_emmc_b {
+ 	/delete-property/ sd-uhs-sdr12;
+ 	/delete-property/ sd-uhs-sdr25;
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -2708,6 +2708,27 @@
+ 	.use_lnb_pin60 = 0,
+ };
+ 
++/* SEN5 SH6B5A, Ferguson Ariva 4K: the same chip with a serial TS */
++static struct avl6211_config avl6211cfg_serial = {
++	.tuner_address = 0xC4,
++	.tuner_i2c_clock = 200,
++	.demod_address = 0x0C,
++	.mpeg_pol = 1,
++	.mpeg_mode = 1,
++	.mpeg_format = 0,
++	.demod_refclk = 9,
++	.mpeg_pin = 0,
++	.tuner_rfagc = 1,
++	.tuner_spectrum = 0,
++	.use_lnb_pin59 = 1,
++	.use_lnb_pin60 = 0,
++};
++
++static int avl6211_serial_pin;
++module_param(avl6211_serial_pin, int, 0444);
++MODULE_PARM_DESC(avl6211_serial_pin,
++		 "serial TS of the AVL6211 on 0: MPEG_DATA_0 (default), 1: MPEG_DATA_7");
++
+ /*
+  * With CONFIG_MEDIA_ATTACH, dvb_frontend_detach() drops one module
+  * reference per release op (demod, tuner), as taken by dvb_attach(). So
+@@ -2808,6 +2829,19 @@
+ 	return fe;
+ }
+ 
++static struct dvb_frontend *sen5_attach_avl6211(struct device *dev,
++						struct i2c_adapter *i2c)
++{
++	struct dvb_frontend *fe;
++
++	avl6211cfg_serial.mpeg_pin = !!avl6211_serial_pin;
++	fe = dvb_attach(avl6211_attach, i2c, &avl6211cfg_serial, 0);
++	if (fe)
++		dev_info(dev, "DVB-S/S2 frontend: avl6211, serial TS on data pin %d\n",
++			 avl6211_serial_pin ? 7 : 0);
++	return fe;
++}
++
+ /*
+  * The WeTek NIMs are exchangeable and share the slot, its I2C bus and its
+  * GPIOs. "wetek,nim" probes them in the order of the vendor nimdetect:
+@@ -3051,6 +3085,8 @@
+ 			}
+ 		} else if (!strcmp(compat, "wetek,dvb-s")) {
+ 			fe = wetek_attach_dvb_s(dev, i2c);
++		} else if (!strcmp(compat, "sen5,avl6211-serial")) {
++			fe = sen5_attach_avl6211(dev, i2c);
+ 		} else if (!strcmp(compat, "wetek,atsc")) {
+ 			fe = wetek_attach_atsc(dev, i2c);
+ 		} else if (!strcmp(compat, "smartlabs,avl6762")) {

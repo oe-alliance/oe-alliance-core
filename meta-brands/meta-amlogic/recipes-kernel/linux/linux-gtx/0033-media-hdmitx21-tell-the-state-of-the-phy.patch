@@ -1,0 +1,27 @@
+From: FARES3NZI
+Date: Sat, 26 Dec 2026 05:00:00 +0300
+Subject: [PATCH] media: hdmitx21: tell the state of the PHY
+
+phy always reads 0 with this transmitter: Enigma2 took a running output for
+switched off, enabled its PHY again in front of the first mode change and some
+TVs lost the signal.
+
+Copyright 2026 FARES3NZI (this change).
+Signed-off-by: FARES3NZI
+[atvcaptain: read the register of the PHY, as hdmitx20 does, for every SoC with this transmitter instead of the S7D only]
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Origin: https://github.com/3bdlios/x5m-images
+Upstream-Status: Inappropriate [vendor driver]
+---
+--- a/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c
++++ b/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c
+@@ -3447,6 +3447,9 @@ static int hdmitx_get_state(struct hdmit
+ 		value_brr = (unsigned short)get_vic_from_pkt();
+ 		tfr_en = (unsigned short)get_qms_en_from_pkt();
+ 		return (tfr_en << 16) | value_brr;
++	case STAT_TX_PHY:
++		/* hdmi_phy_suspend() clears the lower half, every mode sets it */
++		return !!(hd21_read_reg(ANACTRL_HDMIPHY_CTRL0) & 0xffff);
+ 	case STAT_TX_OUTPUT:
+ 		return hdmitx21_uboot_already_display();
+ 	case STAT_TX_HDR:

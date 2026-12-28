@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 21:40:00 +0000
+Subject: [PATCH 18/48] amports: leave the tuner input alone when the tuners
+ are a module
+
+---
+ drivers/amlogic/amports/esparser.c | 2 +-
+ drivers/amlogic/amports/psparser.c | 2 +-
+ drivers/amlogic/amports/rmparser.c | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/amlogic/amports/esparser.c b/drivers/amlogic/amports/esparser.c
+index 43648dd1..174951c4 100755
+--- a/drivers/amlogic/amports/esparser.c
++++ b/drivers/amlogic/amports/esparser.c
+@@ -296,7 +296,7 @@ s32 esparser_init(struct stream_buf_s *buf)
+ 
+         /* TS data path */
+ 		/* Ignore FEC control for WetekPlay */
+-#ifndef CONFIG_WETEK
++#if !IS_ENABLED(CONFIG_WETEK)
+ #ifndef CONFIG_AM_DVB
+         WRITE_MPEG_REG(FEC_INPUT_CONTROL, 0);
+ #else
+diff --git a/drivers/amlogic/amports/psparser.c b/drivers/amlogic/amports/psparser.c
+index 35393b6d..efd47c7e 100755
+--- a/drivers/amlogic/amports/psparser.c
++++ b/drivers/amlogic/amports/psparser.c
+@@ -892,7 +892,7 @@ s32 psparser_init(u32 vid, u32 aid, u32 sid)
+ 
+     /* TS data path */
+ 		/* Ignore FEC control for WetekPlay */
+-#ifndef CONFIG_WETEK
++#if !IS_ENABLED(CONFIG_WETEK)
+ #ifndef CONFIG_AM_DVB
+     WRITE_MPEG_REG(FEC_INPUT_CONTROL, 0);
+ #else
+diff --git a/drivers/amlogic/amports/rmparser.c b/drivers/amlogic/amports/rmparser.c
+index d7f12bfa..77e1a0e1 100755
+--- a/drivers/amlogic/amports/rmparser.c
++++ b/drivers/amlogic/amports/rmparser.c
+@@ -81,7 +81,7 @@ s32 rmparser_init(void)
+ 
+     /* TS data path */
+ 	/* Ignore FEC control for WetekPlay */
+-#ifndef CONFIG_WETEK
++#if !IS_ENABLED(CONFIG_WETEK)
+ #ifndef CONFIG_AM_DVB
+     WRITE_MPEG_REG(FEC_INPUT_CONTROL, 0);
+ #else

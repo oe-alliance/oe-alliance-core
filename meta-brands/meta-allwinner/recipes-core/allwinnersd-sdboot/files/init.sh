@@ -87,11 +87,14 @@ mkdir -p /slotdata /newroot
 mount -t ext4 -o rw,noatime "$DATA" /slotdata || rescue "cannot mount $DATA"
 [ -e "/slotdata/$SLOT/sbin/init.sysvinit" ] || [ -L "/slotdata/$SLOT/sbin/init" ] || rescue "$SLOT has no /sbin/init"
 mount -o bind "/slotdata/$SLOT" /newroot || rescue "bind $SLOT"
-# Slots 2-4 share the kernel of slot 1: lend them its modules if theirs differ.
+# Slots 2-4 run the kernel of slot 1, so they get its modules as well: those of another
+# image have the same version in their path but are of another build, and none of them would
+# load. Read only: an update in this slot must not change those of slot 1.
 release=$(uname -r)
-if [ "$SLOT" != linuxrootfs1 ] && [ ! -d "/newroot/lib/modules/$release" ] && [ -d "/slotdata/linuxrootfs1/lib/modules/$release" ]; then
+if [ "$SLOT" != linuxrootfs1 ] && [ -d "/slotdata/linuxrootfs1/lib/modules/$release" ]; then
     mkdir -p "/newroot/lib/modules/$release"
-    mount -o bind,ro "/slotdata/linuxrootfs1/lib/modules/$release" "/newroot/lib/modules/$release"
+    mount -o bind "/slotdata/linuxrootfs1/lib/modules/$release" "/newroot/lib/modules/$release" &&
+        mount -o remount,bind,ro none "/newroot/lib/modules/$release"
 fi
 umount /slotdata 2>/dev/null || umount -l /slotdata
 for dir in dev proc sys; do

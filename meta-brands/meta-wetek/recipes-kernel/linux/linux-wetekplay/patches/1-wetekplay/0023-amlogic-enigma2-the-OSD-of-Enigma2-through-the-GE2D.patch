@@ -1,0 +1,694 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 07:02:14 +0000
+Subject: [PATCH 31/48] amlogic: enigma2: the OSD of Enigma2 through the GE2D
+
+The OSD kept its size of 1280x720 in the 1080 modes and showed both fields
+the same in 1080i: the OSD scaler came with the Meson8, its registers are not
+there on the Meson6. The 2D unit now copies the page of Enigma2 into one of
+two buffers of the size of the output, stretched if the sizes differ, when
+Enigma2 says that it has drawn (FBIO_BLIT) or turns the page.
+
+With that nobody sees a picture half drawn any more, and as the display does
+not read the pages of Enigma2, they are in the cache of the CPU: Enigma2
+blends with the CPU and read its own picture back from uncached memory.
+
+The memory comes from ppmgr, which is not part of the video path here.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/amlogic/wetekplay.dts |   9 +-
+ drivers/amlogic/display/osd/osd_main.c  |  56 ++++-
+ drivers/amlogic/enigma2/Makefile        |   2 +-
+ drivers/amlogic/enigma2/e2osd.c         | 308 ++++++++++++++++++++++++
+ drivers/amlogic/enigma2/e2osd.h         |  20 ++
+ drivers/amlogic/enigma2/e2stb.c         |  43 ++--
+ include/linux/amlogic/amports/canvas.h  |   4 +
+ include/linux/amlogic/osd/osd_client.h  |  31 +++
+ 8 files changed, 436 insertions(+), 37 deletions(-)
+ create mode 100644 drivers/amlogic/enigma2/e2osd.c
+ create mode 100644 drivers/amlogic/enigma2/e2osd.h
+ create mode 100644 include/linux/amlogic/osd/osd_client.h
+
+diff --git a/arch/arm/boot/dts/amlogic/wetekplay.dts b/arch/arm/boot/dts/amlogic/wetekplay.dts
+index e0e38c0a..c6c3bd6f 100644
+--- a/arch/arm/boot/dts/amlogic/wetekplay.dts
++++ b/arch/arm/boot/dts/amlogic/wetekplay.dts
+@@ -111,8 +111,13 @@
+     ppmgr{
+ 		compatible = "amlogic,ppmgr";
+ 		dev_name = "ppmgr";
+-		status = "okay";
+-		reserve-memory = <0x01300000>;	// 1280*732*21 = 19,676,160
++		status = "disabled";
++	};
++
++	/* the OSD at the size of the output, 2 * 1920 * 1080 * 4, behind 1M
++	 * the H.264 decoder writes into (e2osd.c) */
++	e2osd{
++		reserve-memory = <0x01100000>;
+ 		reserve-iomap = "true";
+ 	};
+ 
+diff --git a/drivers/amlogic/display/osd/osd_main.c b/drivers/amlogic/display/osd/osd_main.c
+index f3419f02..e11c7f3a 100755
+--- a/drivers/amlogic/display/osd/osd_main.c
++++ b/drivers/amlogic/display/osd/osd_main.c
+@@ -35,6 +35,7 @@
+ #include <linux/fb.h>
+ #include <linux/spinlock.h>
+ #include <asm/cacheflush.h>
++#include <asm/mach/map.h>
+ #include <mach/am_regs.h>
+ #include <linux/fs.h>
+ #include <linux/sysfs.h>
+@@ -43,6 +44,7 @@
+ #include <linux/console.h>
+ #include <linux/amlogic/osd/osd_main.h>
+ #include <linux/amlogic/osd/osd_dev.h>
++#include <linux/amlogic/osd/osd_client.h>
+ #include <linux/slab.h>
+ #include <asm/uaccess.h>
+ #include <linux/of.h>
+@@ -205,9 +207,13 @@ osd_check_var(struct fb_var_screeninfo *var, struct fb_info *info)
+     	return 0;
+ }
+ 
+-/* the output control of Enigma2 fits the OSD to the mode */
+-void (*osd_set_par_hook)(struct fb_info *info);
+-EXPORT_SYMBOL(osd_set_par_hook);
++/* the driver that shows the first OSD, that for Enigma2 (e2osd.c) */
++const struct osd_client_ops *osd_client;
++EXPORT_SYMBOL(osd_client);
++
++/* by these names in Enigma2 and the drivers of set-top boxes */
++#define FBIO_SET_MANUAL_BLIT	_IOW('F', 0x21, __u8)
++#define FBIO_BLIT		0x22
+ 
+ static int
+ osd_set_par(struct fb_info *info)
+@@ -238,8 +244,8 @@ osd_set_par(struct fb_info *info)
+ 		osd_ctrl->disp_end_y=virt_end_y - 1; 
+ 	}
+ 	osddev_set((struct myfb_dev *)info->par);
+-	if (osd_set_par_hook)
+-		osd_set_par_hook(info);
++	if (osd_client && !info->node)
++		osd_client->set_par(info);
+ 	return  0;
+ }
+ 
+@@ -294,6 +300,17 @@ osd_ioctl(struct fb_info *info, unsigned int cmd,
+ 	 u32  flush_rate;
+ 	fb_sync_request_t  sync_request;
+ 
++	if (osd_client && !info->node) {
++		u8 on;
++
++		if (cmd == FBIO_SET_MANUAL_BLIT) {
++			if (copy_from_user(&on, argp, sizeof(on)))
++				return -EFAULT;
++			return osd_client->manual_blit(info, on);
++		}
++		if (cmd == FBIO_BLIT)
++			return osd_client->blit(info);
++	}
+ 
+     	switch (cmd)
+   	{
+@@ -495,10 +512,28 @@ osd_ioctl(struct fb_info *info, unsigned int cmd,
+ }
+ static int osd_open(struct fb_info *info, int arg)
+ {
++	if (osd_client && arg && !info->node)
++		osd_client->users(info, 1);
+ 	return 0;
+ 	
+ }
+ 
++static int osd_release(struct fb_info *info, int arg)
++{
++	if (osd_client && arg && !info->node)
++		osd_client->users(info, -1);
++	return 0;
++}
++
++static int osd_mmap(struct fb_info *info, struct vm_area_struct *vma)
++{
++	if (osd_client && !info->node)
++		return osd_client->mmap(info, vma);
++	/* as fb_mmap() does without this */
++	vma->vm_page_prot = pgprot_writecombine(vm_get_page_prot(vma->vm_flags));
++	return vm_iomap_memory(vma, info->fix.smem_start, info->fix.smem_len);
++}
++
+ 
+ int osd_blank(int blank_mode, struct fb_info *info)
+ {
+@@ -510,6 +545,8 @@ int osd_blank(int blank_mode, struct fb_info *info)
+ static int osd_pan_display(struct fb_var_screeninfo *var,
+                         struct fb_info *fbi)
+ {
++	if (osd_client && !fbi->node && osd_client->pan(fbi, var->yoffset))
++		return 0;
+ 	osddev_pan_display(var,fbi);
+ 	amlog_mask_level(LOG_MASK_PARA,LOG_LEVEL_LOW,"osd_pan_display:=>osd%d\n",fbi->node);
+ 	return 0;
+@@ -555,6 +592,8 @@ static struct fb_ops osd_ops = {
+ #endif
+ 	.fb_ioctl       = osd_ioctl,
+ 	.fb_open        = osd_open,
++	.fb_release     = osd_release,
++	.fb_mmap        = osd_mmap,
+ 	.fb_blank       = osd_blank,
+ 	.fb_pan_display = osd_pan_display,
+ 	.fb_sync        = osd_sync,
+@@ -1825,7 +1864,14 @@ osd_probe(struct platform_device *pdev)
+ 		gp_fbdev_list[index]=fbdev;
+ 		fbdev->fb_mem_paddr = mem->start;
+ 		fbdev->fb_len = mem->end - mem->start + 1;
++#ifdef CONFIG_WETEK_E2STB
++		/* that of all the memory reserved, no other 17 MB of addresses */
++		fbdev->fb_mem_vaddr = __arm_ioremap(fbdev->fb_mem_paddr,
++						    fbdev->fb_len,
++						    MT_MEMORY_NONCACHED);
++#else
+ 		fbdev->fb_mem_vaddr = ioremap_wc(fbdev->fb_mem_paddr, fbdev->fb_len);
++#endif
+ 
+ 		if (!fbdev->fb_mem_vaddr)
+ 		{
+diff --git a/drivers/amlogic/enigma2/Makefile b/drivers/amlogic/enigma2/Makefile
+index 50e218ad..8e2a7330 100644
+--- a/drivers/amlogic/enigma2/Makefile
++++ b/drivers/amlogic/enigma2/Makefile
+@@ -3,7 +3,7 @@
+ ccflags-y += -Idrivers/media/dvb-core
+ 
+ obj-$(CONFIG_WETEK_SWDEMUX) += wetek-swdemux.o
+-obj-$(CONFIG_WETEK_E2STB) += e2stb.o dreamvideo.o dreamaudio.o
++obj-$(CONFIG_WETEK_E2STB) += e2stb.o e2osd.o dreamvideo.o dreamaudio.o
+ 
+ wetek-swdemux-y := swdmx.o tsin.o vtuner.o csa.o
+ 
+diff --git a/drivers/amlogic/enigma2/e2osd.c b/drivers/amlogic/enigma2/e2osd.c
+new file mode 100644
+index 00000000..6988a7b8
+--- /dev/null
++++ b/drivers/amlogic/enigma2/e2osd.c
+@@ -0,0 +1,308 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * e2osd - the OSD of Enigma2 through the GE2D
++ *
++ * Enigma2 draws into /dev/fb0 at the size of its skin. The Meson6 shows the
++ * OSD pixel by pixel; the OSD scaler came with the Meson8, and the older way
++ * (free_scale_mode 0) sends the video through the scaler at the size of the
++ * OSD as well. So the 2D unit copies the page of Enigma2 into a buffer of
++ * the size of the output, stretched if the sizes differ, and the display
++ * shows that one. There are two, so a picture is never seen half drawn.
++ *
++ * As the display does not read the pages of Enigma2, they can be in the
++ * cache of the CPU: Enigma2 blends its pictures with the CPU, which reads
++ * the page as well.
++ *
++ * Enigma2 says when it has drawn (FBIO_BLIT) or turns the page
++ * (FBIOPAN_DISPLAY). For applications that do not, the page is copied again
++ * and again while they have the device open.
++ */
++#include <linux/dma-direction.h>
++#include <linux/fb.h>
++#include <linux/io.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/mutex.h>
++#include <linux/of_fdt.h>
++#include <linux/workqueue.h>
++#include <asm/cacheflush.h>
++#include <asm/mach/map.h>
++#include <asm/outercache.h>
++/* in this order: ge2d.h defines names of the enums in the others */
++#include <linux/amlogic/osd/osd.h>
++#include <linux/amlogic/osd/osd_client.h>
++#include <linux/amlogic/osd/osd_dev.h>
++#include <linux/amlogic/osd/osd_hw.h>
++#include <linux/amlogic/amports/canvas.h>
++#include <linux/amlogic/ge2d/ge2d_main.h>
++#include <linux/amlogic/ge2d/ge2d.h>
++
++#include "e2osd.h"
++
++#define SRC_CANVAS	E2OSD_CANVAS_INDEX
++#define DST_CANVAS	(E2OSD_CANVAS_INDEX + 1)
++
++#define FORMAT		(GE2D_FORMAT_S32_ARGB | GE2D_LITTLE_ENDIAN)
++
++/*
++ * The memory of the video decoders lies ahead of ours, and that for H.264
++ * writes 64 KiB past its end with pictures of 1920x1080
++ */
++#define GUARD		0x100000
++
++/* the time between two copies for applications that do not ask for one */
++#define REFRESH_MS	40
++
++static unsigned int blit_us;
++module_param(blit_us, uint, 0444);
++MODULE_PARM_DESC(blit_us, "time the last copy took");
++static unsigned int blits;
++module_param(blits, uint, 0444);
++MODULE_PARM_DESC(blits, "number of copies");
++
++static void e2osd_refresh_fn(struct work_struct *work);
++static DECLARE_DELAYED_WORK(e2osd_refresh, e2osd_refresh_fn);
++
++static struct {
++	struct mutex lock;
++	/* the buffers for the display, one below the other */
++	phys_addr_t phys;
++	void __iomem *virt;
++	size_t size;
++	/* the frame buffer, the way the applications see it: cached */
++	void *pages;
++	ge2d_context_t *ge2d;
++	config_para_ex_t config;
++	bool on;
++	bool manual;
++	int users;
++	unsigned int front;
++	/* the page of Enigma2 */
++	unsigned int xres, yres, stride, page;
++	phys_addr_t page_phys;
++	/* the output and the window of the OSD on it */
++	unsigned int width, height;
++	unsigned int x, y, w, h;
++} e2osd = {
++	.lock = __MUTEX_INITIALIZER(e2osd.lock),
++};
++
++/* lock held: the page of Enigma2 into the buffer not shown */
++static int e2osd_copy(unsigned int buffer)
++{
++	config_para_ex_t *c = &e2osd.config;
++	size_t offset = (size_t)e2osd.page * e2osd.stride;
++	size_t size = (size_t)e2osd.yres * e2osd.stride;
++	ktime_t start = ktime_get();
++
++	dmac_map_area(e2osd.pages + offset, size, DMA_TO_DEVICE);
++	outer_clean_range(e2osd.page_phys + offset,
++			  e2osd.page_phys + offset + size);
++
++	memset(c, 0, sizeof(*c));
++	c->src_para.mem_type = CANVAS_TYPE_INVALID;
++	c->src_para.canvas_index = SRC_CANVAS;
++	c->src_para.format = FORMAT;
++	c->src_para.top = e2osd.page;
++	c->src_para.width = e2osd.xres;
++	c->src_para.height = e2osd.yres;
++	c->src2_para.mem_type = CANVAS_TYPE_INVALID;
++	c->dst_para.mem_type = CANVAS_TYPE_INVALID;
++	c->dst_para.canvas_index = DST_CANVAS;
++	c->dst_para.format = FORMAT;
++	c->dst_para.width = e2osd.width;
++	c->dst_para.height = e2osd.height * 2;
++	if (ge2d_context_config_ex(e2osd.ge2d, c) < 0)
++		return -EIO;
++	/* colour and alpha as they are, back when it is done */
++	if (e2osd.w == e2osd.xres && e2osd.h == e2osd.yres)
++		bitblt(e2osd.ge2d, 0, e2osd.page, e2osd.xres, e2osd.yres,
++		       e2osd.x, buffer * e2osd.height + e2osd.y);
++	else
++		stretchblt(e2osd.ge2d, 0, e2osd.page, e2osd.xres, e2osd.yres,
++			   e2osd.x, buffer * e2osd.height + e2osd.y,
++			   e2osd.w, e2osd.h);
++	blit_us = ktime_us_delta(ktime_get(), start);
++	blits++;
++	return 0;
++}
++
++/* lock held */
++static int e2osd_show(void)
++{
++	unsigned int next = !e2osd.front;
++	int ret = e2osd_copy(next);
++
++	if (ret)
++		return ret;
++	/* back at the vsync that shows it: the other buffer is free then */
++	osd_pan_display_hw(0, next * e2osd.height, 0);
++	e2osd.front = next;
++	return 0;
++}
++
++static int e2osd_blit(struct fb_info *info)
++{
++	int ret = 0;
++
++	mutex_lock(&e2osd.lock);
++	if (e2osd.on)
++		ret = e2osd_show();
++	mutex_unlock(&e2osd.lock);
++	return ret;
++}
++
++/* another page of Enigma2 */
++static bool e2osd_pan(struct fb_info *info, u32 yoffset)
++{
++	bool on;
++
++	mutex_lock(&e2osd.lock);
++	on = e2osd.on;
++	if (on && yoffset + e2osd.yres <= info->var.yres_virtual) {
++		e2osd.page = yoffset;
++		e2osd_show();
++	}
++	mutex_unlock(&e2osd.lock);
++	return on;
++}
++
++/* lock held: copies on our own? */
++static bool e2osd_refreshing(void)
++{
++	return e2osd.on && e2osd.users > 0 && !e2osd.manual;
++}
++
++static void e2osd_refresh_fn(struct work_struct *work)
++{
++	mutex_lock(&e2osd.lock);
++	if (e2osd_refreshing()) {
++		e2osd_show();
++		schedule_delayed_work(&e2osd_refresh,
++				      msecs_to_jiffies(REFRESH_MS));
++	}
++	mutex_unlock(&e2osd.lock);
++}
++
++/* lock held */
++static void e2osd_refresh_check(void)
++{
++	if (e2osd_refreshing())
++		schedule_delayed_work(&e2osd_refresh,
++				      msecs_to_jiffies(REFRESH_MS));
++}
++
++static int e2osd_manual_blit(struct fb_info *info, bool on)
++{
++	mutex_lock(&e2osd.lock);
++	e2osd.manual = on;
++	e2osd_refresh_check();
++	mutex_unlock(&e2osd.lock);
++	return 0;
++}
++
++static void e2osd_users(struct fb_info *info, int n)
++{
++	mutex_lock(&e2osd.lock);
++	e2osd.users += n;
++	if (e2osd.users <= 0) {
++		e2osd.users = 0;
++		e2osd.manual = false;
++	}
++	e2osd_refresh_check();
++	mutex_unlock(&e2osd.lock);
++}
++
++static int e2osd_mmap(struct fb_info *info, struct vm_area_struct *vma)
++{
++	/* cached: e2osd_copy() writes it back */
++	vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
++	return vm_iomap_memory(vma, info->fix.smem_start, info->fix.smem_len);
++}
++
++/*
++ * A new output mode of width x height, a new size of the OSD or a new window
++ * for it. Process context.
++ */
++void e2osd_window(struct fb_info *info, unsigned int width,
++		  unsigned int height, unsigned int x, unsigned int y,
++		  unsigned int w, unsigned int h)
++{
++	struct myfb_dev *fbdev = info->par;
++	size_t size = (size_t)width * height * 4;
++	bool on = e2osd.ge2d && size * 2 <= e2osd.size && w && h &&
++		  info->var.bits_per_pixel == 32;
++
++	if (!on)
++		pr_warn("e2osd: %ux%u, %u bits, as it is to %ux%u\n",
++			info->var.xres, info->var.yres,
++			info->var.bits_per_pixel, width, height);
++
++	mutex_lock(&e2osd.lock);
++	if (on) {
++		e2osd.xres = info->var.xres;
++		e2osd.yres = info->var.yres;
++		e2osd.stride = info->fix.line_length;
++		e2osd.page = info->var.yoffset;
++		e2osd.width = width;
++		e2osd.height = height;
++		e2osd.x = x;
++		e2osd.y = y;
++		e2osd.w = w;
++		e2osd.h = h;
++		e2osd.front = 0;
++		memset_io(e2osd.virt, 0, size * 2);
++		canvas_config(SRC_CANVAS, info->fix.smem_start,
++			      info->fix.line_length, info->var.yres_virtual,
++			      CANVAS_ADDR_NOWRAP, CANVAS_BLKMODE_LINEAR);
++		canvas_config(DST_CANVAS, e2osd.phys, width * 4, height * 2,
++			      CANVAS_ADDR_NOWRAP, CANVAS_BLKMODE_LINEAR);
++		on = !e2osd_copy(0);
++	}
++	if (on)
++		osd_setup(&fbdev->osd_ctl, 0, 0, width, height, width,
++			  height * 2, 0, 0, width - 1, height - 1, e2osd.phys,
++			  fbdev->color, 0);
++	else if (e2osd.on)
++		osddev_set(fbdev);
++	e2osd.on = on;
++	/* lines of both fields or of a whole picture, by the new mode */
++	osddev_free_scale_mode(0, 1);
++	osddev_free_scale_enable(0, 0);
++	e2osd_refresh_check();
++	mutex_unlock(&e2osd.lock);
++}
++
++static struct osd_client_ops e2osd_ops = {
++	.pan = e2osd_pan,
++	.blit = e2osd_blit,
++	.manual_blit = e2osd_manual_blit,
++	.mmap = e2osd_mmap,
++	.users = e2osd_users,
++};
++
++int __init e2osd_init(struct fb_info *info,
++		      void (*set_par)(struct fb_info *info))
++{
++	int block = find_reserve_block("e2osd", 0);
++
++	if (block < 0) {
++		pr_err("e2osd: no memory reserved\n");
++		return -ENODEV;
++	}
++	e2osd.phys = get_reserve_block_addr(block) + GUARD;
++	e2osd.size = get_reserve_block_size(block) - GUARD;
++	/* the mapping of all the memory reserved */
++	e2osd.virt = __arm_ioremap(e2osd.phys, e2osd.size,
++				   MT_MEMORY_NONCACHED);
++	e2osd.page_phys = info->fix.smem_start;
++	e2osd.pages = (__force void *)ioremap_cached(info->fix.smem_start,
++						     info->fix.smem_len);
++	e2osd.ge2d = create_ge2d_work_queue();
++	if (!e2osd.virt || !e2osd.pages || !e2osd.ge2d)
++		return -ENOMEM;
++	e2osd_ops.set_par = set_par;
++	osd_client = &e2osd_ops;
++	return 0;
++}
+diff --git a/drivers/amlogic/enigma2/e2osd.h b/drivers/amlogic/enigma2/e2osd.h
+new file mode 100644
+index 00000000..17d12d09
+--- /dev/null
++++ b/drivers/amlogic/enigma2/e2osd.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * The OSD of Enigma2 at the size of the output
++ */
++#ifndef _E2OSD_H_
++#define _E2OSD_H_
++
++struct fb_info;
++
++/* set_par: the size of the frame buffer info has changed */
++int e2osd_init(struct fb_info *info, void (*set_par)(struct fb_info *info));
++/*
++ * The output has width x height pixels now, the OSD of info goes to x, y,
++ * w, h on it. Process context.
++ */
++void e2osd_window(struct fb_info *info, unsigned int width,
++		  unsigned int height, unsigned int x, unsigned int y,
++		  unsigned int w, unsigned int h);
++
++#endif
+diff --git a/drivers/amlogic/enigma2/e2stb.c b/drivers/amlogic/enigma2/e2stb.c
+index cb5eef85..d6d33c21 100644
+--- a/drivers/amlogic/enigma2/e2stb.c
++++ b/drivers/amlogic/enigma2/e2stb.c
+@@ -6,7 +6,7 @@
+  * skin, as a rule 1280x720 or 1920x1080) and sets the output mode by name
+  * through /proc/stb/video/videomode, the way the drivers of set-top boxes
+  * offer it. This maps the names to the modes of vout, fits the OSD to the
+- * mode with its scaler and lets the mode follow the frame rate of the video.
++ * mode (e2osd.c) and lets the mode follow the frame rate of the video.
+  *
+  * It also creates /proc/stb with what belongs to the box and its outputs
+  * rather than to a decoder: info, video/videomode*, the OSD window fb/dst_*
+@@ -30,6 +30,7 @@
+ #include <mach/am_regs.h>
+ 
+ #include "e2_compat.h"
++#include "e2osd.h"
+ #include "e2stb.h"
+ 
+ /* vout_serve.c, hdmi_tx.c, osd_main.c, osd_dev.c */
+@@ -37,13 +38,6 @@ extern void vout_set_mode_by_name(const char *name);
+ extern bool hdmitx_sink_known(void);
+ extern bool hdmitx_sink_has_mode(const char *name);
+ extern const char *hdmitx_sink_native_mode(void);
+-extern void (*osd_set_par_hook)(struct fb_info *info);
+-extern void osddev_free_scale_enable(u32 index, u32 enable);
+-extern void osddev_free_scale_mode(u32 index, u32 mode);
+-extern void osddev_free_scale_width(u32 index, u32 width);
+-extern void osddev_free_scale_height(u32 index, u32 height);
+-extern void osddev_set_free_scale_axis(u32 index, s32 x0, s32 y0, s32 x1, s32 y1);
+-extern void osddev_set_window_axis(u32 index, s32 x0, s32 y0, s32 x1, s32 y1);
+ 
+ #define MODE_NAME_LEN	16
+ #define SETTING_LEN	24
+@@ -115,8 +109,8 @@ static struct {
+ 	struct mutex lock;
+ 	/* the mode the output runs, by its Enigma2 name; empty: another one */
+ 	char mode_name[MODE_NAME_LEN];
+-	/* the size of the OSD */
+-	unsigned int xres, yres;
++	/* the frame buffer of the OSD */
++	struct fb_info *osd;
+ 	u32 win[WIN_N];
+ 	/* video/videomode_*hz, empty: the current mode */
+ 	char rate_mode[RATE_N][MODE_NAME_LEN];
+@@ -161,17 +155,13 @@ static void e2stb_read_mode(void)
+ 				MODE_NAME_LEN);
+ }
+ 
+-/*
+- * Fit the OSD of Enigma2 to its window on the screen; e2stb.lock held. The
+- * order is that of the vendor applications: the scaler off, the source and
+- * the window, on again.
+- */
++/* fit the OSD of Enigma2 to its window on the screen; e2stb.lock held */
+ static void e2stb_osd_window(void)
+ {
+ 	const vinfo_t *info = get_current_vinfo();
+ 	int x, y, w, h;
+ 
+-	if (!info || !info->width || !e2stb.xres || !e2stb.yres)
++	if (!info || !info->width || !e2stb.osd)
+ 		return;
+ 	x = rounddown(e2stb.win[WIN_LEFT] * info->width / WIN_W, 2);
+ 	y = rounddown(e2stb.win[WIN_TOP] * info->height / WIN_H, 2);
+@@ -184,16 +174,7 @@ static void e2stb_osd_window(void)
+ 		w = info->width;
+ 		h = info->height;
+ 	}
+-
+-	osddev_free_scale_mode(0, 1);
+-	osddev_free_scale_enable(0, 0);
+-	if (w == e2stb.xres && h == e2stb.yres && !x && !y)
+-		return;
+-	osddev_set_free_scale_axis(0, 0, 0, e2stb.xres - 1, e2stb.yres - 1);
+-	osddev_set_window_axis(0, x, y, x + w - 1, y + h - 1);
+-	osddev_free_scale_width(0, e2stb.xres);
+-	osddev_free_scale_height(0, e2stb.yres);
+-	osddev_free_scale_enable(0, 0x10001);
++	e2osd_window(e2stb.osd, info->width, info->height, x, y, w, h);
+ }
+ 
+ static int e2stb_set_mode(const char *name)
+@@ -229,8 +210,7 @@ static void e2stb_osd_par(struct fb_info *info)
+ {
+ 	if (info->node)
+ 		return;
+-	e2stb.xres = info->var.xres;
+-	e2stb.yres = info->var.yres;
++	e2stb.osd = info;
+ 	if (!mutex_trylock(&e2stb.lock)) {
+ 		schedule_work(&e2stb_osd_work);
+ 		return;
+@@ -654,8 +634,13 @@ static int __init e2stb_init(void)
+ 
+ 	mutex_lock(&e2stb.lock);
+ 	e2stb_read_mode();
++	if (registered_fb[0] && !e2osd_init(registered_fb[0], e2stb_osd_par)) {
++		e2stb.osd = registered_fb[0];
++		e2stb_osd_window();
++	} else {
++		pr_err("e2stb: the OSD stays at its size\n");
++	}
+ 	mutex_unlock(&e2stb.lock);
+-	osd_set_par_hook = e2stb_osd_par;
+ 	return 0;
+ }
+ /* before the decoder drivers, which put their entries below */
+diff --git a/include/linux/amlogic/amports/canvas.h b/include/linux/amlogic/amports/canvas.h
+index db78ffac..cc845c88 100755
+--- a/include/linux/amlogic/amports/canvas.h
++++ b/include/linux/amlogic/amports/canvas.h
+@@ -68,6 +68,10 @@ typedef struct {
+ #define VM_CANVAS_INDEX 0x50   //vm
+ #define VM_CANVAS_MAX_INDEX 0x5f
+ 
++/* the OSD of Enigma2 (e2osd.c), of the range for the cameras */
++#define E2OSD_CANVAS_INDEX	0x5e
++#define E2OSD_CANVAS_MAX_INDEX	0x5f
++
+ #define DISPLAY_CANVAS_BASE_INDEX   0x60
+ #define DISPLAY_CANVAS_MAX_INDEX    0x65
+ 
+diff --git a/include/linux/amlogic/osd/osd_client.h b/include/linux/amlogic/osd/osd_client.h
+new file mode 100644
+index 00000000..81aa4978
+--- /dev/null
++++ b/include/linux/amlogic/osd/osd_client.h
+@@ -0,0 +1,31 @@
++/*
++ * osd_client.h - a driver that shows the first OSD of the frame buffer driver
++ *
++ * The frame buffer driver sends the page of the application to the display
++ * as it is. A driver that registers here takes that over for /dev/fb0.
++ */
++#ifndef _OSD_CLIENT_H_
++#define _OSD_CLIENT_H_
++
++#include <linux/types.h>
++
++struct fb_info;
++struct vm_area_struct;
++
++struct osd_client_ops {
++	/* a new size, after the driver has set the OSD up for it */
++	void (*set_par)(struct fb_info *info);
++	/* another page; false: the frame buffer driver is to show it */
++	bool (*pan)(struct fb_info *info, u32 yoffset);
++	/* the application has drawn */
++	int (*blit)(struct fb_info *info);
++	/* the application says so each time (else: it does not) */
++	int (*manual_blit)(struct fb_info *info, bool on);
++	int (*mmap)(struct fb_info *info, struct vm_area_struct *vma);
++	/* opened (+1) or closed (-1) by an application */
++	void (*users)(struct fb_info *info, int n);
++};
++
++extern const struct osd_client_ops *osd_client;
++
++#endif

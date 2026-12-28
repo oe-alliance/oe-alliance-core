@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 23:09:33 +0000
+Subject: [PATCH 12/23] ARM: meson8: start anew after deep standby
+
+The firmware returns to the kernel, which has nothing to run any more.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/mach-meson8/pm.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/mach-meson8/pm.c b/arch/arm/mach-meson8/pm.c
+index 9bda172c..f5bb4a34 100755
+--- a/arch/arm/mach-meson8/pm.c
++++ b/arch/arm/mach-meson8/pm.c
+@@ -8,6 +8,7 @@
+  * published by the Free Software Foundation.
+  */
+ 
++#include <asm/system_misc.h>
+ #include <linux/pm.h>
+ #include <linux/suspend.h>
+ #include <linux/module.h>
+@@ -311,6 +312,16 @@ static void meson_pm_suspend(void)
+ 	//analog_switch(ON);
+ }
+ 
++/*
++ * Deep standby: the firmware sleeps until the power key or the alarm of the RTC
++ * and comes back here. Init has ended by then, the box starts anew.
++ */
++static void meson_power_off(void)
++{
++	meson_pm_suspend();
++	arm_pm_restart(0, NULL);
++}
++
+ static int meson_pm_prepare(void)
+ {
+ 	  printk(KERN_INFO "enter meson_pm_prepare!\n");
+@@ -421,7 +432,7 @@ static struct platform_driver meson_pm_driver = {
+ static int __init meson_pm_init(void)
+ {
+ 	printk("enter %s\n",__func__);
+-	pm_power_off = meson_pm_suspend;
++	pm_power_off = meson_power_off;
+ 	return platform_driver_probe(&meson_pm_driver, meson_pm_probe);
+ }
+ late_initcall(meson_pm_init);

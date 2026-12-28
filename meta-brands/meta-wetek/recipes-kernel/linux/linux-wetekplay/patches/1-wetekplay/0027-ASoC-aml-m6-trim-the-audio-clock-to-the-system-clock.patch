@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 07:29:31 +0000
+Subject: [PATCH 35/48] ASoC: aml: m6: trim the audio clock to the system clock
+
+The system clock of the DVB side follows the PCR, by up to 500 ppm after a
+zap. The audio kept its rate and had 20 ms of silence put in every 40 s until
+both were together. Trim the third output of the multi-phase PLL, in steps of
+10 ppm.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/aml/m6/aml_audio_hw.c | 24 ++++++++++++++++++++++++
+ sound/soc/aml/m6/aml_audio_hw.h |  1 +
+ sound/soc/aml/m6/aml_pcm.c      |  3 ++-
+ 3 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/aml/m6/aml_audio_hw.c b/sound/soc/aml/m6/aml_audio_hw.c
+index d61a5a57..ad2b68ab 100755
+--- a/sound/soc/aml/m6/aml_audio_hw.c
++++ b/sound/soc/aml/m6/aml_audio_hw.c
+@@ -520,6 +520,27 @@ void audio_util_set_dac_i2s_format(unsigned format)
+ 
+ extern unsigned int get_ddr_pll_clk(void);
+ 
++#if MESON_CPU_TYPE == MESON_CPU_TYPE_MESON6
++/* what audio_set_clk() has set the third output of the multi-phase PLL to */
++static unsigned int audio_mpll_base;
++
++/*
++ * Run the audio clock faster by ppm, or slower: the output of the PLL is its
++ * 2 GHz by N2 + SDM / 16384, one step of the SDM is 10 ppm at 24.576 MHz.
++ * Callable in atomic context.
++ */
++void audio_trim_clk(int ppm)
++{
++	int n2 = (audio_mpll_base >> 16) & 0x1ff;
++	int divider = n2 * 16384 + (audio_mpll_base & 0x3fff);
++	int sdm = divider - divider * ppm / 1000000 - n2 * 16384;
++
++	if (!audio_mpll_base || sdm < 0 || sdm > 0x3fff)
++		return;
++	WRITE_MPEG_REG(HHI_MPLL_CNTL9, (audio_mpll_base & ~0x3fff) | sdm);
++}
++#endif
++
+ void audio_set_clk(unsigned freq, unsigned fs_config)
+ {
+     int i;
+@@ -715,6 +736,9 @@ void audio_set_clk(unsigned freq, unsigned fs_config)
+ 	WRITE_MPEG_REG_BITS( HHI_AUD_CLK_CNTL, 3, 9, 3);
+ 
+ 	// Configure Multi-Phase PLL2
++#if MESON_CPU_TYPE == MESON_CPU_TYPE_MESON6
++	audio_mpll_base = audio_clock_config[index][0];
++#endif
+ 	WRITE_MPEG_REG(HHI_MPLL_CNTL9, audio_clock_config[index][0]);
+ 	// Set the XD value
+ 	WRITE_MPEG_REG_BITS(HHI_AUD_CLK_CNTL, audio_clock_config[index][1], 0, 8);
+diff --git a/sound/soc/aml/m6/aml_audio_hw.h b/sound/soc/aml/m6/aml_audio_hw.h
+index 76fe237b..873e198f 100644
+--- a/sound/soc/aml/m6/aml_audio_hw.h
++++ b/sound/soc/aml/m6/aml_audio_hw.h
+@@ -164,6 +164,7 @@ unsigned int audio_in_i2s_rd_ptr(void);
+ unsigned int audio_in_i2s_wr_ptr(void);
+ void audio_set_i2s_mode(u32 mode);
+ void audio_set_clk(unsigned freq, unsigned fs_config);
++void audio_trim_clk(int ppm);
+ void audio_set_i2s_clk(unsigned freq, unsigned fs_config);
+ void audio_set_958_clk(unsigned freq, unsigned fs_config);
+ void audio_enable_ouput(int flag);
+diff --git a/sound/soc/aml/m6/aml_pcm.c b/sound/soc/aml/m6/aml_pcm.c
+index f314c887..9976e37f 100755
+--- a/sound/soc/aml/m6/aml_pcm.c
++++ b/sound/soc/aml/m6/aml_pcm.c
+@@ -201,9 +201,10 @@ static void aml_i2s_avsync_start(void *priv)
+ 	audio_enable_ouput(1);
+ }
+ 
+-/* audio and system clock run on one crystal: nothing to trim */
++/* the system clock follows the PCR, by up to 500 ppm after a zap */
+ static void aml_i2s_avsync_ppm(void *priv, int ppm)
+ {
++	audio_trim_clk(ppm);
+ }
+ 
+ static const struct aml_avsync_ops aml_i2s_avsync_ops = {

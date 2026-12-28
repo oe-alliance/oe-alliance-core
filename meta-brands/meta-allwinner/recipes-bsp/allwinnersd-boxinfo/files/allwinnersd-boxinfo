@@ -12,7 +12,8 @@ The Android in the eMMC is read once and kept with the eMMC CID in
 /etc/allwinnersd/android.txt. Only read, ext4 mounted read-only without its journal: a
 whole partition is first made read-only in the block layer (BLKROSET, undone afterwards);
 a logical partition inside Android's super goes through a read-only loop device, whose
-setup sends the eMMC one cache flush (no data).
+setup sends the eMMC one cache flush (no data). An Android update can leave such a partition
+in several pieces: they are joined in RAM (/run) for the reading.
 - The profile's own box, or no Android to read: the names of the device tree.
 - Another box on this profile (another Android model): brand and model of its Android;
   Allwinner's reference brand only when the Android names no other.
@@ -25,14 +26,15 @@ not carry them. They are copied once from the box's own Android into /lib/firmwa
 them. Without them the generic NVRAM of allwinnersd-brcm-firmware stays in use. A Unisoc
 UWE5622 gets its firmware and Bluetooth calibration in /lib/firmware/uwe5622 and its WLAN
 calibration in /lib/firmware, where its drivers open them; allwinnersd-uwe5622 starts it
-afterwards. The same for the firmware of an iComm SSV6006C (allwinnersd-ssv6x5x).
+afterwards. The same for the firmware of an iComm SSV6006C (allwinnersd-ssv6x5x) and of an
+Allwinner XR819 (allwinnersd-xr819).
 """
 
 import re
 import sys
 from fcntl import ioctl
 from hashlib import md5
-from os import O_RDONLY, chmod, close, fsync, listdir, makedirs, open as osOpen, rename, rmdir
+from os import O_RDONLY, chmod, close, fsync, listdir, makedirs, open as osOpen, remove, rename, rmdir
 from os.path import basename, dirname, isdir, isfile, join, realpath
 from struct import pack, unpack
 from subprocess import DEVNULL, run
@@ -42,6 +44,7 @@ INFO = "/usr/lib/enigma.info"
 CACHE = "/etc/allwinnersd/android.txt"
 DT = "/proc/device-tree"
 MOUNT = "/run/allwinnersd-boxinfo"
+JOINED = "/run/allwinnersd-boxinfo.img"
 IMAGE_NAMES = ("@DISPLAYBRAND@", "@DISPLAYMODEL@")
 SOC_VENDOR = "allwinner"
 KEYS = ("brand", "manufacturer", "model", "device")
@@ -63,12 +66,19 @@ UNISOC = {
 ICOMM = {
 	"axas,a1-hd-4k": "ssv6x5x-sw.bin",
 }
+# An Allwinner XR819 (allwinnersd-xr819, which starts after this): its firmware, which the
+# driver opens in /lib/firmware/xr819.
+XRADIO = ("t95,t95-max", "amediatech,x96q-lpddr3")
+XRADIO_FILES = ("boot_xr819.bin", "fw_xr819.bin", "sdd_xr819.bin")
 UNISOC_FILES = ("wcnmodem.bin", "bt_configure_pskey.ini", "bt_configure_rf.ini")
 MODULE_DIRS = ("vendor/modules", "modules", "vendor/etc/firmware", "etc/firmware", "vendor/etc", "etc",
-               "vendor/etc/firmware/ssv6x5x", "etc/firmware/ssv6x5x")
+               "vendor/etc/firmware/ssv6x5x", "etc/firmware/ssv6x5x",
+               "vendor/etc/firmware/xr819", "etc/firmware/xr819")
 FIRMWARE = "/lib/firmware/updates/brcm"
 FIRMWARE_UNISOC = "/lib/firmware/uwe5622"
 MAX_FILE = 4 << 20
+MAX_JOINED = 512 << 20  # a partition in pieces is joined in RAM up to this size
+RAM_RESERVE = 256 << 20  # ... and stays below the free RAM by this much
 
 BLKROSET, BLKROGET = 0x125D, 0x125E
 LOOP_CTL_GET_FREE, LOOP_SET_FD, LOOP_CLR_FD, LOOP_SET_STATUS64 = 0x4C82, 0x4C00, 0x4C01, 0x4C04
@@ -157,7 +167,7 @@ def fileSystem(node, offset):
 
 
 def superExtents(node, names):
-	"""{name: (offset, size)} of single-extent logical partitions in Android's super (slot 0)."""
+	"""{name: [(offset, size), ...]}: the pieces of logical partitions in Android's super (slot 0)."""
 	found = {}
 	try:
 		with open(node, "rb") as source:
@@ -183,9 +193,9 @@ def superExtents(node, names):
 			continue
 		_, first, count, _ = unpack("<IIII", entry[36:52])
 		own = extents[first:first + count]
-		# one linear piece of super; partitions split by an A/B update are left out
-		if len(own) == 1 and own[0][1] == 0 and own[0][3] == 0:
-			found[name] = (own[0][2] * 512, own[0][0] * 512)
+		# linear pieces of super itself; an update that made a partition larger added some
+		if own and all(kind == 0 and device == 0 for _, kind, _, device in own):
+			found[name] = [(start * 512, sectors * 512) for sectors, _, start, _ in own]
 	return found
 
 
@@ -246,6 +256,39 @@ class ReadOnlyLoop:
 			close(self.source)
 
 
+class JoinedCopy:
+	"""The pieces of a logical partition as one file in RAM, while it is open."""
+
+	def __init__(self, node, pieces):
+		self.node, self.pieces = node, pieces
+		self.size = sum(size for _, size in pieces)
+
+	def __enter__(self):
+		free = [line.split()[1] for line in textFile("/proc/meminfo").splitlines() if line.startswith("MemAvailable:")]
+		if self.size > min(MAX_JOINED, (int(free[0]) << 10 if free else 0) - RAM_RESERVE):
+			raise OSError(f"{self.size >> 20} MiB in {len(self.pieces)} pieces: too large for the RAM")
+		try:
+			with open(self.node, "rb") as source, open(JOINED, "wb") as target:
+				for offset, size in self.pieces:
+					source.seek(offset)
+					while size:
+						data = source.read(min(size, 4 << 20))
+						if not data:
+							raise OSError("the partition ends early")
+						target.write(data)
+						size -= len(data)
+		except OSError:
+			self.__exit__()
+			raise
+		return JOINED
+
+	def __exit__(self, *args):
+		try:
+			remove(JOINED)
+		except OSError:
+			pass
+
+
 def readProps(text):
 	values = {}
 	for line in text.splitlines():
@@ -255,11 +298,15 @@ def readProps(text):
 	return values
 
 
-def withAndroid(node, offset, size, kind, action):
-	"""action(MOUNT) on the Android file system in (node, offset, size), mounted read-only."""
+def withAndroid(node, pieces, kind, action):
+	"""action(MOUNT) on the Android file system in the pieces of node ([]: all of it), mounted
+	read-only."""
+	if len(pieces) > 1:
+		with JoinedCopy(node, pieces) as joined:
+			return withAndroid(joined, [(0, sum(size for _, size in pieces))], kind, action)
 	makedirs(MOUNT, exist_ok=True)
 	options = "ro,nodev,nosuid,noexec" + (",noload" if kind == "ext4" else "")
-	with ReadOnlyLoop(node, offset, size) if offset else ReadOnlyPartition(node) as loop:
+	with ReadOnlyLoop(node, *pieces[0]) if pieces else ReadOnlyPartition(node) as loop:
 		if run(["mount", "-t", kind, "-o", options, loop, MOUNT], stdout=DEVNULL, stderr=DEVNULL).returncode:
 			return None
 		try:
@@ -283,21 +330,22 @@ def productInfo(root):
 
 
 def androidSources(disk):
-	"""[(node, offset, size, kind)] of the Android file systems in the eMMC, vendor first."""
+	"""[(node, pieces, kind)] of the Android file systems in the eMMC, vendor first; pieces is
+	[(offset, size), ...] inside super, else []."""
 	parts = partitions(disk)
-	named = {name: (node, size) for node, size, name in parts if name}
+	named = {name: node for node, _, name in parts if name}
 	sources = []
 	order = ("vendor_a", "vendor_b", "vendor", "system_a", "system_b", "system")
 	for name in order:
 		if name in named:
-			sources.append((named[name][0], 0, named[name][1]))
+			sources.append((named[name], []))
 	if "super" in named:
-		inside = superExtents(named["super"][0], order)
-		sources += [(named["super"][0], *inside[name]) for name in order if name in inside]
+		inside = superExtents(named["super"], order)
+		sources += [(named["super"], inside[name]) for name in order if name in inside]
 	if not named:
 		# sunxi MBR (Android 7): no names, every file system in turn
-		sources = [(node, 0, size) for node, size, _ in parts if size >= MIN_SIZE]
-	return [(node, offset, size, kind) for node, offset, size in sources if (kind := fileSystem(node, offset))]
+		sources = [(node, []) for node, size, _ in parts if size >= MIN_SIZE]
+	return [(node, pieces, kind) for node, pieces in sources if (kind := fileSystem(node, pieces[0][0] if pieces else 0))]
 
 
 def readAndroid(disk):
@@ -318,7 +366,7 @@ def android():
 	if disk is None:
 		return {}
 	saved = readProps(textFile(CACHE))
-	if saved.get("cid") == cid:
+	if saved.get("cid") == cid and "model" in saved:
 		return saved
 	info = readAndroid(disk)
 	info["cid"] = cid
@@ -376,6 +424,8 @@ def missingModuleFiles():
 		targets[UNISOC[board]] = f"/lib/firmware/{UNISOC[board]}"
 	elif board in ICOMM:
 		targets = {ICOMM[board]: f"/lib/firmware/{ICOMM[board]}"}
+	elif board in XRADIO:
+		targets = {name: f"/lib/firmware/xr819/{name}" for name in XRADIO_FILES}
 	else:
 		return {}
 	return {name: target for name, target in targets.items() if not isfile(target)}

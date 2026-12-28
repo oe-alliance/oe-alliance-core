@@ -4,8 +4,10 @@
 # The boot script passes the STARTUP line of the chosen slot:
 #   root=UUID=<ext4> rootsubdir=linuxrootfsN kernel=... rootfstype=ext4 rw rootwait
 # This mounts the root partition, makes the slot directory the new root and
-# hands over to its init. Slots 2 and up share the kernel of slot 1: when a
-# slot has no modules for the running kernel, those of slot 1 are bound in.
+# hands over to its init. All slots run the kernel of slot 1 (kernelpolicy=
+# slot1), so slots 2 and up get the modules of slot 1 as well. Those of their own
+# image have the same version in their path but are of another build, and none
+# of them would load: no remote control, sound and tuner.
 
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export PATH
@@ -80,17 +82,20 @@ if [ -n "$subdir" ]; then
 fi
 [ -x "$dir$init" ] || [ -L "$dir$init" ] || fail "no $init in $dir"
 
-kver=$(uname -r)
-slot1=/rootfs/linuxrootfs1/lib/modules/$kver
-if [ "$dir" != /rootfs/linuxrootfs1 ] && [ ! -d "$dir/lib/modules/$kver" ] && [ -d "$slot1" ]; then
-	mkdir -p "$dir/lib/modules/$kver" && mount --bind "$slot1" "$dir/lib/modules/$kver" &&
-		log "modules of $kver bound in from linuxrootfs1"
-fi
-
 if [ "$dir" = /rootfs ]; then
 	mount --move /rootfs /newroot
 else
 	mount --bind "$dir" /newroot
+	# into /newroot, not into $dir: the bind mount above leaves out what is
+	# mounted below $dir
+	kver=$(uname -r)
+	slot1=/rootfs/linuxrootfs1/lib/modules/$kver
+	if [ "$dir" != /rootfs/linuxrootfs1 ] && [ -d "$slot1" ]; then
+		mkdir -p "/newroot/lib/modules/$kver" && mount --bind "$slot1" "/newroot/lib/modules/$kver" &&
+			log "modules of $kver bound in from linuxrootfs1"
+		# an update in this slot must not change those of slot 1
+		mount -o remount,bind,ro none "/newroot/lib/modules/$kver"
+	fi
 fi
 
 umount /sys

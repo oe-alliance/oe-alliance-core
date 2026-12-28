@@ -10,23 +10,26 @@ Runs from the initramfs of the SD kernel. The SD card holds:
 (AMLXn: AMLX3 on amlx3sd, AMLX4 on amlx4sd)
 
 The internal eMMC (Android) is never written: every eMMC block device is set
-read-only before anything else happens.
+read-only before anything else happens. Boards that never had an Android (ODROID-N2) are the
+exception: there the recovery can set up the eMMC like the card, and this menu runs from it.
 """
 from ctypes import CDLL, POINTER, addressof, c_char_p, c_int, c_long, c_ulong, create_string_buffer, get_errno
 from datetime import datetime, timezone
 from fcntl import ioctl
 from glob import glob
 from hashlib import sha1, sha256
+from http.client import HTTPException
 from csv import reader as csvReader
 from json import dump, load, loads
-from os import O_NONBLOCK, O_RDONLY, close, environ, fsync, listdir, makedirs, open as osOpen, read, readlink, remove, rename, scandir, symlink, sync, uname
-from os.path import basename, dirname, exists, isfile, islink, join, realpath
+from lzma import LZMADecompressor, LZMAError
+from os import O_NONBLOCK, O_RDONLY, chmod, close, environ, fsync, listdir, lstat, makedirs, open as osOpen, read, readlink, remove, rename, scandir, statvfs, symlink, sync, uname, walk
+from os.path import basename, dirname, exists, getsize, isdir, isfile, islink, join, realpath, relpath
 import re
 from select import select
-from shutil import disk_usage, rmtree
+from shutil import copyfile, disk_usage, rmtree
 from ssl import create_default_context
 from struct import Struct, iter_unpack, pack, unpack
-from subprocess import CalledProcessError, run
+from subprocess import CalledProcessError, Popen, run
 from tempfile import TemporaryDirectory
 from sys import argv, exit as sysExit
 from tarfile import open as openTar
@@ -36,9 +39,9 @@ from time import monotonic, sleep, time, tzset
 from traceback import format_exc
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from zipfile import BadZipFile, ZipFile
-from zlib import compressobj, crc32, decompressobj, Z_DEFAULT_STRATEGY, DEFLATED
+from zlib import compressobj, crc32, decompressobj, MAX_WBITS, Z_DEFAULT_STRATEGY, DEFLATED, error as ZlibError
 
 # Partition labels: AMLSD_LABEL of the machine (AMLX3, AMLX4); amlx3sd-initramfs fills it
 # in. New partitions get these labels. Existing ones are recognised by any AMLX<digit>
@@ -54,7 +57,8 @@ CARD = "amlx3sd"
 MACHINE = "@MACHINE@"
 # Shown in the menu and the system information, for support: which image runs here.
 RECEIVER = "@RECEIVER@"
-SLOTS = (1, 2, 3, 4)
+SLOTS = (1, 2, 3, 4)  # those of the card; an eMMC set up here may have more, see loadSlots()
+MAX_SLOTS = 12
 RUN = "/run/amlx3sd"
 BLOCK = "/sys/class/block"
 BACKUP_FOLDER = "amlx3sd-backups"
@@ -70,6 +74,14 @@ MPT_ENTRY = Struct("<16sQQI4x")  # name, size, offset, mask flags
 # (udev of the image puts rtc and vtuner links into the directory /dev/misc).
 MPT_NO_LINK = ("misc",)
 BLKFLSBUF = 0x1261
+# Boards whose eMMC belongs to the user: no Android, their U-Boot reads boot.ini.
+OWN_EMMC_BOARDS = ("hardkernel,odroid-n2", "hardkernel,odroid-n2-plus")
+# Boards without an Android and without a setup of the eMMC: it is only read.
+NO_ANDROID_BOARDS = OWN_EMMC_BOARDS + ("hardkernel,odroid-c2",)
+# Boards whose U-Boot runs the boot.scr of this image: it starts another system by the block NEXT_BLOCK.
+SCRIPT_BOARDS = ("hardkernel,odroid-c2",)
+SYSTEMS = {"coreelec": "CoreELEC", "libreelec": "LibreELEC", "ubuntu": "Ubuntu"}
+COREELEC_KEYMAP = "openatv.toml"  # in .config/rc_keymaps of its storage
 BOOT_LOG = "amlx3sd-bootlog.txt"  # kernel log of the last slot start, on the data partition (init.sh)
 BLKGETSIZE64 = 0x80081272
 KERNEL_PART_BYTES = 64 * 1024 ** 2
@@ -189,8 +201,47 @@ def emmcDisk():
 	return disks[0] if len(disks) == 1 else None
 
 
+def isBoard(names):
+	compatible = textFile("/proc/device-tree/compatible").split("\0")
+	return any(x in compatible for x in names)
+
+
+def ownEmmcBoard():
+	"""True on boards that never had an Android: their eMMC may hold this system."""
+	return isBoard(OWN_EMMC_BOARDS)
+
+
+def withoutAndroid():
+	return isBoard(NO_ANDROID_BOARDS)
+
+
+def scriptBoard():
+	return isBoard(SCRIPT_BOARDS)
+
+
+def bootPartitions():
+	"""First partitions with the boot label of these images: [(disk, name)]."""
+	result = []
+	for path in sorted(glob(join(BLOCK, "*"))):
+		name = basename(path)
+		if textFile(join(path, "partition")) == "1" and isLabel(blkid(join("/dev", name), "LABEL"), "BOOT") and blkid(join("/dev", name), "TYPE") == "vfat":
+			result.append((basename(dirname(realpath(path))), name))
+	return result
+
+
+def runsFromEmmc():
+	"""The eMMC holds this system and no card with it is there (a card always starts first)."""
+	if not ownEmmcBoard():
+		return False
+	disks = [x[0] for x in bootPartitions()]
+	return bool(disks) and all(x == emmcDisk() for x in disks)
+
+
 def protectEmmc():
 	"""Set the eMMC user area, every eMMC partition and both boot areas read-only."""
+	if runsFromEmmc():
+		log("eMMC: holds this system, stays writable")
+		return []
 	disk = emmcDisk()
 	if not disk:
 		log("no internal eMMC found")
@@ -216,10 +267,11 @@ def protectEmmc():
 
 
 class Layout:
-	"""The running amlx3sd SD card (or USB stick)."""
+	"""The running amlx3sd SD card (or USB stick), on boards without Android also the eMMC."""
 
 	def __init__(self):
 		self.disk = self.boot = self.kernel = self.data = None
+		self.internal = False
 		for second in range(30):
 			for path in sorted(glob(join(BLOCK, "*"))):
 				name = basename(path)
@@ -233,6 +285,12 @@ class Layout:
 					self.kernel = partitionOf(disk, 2)
 					self.data = partitionOf(disk, 3)
 					break
+			# No card after 3 s: it is the eMMC. The card is there within the first second.
+			if not self.boot and second >= 3 and runsFromEmmc():
+				self.disk, self.boot = bootPartitions()[0]
+				self.kernel = partitionOf(self.disk, 2)
+				self.data = partitionOf(self.disk, 3)
+				self.internal = True
 			if self.boot:
 				break
 			sleep(1)
@@ -292,6 +350,13 @@ class Mounted:
 
 
 # ---------------------------------------------------------------- startup records
+
+def loadSlots(bootRoot):
+	"""The slots of this disk are those with a STARTUP record."""
+	global SLOTS
+	found = tuple(x for x in range(1, MAX_SLOTS + 1) if isfile(join(bootRoot, f"STARTUP_{x}")))
+	if found:
+		SLOTS = found
 
 def record(text):
 	return " ".join(text.split())
@@ -944,6 +1009,35 @@ def growFileSystem(data):
 	run(["resize2fs", "-f", device(data)], check=True)
 
 
+def resizeDataPartition(layout, start, size):
+	log(f"growing {layout.data} to {size // 2048} MiB")
+	# type da: Android mounts a Linux partition (83) and makes all files its own
+	run(["sfdisk", "--no-reread", "--no-tell-kernel", "-N", "3", device(layout.disk)], input=f"start={start}, size={size}, type=da\n", text=True, check=True)
+	run(["partx", "--update", "--nr", "3", device(layout.disk)], check=True)
+
+
+def largerData(layout):
+	"""New size of the slot partition in sectors with room for other systems: 32 GiB, or all when not
+	enough for a backup partition would be left. 0 if it cannot grow."""
+	if partitionOf(layout.disk, 4):
+		return 0
+	start, now = int(textFile(join(BLOCK, layout.data, "start"))), sectors(layout.data)
+	room = (min(sectors(layout.disk), 0xffffffff) - start) // 2048 * 2048
+	size = 32 * 2097152 if room > 36 * 2097152 else room
+	return size if size - now >= 2097152 else 0
+
+
+def enlargeData(progress, layout):
+	size = largerData(layout)
+	if not size:
+		raise ValueError("There is no free space behind the slot partition.")
+	progress("Enlarging the slot partition")
+	resizeDataPartition(layout, int(textFile(join(BLOCK, layout.data, "start"))), size)
+	growFileSystem(layout.data)
+	sync()
+	return size
+
+
 def growDataPartition(layout, bootRoot):
 	marker = join(bootRoot, CARD, "grow-data")
 	data = layout.data
@@ -957,13 +1051,932 @@ def growDataPartition(layout, bootRoot):
 		size = end - start if limit <= 0 else min(end - start, limit)
 		size = size // 2048 * 2048
 		if size > sectors(data):
-			log(f"growing {data} to {size // 2048} MiB")
-			run(["sfdisk", "--no-reread", "--no-tell-kernel", "-N", "3", device(layout.disk)], input=f"start={start}, size={size}, type=83\n", text=True, check=True)
-			run(["partx", "--update", "--nr", "3", device(layout.disk)], check=True)
+			resizeDataPartition(layout, start, size)
 		remove(marker)
 		sync()
 	growFileSystem(data)
 	sync()
+
+
+# ---------------------------------------------------------------- the eMMC of boards without Android
+# The eMMC of an ODROID-N2 belongs to the user: this system may move there. Partitions 1 to 3
+# are those of the card, so the same boot.ini starts both; behind them an extended partition for
+# other systems. The U-Boot in the first MiB stays when there is one: it reads boot.ini and
+# looks at the card first. CoreELEC starts by a restart with the reason "update" and a file on
+# the boot partition, which this menu deletes at its next start: one time only.
+
+EMMC_MIB = 2048  # sectors
+EMMC_BOOT, EMMC_KERNEL, EMMC_DATA = 2048, 526336, 657408  # first sectors, see boot.ini
+UBOOT_END = 2048
+COREELEC_FEED = "https://api.github.com/repos/CoreELEC/CoreELEC/releases?per_page=40"
+COREELEC_ASSET = re.compile(r"CoreELEC-.+-Odroid_N2\.img\.gz")
+NEXT_SYSTEM = "next-"
+# Boards with boot.scr: the last sectors of the kernel partition hold the command for U-Boot, which erases
+# them before it starts the system (it cannot delete a file). See boot.cmd.in.
+NEXT_BLOCK = 8
+SYSTEM_MARK = "os-"
+# Files of the card that belong to the card or to the box it was in.
+CARD_ONLY = re.compile(r"(STARTUP.*|cmdline\.txt|boot\.ini|.*\.tmp|.*\.old|amlx3sd/(android\.txt|grow-data|diag-.*|export/.*|tee/.*|next-.*|os-.*|coreelec\.dtb|(ubuntu|libreelec)\..*|rcu-teach\.log))")
+
+
+def emmcSlots(size):
+	"""Number of slots by the size of the eMMC in sectors: modules of 8, 16 and 32 GB or more."""
+	gib = size / 2097152
+	if gib < 6:
+		raise ValueError("The eMMC is too small, 8 GB are needed.")
+	return 4 if gib < 12 else 8 if gib < 24 else MAX_SLOTS
+
+
+def emmcPlan(size, systems=()):
+	"""Partitions of the eMMC: name, number, first sector, sectors, type."""
+	total = min(size, 0xffffffff) // EMMC_MIB * EMMC_MIB
+	gib = size / 2097152
+	extra = []
+	if "coreelec" in systems:
+		extra += [("coreelec", 512, "c"), ("coreelec-storage", 1024 if gib < 12 else 2048 if gib < 24 else 4096, "83")]
+	reserved = sum((x[1] + 1) * EMMC_MIB for x in extra)
+	dataSectors = total - EMMC_DATA - reserved
+	if dataSectors < 3 * 2097152:
+		raise ValueError("Not enough space on the eMMC for this choice.")
+	plan = [
+		{"name": "boot", "number": 1, "start": EMMC_BOOT, "sectors": EMMC_KERNEL - EMMC_BOOT, "type": "c"},
+		{"name": "kernel", "number": 2, "start": EMMC_KERNEL, "sectors": EMMC_DATA - EMMC_KERNEL, "type": "da"},
+		{"name": "data", "number": 3, "start": EMMC_DATA, "sectors": dataSectors, "type": "da"},
+	]
+	if extra:
+		start = EMMC_DATA + dataSectors
+		plan.append({"name": "extended", "number": 4, "start": start, "sectors": reserved, "type": "f"})
+		for index, (name, mib, kind) in enumerate(extra):
+			plan.append({"name": name, "number": 5 + index, "start": start + EMMC_MIB, "sectors": mib * EMMC_MIB, "type": kind})
+			start += (mib + 1) * EMMC_MIB
+	return plan
+
+
+def emmcSummary():
+	disk = emmcDisk()
+	if not disk:
+		return "No eMMC found."
+	labels = []
+	for path in sorted(glob(join(BLOCK, disk + "p*")), key=lambda x: int(textFile(join(x, "partition")) or 0)):
+		name = basename(path)
+		labels.append(blkid(device(name), "LABEL") or blkid(device(name), "TYPE") or "-")
+	return f"eMMC: {sectors(disk) * 512 / 1e9:.1f} GB, now on it: {', '.join(labels) or 'nothing'}"
+
+
+def otherSystems(bootRoot, dataRoot):
+	"""CoreELEC has partitions of its own and a mark, the others are there when their directory is."""
+	return [x for x in SYSTEMS if (isdir(join(dataRoot, x)) if x in (UBUNTU, LIBREELEC) else isfile(join(bootRoot, CARD, SYSTEM_MARK + x)))]
+
+
+def nextCommand(layout, text=""):
+	"""Write the command for U-Boot, or erase one that was not used."""
+	if not scriptBoard() or not layout.kernel:
+		return
+	size, data = NEXT_BLOCK * 512, text.encode()
+	if len(data) >= size:
+		raise ValueError("The start command is too long.")
+	with open(device(layout.kernel), "r+b") as part:
+		part.seek((sectors(layout.kernel) - NEXT_BLOCK) * 512)
+		if part.read(size) == data.ljust(size, b"\0"):
+			return
+		part.seek(-size, 1)
+		part.write(data.ljust(size, b"\0"))
+		part.flush()
+		fsync(part.fileno())
+
+
+def clearNextSystem(layout, bootRoot):
+	nextCommand(layout)
+	for path in glob(join(bootRoot, CARD, NEXT_SYSTEM + "*")):
+		remove(path)
+		sync()
+
+
+def boardTree(data):
+	"""The device tree of this board out of CoreELEC's dtb.img (gzip, several trees in one file)."""
+	if data[:2] == b"\x1f\x8b":
+		data = decompressobj(16 + MAX_WBITS).decompress(data)
+	wanted = textFile("/proc/device-tree/coreelec-dt-id").strip("\0 \n").encode()
+	position = data.find(b"\xd0\x0d\xfe\xed")
+	while position >= 0:
+		size = unpack(">I", data[position + 4:position + 8])[0]
+		tree = data[position:position + size]
+		if wanted and wanted + b"\0" in tree:
+			return tree
+		position = data.find(b"\xd0\x0d\xfe\xed", position + 4)
+	raise ValueError(f"CoreELEC has no device tree {wanted.decode() or 'for this board'}.")
+
+
+def writeBootFile(path, content):
+	"""Replace a file for U-Boot, if it is another one."""
+	if isfile(path):
+		with open(path, "rb") as source:
+			if source.read() == content:
+				return
+	with open(path + ".tmp", "wb") as target:
+		target.write(content)
+		target.flush()
+		fsync(target.fileno())
+	rename(path + ".tmp", path)
+
+
+def writeKeymap(source, storage):
+	"""A keymap for CoreELEC or LibreELEC into .config of its storage."""
+	config = join(storage, ".config")
+	makedirs(join(config, "rc_keymaps"), exist_ok=True)
+	copyfile(source, join(config, "rc_keymaps", COREELEC_KEYMAP))
+	maps = join(config, "rc_maps.cfg")
+	text = b""
+	if isfile(maps):
+		with open(maps, "rb") as lines:
+			text = lines.read()
+	if COREELEC_KEYMAP.encode() not in text:  # the first match counts, other lines are the user's
+		with open(maps, "wb") as target:
+			target.write(f"meson-ir\t*\t{COREELEC_KEYMAP}\n".encode() + text)
+
+
+def giveKeymap(layout, bootRoot):
+	"""The remote control taught here works in CoreELEC, too: it reads the same kind of file."""
+	source, name = join(bootRoot, CARD, KEYMAP), partitionOf(layout.disk, 6)
+	if not name or not isfile(source):
+		return
+	try:
+		with Mounted(device(name), join(RUN, "system"), "ext4", writable=True) as storage:
+			writeKeymap(source, storage)
+			writeText(join(storage, ".config/remote.force_meson_ir"), "")
+	except (OSError, CalledProcessError) as error:
+		log("CoreELEC gets no remote control keymap:", error)
+
+
+def prepareCoreElec(layout, bootRoot):
+	name = partitionOf(layout.disk, 5)
+	if not name:
+		raise OSError("its partition is missing")
+	# An update of CoreELEC may have brought a new device tree.
+	with Mounted(device(name), join(RUN, "system"), "vfat") as flash:
+		if not isfile(join(flash, "kernel.img")) or not isfile(join(flash, "SYSTEM")):
+			raise OSError("its files are missing")
+		with open(join(flash, "dtb.img"), "rb") as source:
+			writeBootFile(join(bootRoot, CARD, "coreelec.dtb"), boardTree(source.read()))
+	giveKeymap(layout, bootRoot)
+
+
+def startSystem(layout, bootRoot, system):
+	"""Restart into another system, once. Returns only on an error."""
+	dataRoot = join(RUN, "data")
+	if system in (UBUNTU, LIBREELEC):
+		uuid = blkid(device(layout.data), "UUID")
+		if system == UBUNTU:
+			prepareUbuntu(dataRoot, bootRoot, uuid)
+		else:
+			run(["mount", "-o", "remount,rw", dataRoot], check=True)
+			try:
+				prepareLibreElec(dataRoot, bootRoot)
+				sync()
+			finally:
+				run(["mount", "-o", "remount,ro", dataRoot], check=False)
+	else:
+		prepareCoreElec(layout, bootRoot)
+	if scriptBoard():
+		command = (libreElecCommand if system == LIBREELEC else ubuntuCommand)(bootRoot, uuid)
+		nextCommand(layout, f"system_name={SYSTEMS[system]}\nsystem_boot={command}\n")
+	else:
+		writeText(join(bootRoot, CARD, NEXT_SYSTEM + system), "1\n")
+	umount(join(RUN, "data"))
+	umount(bootRoot)
+	rebootTo("sd")
+
+
+def copyBootFile(source, target):
+	"""A file of another system for U-Boot. An update there brings a new one, then it is copied again."""
+	info = lstat(source)
+	mark = f"{basename(source)} {info.st_size} {int(info.st_mtime)}"
+	if isfile(target) and isfile(target + ".txt") and textFile(target + ".txt").strip() == mark:
+		return
+	if isfile(target + ".txt"):
+		remove(target + ".txt")
+	copyfile(source, target + ".tmp")
+	with open(target + ".tmp", "r+b") as copy:
+		fsync(copy.fileno())
+	rename(target + ".tmp", target)
+	writeText(target + ".txt", mark + "\n")
+
+
+def copyBootTree(source, target):
+	"""The device tree of another system without the 1.8 V modes of the SD card (UHS). A restart leaves the
+	card in such a mode, and the boot ROM of the S905 cannot read it then: black until the power is cut.
+	The kernel skips a property with an unknown name, so only the names change, not the size."""
+	with open(source, "rb") as tree:
+		data = tree.read()
+	if data[:4] != b"\xd0\x0d\xfe\xed":
+		raise ValueError("its device tree has an unknown format")
+	strings, size = unpack(">I", data[12:16])[0], unpack(">I", data[32:36])[0]
+	names = data[strings:strings + size].replace(b"sd-uhs-", b"no-uhs-")
+	writeBootFile(target, data[:strings] + names + data[strings + size:])
+
+
+# U-Boot loads the parts of another system to these addresses (boards with boot.scr, 2 GB of memory).
+# 0x08200000 is aligned to 2 MiB: booti leaves the kernel there, 78 MiB are free up to the device tree.
+SCRIPT_KERNEL, SCRIPT_TREE, SCRIPT_INITRD = 0x08200000, 0x0d000000, 0x13000000
+
+
+def bootCommand(system, files, arguments, start):
+	"""One command for boot.scr. It goes on with openATV when a part of it fails."""
+	steps = [f"load mmc ${{devnum}}:1 {address:#010x} {CARD}/{system}.{name}" for address, name in files]
+	return " && ".join([*steps, f'setenv bootargs "{arguments}"', start])
+
+
+# ---------------------------------------------------------------- LibreELEC in a directory of the slot partition
+# Its initramfs runs /flash/post-flash.sh and /flash/mount-storage.sh when they are there. So it needs no
+# partitions: "flash" and "storage" are directories next to the slots. disk= must not name the partition:
+# the "hard reset" in the settings of LibreELEC formats what stands there. With a path it empties /storage.
+
+LIBREELEC = "libreelec"
+LIBREELEC_FEED = "https://releases.libreelec.tv/releases.json"
+LIBREELEC_FILES = "https://releases.libreelec.tv/"
+LIBREELEC_ASSET = re.compile(r"LibreELEC-(?:AMLGX|Amlogic)\.aarch64-(\d+)\.(\d+)\.(\d+)-odroid-c2\.img\.gz")
+LIBREELEC_TREE = "meson-gxbb-odroidc2.dtb"
+LIBREELEC_NEEDED = 1.5  # GB for the setup
+LIBREELEC_FLASH = f"""# openATV multiboot: LibreELEC is in the directory {LIBREELEC} of this partition, next to the slots
+if [ -f /flash/{LIBREELEC}/flash/SYSTEM ]; then
+	mkdir -p /openatv
+	mount --move /flash /openatv && mount -o bind /openatv/{LIBREELEC}/flash /flash
+fi
+"""
+LIBREELEC_STORAGE = f"""# openATV multiboot: /storage is a directory of the partition with the slots
+mount -o remount,rw /openatv && mount -o bind /openatv/{LIBREELEC}/storage /storage && umount /openatv
+# After an update /flash becomes read-only again, and with it the partition. The open file prevents it.
+if ( : > /storage/.openatv ) 2>/dev/null; then  # no touch in this busybox
+	exec 9>/storage/.openatv
+fi
+"""
+
+
+def libreElecReleases(progress):
+	"""[(label, (URL, size, sha256))] of the LibreELEC images for this board, the newest stable one first."""
+	progress("Asking the LibreELEC server")
+	with openUrl(LIBREELEC_FEED, 30, UBUNTU_AGENT) as answer:
+		feed = loads(answer.read().decode())
+	found = {}
+	for series in feed.values():
+		for project in series.get("project", {}).values():
+			for release in project.get("releases", {}).values():
+				for asset in release.get("uboot", ()):
+					match = LIBREELEC_ASSET.fullmatch(asset.get("name", ""))
+					if match and re.fullmatch("[0-9a-f]{64}", asset.get("sha256", "")):
+						found[tuple(int(x) for x in match.groups())] = asset
+	# Test versions of the next one are x.90 and higher.
+	stable = sorted((x for x in found if x[1] < 90), reverse=True)
+	result = []
+	for version in [*stable, *sorted((x for x in found if x[1] >= 90 and (not stable or x > stable[0])), reverse=True)]:
+		asset = found[version]
+		note = "test version" if version[1] >= 90 else "stable"
+		result.append((f"{'.'.join(map(str, version))}   {asset.get('timestamp', '')[:10]}   {note}",
+		               (LIBREELEC_FILES + asset["name"], int(asset["size"]), asset["sha256"])))
+	if not result:
+		raise ValueError("No LibreELEC image for this board found.")
+	return result[:8]
+
+
+def installLibreElec(progress, layout, bootRoot, source):
+	"""LibreELEC into a directory next to the slots. The caller has released the data partition."""
+	url, _, wanted = source
+	with Mounted(device(layout.data), join(RUN, "install"), "ext4", writable=True) as dataRoot:
+		root, new, image = join(dataRoot, LIBREELEC), join(dataRoot, LIBREELEC + ".new"), join(dataRoot, LIBREELEC + ".img")
+		if exists(root):
+			raise ValueError("LibreELEC is there already.")
+		dropSystem(dataRoot, LIBREELEC)  # what an interrupted setup left
+		if disk_usage(dataRoot).free < LIBREELEC_NEEDED * 10 ** 9:
+			raise ValueError(f"{LIBREELEC_NEEDED} GB must be free on the slot partition for the setup.")
+		try:
+			unpackFirstPartition(progress, url, image, "LibreELEC", wanted, decompressobj(16 + MAX_WBITS))
+			progress("Copying LibreELEC")
+			makedirs(join(new, "flash/amlogic"))
+			makedirs(join(new, "storage"))
+			with Mounted(image, join(RUN, "system"), "vfat", extra="loop") as files:
+				for name in ("KERNEL", "SYSTEM", f"amlogic/{LIBREELEC_TREE}"):
+					copyfile(join(files, name), join(new, "flash", name))
+					if getsize(join(files, name)) != getsize(join(new, "flash", name)):
+						raise OSError(f"{name} was not copied completely.")
+			remove(image)
+			sync()
+			rename(new, root)
+			prepareLibreElec(dataRoot, bootRoot)
+		except BaseException:
+			dropSystem(dataRoot, LIBREELEC)
+			raise
+		progress("Writing to the card")
+		sync()
+
+
+def prepareLibreElec(dataRoot, bootRoot):
+	"""Kernel and device tree on the partition U-Boot reads, the hooks and the remote control."""
+	flash, storage = join(dataRoot, LIBREELEC, "flash"), join(dataRoot, LIBREELEC, "storage")
+	if not isfile(join(flash, "KERNEL")) or not isfile(join(flash, "SYSTEM")):
+		raise OSError("its files are missing")
+	with open(join(flash, "KERNEL"), "rb") as source:
+		if source.read(4) != b"\x27\x05\x19\x56":
+			raise ValueError("its kernel has an unknown format")
+	copyBootFile(join(flash, "KERNEL"), join(bootRoot, CARD, LIBREELEC + ".img"))
+	copyBootTree(join(flash, "amlogic", LIBREELEC_TREE), join(bootRoot, CARD, LIBREELEC + ".dtb"))
+	makedirs(storage, exist_ok=True)
+	writeBootFile(join(dataRoot, "post-flash.sh"), LIBREELEC_FLASH.encode())
+	writeBootFile(join(flash, "mount-storage.sh"), LIBREELEC_STORAGE.encode())
+	if isfile(join(bootRoot, CARD, KEYMAP)):
+		writeKeymap(join(bootRoot, CARD, KEYMAP), storage)
+
+
+def libreElecCommand(_bootRoot, data):
+	return bootCommand(LIBREELEC, ((SCRIPT_KERNEL, "img"), (SCRIPT_TREE, "dtb")),
+	                   f"boot=UUID={data} disk=/{LIBREELEC}/storage quiet console=ttyAML0,115200n8 console=tty0",
+	                   f"bootm {SCRIPT_KERNEL:#010x} - {SCRIPT_TREE:#010x}")
+
+
+def dropSystem(dataRoot, system, everything=False):
+	for name in (system + ".img", system + ".new", *([system] if everything else [])):
+		path = join(dataRoot, name)
+		if isfile(path):
+			remove(path)
+		elif isdir(path):
+			rmtree(path)
+
+
+def removeLibreElec(progress, layout, bootRoot):
+	progress("Removing LibreELEC")
+	for path in glob(join(bootRoot, CARD, LIBREELEC + ".*")):
+		remove(path)
+	sync()
+	with Mounted(device(layout.data), join(RUN, "install"), "ext4", writable=True) as dataRoot:
+		if isfile(join(dataRoot, "post-flash.sh")):
+			remove(join(dataRoot, "post-flash.sh"))
+		dropSystem(dataRoot, LIBREELEC, everything=True)
+
+
+# ---------------------------------------------------------------- Ubuntu in a directory of the slot partition
+
+UBUNTU = "ubuntu"
+UBUNTU_FEED = "https://dl.armbian.com/{}/Resolute_current_"
+UBUNTU_VARIANTS = (("xfce", "Ubuntu with desktop (XFCE)", 11, 5), ("minimal", "Ubuntu without desktop", 4, 2))  # GB needed for the setup, GB in use
+UBUNTU_FIRST_START = ("Choose it in the boot menu. Its first start asks for a password and a user, with a USB keyboard. "
+                      "Until then anybody in your network can log in with the password 1234 (root). A restart of Ubuntu leads back to openATV.")
+UBUNTU_AGENT = {"User-Agent": "openATV"}
+UBUNTU_BOARDS = {  # name at Armbian, device tree
+	"hardkernel,odroid-n2": ("odroidn2", "meson-g12b-odroid-n2.dtb"),
+	"hardkernel,odroid-n2-plus": ("odroidn2", "meson-g12b-odroid-n2-plus.dtb"),
+	"hardkernel,odroid-c2": ("odroidc2", "meson-gxbb-odroidc2.dtb"),
+}
+UBUNTU_LOADER = 0x01000000  # the address its U-Boot is made for
+UBUNTU_SCRIPT, UBUNTU_KERNEL, UBUNTU_TREE, UBUNTU_INITRD = 0x32000000, 0x34000000, 0x04080000, 0x13000000
+UBUNTU_ARGUMENTS = "rootwait rw rootfstype=ext4 console=ttyAML0,115200 console=tty1 consoleblank=0 loglevel=4 splash plymouth.ignore-serial-consoles net.ifnames=0"
+# In the initramfs of Ubuntu: its root is a directory of the data partition, next to the slots.
+UBUNTU_ROOT_SCRIPT = """#!/bin/sh
+# openATV multiboot: the root is the directory openatv.root= of the root file system
+case "$1" in prereqs) exit 0 ;; esac
+. /scripts/functions
+directory=
+for word in $(cat /proc/cmdline); do
+	case "$word" in openatv.root=*) directory=${word#*=} ;; esac
+done
+[ -n "$directory" ] || exit 0
+[ -x "${rootmnt}/$directory/sbin/init" ] || [ -L "${rootmnt}/$directory/sbin/init" ] || panic "openATV: $directory is missing"
+mkdir -p /openatv
+mount -o bind "${rootmnt}/$directory" /openatv && umount "${rootmnt}" && mount -o move /openatv "${rootmnt}" || panic "openATV: cannot mount $directory"
+"""
+# The menu starts Ubuntu once: the file that asked for it goes away.
+UBUNTU_STARTED = """#!/bin/sh
+# openATV multiboot: the next restart goes to the openATV boot menu again
+directory=$(mktemp -d) || exit 1
+if mount -t vfat UUID=%s "$directory"; then
+	rm -f "$directory"/amlx3sd/next-*
+	umount "$directory"
+fi
+rmdir "$directory"
+"""
+UBUNTU_UNIT = """[Unit]
+Description=openATV multiboot: start the boot menu next time
+After=local-fs.target systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/openatv-started
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+# U-Boot of this disk starts all systems, that of Armbian would start Ubuntu only (and is too long).
+UBUNTU_LOADER_SCRIPT = "/usr/lib/u-boot/platform_install.sh"
+UBUNTU_NO_LOADER = """# openATV multiboot: U-Boot of this disk starts openATV and all other systems, it must stay.
+DIR=/usr/lib/linux-u-boot-current-%s
+write_uboot_platform() { echo "openATV multiboot: U-Boot is not changed." >&2; }
+write_uboot_platform_mtd() { write_uboot_platform; }
+"""
+UBUNTU_INI = re.compile(r"\n# Ubuntu: [^\n]*\nsetenv boot_ubuntu [^\n]*\nif test [^\n]*next-ubuntu;[^\n]*\n")
+UBUNTU_MOUNTS = {"proc": "proc", "sys": "sysfs", "dev": "devtmpfs", "run": "tmpfs", "tmp": "tmpfs"}
+
+
+def ubuntuBoard():
+	"""(name at Armbian, device tree) of this board"""
+	board = next((UBUNTU_BOARDS[x] for x in textFile("/proc/device-tree/compatible").split("\0") if x in UBUNTU_BOARDS), None)
+	if not board:
+		raise ValueError("no Ubuntu for this board")
+	return board
+
+
+def download(url):
+	"""The size, then the parts of a file. A connection that breaks or stands still goes on at the same
+	place: the servers send their clients to mirrors, the next one may be better."""
+	size = done = tries = 0
+	while True:
+		try:
+			with openUrl(url, 30, {**UBUNTU_AGENT, **({"Range": f"bytes={done}-"} if done else {})}) as answer:
+				if not done:
+					size = int(answer.headers["Content-Length"] or 0)
+					yield size
+				elif answer.status != 206:
+					raise OSError("The server cannot continue an interrupted download.")
+				while data := answer.read(1 << 18):
+					done += len(data)
+					yield data
+			if done >= size:
+				return
+			reason = "connection closed"
+		except (TimeoutError, ConnectionError, HTTPException) as error:
+			reason = error
+		tries += 1
+		log(f"download interrupted at {done} of {size}: {reason}")
+		if tries > 10:
+			raise OSError("The download was interrupted too often. Try again later.")
+		sleep(2)
+
+
+def unpackFirstPartition(progress, url, path, title, wanted, unpacker):
+	"""The first partition of a packed image from the internet into a file with holes, checked by its SHA-256."""
+	check, table, position, done, shown = sha256(), b"", 0, 0, -1
+	first = last = 0
+	zero = bytes(65536)
+	try:
+		with open(path, "wb") as target:
+			for data in download(url):
+				if isinstance(data, int):
+					size = data
+					continue
+				check.update(data)
+				done += len(data)
+				if size and done * 100 // size != shown:
+					shown = done * 100 // size
+					progress(f"Downloading {title} {min(shown, 100)}%")
+				chunk = unpacker.decompress(data)
+				if len(table) < 512:
+					table += chunk[:512 - len(table)]
+					if len(table) == 512:
+						if table[510:] != b"\x55\xaa":
+							raise ValueError("The image has no partition table.")
+						first, count = unpack("<II", table[454:462])
+						first, last = first * 512, (first + count) * 512
+				begin, end = max(first, position), min(last, position + len(chunk))
+				view = memoryview(chunk)
+				while begin < end:
+					part = view[begin - position:min(begin + 65536 - (begin - first) % 65536, end) - position]
+					if part != zero[:len(part)]:
+						target.seek(begin - first)
+						target.write(part)
+					begin += len(part)
+				position += len(chunk)
+			target.truncate(last - first)
+	except (LZMAError, ZlibError, HTTPException) as error:
+		raise ValueError(f"The download is damaged or not complete: {error}") from error
+	if check.hexdigest() != wanted or not unpacker.eof:
+		raise ValueError("The download is damaged.")
+
+
+def insideUbuntu(root, *command):
+	return ["chroot", root, "/usr/bin/env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "HOME=/root", *command]
+
+
+def writeUbuntuFile(path, text, mode=0o644):
+	makedirs(path.rsplit("/", 1)[0], exist_ok=True)
+	with open(path, "w", encoding="utf-8") as target:
+		target.write(text)
+	chmod(path, mode)
+
+
+def configureUbuntu(root, data, boot):
+	writeUbuntuFile(join(root, "etc/fstab"), f"UUID={data} / ext4 defaults,noatime,errors=remount-ro 0 1\ntmpfs /tmp tmpfs defaults,nosuid,nodev 0 0\n")
+	writeUbuntuFile(join(root, "etc/initramfs-tools/scripts/local-bottom/openatv"), UBUNTU_ROOT_SCRIPT, 0o755)
+	writeUbuntuFile(join(root, "usr/local/sbin/openatv-started"), UBUNTU_STARTED % boot, 0o755)
+	writeUbuntuFile(join(root, "etc/systemd/system/openatv-started.service"), UBUNTU_UNIT)
+	wants = join(root, "etc/systemd/system/multi-user.target.wants")
+	if not islink(join(wants, "openatv-started.service")):
+		symlink("/etc/systemd/system/openatv-started.service", join(wants, "openatv-started.service"))
+	# It would enlarge the data partition with the slots of openATV.
+	writeUbuntuFile(join(root, "etc/systemd/system/armbian-resize-filesystem.service.d/openatv.conf"), "[Unit]\nConditionPathExists=!/etc/systemd/system/openatv-started.service\n")
+	if islink(join(wants, "armbian-resize-filesystem.service")):
+		remove(join(wants, "armbian-resize-filesystem.service"))
+	# /dev of this small system comes without udev: scripts of Ubuntu read from /dev/fd.
+	for name, target in (("fd", "/proc/self/fd"), ("stdin", "fd/0"), ("stdout", "fd/1"), ("stderr", "fd/2")):
+		if not islink(join("/dev", name)):
+			symlink(target, join("/dev", name))
+	done = []
+	try:
+		for name, kind in UBUNTU_MOUNTS.items():
+			run(["mount", "-t", kind, kind, join(root, name)], check=True)
+			done.append(name)
+		run(insideUbuntu(root, "dpkg-divert", "--local", "--rename", "--divert", UBUNTU_LOADER_SCRIPT + ".armbian", "--add", UBUNTU_LOADER_SCRIPT), check=True)
+		writeUbuntuFile(join(root, UBUNTU_LOADER_SCRIPT[1:]), UBUNTU_NO_LOADER % ubuntuBoard()[0])
+		run(insideUbuntu(root, "update-initramfs", "-u", "-k", "all"), check=True)
+	finally:
+		for name in reversed(done):
+			run(["umount", "-l", join(root, name)], check=False)
+
+
+def installUbuntu(progress, layout, bootRoot, variant, needed):
+	"""Ubuntu into a directory next to the slots. The caller has released the data partition."""
+	data, boot = blkid(device(layout.data), "UUID"), blkid(device(layout.boot), "UUID")
+	work = join(RUN, "ubuntu")
+	with Mounted(device(layout.data), join(RUN, "install"), "ext4", writable=True) as dataRoot:
+		root, new, image = join(dataRoot, UBUNTU), join(dataRoot, UBUNTU + ".new"), join(dataRoot, UBUNTU + ".img")
+		if exists(root):
+			raise ValueError("Ubuntu is there already.")
+		progress("Preparing the slot partition")
+		dropSystem(dataRoot, UBUNTU)  # what an interrupted setup left
+		if disk_usage(dataRoot).free < needed * 10 ** 9:
+			raise ValueError(f"{needed} GB must be free on the slot partition for the setup.")
+		mounted = []
+		try:
+			url = UBUNTU_FEED.format(ubuntuBoard()[0]) + variant
+			with openUrl(url + ".sha", 30, UBUNTU_AGENT) as answer:
+				wanted = answer.read(200).split()[0].decode()
+			unpackFirstPartition(progress, url, image, "Ubuntu", wanted, LZMADecompressor())
+			makedirs(new)
+			makedirs(work, exist_ok=True)
+			run(["mount", "-o", "loop,ro", image, work], check=True)
+			mounted.append(work)
+			run(["mount", "-o", "bind", new, join(work, "mnt")], check=True)
+			mounted.append(join(work, "mnt"))
+			flags = "--xattrs --xattrs-include='*' --acls --numeric-owner"
+			watchCopy(progress, insideUbuntu(work, "/bin/bash", "-c", f"set -o pipefail; cd / && tar --one-file-system {flags} -cf - . | tar -C /mnt {flags} -xpf -"),
+			          dataRoot, usedSpace(work), "Copying Ubuntu")
+			for path in reversed(mounted):
+				run(["umount", path], check=True)
+			mounted = []
+			remove(image)
+			progress("Preparing Ubuntu, this takes a minute")
+			configureUbuntu(new, data, boot)
+			sync()
+			rename(new, root)
+			prepareUbuntu(dataRoot, bootRoot, data)
+		except BaseException:
+			for path in reversed(mounted):
+				run(["umount", path], check=False)
+			if not any(isMounted(join(new, x)) for x in UBUNTU_MOUNTS):
+				dropSystem(dataRoot, UBUNTU)
+			raise
+		progress("Writing to the eMMC" if layout.internal else "Writing to the card")
+		sync()
+
+
+def removeUbuntu(progress, layout, bootRoot):
+	progress("Removing Ubuntu")
+	for path in [join(bootRoot, CARD, NEXT_SYSTEM + UBUNTU)] + glob(join(bootRoot, CARD, UBUNTU + ".*")):
+		if isfile(path):
+			remove(path)
+	if not scriptBoard():
+		setUbuntuBootIni(bootRoot, "")
+	sync()
+	with Mounted(device(layout.data), join(RUN, "install"), "ext4", writable=True) as dataRoot:
+		dropSystem(dataRoot, UBUNTU, everything=True)
+
+
+def inRoot(root, path):
+	"""Follow links of another system inside its own root."""
+	for _ in range(8):
+		if not islink(join(root, path)):
+			return join(root, path)
+		link = readlink(join(root, path))
+		path = link[1:] if link.startswith("/") else join(path.rsplit("/", 1)[0], link)
+	raise OSError("too many links")
+
+
+def ubuntuLoader(root):
+	"""The U-Boot of Ubuntu without its header. The one of 2015 in the eMMC cannot start kernels of today,
+	but it can start this one. It does not find the eMMC then: the old one loads all files, and the first
+	entry of its boot order (USB boot by the ROM) runs our script in the memory instead."""
+	paths = glob(join(root, "usr/lib/linux-u-boot-*-odroidn2/u-boot-dtb.img"))
+	if not paths:
+		raise OSError("its U-Boot is missing")
+	with open(paths[0], "rb") as source:
+		data = source.read()
+	magic, size, load = unpack(">I8xII", data[:20])
+	if magic != 0x27051956 or load != UBUNTU_LOADER or len(data) < size + 64:
+		raise ValueError("its U-Boot has an unknown format")
+	data = data[64:64 + size]
+	name = b"\0bootcmd_romusb="
+	first = data.find(name) + len(name)
+	last = data.find(b"\0", first)
+	command = f"source {UBUNTU_SCRIPT:#x}".encode()
+	if data.count(name) != 1 or last - first < len(command) or b"boot_targets=romusb " not in data:
+		raise ValueError("its U-Boot has an unknown boot order")
+	data = data[:first] + command.ljust(last - first) + data[last:]
+	return data.replace(b"\0bootdelay=2\0", b"\0bootdelay=0\0")
+
+
+def ubuntuScript(data, initrdSize):
+	"""Boot script for the U-Boot of Ubuntu (image type script), all files are in the memory already."""
+	text = (f"setenv bootargs \"root=UUID={data} openatv.root={UBUNTU} {UBUNTU_ARGUMENTS}\"\n"
+	        "echo Starting Ubuntu\n"
+	        f"booti {UBUNTU_KERNEL:#x} {UBUNTU_INITRD:#x}:{initrdSize:x} {UBUNTU_TREE:#x}\n"
+	        "echo Ubuntu does not start, back to openATV in 30 seconds\nsleep 30\nreset\n").encode()
+	body = pack(">II", len(text), 0) + text
+	header = [0x27051956, 0, 0, len(body), 0, 0, crc32(body), 5, 22, 6, 0, b"openATV: Ubuntu"]
+	header[1] = crc32(pack(">7I4B32s", *header))
+	return pack(">7I4B32s", *header) + body
+
+
+def prepareUbuntu(dataRoot, bootRoot, data):
+	"""Kernel, initramfs and device tree of Ubuntu on the partition U-Boot reads. An update in Ubuntu brings new ones."""
+	root = join(dataRoot, UBUNTU)
+	if not isdir(root):
+		raise OSError("its files are missing")
+	tree = ubuntuBoard()[1]
+	tree = join(inRoot(root, "boot/dtb"), "amlogic", tree)
+	copyBootFile(inRoot(root, "boot/Image"), join(bootRoot, CARD, UBUNTU + ".img"))
+	copyBootFile(inRoot(root, "boot/initrd.img"), join(bootRoot, CARD, UBUNTU + ".rd"))
+	if scriptBoard():
+		copyBootTree(tree, join(bootRoot, CARD, UBUNTU + ".dtb"))
+		return
+	copyBootFile(tree, join(bootRoot, CARD, UBUNTU + ".dtb"))
+	writeBootFile(join(bootRoot, CARD, UBUNTU + ".ub"), ubuntuLoader(root))
+	writeBootFile(join(bootRoot, CARD, UBUNTU + ".scr"), ubuntuScript(data, getsize(join(bootRoot, CARD, UBUNTU + ".rd"))))
+	setUbuntuBootIni(bootRoot, ubuntuBootIni())
+	sync()
+
+
+def ubuntuCommand(bootRoot, data):
+	if getsize(join(bootRoot, CARD, UBUNTU + ".img")) > SCRIPT_TREE - SCRIPT_KERNEL:
+		raise ValueError("its kernel is too large")
+	# ${filesize} is the size of the last file: the initramfs
+	return bootCommand(UBUNTU, ((SCRIPT_KERNEL, "img"), (SCRIPT_TREE, "dtb"), (SCRIPT_INITRD, "rd")),
+	                   f"root=UUID={data} openatv.root={UBUNTU} {UBUNTU_ARGUMENTS}",
+	                   f"booti {SCRIPT_KERNEL:#010x} {SCRIPT_INITRD:#010x}:${{filesize}} {SCRIPT_TREE:#010x}")
+
+
+def setUbuntuBootIni(bootRoot, lines):
+	path = join(bootRoot, "boot.ini")
+	with open(path, encoding="utf-8") as source:
+		old = source.read()
+	head, mark, rest = UBUNTU_INI.sub("", old).partition("\nsetenv dtb_mem_addr")
+	if not mark:
+		raise ValueError("boot.ini is not the one of this image.")
+	writeBootFile(path, (head + lines + mark + rest).encode())
+
+
+def ubuntuBootIni():
+	"""Lines for boot.ini: Ubuntu once, when the menu has asked for it."""
+	files = ((UBUNTU_KERNEL, "img"), (UBUNTU_INITRD, "rd"), (UBUNTU_TREE, "dtb"), (UBUNTU_SCRIPT, "scr"), (UBUNTU_LOADER, "ub"))
+	loads = "; ".join(f"load mmc ${{mmc_dev}}:1 {address:#010x} {CARD}/{UBUNTU}.{name}" for address, name in files)
+	return ("\n# Ubuntu: only after the restart from the boot menu, which leaves this file. Its own U-Boot starts it.\n"
+	        f"setenv boot_ubuntu \"{loads}; dcache flush; icache flush; go {UBUNTU_LOADER:#010x}\"\n"
+	        "if test \"${reboot_mode}\" = \"update\"; then if load mmc ${mmc_dev}:1 0x32000000 " + f"{CARD}/{NEXT_SYSTEM}{UBUNTU}" + "; then run boot_ubuntu; fi; fi\n")
+
+
+def coreElecReleases(progress):
+	"""[(label, URL, size)] of the CoreELEC images for this board, the newest first."""
+	progress("Asking the CoreELEC server")
+	with openUrl(COREELEC_FEED, 30) as answer:
+		releases = loads(answer.read().decode())
+	result = []
+	for release in releases:
+		for asset in release.get("assets", ()):
+			if COREELEC_ASSET.fullmatch(asset.get("name", "")):
+				note = "test version" if release.get("prerelease") else "stable"
+				result.append((f"{release['tag_name']}   {release['published_at'][:10]}   {note}", (asset["browser_download_url"], int(asset["size"]))))
+	if not result:
+		raise ValueError("No CoreELEC image for this board found.")
+	return result[:8]
+
+
+def writeStream(progress, chunks, targets):
+	"""Write parts of an image that comes as a stream. targets: [(partition entry 0 or 1, device)]."""
+	position, table, files = 0, b"", []
+	try:
+		for chunk in chunks:
+			if len(table) < 512:
+				table += chunk[:512 - len(table)]
+				if len(table) == 512:
+					if table[510:512] != b"\x55\xaa":
+						raise ValueError("The image has no partition table.")
+					for entry, name in targets:
+						first, count = unpack("<II", table[446 + entry * 16 + 8:446 + entry * 16 + 16])
+						if not count or count > sectors(name):
+							raise ValueError(f"The image does not fit on {name}.")
+						files.append((first * 512, (first + count) * 512, open(device(name), "r+b")))
+			for first, last, target in files:
+				begin, end = max(first, position), min(last, position + len(chunk))
+				if begin < end:
+					target.seek(begin - first)
+					target.write(chunk[begin - position:end - position])
+			position += len(chunk)
+		if not files or position < max(x[1] for x in files):
+			raise ValueError("The image is too short.")
+		for _, _, target in files:
+			target.flush()
+			fsync(target.fileno())
+	finally:
+		for _, _, target in files:
+			target.close()
+
+
+def downloadChunks(progress, url, size, text):
+	"""Content of a gzip file from the internet; its checksum is that of gzip."""
+	done, shown, unpacker = 0, -1, decompressobj(16 + MAX_WBITS)
+	with openUrl(url, 60) as answer:
+		while True:
+			data = answer.read(1 << 20)
+			if not data:
+				break
+			done += len(data)
+			if size and done * 100 // size != shown:
+				shown = done * 100 // size
+				progress(f"{text} {min(shown, 100)}%")
+			yield unpacker.decompress(data)
+	yield unpacker.flush()
+	if not unpacker.eof or (size and done != size):
+		raise ValueError("The download is not complete.")
+
+
+def writeCoreElec(progress, disk, source):
+	flash, storage = partitionOf(disk, 5), partitionOf(disk, 6)
+	writeStream(progress, downloadChunks(progress, *source, "Downloading CoreELEC"), [(0, flash), (1, storage)])
+	progress("Preparing CoreELEC")
+	if run(["e2fsck", "-fy", device(storage)], check=False).returncode >= 4:
+		raise OSError("the storage of CoreELEC is damaged")
+	run(["resize2fs", "-f", device(storage)], check=True)
+	# CoreELEC would enlarge "its" second partition at the first start and break this table.
+	with Mounted(device(storage), join(RUN, "system"), "ext4", writable=True) as root:
+		for name in (".please_resize_me", ".please_resize_me.old"):
+			if isfile(join(root, name)):
+				remove(join(root, name))
+	with Mounted(device(flash), join(RUN, "system"), "vfat") as root:
+		with open(join(root, "dtb.img"), "rb") as tree:
+			boardTree(tree.read())  # raises where the board is missing
+	return blkid(device(flash), "UUID"), blkid(device(storage), "UUID")
+
+
+def coreElecBootIni(flash, storage):
+	"""Lines for boot.ini: CoreELEC once, when the menu has asked for it."""
+	arguments = (f"boot=UUID={flash} disk=UUID={storage} BOOT_IMAGE=kernel.img console=ttyS0,115200 console=tty0 no_console_suspend "
+	             "vout=1080p60hz,dis frac_rate_policy=0 hdmitx=,444,8bit hdr_policy=1 quiet")
+	return ("\n# CoreELEC: only after the restart from the boot menu, which leaves this file\n"
+	        f"setenv coreelec_args \"{arguments}\"\n"
+	        "setenv boot_coreelec \"load mmc ${mmc_dev}:5 0x08000000 kernel.img; load mmc ${mmc_dev}:1 0x01000000 amlx3sd/coreelec.dtb; setenv bootargs ${coreelec_args}; bootm 0x08000000\"\n"
+	        f"if test \"${{reboot_mode}}\" = \"update\"; then if load mmc ${{mmc_dev}}:1 0x13000000 {CARD}/{NEXT_SYSTEM}coreelec; then run boot_coreelec; fi; fi\n")
+
+
+def partitionTable(plan):
+	lines = ["label: dos", "unit: sectors", ""]
+	for part in plan:
+		lines.append(f"start={part['start']}, size={part['sectors']}, type={part['type']}" + (", bootable" if part["number"] == 1 else ""))
+	return "\n".join(lines) + "\n"
+
+
+def partitionEmmc(progress, layout, disk, plan):
+	"""New partition table. The U-Boot in front of the first partition stays, or comes from the card."""
+	progress("Partitioning the eMMC")
+	node = device(disk)
+	with open(node, "rb") as source:
+		front = source.read(UBOOT_END * 512)
+	if front[528:532] != b"@AML":
+		log("eMMC: no U-Boot, taking the one of the card")
+		with open(device(layout.disk), "rb") as source:
+			front = source.read(UBOOT_END * 512)
+		if front[528:532] != b"@AML":
+			raise ValueError("Neither the eMMC nor the SD card has a U-Boot for this board.")
+	old = [basename(x) for x in glob(join(BLOCK, disk + "p*"))]
+	for name in old:
+		run(["partx", "--delete", "--nr", textFile(join(BLOCK, name, "partition")), node], check=False)
+	# File systems of the old partitions must not show through in the new ones.
+	with open(node, "r+b") as target:
+		for part in plan:
+			target.seek(part["start"] * 512)
+			target.write(bytes(1 << 20))
+		target.flush()
+		fsync(target.fileno())
+	run(["sfdisk", "--no-reread", "--no-tell-kernel", "--wipe", "never", "--wipe-partitions", "never", node], input=partitionTable(plan), text=True, check=True)
+	with open(node, "r+b") as target:
+		table = target.read(512)
+		target.seek(0)
+		target.write(front[:440] + table[440:512] + front[512:])
+		target.flush()
+		fsync(target.fileno())
+	run(["partx", "--add", node], check=True)
+	for attempt in range(100):
+		if all(x["type"] == "f" or (partitionOf(disk, x["number"]) and exists(device(partitionOf(disk, x["number"])))) for x in plan):
+			break
+		sleep(0.1)
+	else:
+		raise OSError("The new partitions did not appear.")
+	for part in plan:
+		if part["type"] != "f" and sectors(partitionOf(disk, part["number"])) != part["sectors"]:
+			raise OSError(f"Partition {part['number']} has the wrong size.")
+
+
+def usedSpace(path):
+	state = statvfs(path)
+	return (state.f_blocks - state.f_bfree) * state.f_frsize
+
+
+def watchCopy(progress, command, target, need, text):
+	"""Run a copy with a progress in percent, by the space it takes."""
+	first = usedSpace(target)
+	copy = Popen(command)
+	shown = -1
+	while copy.poll() is None:
+		value = min(99, max(0, usedSpace(target) - first) * 100 // max(need, 1))
+		if value != shown:
+			shown = value
+			progress(f"{text} {value}%")
+		sleep(0.5)
+	if copy.returncode:
+		raise OSError(f"{text}: copy failed ({copy.returncode})")
+
+
+def copyTree(progress, source, target, text):
+	need = int(run(["du", "-skx", source], capture_output=True, text=True, check=True).stdout.split()[0]) * 1024
+	watchCopy(progress, ["cp", "-a", source, target], target, need, text)
+
+
+def countFiles(root):
+	return sum(len(files) + len(folders) for _, folders, files in walk(root))
+
+
+def copyBootFiles(bootRoot, target):
+	for folder, _, files in walk(bootRoot):
+		inside = relpath(folder, bootRoot)
+		for name in files:
+			path = name if inside == "." else join(inside, name)
+			if CARD_ONLY.fullmatch(path):
+				continue
+			makedirs(join(target, inside), exist_ok=True)
+			copyfile(join(folder, name), join(target, path))
+
+
+def setUpEmmc(progress, layout, bootRoot, dataRoot, plan, slots, coreelec=None):
+	disk = emmcDisk()
+	if not ownEmmcBoard() or layout.internal or not disk or disk == layout.disk or mptPartitions(disk):
+		raise ValueError("The eMMC of this box is not touched.")
+	filled = [x for x in SLOTS if slotInfo(dataRoot, x)]
+	if not filled:
+		raise ValueError("The SD card has no image to copy.")
+	setReadOnly([disk, *[basename(x) for x in glob(join(BLOCK, disk + "p*"))]], False)
+	partitionEmmc(progress, layout, disk, plan)
+	boot, kernel, data = (partitionOf(disk, x) for x in (1, 2, 3))
+	progress("Formatting the eMMC")
+	run(["mkfs.vfat", "-F", "32", "-n", BOOT_LABEL, device(boot)], check=True, capture_output=True)
+	run(["mke2fs", "-t", "ext4", "-F", "-q", "-b", "4096", "-m", "0", "-L", DATA_LABEL, "-O", "^orphan_file", device(data)], check=True)
+	uuid = blkid(device(data), "UUID")
+	ids = writeCoreElec(progress, disk, coreelec) if coreelec else None
+	with Mounted(device(data), join(RUN, "install"), "ext4", writable=True) as root:
+		for slot in filled:
+			copyTree(progress, join(dataRoot, f"linuxrootfs{slot}"), root, f"Copying slot {slot}")
+		for slot in range(1, slots + 1):
+			makedirs(join(root, f"linuxrootfs{slot}"), exist_ok=True)
+		progress("Writing to the eMMC")
+		sync()
+		for slot in filled:
+			if countFiles(join(dataRoot, f"linuxrootfs{slot}")) != countFiles(join(root, f"linuxrootfs{slot}")):
+				raise OSError(f"Slot {slot} was not copied completely.")
+	progress("Copying the kernel")
+	digests = []
+	with open(device(layout.kernel), "rb") as source, open(device(kernel), "r+b") as target:
+		image = source.read(KERNEL_PART_BYTES)
+		target.write(image)
+		target.flush()
+		fsync(target.fileno())
+		ioctl(target.fileno(), BLKFLSBUF, 0)
+		target.seek(0)
+		digests = [sha256(image).digest(), sha256(target.read(len(image))).digest()]
+	if digests[0] != digests[1]:
+		raise OSError("The kernel on the eMMC differs from the one on the card.")
+	progress("Copying the boot files")
+	with Mounted(device(boot), join(RUN, "install"), "vfat", writable=True) as root:
+		copyBootFiles(bootRoot, root)
+		for slot in range(1, slots + 1):
+			writeText(join(root, f"STARTUP_{slot}"), f"root=UUID={uuid} rootsubdir=linuxrootfs{slot} kernel={device(kernel)} kernelpolicy=slot1 rootfstype=ext4 rw rootwait\n")
+		first = Startup(bootRoot).default()
+		writeText(join(root, "STARTUP"), textFile(join(root, f"STARTUP_{first if first in filled else filled[0]}")) + "\n")
+		writeText(join(root, "STARTUP_RECOVERY"), "bootcmd=amlx3sd recovery\n")
+		ini = textFile(join(bootRoot, "boot.ini")) + "\n"
+		if ids:
+			head, mark, rest = ini.partition("\nsetenv dtb_mem_addr")
+			if not mark:
+				raise ValueError("boot.ini of the card is not the one of this image.")
+			ini = head + coreElecBootIni(*ids) + mark + rest
+			writeText(join(root, CARD, SYSTEM_MARK + "coreelec"), "CoreELEC on partition 5 and 6\n")
+		writeText(join(root, "boot.ini"), ini)
+	sync()
+	setReadOnly([disk, *[basename(x) for x in glob(join(BLOCK, disk + "p*"))]], True)
+	return slots
 
 
 # ---------------------------------------------------------------- slot installation
@@ -1026,9 +2039,9 @@ IMAGE_LIST = "images"
 CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 
 
-def openUrl(url, timeout):
+def openUrl(url, timeout, headers=None):
 	try:
-		return urlopen(url, timeout=timeout, context=create_default_context(cafile=CA_BUNDLE if isfile(CA_BUNDLE) else None))
+		return urlopen(Request(url, headers=headers or {}), timeout=timeout, context=create_default_context(cafile=CA_BUNDLE if isfile(CA_BUNDLE) else None))
 	except HTTPError as error:  # the server answered: no network problem
 		raise ValueError(f"{url}\nThe server answered {error.code} {error.reason}.") from error
 	except URLError as error:
@@ -1439,7 +2452,8 @@ KNOWN_BOXES = (("spiritpromax", "sc2_s905x4_octagon_spirit_pro_max"),
                ("spirit", "sm1_s905x3_octagon_spirit"), ("km1", "sm1_s905x3_mecool_km1"),
                ("bi60r", "sm1_s905x3_beacon_bi60r"),
                ("dreamtv", "g12a_s905x2_dreamtv_mini_ultrahd"),
-               ("km9pro", "g12a_s905x2_mecool_km9pro"))
+               ("km9pro", "g12a_s905x2_mecool_km9pro"),
+               ("azw gtking", "g12b_s922x_beelink_gt_king_rev_a"))
 
 
 def readProps(path):
@@ -2026,13 +3040,22 @@ class App:
 		"Teach the remote control. Board, kernel, eMMC and network. Export the Android device tree.",
 		"Restart from SD, start Android or power off.",
 	)
+	HOME_NO_ANDROID = {0: "Start Enigma2 or this recovery.", 7: "Restart or power off."}
 
 	def __init__(self):
 		makedirs(RUN, exist_ok=True)
 		self.layout = Layout()
+		if ownEmmcBoard():
+			self.HOME = [*self.HOME[:5], "Set up the eMMC with this system, add or remove Ubuntu, create a backup partition.", *self.HOME[6:]]
+		if scriptBoard():
+			self.HOME = [*self.HOME[:5], "Add or remove LibreELEC and Ubuntu, create a backup partition.", *self.HOME[6:]]
+		if withoutAndroid():
+			self.HOME = [self.HOME_NO_ANDROID.get(x, text) for x, text in enumerate(self.HOME)]
 		self.bootRoot = join(RUN, "boot")
 		self.dataRoot = join(RUN, "data")
 		mount(device(self.layout.boot), self.bootRoot, "vfat", writable=True, extra="noexec,umask=022")
+		loadSlots(self.bootRoot)
+		clearNextSystem(self.layout, self.bootRoot)
 		self.startup = Startup(self.bootRoot)
 		self.uuid = blkid(device(self.layout.data), "UUID") if self.layout.data else ""
 		self.screen = None
@@ -2115,7 +3138,9 @@ class App:
 			info = slotInfo(self.dataRoot, slot)
 			if info:
 				result.append((slot, f"Slot {slot}:  {info}"))
-		result.append(("android", "Android (internal eMMC)"))
+		result += [(x, SYSTEMS[x]) for x in otherSystems(self.bootRoot, self.dataRoot)]
+		if not withoutAndroid():
+			result.append(("android", "Android (internal eMMC)"))
 		result.append(("recovery", "Recovery"))
 		result.append(("learn", "Teach the remote control"))
 		return result
@@ -2300,7 +3325,8 @@ class App:
 			labels = [f"Slot {s}:  {info or 'empty'}" for s, info in entries]
 			current = self.startup.default()
 			labels.append("Boot menu timeout")
-			labels.append("SD card / USB boot: permanent on / off")
+			if not withoutAndroid():  # U-Boot of these boards looks at the card first, always
+				labels.append("SD card / USB boot: permanent on / off")
 			index = screen.menu("Multiboot", labels, f"Default: slot {current}" if isinstance(current, int) else "Default: " + str(current))
 			if index is None:
 				return None
@@ -2361,6 +3387,16 @@ class App:
 					umount(mountPoint)
 			return None
 		if section == 5:
+			if self.layout.internal:
+				return self.ubuntuStorage()
+			if scriptBoard() and self.systemStorage():
+				return None
+			if ownEmmcBoard() and not self.layout.internal and emmcDisk():
+				action = screen.menu("Storage", ["Back", "Set up the eMMC with this system", "Backup partition on the SD card"], emmcSummary())
+				if action == 1:
+					return self.setUpEmmc()
+				if not action:
+					return None
 			backup = self.layout.backupPart()
 			if backup:
 				screen.message("SD storage", f"Backup partition: {targetLabel(self.layout, backup)}")
@@ -2397,10 +3433,135 @@ class App:
 					screen.message("Device tree", f"{matching} is now dtb.img. Restart to use it.")
 			return None
 		if section == 7:
-			action = screen.menu("Power", ["Back", "Restart (SD)", "Start Android", "Power off"])
+			choices = [("sd", "Restart"), ("off", "Power off")] if withoutAndroid() else [("sd", "Restart (SD)"), ("android", "Start Android"), ("off", "Power off")]
+			action = screen.menu("Power", ["Back", *[x[1] for x in choices]])
 			if action:
-				return ("sd", "android", "off")[action - 1]
+				return choices[action - 1][0]
 			return None
+		return None
+
+	def setUpEmmc(self):
+		"""openATV, and on request CoreELEC, from this card to the eMMC. Erases the eMMC."""
+		screen = self.screen
+		disk = emmcDisk()
+		if mptPartitions(disk):
+			raise ValueError("The eMMC has the partition table of an Android. It is not touched.")
+		size = sectors(disk)
+		slots = emmcSlots(size)
+		offers = [(), ("coreelec",)]
+		labels = [f"openATV, {slots} slots", f"openATV, {slots} slots, and CoreELEC"]
+		pick = screen.menu("Set up the eMMC", ["Back", *labels], f"{emmcSummary()}\nCoreELEC is downloaded from its server (about 400 MB, network cable). "
+		                   "Ubuntu can be added later, with the same menu started from the eMMC.")
+		if not pick:
+			return None
+		systems, source = offers[pick - 1], None
+		plan = emmcPlan(size, systems)
+		if "coreelec" in systems:
+			releases = screen.task(coreElecReleases)
+			choice = screen.menu("CoreELEC version", ["Back", *[x[0] for x in releases]], "The first one is the newest.")
+			if not choice:
+				return None
+			source = releases[choice - 1][1]
+		data = next(x for x in plan if x["name"] == "data")
+		if not screen.confirm("Erase the eMMC?", f"EVERYTHING on the eMMC ({size * 512 / 1e9:.1f} GB) is deleted, also an Ubuntu or Android on it.\n"
+		                      f"New: {labels[pick - 1]}. {data['sectors'] / 2097152:.1f} GB for the slots.\nThe SD card stays as it is.", "Continue"):
+			return None
+		if not screen.confirm("Really erase the eMMC?", "This is the last question. Without a backup the old content is lost.", "Erase and set up"):
+			return None
+		screen.task(setUpEmmc, self.layout, self.bootRoot, self.dataRoot, plan, slots, source)
+		screen.message("eMMC ready", "Remove the SD card, then restart. With the card inserted the board starts from the card.")
+		return None
+
+	def systemStorage(self):
+		"""LibreELEC and Ubuntu next to the slots of this card. False: go on with the backup partition."""
+		screen = self.screen
+		there = {x: isdir(join(self.dataRoot, x)) for x in (LIBREELEC, UBUNTU)}
+		offers = [(LIBREELEC, None)] + ([(UBUNTU, None)] if there[UBUNTU] else [(UBUNTU, x) for x in UBUNTU_VARIANTS])
+		labels = [("Remove " if there[x] else "Install ") + (variant[1] if variant else SYSTEMS[x]) for x, variant in offers]
+		free = disk_usage(self.dataRoot).free / 1e9
+		pick = screen.menu("Storage", ["Back", *labels, "Backup partition on the SD card"],
+		                   f"{free:.1f} GB free for slots and other systems.\nThey are downloaded from their servers (network cable) and start from the boot menu.")
+		if pick == len(offers) + 1:
+			return False
+		if not pick:
+			return True
+		system, variant = offers[pick - 1]
+		name = variant[1] if variant else SYSTEMS[system]
+		if there[system]:
+			if not screen.confirm(f"Remove {name}?", f"All files in {name} are deleted, also your own. openATV and all other systems stay.", "Remove"):
+				return True
+			self.withoutData(removeUbuntu if system == UBUNTU else removeLibreElec, self.bootRoot)
+			screen.message(f"{name} removed", "The space is free again.")
+			return True
+		if system == UBUNTU:
+			needed, used, minutes = variant[2], variant[3], "15 to 45 minutes"
+			task = (installUbuntu, self.bootRoot, variant[0], needed)
+		else:
+			releases = screen.task(libreElecReleases)
+			choice = screen.menu("LibreELEC version", ["Back", *[x[0] for x in releases]], "The first one is the newest stable version.")
+			if not choice:
+				return True
+			needed, used, minutes = LIBREELEC_NEEDED, 0.5, "a few minutes"
+			task = (installLibreElec, self.bootRoot, releases[choice - 1][1])
+		size = 0
+		if free < needed:
+			size = largerData(self.layout)
+			if free + (size - sectors(self.layout.data)) * 512 / 1e9 < needed:
+				raise ValueError(f"{name} needs {needed} GB of free space for the setup, {free:.1f} GB are free.")
+		text = f"About {used} GB stay in use. It takes {minutes}, with a network cable.\nopenATV stays as it is."
+		if size:
+			text += f"\nThe slot partition is enlarged to {size / 2097152:.0f} GB first."
+		if not screen.confirm(f"Install {name}?", text, "Install"):
+			return True
+		if size:
+			self.withoutData(enlargeData)
+		self.withoutData(*task)
+		if system == UBUNTU:
+			screen.message("Ubuntu is ready", UBUNTU_FIRST_START)
+		else:
+			screen.message("LibreELEC is ready", "Choose it in the boot menu. A restart of LibreELEC leads back to openATV.")
+		return True
+
+	def withoutData(self, task, *args):
+		"""Run a task that needs the slot partition for itself."""
+		umount(self.dataRoot)
+		try:
+			return self.screen.task(task, self.layout, *args)
+		finally:
+			mount(device(self.layout.data), self.dataRoot, "ext4")
+
+	def ubuntuStorage(self):
+		"""The system runs from the eMMC: Ubuntu into a directory next to the slots, or remove it."""
+		screen = self.screen
+		there = isdir(join(self.dataRoot, UBUNTU))
+		free = disk_usage(self.dataRoot).free / 1e9
+		offers = [None] if there else [x for x in UBUNTU_VARIANTS if ownEmmcBoard()]
+		labels = ["Remove Ubuntu"] if there else ["Install " + x[1] for x in offers]
+		pick = screen.menu("Storage", ["Back", *labels], f"{emmcSummary()}\n{free:.1f} GB free for slots and Ubuntu.\n"
+		                   + ("Ubuntu is installed, start it in the boot menu. To install it again, remove it first." if there else "Ubuntu is not installed. It is downloaded from its server (network cable)."))
+		if not pick:
+			return None
+		if there:
+			if not screen.confirm("Remove Ubuntu?", "All files in Ubuntu are deleted, also your own. openATV and CoreELEC stay.", "Remove"):
+				return None
+			task = (removeUbuntu, self.layout, self.bootRoot)
+		else:
+			variant, name, needed, used = offers[pick - 1]
+			if free < needed:
+				raise ValueError(f"{name} needs {needed} GB of free space for the setup, {free:.1f} GB are free.")
+			if not screen.confirm(f"Install {name}?", f"Armbian from its server, about {used} GB stay in use. It takes 5 to 15 minutes, with a network cable.\n"
+			                      "openATV and CoreELEC stay as they are.", "Install"):
+				return None
+			task = (installUbuntu, self.layout, self.bootRoot, variant, needed)
+		umount(self.dataRoot)
+		try:
+			screen.task(*task)
+		finally:
+			mount(device(self.layout.data), self.dataRoot, "ext4")
+		if there:
+			screen.message("Ubuntu removed", "The space is free again.")
+		else:
+			screen.message("Ubuntu is ready", UBUNTU_FIRST_START)
 		return None
 
 	def downloadSlot(self):
@@ -2610,6 +3771,8 @@ def main():
 		return 0
 	protectEmmc()
 	app = App()
+	if not app.layout.internal:
+		protectEmmc()  # the card may have been too slow for the first call
 	if command == "recovery":
 		app.attempt("Opening the slot partition", app.mountData)  # the recovery lists the slots, too
 		app.showProblems()
@@ -2627,6 +3790,15 @@ def main():
 			continue
 		if isinstance(choice, int):
 			return app.bootSlot(choice)
+		if choice in SYSTEMS:
+			try:
+				startSystem(app.layout, app.bootRoot, choice)
+			except (OSError, ValueError, CalledProcessError) as error:
+				log(f"{choice}: {error}\n{format_exc()}")
+				app.openScreen()
+				app.screen.notice(SYSTEMS[choice], f"Cannot start it: {error}")
+			choice = app.bootMenu()
+			continue
 		if choice in ("android", "sd", "off"):
 			rebootTo(choice)
 		if choice == "learn":

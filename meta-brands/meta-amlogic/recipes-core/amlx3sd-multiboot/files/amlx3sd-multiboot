@@ -3,7 +3,9 @@
 # Publish the amlx3sd SD card to Enigma2 MultiBoot and ofgwrite.
 [ "${1:-}" = start ] || exit 0
 boot=
-for dev in /dev/mmcblk*p1 /dev/sd?1; do
+# The disk of the running system first: on an ODROID-N2 card and eMMC may both have one.
+root=$(awk '$2 == "/" { x = $1 } END { print x }' /proc/mounts)
+for dev in "${root%3}1" /dev/mmcblk*p1 /dev/sd?1; do
     [ -b "$dev" ] || continue
     if blkid "$dev" 2>/dev/null | grep -q 'LABEL="AMLX[0-9]BOOT"'; then boot=$dev; break; fi
 done
@@ -18,10 +20,13 @@ ln -sfn "$kernel" /dev/block/by-name/linuxkernel
 
 # Android model of the box, written by the boot menu (read only from the eMMC).
 android=/run/amlx3sd-android.txt
-rm -f "$android"
+# Name given by hand, amlx3sd/box.txt on the boot partition: brand=... and model=...
+own=/run/amlx3sd-box.txt
+rm -f "$android" "$own"
 dir=$(mktemp -d)
 if mount -t vfat -o ro "$boot" "$dir" 2>/dev/null; then
     [ -f "$dir/amlx3sd/android.txt" ] && cp "$dir/amlx3sd/android.txt" "$android"
+    [ -f "$dir/amlx3sd/box.txt" ] && tr -d '\r' < "$dir/amlx3sd/box.txt" > "$own"
     umount "$dir"
 fi
 rmdir "$dir"
@@ -34,7 +39,8 @@ rmdir "$dir"
 # Where the device tree says the remote control cannot wake the box from deep
 # standby (oe-alliance,no-remote-wakeup, the Mutant Legend), enigma2-deepstandby
 # keeps the box running instead and starts Enigma2 again for the power key or a
-# timer; Enigma2 tells a timer by the wakeup window (timer wakeup mode 1).
+# timer; Enigma2 tells a timer by the wakeup window (timer wakeup mode 1). The same
+# where the kernel does not tell whether the alarm has started the box.
 info=/usr/lib/enigma.info
 brand="@DISPLAYBRAND@"
 model="@DISPLAYMODEL@"
@@ -42,20 +48,42 @@ display="@DISPLAYTYPE@"
 timerwakeup="@TIMERWAKEUPMODE@"
 [ -d /proc/device-tree/frontdisplay ] || display=
 [ -e /proc/device-tree/oe-alliance,no-remote-wakeup ] && timerwakeup=1
+[ -e /proc/stb/fp/was_timer_wakeup ] || timerwakeup=1
 cid=
 for card in /sys/block/mmcblk*/device; do
     [ "$(cat "$card/type" 2>/dev/null)" = MMC ] && cid=$(tr 'A-F' 'a-f' < "$card/cid") && break
 done
-value() { sed -n "s/^$1=//p" "$android" | head -n 1 | tr -cd "A-Za-z0-9 ._+()-"; }
-if [ -f "$android" ] && [ -n "$cid" ] && [ "$(value cid)" = "$cid" ]; then
-    oemBrand=$(value brand)
-    case "$oemBrand" in ""|[Aa]mlogic) oemBrand=$(value manufacturer) ;; esac
-    oemModel=$(value model)
+value() { sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null | head -n 1 | tr -cd "A-Za-z0-9 ._+()-" | sed 's/ *$//'; }
+# Without Android (ODROID, erased eMMC) and for an Android built for a reference board of Amlogic
+# (p230): the name in the device tree, where that is made for the box ("Hardkernel ODROID-N2").
+treeName() {
+    name=$(tr -d '\000' < /proc/device-tree/model 2>/dev/null | tr -cd "A-Za-z0-9 ._+()-")
+    case "$name" in
+        *Amlogic*|*"Development Board"*) ;;
+        ?*" "?*)
+            brand=${name%% *}
+            model=${name#* }
+            ;;
+    esac
+}
+oemModel=
+if [ -f "$android" ] && [ -n "$cid" ] && [ "$(value "$android" cid)" = "$cid" ]; then
+    oemBrand=$(value "$android" brand)
+    case "$oemBrand" in ""|[Aa]mlogic) oemBrand=$(value "$android" manufacturer) ;; esac
+    oemModel=$(value "$android" model)
     if [ -n "$oemBrand" ] && [ -n "$oemModel" ]; then
         brand=$oemBrand
         model=$oemModel
     fi
 fi
+case "$oemModel" in
+    ""|[pq][0-9][0-9][0-9]) treeName ;;
+esac
+# The name given by hand comes last: it wins.
+ownBrand=$(value "$own" brand)
+ownModel=$(value "$own" model)
+[ -n "$ownBrand" ] && brand=$ownBrand
+[ -n "$ownModel" ] && model=$ownModel
 if [ -f "$info" ]; then
     new=$(mktemp)
     sed -e "s/^displaybrand=.*/displaybrand='$brand'/" -e "s/^displaymodel=.*/displaymodel='$model'/" -e "s/^displaytype=.*/displaytype='$display'/" \

@@ -45,6 +45,8 @@ MACHINE_FEATURES = "alsa ext2 serial usbhost vfat HDMI fb mmc skins1080 ${E2EGL_
     retrogaming kodi22 hbbtv2 wifiusbmodule"
 
 MACHINE_EXTRA_RDEPENDS += "amlx3sd-multiboot amlx3sd-rc-keymap amlx3sd-dvb amlx3sd-fp-led amlx3sd-ir-wakeup amlx3sd-bluetooth amlx3sd-mt7668-wifi"
+# Montage M88RS6060 (Starsat SR-X77): the driver is in amlx3sd-dvb, this is its firmware.
+MACHINE_EXTRA_RDEPENDS += "gtx-sat-firmware"
 # Realtek RTL8723DS (SDIO WLAN), e.g. Beacon UCA-BI60R: udev loads the module only where the
 # card is. Its Bluetooth is in amlx4sd-rtl8822cs-bt. The recipe name for the same reason as
 # rtl88x2cs in amlx4sd.conf.

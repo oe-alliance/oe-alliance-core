@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 00:56:09 +0000
+Subject: [PATCH 17/23] amlogic: enigma2: e2cec: read the messages in a thread
+
+A register of the CEC block of the Meson8 takes 100 us, a message kept the first
+CPU for 3 ms in the interrupt. Each time the TV talked, every 14 seconds here, the
+USB tuner lost data: gaps in the sound.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/e2cec.c | 29 ++++++++++++++++++++---------
+ 1 file changed, 20 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/amlogic/enigma2/e2cec.c b/drivers/amlogic/enigma2/e2cec.c
+index 771e0ce5..24a02d44 100644
+--- a/drivers/amlogic/enigma2/e2cec.c
++++ b/drivers/amlogic/enigma2/e2cec.c
+@@ -87,7 +87,9 @@ struct e2cec {
+ 	unsigned long in_use;
+ 	/* the block from process context */
+ 	struct mutex hw;
+-	/* received messages, the receiver of the block */
++	/* the receiver of the block */
++	struct mutex rx_hw;
++	/* received messages */
+ 	spinlock_t lock;
+ 	DECLARE_KFIFO(rx, struct e2cec_msg, 16);
+ 	DECLARE_KFIFO(tx, struct e2cec_msg, 32);
+@@ -209,17 +211,22 @@ static void e2cec_irq_ack(void)
+ }
+ #endif
+ 
++/*
++ * Process context: a register of the Meson8 takes 100 us, and 3 ms for a message
++ * in the interrupt cost a USB tuner its data.
++ */
+ static void e2cec_receive(void)
+ {
+ 	struct e2cec_msg msg;
+ 	unsigned long flags;
+ 	unsigned int len, status, i;
++	bool put = true;
+ 	u8 header;
+ 
+-	spin_lock_irqsave(&cec.lock, flags);
++	mutex_lock(&cec.rx_hw);
+ 	status = cec_rd(CEC_RX_MSG_STATUS);
+ 	if (status == RX_BUSY) {
+-		spin_unlock_irqrestore(&cec.lock, flags);
++		mutex_unlock(&cec.rx_hw);
+ 		return;
+ 	}
+ 	len = 0;
+@@ -235,24 +242,26 @@ static void e2cec_receive(void)
+ 	cec_wr(CEC_RX_MSG_CMD, RX_ACK_CURRENT);
+ 	cec_wr(CEC_RX_MSG_CMD, RX_NO_OP);
+ 	e2cec_irq_ack();
++	mutex_unlock(&cec.rx_hw);
+ 
+ 	/* a header alone only asks whether somebody has the address */
+ 	if (len > 1) {
+ 		if (debug)
+ 			pr_info("e2cec: from %x to %x: %*ph\n", header >> 4,
+ 				header & 0xf, msg.length, msg.data);
+-		if (!kfifo_put(&cec.rx, &msg))
++		spin_lock_irqsave(&cec.lock, flags);
++		put = kfifo_put(&cec.rx, &msg);
++		spin_unlock_irqrestore(&cec.lock, flags);
++		if (!put)
+ 			pr_warn_ratelimited("e2cec: message lost\n");
+-	}
+-	spin_unlock_irqrestore(&cec.lock, flags);
+-	if (len > 1)
+ 		wake_up_interruptible(&cec.wait);
++	}
+ }
+ 
+ static irqreturn_t e2cec_irq(int irq, void *data)
+ {
+ 	/* the status follows the interrupt */
+-	udelay(100);
++	usleep_range(100, 300);
+ 	e2cec_receive();
+ 	return IRQ_HANDLED;
+ }
+@@ -377,7 +386,8 @@ static int e2cec_open(struct inode *inode, struct file *file)
+ 
+ 	if (test_and_set_bit(0, &cec.in_use))
+ 		return -EBUSY;
+-	ret = request_irq(CEC_IRQ, e2cec_irq, IRQF_SHARED, "hdmi_cec", &cec);
++	ret = request_threaded_irq(CEC_IRQ, NULL, e2cec_irq, IRQF_ONESHOT,
++				   "hdmi_cec", &cec);
+ 	if (ret) {
+ 		clear_bit(0, &cec.in_use);
+ 		return ret;
+@@ -539,6 +549,7 @@ static struct miscdevice e2cec_dev = {
+ static int __init e2cec_init(void)
+ {
+ 	mutex_init(&cec.hw);
++	mutex_init(&cec.rx_hw);
+ 	mutex_init(&cec.read_lock);
+ 	mutex_init(&cec.write_lock);
+ 	spin_lock_init(&cec.lock);

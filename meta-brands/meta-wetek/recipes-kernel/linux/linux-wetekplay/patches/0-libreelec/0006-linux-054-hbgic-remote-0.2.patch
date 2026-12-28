@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 21:11:33 +0000
+Subject: [PATCH 06/48] LibreELEC 9.0 WeTek_Play: linux-054-hbgic-remote-0.2
+
+---
+ drivers/hid/Kconfig         |   6 +++
+ drivers/hid/Makefile        |   1 +
+ drivers/hid/hid-core.c      |   1 +
+ drivers/hid/hid-hbgic-kbd.c | 103 ++++++++++++++++++++++++++++++++++++
+ drivers/hid/hid-ids.h       |   3 ++
+ 5 files changed, 114 insertions(+)
+ create mode 100644 drivers/hid/hid-hbgic-kbd.c
+
+diff --git a/drivers/hid/Kconfig b/drivers/hid/Kconfig
+index bee88ee8..858516a1 100644
+--- a/drivers/hid/Kconfig
++++ b/drivers/hid/Kconfig
+@@ -224,6 +224,12 @@ config HID_EZKEY
+ 	---help---
+ 	Support for Ezkey BTC 8193 keyboard.
+ 
++config HID_HBGIC
++	tristate "HBGIC Technology remote control"
++	depends on USB_HID
++	---help---
++	  Say Y here if you have a HBGIC Technology (2252:0106) remote
++
+ config HID_HOLTEK
+ 	tristate "Holtek HID devices"
+ 	depends on USB_HID
+diff --git a/drivers/hid/Makefile b/drivers/hid/Makefile
+index 2065694f..0d28fcba 100644
+--- a/drivers/hid/Makefile
++++ b/drivers/hid/Makefile
+@@ -50,6 +50,7 @@ obj-$(CONFIG_HID_EMS_FF)	+= hid-emsff.o
+ obj-$(CONFIG_HID_ELECOM)	+= hid-elecom.o
+ obj-$(CONFIG_HID_EZKEY)		+= hid-ezkey.o
+ obj-$(CONFIG_HID_GYRATION)	+= hid-gyration.o
++obj-$(CONFIG_HID_HBGIC)		+= hid-hbgic-kbd.o
+ obj-$(CONFIG_HID_HOLTEK)	+= hid-holtek-kbd.o
+ obj-$(CONFIG_HID_HOLTEK)	+= hid-holtekff.o
+ obj-$(CONFIG_HID_HYPERV_MOUSE)	+= hid-hyperv.o
+diff --git a/drivers/hid/hid-core.c b/drivers/hid/hid-core.c
+index d7173f1e..d2021fcd 100644
+--- a/drivers/hid/hid-core.c
++++ b/drivers/hid/hid-core.c
+@@ -1678,6 +1678,7 @@ static const struct hid_device_id hid_have_special_driver[] = {
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_GYRATION, USB_DEVICE_ID_GYRATION_REMOTE) },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_GYRATION, USB_DEVICE_ID_GYRATION_REMOTE_2) },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_GYRATION, USB_DEVICE_ID_GYRATION_REMOTE_3) },
++	{ HID_USB_DEVICE(USB_VENDOR_ID_HBGIC, USB_DEVICE_ID_HBGIC_KEYBOARD) },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_HOLTEK, USB_DEVICE_ID_HOLTEK_ON_LINE_GRIP) },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_HOLTEK_ALT, USB_DEVICE_ID_HOLTEK_ALT_KEYBOARD) },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_JESS2, USB_DEVICE_ID_JESS2_COLOR_RUMBLE_PAD) },
+diff --git a/drivers/hid/hid-hbgic-kbd.c b/drivers/hid/hid-hbgic-kbd.c
+new file mode 100644
+index 00000000..fffa87ce
+--- /dev/null
++++ b/drivers/hid/hid-hbgic-kbd.c
+@@ -0,0 +1,103 @@
++/*
++ *  HID driver for "HBGIC Technology Co., Ltd. USB Keyboard Mouse" remotes
++ *
++ *  Copyright (c) 2015 Stephan Raue
++ *
++ */
++
++/*
++ * This program is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the Free
++ * Software Foundation; either version 2 of the License, or (at your option)
++ * any later version.
++ */
++
++#include <linux/device.h>
++#include <linux/input.h>
++#include <linux/hid.h>
++#include <linux/module.h>
++
++#include "hid-ids.h"
++
++#define hbgic_map_key(c)	set_bit(EV_REP, hi->input->evbit); \
++						hid_map_usage_clear(hi, usage, bit, max, EV_KEY, (c))
++
++static int hbgic_input_mapping(struct hid_device *hdev,
++		struct hid_input *hi, struct hid_field *field, struct hid_usage *usage,
++		unsigned long **bit, int *max)
++{
++	switch (usage->hid) {
++	case 0x00070029:	hbgic_map_key(KEY_ESC);			break;
++	case 0x0007002a:	hbgic_map_key(KEY_BACK);		break;
++	case 0x0007003a:	hbgic_map_key(KEY_ZOOM);		break;
++	case 0x0007003b:	hbgic_map_key(KEY_EPG);			break;
++	case 0x0007003c:	hbgic_map_key(KEY_HOMEPAGE);		break;
++	case 0x0007003d:	hbgic_map_key(KEY_MENU);		break;
++	case 0x0007003e:	hbgic_map_key(KEY_ZOOM);		break;
++	case 0x0007003f:	hbgic_map_key(KEY_FAVORITES);		break;
++	case 0x00070040:	hbgic_map_key(KEY_MENU);		break;
++	case 0x00070041:	hbgic_map_key(KEY_RED);			break;
++	case 0x00070042:	hbgic_map_key(KEY_GREEN);		break;
++	case 0x00070043:	hbgic_map_key(KEY_YELLOW);		break;
++	case 0x00070044:	hbgic_map_key(KEY_TEXT);		break;
++	case 0x0007004a:	hbgic_map_key(KEY_HOMEPAGE);		break;
++	case 0x000700f1:	hbgic_map_key(KEY_ESC);			break;
++	case 0x000c00e2:	hbgic_map_key(KEY_MUTE);		break;
++	case 0x000c019e:	hbgic_map_key(KEY_MUTE);		break;
++	case 0x000c01c2:	hbgic_map_key(KEY_BLUE);		break;
++	case 0x000c0204:	hbgic_map_key(KEY_FAVORITES);		break;
++	default:
++		return 0;
++	}
++	return 1;
++}
++
++static int hbgic_probe(struct hid_device *hdev,
++		const struct hid_device_id *id)
++{
++	int ret;
++	/* Connect only to hid input (not hiddev & hidraw)*/
++	unsigned int cmask = HID_CONNECT_HIDINPUT;
++
++	ret = hid_parse(hdev);
++	if (ret) {
++		dev_err(&hdev->dev, "parse failed\n");
++		goto err_free;
++	}
++
++	ret = hid_hw_start(hdev, cmask);
++	if (ret) {
++		dev_err(&hdev->dev, "hw start failed\n");
++		goto err_free;
++	}
++
++	return 0;
++err_free:
++	return ret;
++}
++
++static const struct hid_device_id hbgic_devices[] = {
++	{ HID_USB_DEVICE(USB_VENDOR_ID_HBGIC,USB_DEVICE_ID_HBGIC_KEYBOARD) },
++	{ }
++};
++MODULE_DEVICE_TABLE(hid, hbgic_devices);
++
++static struct hid_driver hbgic_driver = {
++	.name = 		"hbgic",
++	.id_table = 		hbgic_devices,
++	.input_mapping = 	hbgic_input_mapping,
++	.probe = 		hbgic_probe,
++};
++
++static int __init hbgic_init(void)
++{
++	return hid_register_driver(&hbgic_driver);
++}
++
++static void __exit hbgic_exit(void)
++{
++	hid_unregister_driver(&hbgic_driver);
++}
++
++module_init(hbgic_init);
++module_exit(hbgic_exit);
+diff --git a/drivers/hid/hid-ids.h b/drivers/hid/hid-ids.h
+index 05822ac0..936f3f92 100644
+--- a/drivers/hid/hid-ids.h
++++ b/drivers/hid/hid-ids.h
+@@ -443,6 +443,9 @@
+ #define USB_VENDOR_ID_ION		0x15e4
+ #define USB_DEVICE_ID_ICADE		0x0132
+ 
++#define USB_VENDOR_ID_HBGIC		0x2252
++#define USB_DEVICE_ID_HBGIC_KEYBOARD	0x0106
++
+ #define USB_VENDOR_ID_HOLTEK		0x1241
+ #define USB_DEVICE_ID_HOLTEK_ON_LINE_GRIP	0x5015
+ 

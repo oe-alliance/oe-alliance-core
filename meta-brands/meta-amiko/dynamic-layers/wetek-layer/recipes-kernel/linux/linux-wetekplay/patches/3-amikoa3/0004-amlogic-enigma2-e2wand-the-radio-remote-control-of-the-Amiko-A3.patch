@@ -1,0 +1,502 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 10:56:48 +0000
+Subject: [PATCH 04/17] amlogic: enigma2: e2wand: the radio remote control of
+ the Amiko A3
+
+Its receiver passes keys on only while the box tells it every second that it is there. Also: hid_reset() no longer waits for itself (as ed9ab4287f96 of later kernels), and the splash fills the screen in every output mode.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/display/osd/osd_main.c |  13 +
+ drivers/amlogic/enigma2/Kconfig        |   7 +-
+ drivers/amlogic/enigma2/Makefile       |   2 +-
+ drivers/amlogic/enigma2/e2wand.c       | 375 +++++++++++++++++++++++++
+ drivers/hid/hid-core.c                 |   3 +
+ drivers/hid/usbhid/hid-core.c          |  12 +-
+ 6 files changed, 402 insertions(+), 10 deletions(-)
+ create mode 100644 drivers/amlogic/enigma2/e2wand.c
+
+diff --git a/drivers/amlogic/display/osd/osd_main.c b/drivers/amlogic/display/osd/osd_main.c
+index e11c7f3a..d2b2b0a5 100755
+--- a/drivers/amlogic/display/osd/osd_main.c
++++ b/drivers/amlogic/display/osd/osd_main.c
+@@ -1693,6 +1693,7 @@ EXPORT_SYMBOL(osd_resume_early);
+ 
+ static void osd_splash(struct fb_info *info, struct fb_info *boot_info)
+ {
++	const vinfo_t *output = get_current_vinfo();
+ 	unsigned int len = info->var.xres * 4, y;
+ 	struct file *file;
+ 	char *line;
+@@ -1711,6 +1712,18 @@ static void osd_splash(struct fb_info *info, struct fb_info *boot_info)
+ 			memcpy_toio(info->screen_base +
+ 				    y * info->fix.line_length, line, len);
+ 		}
++		/* the boot loader may have another mode on */
++		if (output && (output->width != info->var.xres ||
++			       output->height != info->var.yres)) {
++			osddev_free_scale_mode(info->node, 1);
++			osddev_set_free_scale_axis(info->node, 0, 0,
++						   info->var.xres - 1,
++						   info->var.yres - 1);
++			osddev_set_window_axis(info->node, 0, 0,
++					       output->width - 1,
++					       output->height - 1);
++			osddev_free_scale_enable(info->node, 0x10001);
++		}
+ 		if (boot_info)
+ 			osd_blank(FB_BLANK_POWERDOWN, boot_info);
+ 		osd_blank(FB_BLANK_UNBLANK, info);
+diff --git a/drivers/amlogic/enigma2/Kconfig b/drivers/amlogic/enigma2/Kconfig
+index c461f380..fb5520fe 100644
+--- a/drivers/amlogic/enigma2/Kconfig
++++ b/drivers/amlogic/enigma2/Kconfig
+@@ -27,12 +27,13 @@ config WETEK_E2STB
+ 	  dreamaudiod.
+ 
+ config AMIKO_A3
+-	bool "Display, power switches and boot settings of the Amiko A3"
+-	depends on WETEK_E2STB && ARCH_MESON6 && MTD
++	bool "Display, remote control, power switches and boot settings of the Amiko A3"
++	depends on WETEK_E2STB && ARCH_MESON6 && MTD && HID=y && USB_HID=y
+ 	help
+ 	  The four digit display (CH455) as /dev/dbox/lcd0, the power of the
+ 	  USB sockets, the SATA bridge and WLAN, and the environment of the
+-	  U-Boot as an MTD device.
++	  U-Boot as an MTD device. Also the receiver of the radio remote
++	  control, that has to be told that somebody listens.
+ 
+ config DVB_M3501C
+ 	tristate "ALi M3501C with AV2012 tuner (Amiko A3)"
+diff --git a/drivers/amlogic/enigma2/Makefile b/drivers/amlogic/enigma2/Makefile
+index b1115824..95838d52 100644
+--- a/drivers/amlogic/enigma2/Makefile
++++ b/drivers/amlogic/enigma2/Makefile
+@@ -4,7 +4,7 @@ ccflags-y += -Idrivers/media/dvb-core
+ 
+ obj-$(CONFIG_WETEK_SWDEMUX) += wetek-swdemux.o
+ obj-$(CONFIG_WETEK_E2STB) += e2stb.o e2osd.o e2cec.o dreamvideo.o dreamaudio.o
+-obj-$(CONFIG_AMIKO_A3) += e2panel.o e2power.o e2flash.o
++obj-$(CONFIG_AMIKO_A3) += e2panel.o e2power.o e2flash.o e2wand.o
+ obj-$(CONFIG_DVB_M3501C) += m3501.o
+ 
+ wetek-swdemux-y := swdmx.o vtuner.o csa.o
+diff --git a/drivers/amlogic/enigma2/e2wand.c b/drivers/amlogic/enigma2/e2wand.c
+new file mode 100644
+index 00000000..47275b25
+--- /dev/null
++++ b/drivers/amlogic/enigma2/e2wand.c
+@@ -0,0 +1,375 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The radio remote control of the Amiko A3: "KMSWand" on USB (060a:1000)
++ *
++ * The receiver passes keys on only while the box tells it once a second that
++ * it is there, through the first of its two HID interfaces. The second one is
++ * keyboard, mouse and game pad in one. Enigma2 would take that for a keyboard,
++ * so the keys go to an input device of their own, with the codes of a remote
++ * control. The mouse stays a mouse, without its wheel: that changes the
++ * channel.
++ *
++ * The remote control has no keys to play and stop, for the text or the audio
++ * track. Home gives the keys a second meaning: held down, or pressed on its
++ * own, for the next key within three seconds. Pressed twice it is Home. The
++ * keys for the mouse and the games send nothing, they switch the remote
++ * control itself.
++ */
++#include <linux/device.h>
++#include <linux/hid.h>
++#include <linux/input.h>
++#include <linux/jiffies.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/workqueue.h>
++
++#define MSG_LEN		32
++#define REPORT_MOUSE	1
++#define REPORT_KEYS	2
++#define KEYS		6
++#define USAGE_SHIFT	0x4a	/* Home */
++#define SHIFT_TIME	(3 * HZ)
++
++struct e2wand {
++	struct hid_device *hdev;
++	/* the first interface */
++	struct delayed_work alive;
++	struct mutex lock;
++	u8 *msg;
++	/* the second one */
++	struct input_dev *input;
++	u8 pressed[KEYS];
++	u16 codes[KEYS];	/* what each of them was sent as */
++	bool shift, shift_used, shift_next;
++	unsigned long shift_end;
++	char phys[64];
++};
++
++/*
++ * From the usages of a keyboard to the keys of a remote control, in the order
++ * they are on it. The second key is the one after Home.
++ */
++static const struct {
++	u8 usage;
++	u16 key, second;
++} e2wand_keys[] = {
++	{ 0x66, KEY_POWER, KEY_SLEEP },
++	{ 0x82, KEY_POWER },			/* the button of the box */
++	{ 0x7f, KEY_MUTE },
++	{ 0x29, KEY_MENU, KEY_HELP },
++	{ 0x3b, KEY_EXIT, KEY_TV },
++	{ 0x52, KEY_UP, KEY_PLAY },
++	{ 0x50, KEY_LEFT, KEY_PREVIOUS },
++	{ 0x28, KEY_OK, KEY_PLAYPAUSE },
++	{ 0x4f, KEY_RIGHT, KEY_NEXT },
++	{ 0x51, KEY_DOWN, KEY_STOP },
++	{ 0x6c, KEY_REWIND, KEY_PREVIOUS },
++	{ USAGE_SHIFT, KEY_HOME },
++	{ 0x6d, KEY_FASTFORWARD, KEY_NEXT },
++	{ 0x70, KEY_RED }, { 0x72, KEY_GREEN }, { 0x73, KEY_YELLOW },
++	{ 0x7d, KEY_BLUE },
++	{ 0x81, KEY_VOLUMEDOWN, KEY_CHANNELDOWN },
++	{ 0x80, KEY_VOLUMEUP, KEY_CHANNELUP },
++	{ 0x6e, KEY_EPG, KEY_TEXT },
++	{ 0x6f, KEY_INFO, KEY_AUDIO },
++	{ 0x7e, KEY_SEARCH, KEY_SUBTITLE },	/* the magnifier */
++	{ 0x1e, KEY_1 }, { 0x1f, KEY_2 }, { 0x20, KEY_3 },
++	{ 0x21, KEY_4 }, { 0x22, KEY_5 }, { 0x23, KEY_6 },
++	{ 0x24, KEY_7 }, { 0x25, KEY_8 }, { 0x26, KEY_9 },
++	{ 0x37, KEY_RECORD, KEY_PVR },		/* the red dot */
++	{ 0x27, KEY_0, KEY_RADIO },
++	{ 0x3a, KEY_PLAYPAUSE, KEY_STOP },	/* F1 */
++	/* not on this one, but the receiver knows them */
++	{ 0x71, KEY_AUDIO },
++	{ 0x74, KEY_CHANNELUP }, { 0x75, KEY_CHANNELDOWN },
++};
++
++static u16 e2wand_key(u8 usage, bool second)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(e2wand_keys); i++)
++		if (e2wand_keys[i].usage == usage)
++			return second && e2wand_keys[i].second ?
++			       e2wand_keys[i].second : e2wand_keys[i].key;
++	return KEY_RESERVED;
++}
++
++/* a message of the vendor: group, length of the data, command, data */
++static int e2wand_send(struct e2wand *w, u8 group, u8 command, u8 a, u8 b)
++{
++	int ret;
++
++	mutex_lock(&w->lock);
++	memset(w->msg, 0, MSG_LEN);
++	w->msg[0] = 0x1d;
++	w->msg[5] = group;
++	w->msg[6] = 1;
++	w->msg[7] = command;
++	w->msg[8] = a;
++	w->msg[9] = b;
++	ret = w->hdev->hid_output_raw_report(w->hdev, w->msg, MSG_LEN,
++					     HID_OUTPUT_REPORT);
++	mutex_unlock(&w->lock);
++	return ret;
++}
++
++static void e2wand_alive(struct work_struct *work)
++{
++	struct e2wand *w = container_of(to_delayed_work(work), struct e2wand,
++					alive);
++
++	if (e2wand_send(w, 8, 0, 1, 1) != -ENODEV)
++		schedule_delayed_work(&w->alive, HZ);
++}
++
++/* 1: wait for a new remote control, 0: no longer */
++static ssize_t pair_store(struct device *dev, struct device_attribute *attr,
++			  const char *buf, size_t len)
++{
++	struct e2wand *w = hid_get_drvdata(container_of(dev,
++							struct hid_device,
++							dev));
++	bool on;
++	int ret = strtobool(buf, &on);
++
++	if (!ret)
++		ret = e2wand_send(w, 4, 4, on, 0);
++	return ret < 0 ? ret : len;
++}
++static DEVICE_ATTR(pair, 0200, NULL, pair_store);
++
++static int e2wand_find(const u8 *keys, u8 usage)
++{
++	const u8 *p = memchr(keys, usage, KEYS);
++
++	return p ? p - keys : -1;
++}
++
++static void e2wand_tap(struct e2wand *w, u16 key)
++{
++	input_report_key(w->input, key, 1);
++	input_sync(w->input);
++	input_report_key(w->input, key, 0);
++	input_sync(w->input);
++}
++
++/* Home let go: alone it is for the next key, or was it the second time? */
++static void e2wand_shift_end(struct e2wand *w)
++{
++	bool again = w->shift_next && time_before(jiffies, w->shift_end);
++
++	w->shift = false;
++	w->shift_next = false;
++	if (w->shift_used)
++		return;
++	if (again) {
++		e2wand_tap(w, KEY_HOME);
++		return;
++	}
++	w->shift_next = true;
++	w->shift_end = jiffies + SHIFT_TIME;
++}
++
++/* the key to report for one that goes down, KEY_RESERVED for none */
++static u16 e2wand_down(struct e2wand *w, u8 usage)
++{
++	bool second = w->shift ||
++		      (w->shift_next && time_before(jiffies, w->shift_end));
++	u16 key;
++
++	if (usage == USAGE_SHIFT) {
++		w->shift = true;
++		w->shift_used = false;
++		return KEY_RESERVED;
++	}
++	w->shift_used = true;
++	w->shift_next = false;
++	key = e2wand_key(usage, second);
++	if (key == KEY_RESERVED)
++		hid_info(w->hdev, "key %02x without a meaning\n", usage);
++	return key;
++}
++
++static int e2wand_raw_event(struct hid_device *hdev, struct hid_report *report,
++			    u8 *data, int size)
++{
++	struct e2wand *w = hid_get_drvdata(hdev);
++	const u8 *keys = data + 3;
++	u16 codes[KEYS] = { KEY_RESERVED };
++	int i, old;
++
++	if (!w->input)
++		return 0;
++	if (data[0] == REPORT_MOUSE && size >= 5 && data[4])
++		e2wand_tap(w, (s8)data[4] > 0 ? KEY_CHANNELUP :
++						KEY_CHANNELDOWN);
++	if (data[0] != REPORT_KEYS || size < 3 + KEYS)
++		return 0;
++	/* a key goes up as what it went down as */
++	for (i = 0; i < KEYS; i++) {
++		if (!w->pressed[i] || e2wand_find(keys, w->pressed[i]) >= 0)
++			continue;
++		if (w->pressed[i] == USAGE_SHIFT)
++			e2wand_shift_end(w);
++		else if (w->codes[i] != KEY_RESERVED)
++			input_report_key(w->input, w->codes[i], 0);
++	}
++	/* Home first, when both come in one report */
++	if (e2wand_find(keys, USAGE_SHIFT) >= 0 &&
++	    e2wand_find(w->pressed, USAGE_SHIFT) < 0)
++		e2wand_down(w, USAGE_SHIFT);
++	for (i = 0; i < KEYS; i++) {
++		if (!keys[i] || keys[i] == USAGE_SHIFT)
++			continue;
++		old = e2wand_find(w->pressed, keys[i]);
++		if (old >= 0) {
++			codes[i] = w->codes[old];
++			continue;
++		}
++		codes[i] = e2wand_down(w, keys[i]);
++		if (codes[i] != KEY_RESERVED)
++			input_report_key(w->input, codes[i], 1);
++	}
++	memcpy(w->pressed, keys, KEYS);
++	memcpy(w->codes, codes, sizeof(codes));
++	input_sync(w->input);
++	return 0;
++}
++
++/* only the mouse goes the usual way */
++static int e2wand_input_mapping(struct hid_device *hdev, struct hid_input *hi,
++				struct hid_field *field,
++				struct hid_usage *usage,
++				unsigned long **bit, int *max)
++{
++	if (field->report->id != REPORT_MOUSE || usage->hid == HID_GD_WHEEL)
++		return -1;
++	return 0;
++}
++
++static int e2wand_input_create(struct e2wand *w)
++{
++	struct hid_device *hdev = w->hdev;
++	struct input_dev *input = input_allocate_device();
++	int i, ret;
++
++	if (!input)
++		return -ENOMEM;
++	snprintf(w->phys, sizeof(w->phys), "%s/remote", hdev->phys);
++	input->name = "Amiko A3 remote control";
++	input->phys = w->phys;
++	input->id.bustype = hdev->bus;
++	input->id.vendor = hdev->vendor;
++	input->id.product = hdev->product;
++	input->id.version = hdev->version;
++	input->dev.parent = &hdev->dev;
++	__set_bit(EV_KEY, input->evbit);
++	__set_bit(EV_REP, input->evbit);
++	for (i = 0; i < ARRAY_SIZE(e2wand_keys); i++) {
++		__set_bit(e2wand_keys[i].key, input->keybit);
++		__set_bit(e2wand_keys[i].second, input->keybit);
++	}
++	__clear_bit(KEY_RESERVED, input->keybit);
++	ret = input_register_device(input);
++	if (ret) {
++		input_free_device(input);
++		return ret;
++	}
++	input->rep[REP_DELAY] = 400;
++	input->rep[REP_PERIOD] = 110;
++	w->input = input;
++	return 0;
++}
++
++static int e2wand_probe(struct hid_device *hdev, const struct hid_device_id *id)
++{
++	struct e2wand *w;
++	bool control;
++	int ret;
++
++	w = devm_kzalloc(&hdev->dev, sizeof(*w), GFP_KERNEL);
++	if (!w)
++		return -ENOMEM;
++	w->hdev = hdev;
++	mutex_init(&w->lock);
++	INIT_DELAYED_WORK(&w->alive, e2wand_alive);
++	hid_set_drvdata(hdev, w);
++
++	ret = hid_parse(hdev);
++	if (ret)
++		return ret;
++	control = hdev->maxcollection &&
++		  (hdev->collection[0].usage & HID_USAGE_PAGE) == 0xff010000;
++	if (control) {
++		w->msg = devm_kzalloc(&hdev->dev, MSG_LEN, GFP_KERNEL);
++		if (!w->msg)
++			return -ENOMEM;
++	}
++	ret = hid_hw_start(hdev, control ? HID_CONNECT_HIDRAW :
++					   HID_CONNECT_DEFAULT);
++	if (ret)
++		return ret;
++	/* the keys come as well while nobody looks at the mouse */
++	ret = hid_hw_open(hdev);
++	if (ret)
++		goto stop;
++	if (control) {
++		if (device_create_file(&hdev->dev, &dev_attr_pair))
++			hid_warn(hdev, "no attribute for the pairing\n");
++		schedule_delayed_work(&w->alive, 0);
++		return 0;
++	}
++	ret = e2wand_input_create(w);
++	if (!ret)
++		return 0;
++	hid_hw_close(hdev);
++stop:
++	hid_hw_stop(hdev);
++	return ret;
++}
++
++static void e2wand_remove(struct hid_device *hdev)
++{
++	struct e2wand *w = hid_get_drvdata(hdev);
++	struct input_dev *input = w->input;
++
++	if (w->msg) {
++		device_remove_file(&hdev->dev, &dev_attr_pair);
++		cancel_delayed_work_sync(&w->alive);
++	}
++	hid_hw_close(hdev);
++	hid_hw_stop(hdev);
++	if (input)
++		input_unregister_device(input);
++}
++
++static const struct hid_device_id e2wand_devices[] = {
++	{ HID_USB_DEVICE(0x060a, 0x1000) },
++	{ }
++};
++MODULE_DEVICE_TABLE(hid, e2wand_devices);
++
++static struct hid_driver e2wand_driver = {
++	.name = "e2wand",
++	.id_table = e2wand_devices,
++	.probe = e2wand_probe,
++	.remove = e2wand_remove,
++	.raw_event = e2wand_raw_event,
++	.input_mapping = e2wand_input_mapping,
++};
++
++static int __init e2wand_init(void)
++{
++	return hid_register_driver(&e2wand_driver);
++}
++module_init(e2wand_init);
++
++static void __exit e2wand_exit(void)
++{
++	hid_unregister_driver(&e2wand_driver);
++}
++module_exit(e2wand_exit);
++
++MODULE_DESCRIPTION("Radio remote control of the Amiko A3");
++MODULE_LICENSE("GPL v2");
+diff --git a/drivers/hid/hid-core.c b/drivers/hid/hid-core.c
+index d2021fcd..e426ba7f 100644
+--- a/drivers/hid/hid-core.c
++++ b/drivers/hid/hid-core.c
+@@ -1568,6 +1568,9 @@ EXPORT_SYMBOL_GPL(hid_disconnect);
+  * used as a driver. See hid_scan_report().
+  */
+ static const struct hid_device_id hid_have_special_driver[] = {
++#ifdef CONFIG_AMIKO_A3
++	{ HID_USB_DEVICE(0x060a, 0x1000) },	/* e2wand */
++#endif
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_A4TECH, USB_DEVICE_ID_A4TECH_WCP32PU) },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_A4TECH, USB_DEVICE_ID_A4TECH_X5_005D) },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_A4TECH, USB_DEVICE_ID_A4TECH_RP_649) },
+diff --git a/drivers/hid/usbhid/hid-core.c b/drivers/hid/usbhid/hid-core.c
+index 4762251b..c7fa5624 100755
+--- a/drivers/hid/usbhid/hid-core.c
++++ b/drivers/hid/usbhid/hid-core.c
+@@ -127,12 +127,12 @@ static void hid_reset(struct work_struct *work)
+ 
+ 	else if (test_bit(HID_RESET_PENDING, &usbhid->iofl)) {
+ 		dev_dbg(&usbhid->intf->dev, "resetting device\n");
+-		rc = usb_lock_device_for_reset(hid_to_usb_dev(hid), usbhid->intf);
+-		if (rc == 0) {
+-			rc = usb_reset_device(hid_to_usb_dev(hid));
+-			usb_unlock_device(hid_to_usb_dev(hid));
+-		}
+-		clear_bit(HID_RESET_PENDING, &usbhid->iofl);
++		/*
++		 * In a work of its own: a device that is gone is unbound in the
++		 * reset, and that waits for the end of this work here.
++		 */
++		usb_queue_reset_device(usbhid->intf);
++		return;
+ 	}
+ 
+ 	switch (rc) {

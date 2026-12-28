@@ -28,6 +28,7 @@ RDEPENDS:${PN} = "\
     enigma2-plugin-extensions-bitrate \
     enigma2-plugin-extensions-bouquetcleanup \
     enigma2-plugin-extensions-bouquetmakerxtream \
+    enigma2-plugin-extensions-boxdeck \
     enigma2-plugin-extensions-cacheflush \
     enigma2-plugin-extensions-chefkoch \
     enigma2-plugin-extensions-clevertanken \
@@ -260,6 +261,7 @@ RDEPENDS:${PN} = "\
     zeroconf \
     zerotier \
     "
+RDEPENDS:${PN}:remove:openbh = "enigma2-plugin-extensions-openmultiboot openmultiboot enigma2-plugin-extensions-webkithbbtv"
 RDEPENDS:${PN}:remove:openvix = "enigma2-plugin-systemplugins-serviceapp exteplayer3 enigma2-plugin-extensions-openmultiboot openmultiboot enigma2-plugin-extensions-webkithbbtv"
 
 WIREGUARD_MODULE = "${@bb.utils.contains_any("MACHINE", "ed72604 u5pvr", "", "wireguard-module", d)}"

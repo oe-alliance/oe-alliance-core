@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 08:33:00 +0000
+Subject: [PATCH 42/48] dhd: sleep while the chip is switched off and on
+
+It held a CPU for half a second.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/wifi/broadcm_40181/dhd_custom_gpio.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/amlogic/wifi/broadcm_40181/dhd_custom_gpio.c b/drivers/amlogic/wifi/broadcm_40181/dhd_custom_gpio.c
+index c544ab0e..43aa6b4a 100755
+--- a/drivers/amlogic/wifi/broadcm_40181/dhd_custom_gpio.c
++++ b/drivers/amlogic/wifi/broadcm_40181/dhd_custom_gpio.c
+@@ -148,12 +148,12 @@ dhd_customer_gpio_wlan_ctrl(int onoff)
+ #endif
+ #ifdef CUSTOMER_HW_AMLOGIC
+ 			extern_wifi_set_enable(0);
+-			mdelay(200);
++			msleep(200);
+ 			extern_wifi_set_enable(1);
+-			mdelay(200);
++			msleep(200);
+ 			sdio_reinit();
+ #endif /* CUSTOMER_HW_AMLOGIC */
+-			mdelay(100);
++			msleep(100);
+ 			WL_ERROR(("=========== WLAN going back to live  ========\n"));
+ 		break;
+ 
+@@ -179,9 +179,9 @@ dhd_customer_gpio_wlan_ctrl(int onoff)
+ 
+ #ifdef CUSTOMER_HW_AMLOGIC
+ 			extern_wifi_set_enable(0);
+-			mdelay(200);
++			msleep(200);
+ 			extern_wifi_set_enable(1);
+-			mdelay(200);
++			msleep(200);
+ 			sdio_reinit();
+ #endif /* CUSTOMER_HW_AMLOGIC */
+ 			/* Lets customer power to get stable */

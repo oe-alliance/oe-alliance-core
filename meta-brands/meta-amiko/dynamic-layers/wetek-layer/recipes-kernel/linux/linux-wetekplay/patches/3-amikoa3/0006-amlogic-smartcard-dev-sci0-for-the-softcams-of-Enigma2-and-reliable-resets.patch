@@ -1,0 +1,833 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 11:57:42 +0000
+Subject: [PATCH 06/17] amlogic: smartcard: /dev/sci0 for the softcams of
+ Enigma2, and reliable resets
+
+The interface is that of the driver of the GT Combo. The answer to a reset comes at 372 clocks a bit whatever was set before, a card of the inverse convention is recognized anew each time, and the number of the interrupt is kept.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/amlogic/amikoa3.dts |  10 +-
+ drivers/amlogic/smartcard/smartcard.c | 526 ++++++++++++++++++++------
+ 2 files changed, 418 insertions(+), 118 deletions(-)
+
+diff --git a/arch/arm/boot/dts/amlogic/amikoa3.dts b/arch/arm/boot/dts/amlogic/amikoa3.dts
+index ca2c9a71..48052427 100644
+--- a/arch/arm/boot/dts/amlogic/amikoa3.dts
++++ b/arch/arm/boot/dts/amlogic/amikoa3.dts
+@@ -540,12 +540,16 @@
+ 		reset_delay = <20>;
+ 	};
+ 
+-	/* the card detection is on the pins of the controller */
++	/* GPIOX_31 low switches the power of the card on, the reset is one of
++	 * the pins of the controller
++	 */
+ 	smartcard{
+ 		compatible = "amlogic,smartcard";
+-		smc0_reset_pin = "GPIOX_31";
+-		smc0_reset_level = <1>;
++		smc0_enable_pin = "GPIOX_31";
++		smc0_enable_level = <0>;
++		smc0_reset_level = <0>;
+ 		smc0_irq = <69>;
++		smc0_det_invert = <1>;
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&smc_pins>;
+ 	};
+diff --git a/drivers/amlogic/smartcard/smartcard.c b/drivers/amlogic/smartcard/smartcard.c
+index dea9e486..679bf6da 100755
+--- a/drivers/amlogic/smartcard/smartcard.c
++++ b/drivers/amlogic/smartcard/smartcard.c
+@@ -29,6 +29,9 @@
+ #include <linux/spinlock.h>
+ #include <linux/sched.h>
+ #include <linux/fcntl.h>
++#include <linux/log2.h>
++#include <linux/math64.h>
++#include <linux/termios.h>
+ #include <asm/irq.h>
+ #include <asm/uaccess.h>
+ #ifdef CONFIG_ARCH_ARC700
+@@ -62,7 +65,7 @@
+ #define DEVICE_NAME "amsmc"
+ #define CLASS_NAME  "amsmc-class"
+ 
+-#define FILE_DEBUG
++/* no log file on a set-top box: #define FILE_DEBUG */
+ 
+ #ifdef FILE_DEBUG
+ #include <linux/fs.h>
+@@ -193,9 +196,35 @@ typedef enum sc_type {
+ 	SC_INVERSE,
+ } sc_type_t;
+ 
++/*
++ * /dev/sci0 next to /dev/smc0: the interface of the card readers of Enigma2
++ * boxes, "internal" for a softcam. As in the driver of the GT Combo (5.15).
++ */
++struct sci_parameters {
++	__u8 protocol;
++	__u8 reserved[3];
++	__u32 mhz, etu, wwt, cwt, bwt, egt, clock_stop;
++	__u8 check, p, i, u;
++};
++
++#define SCI_RESET		_IOW('s', 1, __u32)
++#define SCI_SET_PARAMETERS	_IOW('s', 4, struct sci_parameters)
++#define SCI_GET_PARAMETERS	_IOW('s', 5, struct sci_parameters)
++#define SCI_CARD_PRESENT	_IOW('s', 8, __u32)
++#define SCI_CARD_ACTIVATED	_IOW('s', 9, __u32)
++#define SCI_DEACTIVATE		_IOW('s', 10, __u32)
++#define SCI_SET_ATR_READY	_IOW('s', 11, __u32)
++#define SCI_GET_ATR_STATUS	_IOW('s', 12, __u32)
++
+ typedef struct {
+ 	int                id;
+ 	struct device     *dev;
++	struct device     *sci_dev;
++	struct sci_parameters sci;
++	struct am_smc_param native_param;
++	unsigned int       atr_unread;
++	int                sci_atr_error;
++	bool               sci_reset_ok, sci_atr_ready;
+ 	struct platform_device *pdev;
+ 	int                init;
+ 	int                used;
+@@ -600,7 +629,7 @@ static int smc_hw_setup(smc_dev_t *smc)
+ 
+ 	unsigned long freq_cpu = sys_clk_rate/1000;
+ 
+-	pr_error("SMC CLK SOURCE - %luKHz\n", freq_cpu);
++	pr_dbg("SMC CLK SOURCE - %luKHz\n", freq_cpu);
+ 
+ #ifdef RST_FROM_PIO
+ 	_gpio_out(smc->reset_pin, RESET_ENABLE, SMC_RESET_PIN_NAME);
+@@ -620,10 +649,10 @@ static int smc_hw_setup(smc_dev_t *smc)
+ 	reg0->etu_divider = ETU_DIVIDER_CLOCK_HZ*smc->param.f/(smc->param.d*smc->param.freq)-1;
+ 	reg0->first_etu_offset = 5;
+ 	SMC_WRITE_REG(REG0, v);
+-	pr_error("REG0: 0x%08lx\n", v);
+-	pr_error("f       :%d\n", smc->param.f);	
+-	pr_error("d       :%d\n", smc->param.d);
+-	pr_error("freq    :%d\n", smc->param.freq);
++	pr_dbg("REG0: 0x%08lx\n", v);
++	pr_dbg("f       :%d\n", smc->param.f);	
++	pr_dbg("d       :%d\n", smc->param.d);
++	pr_dbg("freq    :%d\n", smc->param.freq);
+ 
+ 	v = SMC_READ_REG(REG1);
+ 	reg1 = (SMC_ANSWER_TO_RST_t*)&v;
+@@ -633,7 +662,7 @@ static int smc_hw_setup(smc_dev_t *smc)
+ 	reg1->atr_holdoff_en = atr_holdoff;//ATR_HOLDOFF_EN;
+ 	reg1->etu_clk_sel = ETU_CLK_SEL;
+ 	SMC_WRITE_REG(REG1, v);
+-	pr_error("REG1: 0x%08lx\n", v);
++	pr_dbg("REG1: 0x%08lx\n", v);
+ 	
+ 	v = SMC_READ_REG(REG2);
+ 	reg2 = (SMCCARD_HW_Reg2_t*)&v;
+@@ -651,16 +680,16 @@ static int smc_hw_setup(smc_dev_t *smc)
+ 	reg2->clk_sel = clock_source;
+ 	//reg2->pulse_irq = 0;
+ 	SMC_WRITE_REG(REG2, v);
+-	pr_error("REG2: 0x%08lx\n", v);
+-	pr_error("recv_inv:%d\n", smc->param.recv_invert);
+-	pr_error("recv_lsb:%d\n", smc->param.recv_lsb_msb);
+-	pr_error("recv_par:%d\n", smc->param.recv_parity);
+-	pr_error("recv_npa:%d\n", smc->param.recv_no_parity);
+-	pr_error("xmit_inv:%d\n", smc->param.xmit_invert);
+-	pr_error("xmit_lsb:%d\n", smc->param.xmit_lsb_msb);
+-	pr_error("xmit_par:%d\n", smc->param.xmit_parity);
+-	pr_error("xmit_rep:%d\n", smc->param.xmit_repeat_dis);
+-	pr_error("xmit_try:%d\n", smc->param.xmit_retries);
++	pr_dbg("REG2: 0x%08lx\n", v);
++	pr_dbg("recv_inv:%d\n", smc->param.recv_invert);
++	pr_dbg("recv_lsb:%d\n", smc->param.recv_lsb_msb);
++	pr_dbg("recv_par:%d\n", smc->param.recv_parity);
++	pr_dbg("recv_npa:%d\n", smc->param.recv_no_parity);
++	pr_dbg("xmit_inv:%d\n", smc->param.xmit_invert);
++	pr_dbg("xmit_lsb:%d\n", smc->param.xmit_lsb_msb);
++	pr_dbg("xmit_par:%d\n", smc->param.xmit_parity);
++	pr_dbg("xmit_rep:%d\n", smc->param.xmit_repeat_dis);
++	pr_dbg("xmit_try:%d\n", smc->param.xmit_retries);
+ 	
+ 	v = SMC_READ_REG(INTR);	
+ 	reg_int = (SMC_INTERRUPT_Reg_t*)&v;
+@@ -675,14 +704,14 @@ static int smc_hw_setup(smc_dev_t *smc)
+ 	reg_int->rst_expired_int_mask = 1;
+ 	reg_int->card_detect_int_mask = 0;
+ 	SMC_WRITE_REG(INTR,v|0x03FF);
+-	pr_error("INTR: 0x%08lx\n", v);
++	pr_dbg("INTR: 0x%08lx\n", v);
+ 
+ 	v = SMC_READ_REG(REG5);
+ 	reg5 = (SMCCARD_HW_Reg5_t*)&v;
+ 	reg5->cwt_detect_en = cwt_det_en;
+ 	reg5->bwt_base_time_gnt = BWT_BASE_DEFAULT;
+ 	SMC_WRITE_REG(REG5, v);
+-	pr_error("REG5: 0x%08lx\n", v);
++	pr_dbg("REG5: 0x%08lx\n", v);
+ 
+ 						
+ 	v = SMC_READ_REG(REG6);
+@@ -692,11 +721,11 @@ static int smc_hw_setup(smc_dev_t *smc)
+ 	reg6->bgt = smc->param.bgt-2;
+ 	reg6->bwi = smc->param.bwi;
+ 	SMC_WRITE_REG(REG6, v);
+-	pr_error("REG6: 0x%08lx\n", v);
+-	pr_error("N       :%d\n", smc->param.n);
+-	pr_error("cwi     :%d\n", smc->param.cwi);
+-	pr_error("bgt     :%d\n", smc->param.bgt);
+-	pr_error("bwi     :%d\n", smc->param.bwi);
++	pr_dbg("REG6: 0x%08lx\n", v);
++	pr_dbg("N       :%d\n", smc->param.n);
++	pr_dbg("cwi     :%d\n", smc->param.cwi);
++	pr_dbg("bgt     :%d\n", smc->param.bgt);
++	pr_dbg("bwi     :%d\n", smc->param.bwi);
+ 	return 0;
+ }
+ 
+@@ -751,7 +780,7 @@ static void disable_smc_clk(smc_dev_t *smc){
+ 		pr_dbg("disable smc_clk: pin[%x](pin) \n", smc->pin_clk_pin);
+ 	} else {
+ 
+-		pr_error("no reg/bit or pin defined for clk-pin contrl.\n");
++		pr_dbg("no reg/bit or pin defined for clk-pin contrl.\n");
+ 	}
+ 
+ 	return;
+@@ -1007,6 +1036,10 @@ static int smc_hw_read_atr(smc_dev_t *smc)
+ #endif
+ 	
+ 	smc->atr.atr_len = 0;
++#ifdef SW_INVERT
++	/* the first two bytes tell; they come as they are on the line */
++	smc->sc_type = SC_DIRECT;
++#endif
+ 	if(smc_hw_get(smc, 2, 2000)<0){
+ 		goto end;
+ 	}
+@@ -1067,11 +1100,7 @@ static int smc_hw_read_atr(smc_dev_t *smc)
+ 	if(!only_t0) his_len++;
+ 	smc_hw_get(smc, his_len, 2000);
+ 
+-	printk("get atr len:%d data: ", smc->atr.atr_len);
+-	for(i=0; i<smc->atr.atr_len; i++){
+-		printk("%02x ", smc->atr.atr[i]);
+-	}
+-	printk("\n");
++	pr_dbg("answer to the reset: %d bytes\n", smc->atr.atr_len);
+ 
+ 	return 0;
+ 
+@@ -1138,6 +1167,8 @@ static int smc_hw_reset(smc_dev_t *smc)
+ 
+ 			smc_hw_active(smc);
+ 
++			/* with the bit rate that was set up right now */
++			sc_reg0 = SMC_READ_REG(REG0);
+ 			sc_reg0_reg->clk_en =1 ;
+ 			sc_reg0_reg->enable = 0;
+ 			sc_reg0_reg->rst_level = RESET_ENABLE;
+@@ -1183,7 +1214,7 @@ static int smc_hw_reset(smc_dev_t *smc)
+ #endif
+ 
+ #ifdef ATR_FROM_INT
+-		printk("ATR from INT\n");
++		pr_dbg("ATR from INT\n");
+ 		/* enable receive interrupt*/
+ 		sc_int = SMC_READ_REG(INTR);
+ 		sc_int_reg->recv_fifo_bytes_threshold_int_mask = 1;
+@@ -1469,90 +1500,84 @@ static int smc_hw_start_send(smc_dev_t *smc)
+ 	return 0;
+ }
+ 
+-static irqreturn_t smc_irq_handler(int irq, void *data)
++/* the lower bits of INTR tell what happened, written as one they are cleared */
++#define SMC_INT_EVENTS		0x3FF
++
++/* slock held: what the card has sent, true if there was something */
++static bool smc_receive(smc_dev_t *smc)
+ {
+-	smc_dev_t *smc = (smc_dev_t*)data;
+ 	unsigned int sc_status;
+-	unsigned int sc_int;
+-	SMC_STATUS_Reg_t *sc_status_reg = (SMC_STATUS_Reg_t*)&sc_status;
+-	SMC_INTERRUPT_Reg_t *sc_int_reg = (SMC_INTERRUPT_Reg_t*)&sc_int;
++	SMC_STATUS_Reg_t *status = (SMC_STATUS_Reg_t *)&sc_status;
++	bool any = false;
++	u8 byte;
++
++	for (;;) {
++		sc_status = SMC_READ_REG(STATUS);
++		if (status->recv_fifo_empty_status)
++			return any;
++		byte = SMC_READ_REG(FIFO);
++#ifdef SW_INVERT
++		if (!smc->atr_mode && smc->sc_type == SC_INVERSE)
++			byte = inv_table[byte];
++#endif
++		if (smc->recv_count == RECV_BUF_SIZE) {
++			pr_error("receive buffer overflow\n");
++			continue;
++		}
++		smc->recv_buf[(smc->recv_start + smc->recv_count) %
++			      RECV_BUF_SIZE] = byte;
++		smc->recv_count++;
++		any = true;
++	}
++}
++
++static irqreturn_t smc_irq_handler(int irq, void *data)
++{
++	smc_dev_t *smc = (smc_dev_t *)data;
++	unsigned int sc_int, sc_status;
++	SMC_INTERRUPT_Reg_t *intr = (SMC_INTERRUPT_Reg_t *)&sc_int;
++	SMC_STATUS_Reg_t *status = (SMC_STATUS_Reg_t *)&sc_status;
+ #ifndef DET_FROM_PIO
+ 	unsigned int sc_reg0;
+ 	SMCCARD_HW_Reg0_t *sc_reg0_reg = (void *)&sc_reg0;
+ #endif
+ 	unsigned long flags;
++	bool received = false, receive_mask;
++	u8 byte;
+ 
+-	spin_lock_irqsave(&smc->slock, flags);		
++	spin_lock_irqsave(&smc->slock, flags);
+ 
++	/*
++	 * Clear the events first and look at the FIFO then. The other way round
++	 * the last byte of an answer got lost at times: it came in between, and
++	 * no other one made up for its interrupt. The receiver asks only when
++	 * its mask goes on, so that one is off meanwhile.
++	 */
+ 	sc_int = SMC_READ_REG(INTR);
+-	Ipr("smc intr:0x%x\n", sc_int);
++	receive_mask = intr->recv_fifo_bytes_threshold_int_mask;
++	intr->recv_fifo_bytes_threshold_int_mask = 0;
++	SMC_WRITE_REG(INTR, sc_int | SMC_INT_EVENTS);
+ 
+-	if(sc_int_reg->recv_fifo_bytes_threshold_int) {
+-		
+-		if(smc->recv_count==RECV_BUF_SIZE) {
+-			pr_error("receive buffer overflow\n");
+-		} else {
+-			int pos = smc->recv_start+smc->recv_count;
+-			int i;
+-			u8 byte;
+-#if 0
+-			pos %= RECV_BUF_SIZE;
+-			smc->recv_buf[pos] = SMC_READ_REG(FIFO);
+-			smc->recv_count++;
+-			
+-			pr_dbg("irq: recv 1 byte [0x%x]\n", smc->recv_buf[pos]);
+-#else
+-			sc_status = SMC_READ_REG(STATUS);
+-			for(i=0; i< sc_status_reg->recv_fifo_bytes_number; i++) {
+-				pos %= RECV_BUF_SIZE;
+-				byte = SMC_READ_REG(FIFO);
+-#ifdef SW_INVERT
+-				if(!smc->atr_mode && smc->sc_type == SC_INVERSE)
+-					byte = inv_table[byte];
+-#endif
+-				Ipr("%02x ", byte);
+-				smc->recv_buf[pos++] = byte;
+-				smc->recv_count++;
+-			}
+-			Ipr("irq: recv %d byte from hw\n", sc_status_reg->recv_fifo_bytes_number);
+-#endif
+-		}
++	received = smc_receive(smc);
+ 
+-		sc_int_reg->recv_fifo_bytes_threshold_int = 0;
+-		
+-		wake_up_interruptible(&smc->rd_wq);
+-	}
+-	
+-	if(sc_int_reg->send_fifo_last_byte_int) {
+-		int cnt = 0;
+-		u8 byte;
+-
+-		while(1) {
++	if (intr->send_fifo_last_byte_int_mask) {
++		while (smc->send_count) {
+ 			sc_status = SMC_READ_REG(STATUS);
+-			if (!smc->send_count || sc_status_reg->send_fifo_full_status) {
++			if (status->send_fifo_full_status)
+ 				break;
+-			}
+-			
+ 			byte = smc->send_buf[smc->send_start++];
+ #ifdef SW_INVERT
+-			if(smc->sc_type == SC_INVERSE)
++			if (smc->sc_type == SC_INVERSE)
+ 				byte = inv_table[byte];
+ #endif
+ 			SMC_WRITE_REG(FIFO, byte);
+ 			smc->send_start %= SEND_BUF_SIZE;
+ 			smc->send_count--;
+-			cnt++;
+ 		}
+-		
+-		Ipr("irq: send %d bytes to hw\n", cnt);
+-
+-		if(!smc->send_count) {
+-			sc_int_reg->send_fifo_last_byte_int_mask = 0;
+-			sc_int_reg->recv_fifo_bytes_threshold_int_mask = 1;
++		if (!smc->send_count) {
++			intr->send_fifo_last_byte_int_mask = 0;
++			receive_mask = true;
+ 		}
+-
+-		sc_int_reg->send_fifo_last_byte_int = 0;
+-
+ 		wake_up_interruptible(&smc->wr_wq);
+ 	}
+ 
+@@ -1565,7 +1590,12 @@ static irqreturn_t smc_irq_handler(int irq, void *data)
+ 	if (smc->detect_invert)
+ 		smc->cardin = !smc->cardin;
+ 
+-	SMC_WRITE_REG(INTR, sc_int|0x3FF);
++	intr->recv_fifo_bytes_threshold_int_mask = receive_mask;
++	SMC_WRITE_REG(INTR, sc_int & ~SMC_INT_EVENTS);
++	if (receive_mask)
++		received |= smc_receive(smc);
++	if (received)
++		wake_up_interruptible(&smc->rd_wq);
+ 
+ 	spin_unlock_irqrestore(&smc->slock, flags);
+ 
+@@ -1576,7 +1606,7 @@ static irqreturn_t smc_irq_handler(int irq, void *data)
+ static void smc_dev_deinit(smc_dev_t *smc)
+ {
+ 	if(smc->irq_num!=-1) {
+-		free_irq(smc->irq_num, &smc);
++		free_irq(smc->irq_num, smc);
+ 	}
+ 
+ 	if(smc->enable_pin != -1) {
+@@ -1599,6 +1629,10 @@ static void smc_dev_deinit(smc_dev_t *smc)
+ 	if(smc->pinctrl)
+ 		devm_pinctrl_put(smc->pinctrl);
+ #endif
++	if (smc->sci_dev)
++		device_destroy(&smc_class,
++			       MKDEV(smc_major, SMC_DEV_COUNT + smc->id));
++	smc->sci_dev = NULL;
+ 	if(smc->dev) {
+ 		device_destroy(&smc_class, MKDEV(smc_major, smc->id));
+ 	}
+@@ -1613,6 +1647,26 @@ static void smc_dev_deinit(smc_dev_t *smc)
+ 
+ }
+ 
++static void smc_default_param(smc_dev_t *smc)
++{
++	smc->param.f = F_DEFAULT;
++	smc->param.d = D_DEFAULT;
++	smc->param.n = N_DEFAULT;
++	smc->param.bwi = BWI_DEFAULT;
++	smc->param.cwi = CWI_DEFAULT;
++	smc->param.bgt = BGT_DEFAULT;
++	smc->param.freq = FREQ_DEFAULT;
++	smc->param.recv_invert = 0;
++	smc->param.recv_parity = 0;
++	smc->param.recv_lsb_msb = 0;
++	smc->param.recv_no_parity = 1;
++	smc->param.xmit_invert = 0;
++	smc->param.xmit_lsb_msb = 0;
++	smc->param.xmit_retries = 1;
++	smc->param.xmit_repeat_dis = 1;
++	smc->param.xmit_parity = 0;
++}
++
+ static int smc_dev_init(smc_dev_t *smc, int id)
+ {
+ #ifndef CONFIG_OF
+@@ -2015,9 +2069,10 @@ static int smc_dev_init(smc_dev_t *smc, int id)
+ 	}
+ 	request_fiq(smc->irq_num, &smc_irq_handler);
+ #else
+-	smc->irq_num=request_irq(smc->irq_num,(irq_handler_t)smc_irq_handler,IRQF_SHARED,"smc",smc);
+-	if(smc->irq_num<0) {
++	if (request_irq(smc->irq_num, (irq_handler_t)smc_irq_handler,
++			IRQF_SHARED, "smc", smc) < 0) {
+ 		pr_error("request irq error!\n");
++		smc->irq_num = -1;
+ 		smc_dev_deinit(smc);
+ 		return -1;
+ 	}
+@@ -2030,23 +2085,15 @@ static int smc_dev_init(smc_dev_t *smc, int id)
+ 		smc_dev_deinit(smc);
+ 		return -1;
+ 	}
++	smc->sci_dev = device_create(&smc_class, NULL,
++				     MKDEV(smc_major, SMC_DEV_COUNT + smc->id),
++				     smc, "sci%d", smc->id);
++	if (IS_ERR(smc->sci_dev)) {
++		pr_error("no sci%d\n", smc->id);
++		smc->sci_dev = NULL;
++	}
+ 
+-	smc->param.f = F_DEFAULT;
+-	smc->param.d = D_DEFAULT;
+-	smc->param.n = N_DEFAULT;
+-	smc->param.bwi = BWI_DEFAULT;
+-	smc->param.cwi = CWI_DEFAULT;
+-	smc->param.bgt = BGT_DEFAULT;
+-	smc->param.freq = FREQ_DEFAULT;
+-	smc->param.recv_invert = 0;
+-	smc->param.recv_parity = 0;
+-	smc->param.recv_lsb_msb = 0;
+-	smc->param.recv_no_parity = 1;
+-	smc->param.xmit_invert = 0;
+-	smc->param.xmit_lsb_msb = 0;
+-	smc->param.xmit_retries = 1;
+-	smc->param.xmit_repeat_dis = 1;
+-	smc->param.xmit_parity = 0;
++	smc_default_param(smc);
+ 	smc->init = 1;
+ 
+ 	smc_hw_setup(smc);
+@@ -2057,7 +2104,13 @@ static int smc_dev_init(smc_dev_t *smc, int id)
+ static int smc_open(struct inode *inode, struct file *filp)
+ {
+ 	int id = iminor(inode);
+-	smc_dev_t *smc = &smc_dev[id];
++	smc_dev_t *smc;
++
++	if (id >= 2 * SMC_DEV_COUNT)
++		return -ENODEV;
++	smc = &smc_dev[id % SMC_DEV_COUNT];
++	if (!smc->init)
++		return -ENODEV;
+ 	
+ 	mutex_lock(&smc->lock);
+ 
+@@ -2072,6 +2125,17 @@ static int smc_open(struct inode *inode, struct file *filp)
+ 	}
+ 	
+ 	smc->used = 1;
++	if (id >= SMC_DEV_COUNT) {
++		smc->native_param = smc->param;
++		smc_default_param(smc);
++		memset(&smc->sci, 0, sizeof(smc->sci));
++		smc->sci.mhz = smc->param.freq / 1000;
++		smc->sci.etu = smc->param.f / smc->param.d;
++		smc->atr_unread = 0;
++		smc->sci_atr_error = 0;
++		smc->sci_reset_ok = false;
++		smc->sci_atr_ready = false;
++	}
+ 
+ #if MESON_CPU_TYPE >= MESON_CPU_TYPE_MESON6
+ 	switch_mod_gate_by_name("smart_card", 1);
+@@ -2090,6 +2154,11 @@ static int smc_close(struct inode *inode, struct file *filp)
+ 	
+ 	mutex_lock(&smc->lock);
+ 	smc_hw_deactive(smc);
++	if (iminor(inode) >= SMC_DEV_COUNT) {
++		smc->param = smc->native_param;
++		smc->atr_unread = 0;
++		smc->sci_atr_error = 0;
++	}
+ 	smc->used = 0;
+ 
+ #if MESON_CPU_TYPE >= MESON_CPU_TYPE_MESON6
+@@ -2105,6 +2174,28 @@ static int smc_close(struct inode *inode, struct file *filp)
+ 	return 0;
+ }
+ 
++/* true: the answer to the reset, or why there is none */
++static bool sci_read_atr(smc_dev_t *smc, char __user *buff, size_t size,
++			 int *ret)
++{
++	size_t n = min_t(size_t, size, smc->atr_unread);
++
++	if (smc->sci_atr_error) {
++		*ret = smc->sci_atr_error;
++		return true;
++	}
++	if (!smc->atr_unread)
++		return false;
++	if (copy_to_user(buff, smc->atr.atr + smc->atr.atr_len -
++			       smc->atr_unread, n)) {
++		*ret = -EFAULT;
++		return true;
++	}
++	smc->atr_unread -= n;
++	*ret = n;
++	return true;
++}
++
+ #ifdef SMC_FIQ
+ static int smc_read(struct file *filp,char __user *buff, size_t size, loff_t *ppos)
+ {
+@@ -2118,6 +2209,11 @@ static int smc_read(struct file *filp,char __user *buff, size_t size, loff_t *pp
+ 	ret = mutex_lock_interruptible(&smc->lock);
+ 	if(ret) return ret;
+ 
++	if (sci_read_atr(smc, buff, size, &ret)) {
++		mutex_unlock(&smc->lock);
++		return ret;
++	}
++
+ 	spin_lock_irqsave(&smc->slock, flags);
+ 	if(ret==0) {
+ 		
+@@ -2230,7 +2326,9 @@ static unsigned int smc_poll(struct file *filp, struct poll_table_struct *wait)
+ 
+ 	if(smc->recv_start!=smc->recv_end) ret |= POLLIN|POLLRDNORM;
+ 	if(smc->send_start==smc->send_end) ret |= POLLOUT|POLLWRNORM;
+-	if(!smc->cardin) ret |= POLLERR;
++	if (smc->atr_unread)
++		ret |= POLLIN | POLLRDNORM;
++	if(!smc->cardin || smc->sci_atr_error) ret |= POLLERR;
+ 	
+ 	spin_unlock_irqrestore(&smc->slock, flags);
+ 	
+@@ -2252,6 +2350,11 @@ static int smc_read(struct file *filp,char __user *buff, size_t size, loff_t *pp
+ 	ret = mutex_lock_interruptible(&smc->lock);
+ 	if(ret) return ret;
+ 
++	if (sci_read_atr(smc, buff, size, &ret)) {
++		mutex_unlock(&smc->lock);
++		return ret;
++	}
++
+ #ifdef DISABLE_RECV_INT
+ 	pr_dbg("wait write end\n");
+ 	if(!(filp->f_flags&O_NONBLOCK)) {
+@@ -2360,12 +2463,15 @@ static int smc_write(struct file *filp, const char __user *buff, size_t size, lo
+ 			cr = copy_from_user(smc->send_buf, buff+cnt, cnt1);
+ 		}
+ 		
++		/* the interrupt handler changes the masks as well */
++		spin_lock_irqsave(&smc->slock, flags);
+ 		sc_int = SMC_READ_REG(INTR);
+ #ifdef DISABLE_RECV_INT
+ 		sc_int_reg->recv_fifo_bytes_threshold_int_mask = 0;
+ #endif
+ 		sc_int_reg->send_fifo_last_byte_int_mask = 1;
+ 		SMC_WRITE_REG(INTR, sc_int|0x3FF);
++		spin_unlock_irqrestore(&smc->slock, flags);
+ 		
+ 		pr_dbg("write %d bytes\n", ret);
+ 
+@@ -2389,9 +2495,13 @@ static unsigned int smc_poll(struct file *filp, struct poll_table_struct *wait)
+ 	
+ 	spin_lock_irqsave(&smc->slock, flags);
+ 
++	if (smc->active && !smc->atr_mode)
++		smc_receive(smc);
+ 	if(smc->recv_count) ret |= POLLIN|POLLRDNORM;
+ 	if(smc->send_count!=SEND_BUF_SIZE) ret |= POLLOUT|POLLWRNORM;
+-	if(!smc->cardin) ret |= POLLERR;
++	if (smc->atr_unread)
++		ret |= POLLIN | POLLRDNORM;
++	if(!smc->cardin || smc->sci_atr_error) ret |= POLLERR;
+ 	
+ 	spin_unlock_irqrestore(&smc->slock, flags);
+ 	
+@@ -2400,12 +2510,198 @@ static unsigned int smc_poll(struct file *filp, struct poll_table_struct *wait)
+ 
+ #endif
+ 
++static int sci_set_parameters(smc_dev_t *smc, const struct sci_parameters *p)
++{
++	unsigned long clk_khz = get_module_clk(clock_source) / 1000;
++	unsigned int cwi = CWI_DEFAULT, bwi = BWI_DEFAULT, blocks;
++
++	/*
++	 * A softcam gives MHz and clock cycles for a bit. The waiting time for
++	 * a work byte is the timeout of its poll().
++	 */
++	if (p->protocol != 0 && p->protocol != 1 && p->protocol != 14)
++		return -EOPNOTSUPP;
++	if (p->clock_stop || p->check || p->u)
++		return -EOPNOTSUPP;
++	if (p->mhz < 1 || p->mhz > 5 || clk_khz / (1000 * p->mhz) > 256 ||
++	    clk_khz < 1000 * p->mhz || p->etu < 8 || p->etu > 4095 ||
++	    ETU_DIVIDER_CLOCK_HZ * p->etu / (1000 * p->mhz) > 65536 ||
++	    p->egt > 255)
++		return -ERANGE;
++	if (p->protocol == 1 && p->cwt) {
++		if (p->cwt < 12 || p->cwt > 11 + (1 << 15))
++			return -ERANGE;
++		cwi = ilog2(roundup_pow_of_two(p->cwt - 11));
++	}
++	if (p->protocol == 1 && p->bwt) {
++		if (p->bwt < 12)
++			return -ERANGE;
++		blocks = div_u64((u64)(p->bwt - 11) * p->etu + 480 * 372,
++				 960 * 372);
++		if (blocks > 1 << 15)
++			return -ERANGE;
++		bwi = ilog2(roundup_pow_of_two(max(blocks, 1U)));
++	}
++	smc->param.freq = p->mhz * 1000;
++	smc->param.f = p->etu;
++	smc->param.d = 1;
++	smc->param.n = p->egt;
++	smc->param.cwi = cwi;
++	smc->param.bwi = bwi;
++	smc->sci = *p;
++	return smc->active ? smc_hw_set_param(smc) : 0;
++}
++
++/* smc->lock held; the interrupt handler takes slock */
++static int sci_flush(smc_dev_t *smc, unsigned long which)
++{
++	unsigned int status, i;
++	SMC_STATUS_Reg_t *fifo = (SMC_STATUS_Reg_t *)&status;
++	unsigned long flags;
++	int ret = 0;
++
++	if (which != TCIFLUSH && which != TCOFLUSH && which != TCIOFLUSH)
++		return -EINVAL;
++	spin_lock_irqsave(&smc->slock, flags);
++	if (which != TCIFLUSH && smc->active) {
++		/* bytes in the hardware cannot be taken back */
++		status = SMC_READ_REG(STATUS);
++		if (!fifo->send_fifo_empty_status) {
++			ret = -EBUSY;
++			goto out;
++		}
++	}
++	if (which != TCOFLUSH) {
++		for (i = 0; smc->active && i < 16; i++) {
++			status = SMC_READ_REG(STATUS);
++			if (fifo->recv_fifo_empty_status)
++				break;
++			SMC_READ_REG(FIFO);
++		}
++		smc->recv_start = 0;
++#ifdef SMC_FIQ
++		smc->recv_end = 0;
++#else
++		smc->recv_count = 0;
++#endif
++		smc->atr_unread = 0;
++	}
++	if (which != TCIFLUSH) {
++		smc->send_start = 0;
++#ifdef SMC_FIQ
++		smc->send_end = 0;
++#else
++		smc->send_count = 0;
++#endif
++	}
++out:
++	spin_unlock_irqrestore(&smc->slock, flags);
++	if (!ret && which != TCIFLUSH)
++		wake_up_interruptible(&smc->wr_wq);
++	return ret;
++}
++
++static int sci_reset(smc_dev_t *smc)
++{
++	int ret;
++
++	/* every card answers with 372 clocks for a bit */
++	smc->param.f = F_DEFAULT;
++	smc->param.d = D_DEFAULT;
++	smc->param.n = N_DEFAULT;
++	smc->sci.etu = F_DEFAULT / D_DEFAULT;
++	smc->sci.egt = N_DEFAULT;
++	ret = smc_hw_reset(smc);
++	if (ret == -ENODEV)
++		return ret;
++	/*
++	 * The reset itself went well. The caller waits for the answer with
++	 * poll() and tries again when there is none.
++	 */
++	if (ret < 0 || smc->atr.atr_len < 2 ||
++	    ((u8)smc->atr.atr[0] != 0x3b && (u8)smc->atr.atr[0] != 0x3f)) {
++		smc->sci_atr_error = ret < 0 ? -ETIMEDOUT : -EBADMSG;
++		wake_up_interruptible(&smc->rd_wq);
++		return 0;
++	}
++#ifdef SW_INVERT
++	/* the bits are turned here, the parity in the hardware */
++	smc->param.xmit_parity = smc->sc_type == SC_INVERSE;
++	smc_hw_set_param(smc);
++#endif
++	smc->sci_reset_ok = true;
++	smc->atr_unread = smc->atr.atr_len;
++	wake_up_interruptible(&smc->rd_wq);
++	return 0;
++}
++
++static long sci_ioctl(smc_dev_t *smc, unsigned int cmd, unsigned long arg)
++{
++	struct sci_parameters params;
++	void __user *user = (void __user *)arg;
++	int present = 0, ret;
++
++	ret = mutex_lock_interruptible(&smc->lock);
++	if (ret)
++		return ret;
++	smc_hw_get_status(smc, &present);
++	if (!present || cmd == SCI_RESET || cmd == SCI_DEACTIVATE) {
++		smc->atr_unread = 0;
++		smc->sci_atr_error = 0;
++		smc->sci_reset_ok = false;
++		smc->sci_atr_ready = false;
++	}
++	switch (cmd) {
++	case TCFLSH:
++		ret = sci_flush(smc, arg);
++		break;
++	case SCI_CARD_PRESENT:
++		ret = put_user(present, (int __user *)user);
++		break;
++	case SCI_CARD_ACTIVATED:
++		ret = put_user((int)smc->sci_reset_ok, (int __user *)user);
++		break;
++	case SCI_SET_PARAMETERS:
++		if (copy_from_user(&params, user, sizeof(params)))
++			ret = -EFAULT;
++		else
++			ret = sci_set_parameters(smc, &params);
++		break;
++	case SCI_GET_PARAMETERS:
++		ret = copy_to_user(user, &smc->sci, sizeof(params)) ? -EFAULT :
++								      0;
++		break;
++	case SCI_RESET:
++		ret = sci_reset(smc);
++		break;
++	case SCI_SET_ATR_READY:
++		if (smc->sci_reset_ok)
++			smc->sci_atr_ready = true;
++		else
++			ret = -EIO;
++		break;
++	case SCI_GET_ATR_STATUS:
++		ret = put_user((int)smc->sci_atr_ready, (int __user *)user);
++		break;
++	case SCI_DEACTIVATE:
++		ret = smc_hw_deactive(smc);
++		break;
++	default:
++		ret = -ENOTTY;
++	}
++	mutex_unlock(&smc->lock);
++	return ret;
++}
++
+ static long smc_ioctl(struct file *file, unsigned int cmd, ulong arg)
+ {
+ 	smc_dev_t *smc = (smc_dev_t*)file->private_data;
+ 	int ret = 0;
+ 	long cr;
+ 
++	if (iminor(file_inode(file)) >= SMC_DEV_COUNT)
++		return sci_ioctl(smc, cmd, arg);
++
+ 	switch(cmd) {
+ 		case AMSMC_IOC_RESET:
+ 		{

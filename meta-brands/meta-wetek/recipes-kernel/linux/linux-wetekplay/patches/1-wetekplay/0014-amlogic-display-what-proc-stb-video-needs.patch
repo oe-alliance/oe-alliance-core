@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 22:14:36 +0000
+Subject: [PATCH 22/48] amlogic: display: what /proc/stb/video needs
+
+Set an output mode by its name, ask for the modes of the sink and learn of a
+new geometry of the OSD.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/display/osd/osd_main.c    |  6 ++++++
+ drivers/amlogic/display/vout/vout_serve.c | 12 ++++++++++++
+ drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c    | 19 +++++++++++++++++++
+ 3 files changed, 37 insertions(+)
+
+diff --git a/drivers/amlogic/display/osd/osd_main.c b/drivers/amlogic/display/osd/osd_main.c
+index 02fca7f9..52d80014 100755
+--- a/drivers/amlogic/display/osd/osd_main.c
++++ b/drivers/amlogic/display/osd/osd_main.c
+@@ -205,6 +205,10 @@ osd_check_var(struct fb_var_screeninfo *var, struct fb_info *info)
+     	return 0;
+ }
+ 
++/* the output control of Enigma2 fits the OSD to the mode */
++void (*osd_set_par_hook)(struct fb_info *info);
++EXPORT_SYMBOL(osd_set_par_hook);
++
+ static int
+ osd_set_par(struct fb_info *info)
+ {
+@@ -234,6 +238,8 @@ osd_set_par(struct fb_info *info)
+ 		osd_ctrl->disp_end_y=virt_end_y - 1; 
+ 	}
+ 	osddev_set((struct myfb_dev *)info->par);
++	if (osd_set_par_hook)
++		osd_set_par_hook(info);
+ 	return  0;
+ }
+ 
+diff --git a/drivers/amlogic/display/vout/vout_serve.c b/drivers/amlogic/display/vout/vout_serve.c
+index 01c23aff..7d47146a 100755
+--- a/drivers/amlogic/display/vout/vout_serve.c
++++ b/drivers/amlogic/display/vout/vout_serve.c
+@@ -183,6 +183,18 @@ static  void  set_vout_mode(char * name)
+ 	printk("%s[%d]\n", __func__, __LINE__);
+ }
+ 
++/* for the output control of Enigma2, as a write to /sys/class/display/mode */
++void vout_set_mode_by_name(const char *name)
++{
++	char buf[32];
++
++	strlcpy(buf, name, sizeof(buf));
++	/* what /sys/class/display/mode shows */
++	snprintf(mode, sizeof(mode), "%s\n", buf);
++	set_vout_mode(buf);
++}
++EXPORT_SYMBOL(vout_set_mode_by_name);
++
+ #ifdef CONFIG_AML_VOUT_FRAMERATE_AUTOMATION
+ void set_vout_mode_fr_auto(char* name)
+ {
+diff --git a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
+index f9ef3d99..01e5b345 100755
+--- a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
++++ b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
+@@ -783,6 +783,25 @@ const char* disp_mode_t[]={
+ };
+ 
+ /**/
++/* for the output control of Enigma2: what the sink takes */
++bool hdmitx_sink_known(void)
++{
++    return hdmitx_device.hpd_state && !hdmitx_device.tv_no_edid;
++}
++EXPORT_SYMBOL(hdmitx_sink_known);
++
++bool hdmitx_sink_has_mode(const char *name)
++{
++    return hdmitx_edid_get_VIC(&hdmitx_device, name, 0) != HDMI_Unkown;
++}
++EXPORT_SYMBOL(hdmitx_sink_has_mode);
++
++const char *hdmitx_sink_native_mode(void)
++{
++    return hdmitx_sink_known() ? hdmitx_edid_get_native_VIC(&hdmitx_device) : NULL;
++}
++EXPORT_SYMBOL(hdmitx_sink_native_mode);
++
+ static ssize_t show_disp_cap(struct device * dev, struct device_attribute *attr, char * buf)
+ {
+     int i,pos=0;

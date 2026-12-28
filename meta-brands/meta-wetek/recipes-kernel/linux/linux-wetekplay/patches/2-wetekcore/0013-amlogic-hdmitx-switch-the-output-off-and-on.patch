@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 23:23:20 +0000
+Subject: [PATCH 13/23] amlogic: hdmitx: switch the output off and on
+
+Written to config: output_off, output_on. For a deep standby in which the system
+waits for the power key of a taught remote.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
+index 11c27b7a..109e2a1b 100755
+--- a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
++++ b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
+@@ -708,6 +708,13 @@ static ssize_t store_config(struct device * dev, struct device_attribute *attr,
+             hdmitx_device.unplug_powerdown = 1;
+         }
+     }
++    else if(strncmp(buf, "output_off", 10)==0){
++        /* no signal while the box waits in standby, the mode stays */
++        hdmitx_device.HWOp.CntlMisc(&hdmitx_device, MISC_TMDS_PHY_OP, TMDS_PHY_DISABLE);
++    }
++    else if(strncmp(buf, "output_on", 9)==0){
++        hdmitx_device.HWOp.CntlMisc(&hdmitx_device, MISC_TMDS_PHY_OP, TMDS_PHY_ENABLE);
++    }
+     else if(strncmp(buf, "3d", 2)==0){
+ 			// First, disable HDMI TMDS
+ 			hdmitx_device.HWOp.CntlMisc(&hdmitx_device, MISC_TMDS_PHY_OP, TMDS_PHY_DISABLE);

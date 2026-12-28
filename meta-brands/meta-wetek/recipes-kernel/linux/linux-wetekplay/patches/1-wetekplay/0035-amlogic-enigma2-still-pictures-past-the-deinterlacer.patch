@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 10:34:20 +0000
+Subject: [PATCH 43/48] amlogic: enigma2: still pictures past the deinterlacer
+
+The deinterlacer cannot feed an interlaced output, streams go past it there.
+But the still picture of the boot logo or of the start wizard was shown in a
+progressive mode and stayed in it when the mode changed to 1080i: every line
+twice, the picture trembled. Progressive still pictures go past it in every
+mode now. For another last picture left in it the screen gets black in an
+interlaced mode until the next picture.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/amports/video.c             | 14 ++++++++++++++
+ drivers/amlogic/deinterlace/deinterlace.c   | 11 +++++++++++
+ drivers/amlogic/enigma2/dreamvideo.c        | 15 +++++++++++++--
+ include/linux/amlogic/amports/amvideo_ext.h |  6 ++++++
+ 4 files changed, 44 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/amlogic/amports/video.c b/drivers/amlogic/amports/video.c
+index 566f57d9..329eea17 100644
+--- a/drivers/amlogic/amports/video.c
++++ b/drivers/amlogic/amports/video.c
+@@ -639,6 +639,8 @@ static u32 force_blackout = 0;
+ 
+ /* disable video */
+ static u32 disable_video = VIDEO_DISABLE_NONE;
++/* the last picture, in the deinterlacer, is not for this output mode */
++static bool di_picture_hidden;
+ 
+ /* show first frame*/
+ static bool show_first_frame_nosync=false;
+@@ -3097,6 +3099,18 @@ static irqreturn_t vsync_isr(int irq, void *dev_id)
+                     u32 cur_index = READ_VCBUS_REG(VD1_IF0_CANVAS0 + cur_dev->viu_off);
+                     cur_dispbuf->canvas0Addr = cur_index ;
+                  }
++                else if (vinfo && vinfo->field_height != vinfo->height) {
++                    /* the last picture is in the deinterlacer, which cannot
++                     * feed an interlaced output: black instead of a picture
++                     * twice, until the next one or a progressive mode
++                     */
++                    DisableVideoLayer();
++                    di_picture_hidden = true;
++                } else if (di_picture_hidden) {
++                    di_picture_hidden = false;
++                    if (disable_video == VIDEO_DISABLE_NONE)
++                        EnableVideoLayer();
++                }
+                 vsync_toggle_frame(cur_dispbuf);
+             } else {
+                 video_property_changed = false;
+diff --git a/drivers/amlogic/deinterlace/deinterlace.c b/drivers/amlogic/deinterlace/deinterlace.c
+index 1f5f91e4..99d9f631 100644
+--- a/drivers/amlogic/deinterlace/deinterlace.c
++++ b/drivers/amlogic/deinterlace/deinterlace.c
+@@ -2271,6 +2271,15 @@ static unsigned char is_vframe_type_change(vframe_t* vframe)
+ }
+ */
+ static int trick_mode;
++/* the pictures to come are single ones, see amvideo_ext.h */
++static bool still_picture;
++
++void di_still_picture(bool on)
++{
++	still_picture = on;
++}
++EXPORT_SYMBOL(di_still_picture);
++
+ static unsigned char is_bypass(vframe_t *vf_in)
+ {
+ 	unsigned int vtype = 0;
+@@ -2281,6 +2290,8 @@ static unsigned char is_bypass(vframe_t *vf_in)
+ 
+ 	if (bypass_interlace_output && interlace_output_flag)
+ 		return 1;
++	if (still_picture && di_pre_stru.cur_prog_flag)
++		return 1;
+ 
+ 	if (bypass_all)
+ 		return 1;
+diff --git a/drivers/amlogic/enigma2/dreamvideo.c b/drivers/amlogic/enigma2/dreamvideo.c
+index 6d43ab8f..94749816 100644
+--- a/drivers/amlogic/enigma2/dreamvideo.c
++++ b/drivers/amlogic/enigma2/dreamvideo.c
+@@ -882,8 +882,17 @@ static ssize_t dv_player_write(struct file *file, const u8 *kbuf,
+ 		return -EPERM;
+ 	if (!count)
+ 		return 0;
+-	start = count >= 4 && !dv_copy_in(head, kbuf, buf, 0, 4) &&
+-		!head[0] && !head[1] && head[2] == 1 && head[3] >= 0xbc;
++	if (count < 4 || dv_copy_in(head, kbuf, buf, 0, 4))
++		memset(head, 0xff, sizeof(head));
++	start = !head[0] && !head[1] && head[2] == 1 && head[3] >= 0xbc;
++	/*
++	 * Enigma2 and showiframe end a still picture with a write of a sequence
++	 * end or, with one in the file, of 8 KB of zeros
++	 */
++	if (!head[0] && !head[1] &&
++	    ((count == 4 && head[2] == 1 && head[3] == 0xb7) ||
++	     (count == 8192 && !head[2] && !head[3])))
++		di_still_picture(true);
+ 
+ 	/* a PES goes in whole: hold it back before its first byte */
+ 	while (start && dreamvideo_ahead(dev)) {
+@@ -986,6 +995,7 @@ static long dreamvideo_set_frame(struct file *file, void __user *uarg)
+ 	spin_lock_irqsave(&dev->lock, flags);
+ 	shown = dev->status.shown;
+ 	spin_unlock_irqrestore(&dev->lock, flags);
++	di_still_picture(true);
+ 
+ 	for (i = 0; i < ARRAY_SIZE(fr.bytes); i++) {
+ 		const char __user *p = u64_to_user_ptr(fr.data[i]);
+@@ -1283,6 +1293,7 @@ static long dreamvideo_ioctl(struct file *file, unsigned int cmd,
+ 			st->source = arg;
+ 			dv_clear(dev);
+ 		}
++		di_still_picture(false);
+ 		dev->mem_valid = false;
+ 		stop_clock = arg != VIDEO_SOURCE_DEMUX;
+ 		break;
+diff --git a/include/linux/amlogic/amports/amvideo_ext.h b/include/linux/amlogic/amports/amvideo_ext.h
+index 3368ac79..527d333f 100644
+--- a/include/linux/amlogic/amports/amvideo_ext.h
++++ b/include/linux/amlogic/amports/amvideo_ext.h
+@@ -49,5 +49,11 @@ void amvideo_ext_window(int x, int y, int w, int h);
+ void amvideo_ext_show(bool on);
+ /* keep the last picture when the decoder stops, or go black */
+ void amvideo_ext_keep(bool on);
++/*
++ * A single picture comes, or a stream again. The deinterlacer cannot feed an
++ * interlaced output, and a picture left in it stays there when the mode
++ * changes: so a progressive single picture goes past it.
++ */
++void di_still_picture(bool on);
+ 
+ #endif

@@ -82,7 +82,9 @@ done
 taught=/run/amlx3sd-rc_keymap.toml
 rm -f "$taught"
 boot=
-for dev in /dev/mmcblk*p1 /dev/sd?1; do
+# The disk of the running system first: on an ODROID-N2 card and eMMC may both have one.
+root=$(awk '$2 == "/" { x = $1 } END { print x }' /proc/mounts)
+for dev in "${root%3}1" /dev/mmcblk*p1 /dev/sd?1; do
 	[ -b "$dev" ] || continue
 	if blkid "$dev" 2>/dev/null | grep -q 'LABEL="AMLX[0-9]BOOT"'; then boot=$dev; break; fi
 done

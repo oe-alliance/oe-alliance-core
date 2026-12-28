@@ -9,11 +9,14 @@ SRCREV = "${AUTOREV}"
 
 PV = "${IMAGE_VERSION}+git"
 PKGV = "${IMAGE_VERSION}+git${GITPKGV}"
-PR = "r3-${MACHINEBUILD}"
+# r4: universal images choose the pictures of the box at every start
+PR = "r4-${MACHINEBUILD}"
 
 do_configure[nostamp] = "1"
 
-SRC_URI = "git://github.com/oe-alliance/remotes;protocol=https;branch=master"
+SRC_URI = "git://github.com/oe-alliance/remotes;protocol=https;branch=master \
+    file://box-pictures \
+"
 
 do_install() {
     install -d ${D}${datadir}/enigma2
@@ -109,16 +112,36 @@ do_install() {
         install -m 0644 ${S}/boxes/ustym4kpro.png ${D}${datadir}/enigma2/hardware/ustym4kpro_front.png
         install -m 0644 ${S}/boxes/ustym4kprosingle.png ${D}${datadir}/enigma2/hardware/ustym4kprosingle_front.png
         install -m 0644 ${S}/boxes/ustym4kprotwin.png ${D}${datadir}/enigma2/hardware/ustym4kprotwin_front.png
-    # amlgxlsd: the picture of the X3 SD image stands in until boxes/amlgxlsd.png is in the
-    # remotes repository; then this branch can go.
-    elif [ ${MACHINEBUILD} = "amlgxlsd" ]; then
-        install -m 0644 ${S}/boxes/amlx3sd.png ${D}${datadir}/enigma2/hardware/amlgxlsd_front.png
-    # allwinnerh6, allwinnerh616: likewise until boxes/<machine>.png exists.
-    elif [ ${MACHINEBUILD} = "allwinnerh6" ] || [ ${MACHINEBUILD} = "allwinnerh616" ]; then
-        install -m 0644 ${S}/boxes/amlx3sd.png ${D}${datadir}/enigma2/hardware/${MACHINEBUILD}_front.png
+    # One image for the boxes of many makers: the pictures of the image, and those of the boxes
+    # with image="<machine>" in remotes.xml. box-pictures takes the ones of the box at every start.
+    elif [ "${UNIVERSAL_IMAGE}" = "1" ]; then
+        install -d ${D}${datadir}/enigma2/hardware/boxes
+        for i in ${MACHINEBUILD} $(sed -n 's/.* model="\([^"]*\)" .* image="${MACHINEBUILD}".*/\1/p' ${S}/remotes.xml) ; do
+            install -m 0644 ${S}/boxes/${i}.png ${D}${datadir}/enigma2/hardware/boxes
+        done
+        for i in $(sed -n 's/.* codeName="\([^"]*\)" .* image="${MACHINEBUILD}".*/\1/p' ${S}/remotes.xml) ; do
+            install -m 0644 ${S}/png/${i}.png ${D}${datadir}/enigma2/hardware
+            install -m 0644 ${S}/xml/${i}.xml ${D}${datadir}/enigma2/hardware
+            install -m 0644 ${S}/png/${i}.png ${D}${datadir}/enigma2/rc
+            install -m 0644 ${S}/xml/${i}.xml ${D}${datadir}/enigma2/rc
+        done
+        install -m 0644 ${S}/boxes/${MACHINEBUILD}.png ${D}${datadir}/enigma2/hardware/${MACHINEBUILD}_front.png
+        install -Dm0755 ${UNPACKDIR}/box-pictures ${D}${sysconfdir}/init.d/box-pictures
+        sed -i -e 's/@RCNAME@/${RCNAME}/' ${D}${sysconfdir}/init.d/box-pictures
+        grep -qx 'remote=${RCNAME}' ${D}${sysconfdir}/init.d/box-pictures
+        # after S41amlx3sd-multiboot and S41allwinnersd-boxinfo, which name the box
+        install -d ${D}${sysconfdir}/rcS.d
+        ln -s ../init.d/box-pictures ${D}${sysconfdir}/rcS.d/S42box-pictures
     else
         install -m 0644 ${S}/boxes/${MACHINEBUILD}.png ${D}${datadir}/enigma2/hardware/${MACHINEBUILD}_front.png
     fi
 }
 
-FILES:${PN} = "${datadir}/enigma2 ${datadir}/enigma2/rc ${datadir}/enigma2/hardware"
+# An update brings the pictures of the image back: take those of the box again.
+pkg_postinst:${PN}() {
+    if [ -z "$D" ] && [ -x ${sysconfdir}/init.d/box-pictures ] ; then
+        ${sysconfdir}/init.d/box-pictures start
+    fi
+}
+
+FILES:${PN} = "${datadir}/enigma2 ${datadir}/enigma2/rc ${datadir}/enigma2/hardware ${sysconfdir}/init.d ${sysconfdir}/rcS.d"

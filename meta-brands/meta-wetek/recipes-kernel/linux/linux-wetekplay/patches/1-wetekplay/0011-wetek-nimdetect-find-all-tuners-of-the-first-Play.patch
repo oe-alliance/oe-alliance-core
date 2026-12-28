@@ -1,0 +1,871 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 21:40:00 +0000
+Subject: [PATCH 19/48] wetek: nimdetect: find all tuners of the first Play
+
+A DVB-T/T2/C tuner ended the search, so a second tuner next to it was
+never found. Ask both I2C buses for every kind of demodulator and give the
+frontends to wetek-swdemux.
+---
+ arch/arm/boot/dts/amlogic/wetekplay.dts |  43 +-
+ drivers/amlogic/wetek/Makefile          |   2 +-
+ drivers/amlogic/wetek/nimdetect.c       | 662 +++++++-----------------
+ drivers/amlogic/wetek/nimdetect.h       |  49 +-
+ 4 files changed, 206 insertions(+), 550 deletions(-)
+
+diff --git a/arch/arm/boot/dts/amlogic/wetekplay.dts b/arch/arm/boot/dts/amlogic/wetekplay.dts
+index 14a655c3..e0e38c0a 100644
+--- a/arch/arm/boot/dts/amlogic/wetekplay.dts
++++ b/arch/arm/boot/dts/amlogic/wetekplay.dts
+@@ -860,42 +860,15 @@
+ 		};
+ 	};
+ 
+-	dvb{
+-		compatible = "amlogic,dvb";
++	/* the tuners on I2C_A and I2C_B and the parallel transport stream
++	 * inputs of the first and the second one
++	 */
++	tuners{
++		compatible = "wetek,play-tuners";
+ 		dev_name = "wetek-dvb";
+-		/*"parallel","serial","disable"*/
+-		ts2 = "parallel";
+-		ts2_control = <0>;
+-		ts2_invert = <0>;
+-		ts0 = "parallel";
+-		ts0_control = <0>;
+-		ts0_invert = <0>;
+-		pinctrl-names = "p_ts0", "s_ts0","p_ts2", "s_ts2";
+-		pinctrl-0 = <&dvb_p_ts0_pins>;
+-		pinctrl-1 = <&dvb_s_ts0_pins>;
+-		pinctrl-2 = <&dvb_p_ts2_pins>;
+-		pinctrl-3 = <&dvb_s_ts2_pins>;
+-
+-	};
+-
+-	dvbfe{
+-		compatible = "amlogic,dvbfe";
+-		dtv_demod0 = "Avl6211_0";
+-		dtv_demod0_i2c_adap_id = <1>;
+-		dtv_demod0_i2c_addr = <0xC0>;
+-		dtv_demod0_reset_value = <0>;
+-		dtv_demod0_reset_gpio = "GPIOD_8";
+-		fe0_dtv_demod = <0>;
+-		fe0_ts = <2>;
+-		fe0_dev = <0>;
+-		dtv_demod1 = "Avl6211_1";
+-		dtv_demod1_i2c_adap_id = <2>;
+-		dtv_demod1_i2c_addr = <0xC0>;
+-		dtv_demod1_reset_value = <0>;
+-		dtv_demod1_reset_gpio = "GPIOD_8";
+-		fe1_dtv_demod = <1>;
+-		fe1_ts = <0>;
+-		fe1_dev = <1>;
++		ts-inputs = <2 0>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&dvb_p_ts0_pins &dvb_p_ts2_pins>;
+ 	};
+ 
+  amvideocap{
+diff --git a/drivers/amlogic/wetek/Makefile b/drivers/amlogic/wetek/Makefile
+index f6c59c0f..96b6a03b 100644
+--- a/drivers/amlogic/wetek/Makefile
++++ b/drivers/amlogic/wetek/Makefile
+@@ -4,6 +4,6 @@
+ 
+ obj-$(CONFIG_WETEK) += wetekplay.o
+ 
+-wetekplay-objs = nimdetect.o mxl603.o avl6211.o mn88436.o cxd2837.o cxd2841er_wetek.o ascot3.o
++wetekplay-objs = nimdetect.o mxl603.o avl6211.o mn88436.o cxd2837.o
+ 
+ EXTRA_CFLAGS += -Idrivers/media/dvb-core -Idrivers/media/tuners
+diff --git a/drivers/amlogic/wetek/nimdetect.c b/drivers/amlogic/wetek/nimdetect.c
+index 41da6ad6..7017d62e 100644
+--- a/drivers/amlogic/wetek/nimdetect.c
++++ b/drivers/amlogic/wetek/nimdetect.c
+@@ -1,5 +1,5 @@
+ /*
+- * Wetek NIMs/DVB detection
++ * WeTek Play: find the built-in tuners
+  *
+  * Copyright (C) 2014 Sasa Savic <sasa.savic.sr@gmail.com>
+  *
+@@ -13,522 +13,252 @@
+  *    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  *    GNU General Public License for more details.
+  *
+- *    You should have received a copy of the GNU General Public License along
+- *    with this program; if not, write to the Free Software Foundation, Inc.,
+- *    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++ * The box was sold with one or two tuners: DVB-S2 (AVL6211 with AV2011),
++ * DVB-T/T2/C (CXD2837 with MxL603) and ATSC (MN88436 with MxL603), also
++ * mixed. Each I2C bus is asked for all of them; attaching a demodulator only
++ * reads its chip id. The frontends go to adapter 0 of wetek-swdemux.
+  */
+-
+-
+-#ifndef CONFIG_ARM64
+-#include <mach/am_regs.h>
+-#else
+-#include <linux/reset.h>
+-#endif
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
+ #include <linux/amlogic/aml_gpio_consumer.h>
+-#include <linux/usb.h>
++#include <mach/am_regs.h>
++
+ #include "nimdetect.h"
++#include "../enigma2/swdmx.h"
+ 
+-#include "ascot3.h"
+ #include "cxd2837.h"
+-#include "cxd2841er_wetek.h"
+ #include "mxl603.h"
+ #include "avl6211.h"
+ #include "mn88436.h"
+ 
+-#ifdef CONFIG_ARM64
+-static struct reset_control *dvb_demux_reset_ctl;
+-static struct reset_control *dvb_afifo_reset_ctl;
+-static struct reset_control *dvb_ahbarb0_reset_ctl;
+-static struct reset_control *dvb_uparsertop_reset_ctl;
+-#define TOTAL_I2C		 	1
+-#define TOTAL_DEMODS 		1
+-#else
+-#define TOTAL_I2C		 	2
+-#define TOTAL_DEMODS 		2
+-#endif
+-#define TOTAL_AML_INPUTS 	3
++#define NIM_OWNER	"nimdetect"
++#define NIM_BUSES	2
++#define NIM_MAX		2
+ 
+-
+-static struct wetek_nims weteknims;
++/* the reset of both demodulators, the LNB supply of the first and the second */
++#define GPIO_FEC_RESET	GPIOD_8
++static const int gpio_lnb[NIM_BUSES] = { GPIOAO_8, GPIOAO_9 };
+ 
+ static struct cxd2837_cfg cxd2837cfg = {
+-		.adr = 0x6C,
+-		.if_agc_polarity = 1,
+-		.rfain_monitoring = 0,
+-		.ts_error_polarity = 0,
+-		.clock_polarity = 1,
+-		.ifagc_adc_range = 0,
+-		.spec_inv = 0,
+-		.xtal = XTAL_20500KHz,
+-		.ts_clock = SERIAL_TS_CLK_MID_FULL,
++	.adr = 0x6C,
++	.if_agc_polarity = 1,
++	.rfain_monitoring = 0,
++	.ts_error_polarity = 0,
++	.clock_polarity = 1,
++	.ifagc_adc_range = 0,
++	.spec_inv = 0,
++	.xtal = XTAL_20500KHz,
++	.ts_clock = SERIAL_TS_CLK_MID_FULL,
+ };
+ 
+-static struct cxd2841er_config cxd2841cfg = {
+-		.i2c_addr = 0x6C,
+-		.if_agc = 0,
+-		.ifagc_adc_range = 0x39,
+-		.ts_error_polarity = 0,
+-		.clock_polarity = 1,
+-		.mxl603	= 0,
+-		.xtal = SONY_XTAL_20500,
+-};
+-struct ascot3_config ascot3cfg = {
+-		.i2c_address = 0x60,
+-};
+ static struct mxl603_config mxl603cfg = {
+-		.xtal_freq_hz = MXL603_XTAL_24MHz,
+-		.if_freq_hz = MXL603_IF_5MHz,
+-		.agc_type = MXL603_AGC_SELF,
+-		.xtal_cap = 16,
+-		.gain_level = 11,
+-		.if_out_gain_level = 11,
+-		.agc_set_point = 66,
+-		.agc_invert_pol = 0,
+-		.invert_if = 1,
+-		.loop_thru_enable = 0,
+-		.clk_out_enable = 1,
+-		.clk_out_div = 0,
+-		.clk_out_ext = 0,
+-		.xtal_sharing_mode = 0,
+-		.single_supply_3_3V = 1,
++	.xtal_freq_hz = MXL603_XTAL_24MHz,
++	.if_freq_hz = MXL603_IF_5MHz,
++	.agc_type = MXL603_AGC_SELF,
++	.xtal_cap = 16,
++	.gain_level = 11,
++	.if_out_gain_level = 11,
++	.agc_set_point = 66,
++	.agc_invert_pol = 0,
++	.invert_if = 1,
++	.loop_thru_enable = 0,
++	.clk_out_enable = 1,
++	.clk_out_div = 0,
++	.clk_out_ext = 0,
++	.xtal_sharing_mode = 0,
++	.single_supply_3_3V = 1,
+ };
++
+ static struct mxl603_config mxl603cfg_atsc = {
+-		.xtal_freq_hz = MXL603_XTAL_24MHz,
+-		.if_freq_hz = MXL603_IF_5MHz,
+-		.agc_type = MXL603_AGC_EXTERNAL,
+-		.xtal_cap = 31,
+-		.gain_level = 11,
+-		.if_out_gain_level = 11,
+-		.agc_set_point = 66,
+-		.agc_invert_pol = 0,
+-		.invert_if = 0,
+-		.loop_thru_enable = 0,
+-		.clk_out_enable = 1,
+-		.clk_out_div = 0,
+-		.clk_out_ext = 0,
+-		.xtal_sharing_mode = 0,
+-		.single_supply_3_3V = 1,
++	.xtal_freq_hz = MXL603_XTAL_24MHz,
++	.if_freq_hz = MXL603_IF_5MHz,
++	.agc_type = MXL603_AGC_EXTERNAL,
++	.xtal_cap = 31,
++	.gain_level = 11,
++	.if_out_gain_level = 11,
++	.agc_set_point = 66,
++	.agc_invert_pol = 0,
++	.invert_if = 0,
++	.loop_thru_enable = 0,
++	.clk_out_enable = 1,
++	.clk_out_div = 0,
++	.clk_out_ext = 0,
++	.xtal_sharing_mode = 0,
++	.single_supply_3_3V = 1,
+ };
+-static struct avl6211_config avl6211cfg[] = {
+-	{
+-#ifndef CONFIG_ARM64
+-		.tuner_address = 0xC2,
+-#else		
+-		.tuner_address = 0xC4,
+-#endif
+-		.tuner_i2c_clock = 200,	
+-		.demod_address = 0x0C,
+-		.mpeg_pol = 1,
+-		.mpeg_mode = 0,
+-		.mpeg_format = 0,
+-		.demod_refclk = 9,
+-		.mpeg_pin = 0,
+-		.tuner_rfagc = 1,
+-		.tuner_spectrum = 0,
+-		.use_lnb_pin59 = 1,
+-		.use_lnb_pin60 = 0,
+-		.set_external_vol_gpio = set_external_vol_gpio,
+-	},
+-	{
+-		.tuner_address = 0xC2,
+-		.tuner_i2c_clock = 200,		
+-		.demod_address = 0x0C,
+-		.mpeg_pol = 1,
+-		.mpeg_mode = 0,
+-		.mpeg_format = 0,
+-		.demod_refclk = 9,
+-		.mpeg_pin = 0,
+-		.tuner_rfagc = 1,
+-		.tuner_spectrum = 0,
+-		.use_lnb_pin59 = 1,
+-		.use_lnb_pin60 = 0,
+-		.set_external_vol_gpio = set_external_vol_gpio,
+-	}
++
++static struct avl6211_config avl6211cfg = {
++	.tuner_address = 0xC2,
++	.tuner_i2c_clock = 200,
++	.demod_address = 0x0C,
++	.mpeg_pol = 1,
++	.mpeg_mode = 0,
++	.mpeg_format = 0,
++	.demod_refclk = 9,
++	.mpeg_pin = 0,
++	.tuner_rfagc = 1,
++	.tuner_spectrum = 0,
++	.use_lnb_pin59 = 1,
++	.use_lnb_pin60 = 0,
++	.set_external_vol_gpio = set_external_vol_gpio,
+ };
+ 
+-void get_nims_infos(struct wetek_nims *p)
+-{
+-	memcpy(p, &weteknims, sizeof(struct wetek_nims));
+-}
+-EXPORT_SYMBOL(get_nims_infos);
++static struct i2c_adapter *nim_i2c[NIM_BUSES];
++static struct dvb_frontend *nim_fe[NIM_MAX];
++static unsigned int nim_count;
++
++/* AVL6211: the LNB supply of its input */
+ int set_external_vol_gpio(int *demod_id, int on)
+ {
+-	if (on) {
+-		if (*demod_id == 0 )
+-#ifdef CONFIG_ARM64
+-			gpio_direction_output(weteknims.power_ctrl, 1);
+-#else		
+-			amlogic_gpio_direction_output(GPIOAO_8, 1, "nimdetect");		
+-#endif	
+-#ifndef CONFIG_ARM64		
+-        else if (*demod_id == 1)
+-			amlogic_gpio_direction_output(GPIOAO_9, 1, "nimdetect");
+-#endif			
+-	} else if (!on) {
+-		if (*demod_id == 0 )
+-#ifdef CONFIG_ARM64
+-			gpio_direction_output(weteknims.power_ctrl, 0);
+-#else		
+-			amlogic_gpio_direction_output(GPIOAO_8, 0, "nimdetect");		
+-#endif
+-#ifndef CONFIG_ARM64
+-        else if (*demod_id == 1)		
+-			amlogic_gpio_direction_output(GPIOAO_9, 0, "nimdetect");
+-#endif			
+-    }
++	if (*demod_id < 0 || *demod_id >= NIM_BUSES)
++		return -EINVAL;
++	amlogic_gpio_direction_output(gpio_lnb[*demod_id], !!on, NIM_OWNER);
+ 	return 0;
+ }
+-#ifndef CONFIG_ARM64
+-static void nim_dvb_pinctrl_put(struct wetek_nims *p)
++
++static void nim_reset(void)
+ {
+-	if (p->ts[0].pinctrl) {
+-		devm_pinctrl_put(p->ts[0].pinctrl);
+-		p->ts[0].pinctrl = NULL;
+-	}
++	amlogic_gpio_direction_output(GPIO_FEC_RESET, 0, NIM_OWNER);
++	msleep(600);
++	amlogic_gpio_direction_output(GPIO_FEC_RESET, 1, NIM_OWNER);
++	msleep(200);
+ }
+-static struct pinctrl * __must_check nim_dvb_pinctrl_get_select(
+-		struct device *dev, struct wetek_nims *p, const char *name)
+-{
+-	/*all dvb pinctrls share the ts[0]'s pinctrl.*/
+-	struct pinctrl *pctl = p->ts[0].pinctrl;
+-	
+-	struct pinctrl_state *s;
+-	int ret;
+-
+-	if (!pctl) {
+-		pctl = devm_pinctrl_get(dev);
+-		if (IS_ERR(pctl))
+-			return pctl;
+-			
+-		p->ts[0].pinctrl = pctl;
+-	}
+ 
+-	s = pinctrl_lookup_state(pctl, name);
+-	if (IS_ERR(s)) {
+-		devm_pinctrl_put(pctl);
+-		return ERR_CAST(s);
+-	}
++static struct dvb_frontend *nim_attach_terrestrial(struct i2c_adapter *i2c,
++						   struct dvb_frontend *fe,
++						   struct mxl603_config *tuner)
++{
++	if (!fe)
++		return NULL;
++	if (mxl603_attach(fe, i2c, 0x60, tuner))
++		return fe;
++	dev_warn(&i2c->dev, "%s without its MxL603 tuner\n", fe->ops.info.name);
++	if (fe->ops.release)
++		fe->ops.release(fe);
++	return NULL;
++}
+ 
+-	ret = pinctrl_select_state(pctl, s);
+-	if (ret < 0) {
+-		devm_pinctrl_put(pctl);
+-		return ERR_PTR(ret);
++static void nim_found(struct dvb_frontend *fe, unsigned int bus)
++{
++	if (!fe)
++		return;
++	if (nim_count == NIM_MAX) {
++		fe->ops.release(fe);
++		return;
+ 	}
+-
+-	return pctl;
++	pr_info("wetekplay: tuner %u is %s on I2C bus %u\n", nim_count,
++		fe->ops.info.name, bus);
++	nim_fe[nim_count++] = fe;
+ }
+-#endif
+ 
+-#ifndef CONFIG_ARCH_MESON6
+-#define GPIOD_8 103
+-#endif
+-
+-void reset_demod(void)
++static void nim_scan(void)
+ {
+-#ifdef CONFIG_ARM64
+-	gpio_direction_output(weteknims.fec_reset, 0);
+-	msleep(600);
+-	gpio_direction_output(weteknims.fec_reset, 1);
+-	msleep(200);
+-#else
+-	amlogic_gpio_direction_output(GPIOD_8, 0, "nimdetect");
+-	msleep(600);
+-	amlogic_gpio_direction_output(GPIOD_8, 1, "nimdetect");
+-	msleep(200);
+-#endif
+-
++	unsigned int bus;
++
++	for (bus = 0; bus < NIM_BUSES; bus++) {
++		struct i2c_adapter *i2c = nim_i2c[bus];
++
++		nim_found(avl6211_attach(i2c, &avl6211cfg, bus), bus);
++		nim_found(nim_attach_terrestrial(i2c,
++						 cxd2837_attach(i2c,
++								&cxd2837cfg),
++						 &mxl603cfg), bus);
++		nim_found(nim_attach_terrestrial(i2c, mn88436_attach(i2c, 0),
++						 &mxl603cfg_atsc), bus);
++	}
+ }
+-static int nim_dvb_probe(struct platform_device *pdev)
++
++static int nim_probe(struct platform_device *pdev)
+ {
+-	int i;
+-	int ret = 0;
+-#ifdef CONFIG_ARM64
+-    struct gpio_desc *desc;
+-#endif	 
+-	weteknims.pdev = pdev;
+-	weteknims.dev  = &pdev->dev;
++	/* the transport streams of the first and the second tuner */
++	u32 ts[NIM_MAX] = { 2, 0 };
++	unsigned int i, registered = 0;
++	int ret;
+ 
+-#ifdef CONFIG_ARM64
+-	for (i = 0; i < TOTAL_I2C; i++) {
+-	
+-		weteknims.i2c[i] = i2c_get_adapter(1); //tuner1 on I2C_D
+-			
+-		if (weteknims.i2c[i] != NULL)
+-			dev_info(&pdev->dev, "Found Wetek i2c-1 adapter ...\n");
+-		else {
+-			dev_info(&pdev->dev, "Failed to acquire Wetek i2c-1 adapter ...\n");	
+-			return 0;
+-		}	
+-	}
+-#else
+-	/* tuner0 on I2C_A
+-	   tuner1 on I2C_B
+-	*/
+-	for (i = 0; i < TOTAL_I2C; i++) {
+-		weteknims.i2c[i] = i2c_get_adapter(i + 1);
+-		if (weteknims.i2c[i] != NULL)
+-			dev_info(&pdev->dev, "Found Wetek i2c-%d adapter ...\n", i + 1);
+-		else {
+-			dev_info(&pdev->dev, "Failed to acquire Wetek i2c-%d adapter ...\n", i + 1);	
+-			return 0;
+-		}	
++	of_property_read_u32_array(pdev->dev.of_node, "ts-inputs", ts, NIM_MAX);
++
++	/* tuner 0 on I2C_A, tuner 1 on I2C_B */
++	for (i = 0; i < NIM_BUSES; i++) {
++		nim_i2c[i] = i2c_get_adapter(i + 1);
++		if (nim_i2c[i])
++			continue;
++		dev_err(&pdev->dev, "no I2C bus %u\n", i + 1);
++		while (i--)
++			i2c_put_adapter(nim_i2c[i]);
++		return -EPROBE_DEFER;
+ 	}
+-#endif	
+-	if (pdev->dev.of_node) {
+-		for (i = 0; i <  TOTAL_AML_INPUTS; i++) {
+-			char buf[32];
+-			const char *str;
+ 
+-			snprintf(buf, sizeof(buf), "ts%d", i);
+-			ret = of_property_read_string(pdev->dev.of_node, buf, &str);
+-			if (!ret) {
+-				if (!strcmp(str, "parallel")) {
+-					dev_info(&pdev->dev, "%s: parallel\n", buf);
+-					snprintf(buf, sizeof(buf), "p_ts%d", i);
+-					weteknims.ts[i].mode    = 1;
+-#ifdef CONFIG_ARM64					
+-					weteknims.ts[i].pinctrl = devm_pinctrl_get_select(&pdev->dev, buf);
+-#else					
+-					weteknims.ts[i].pinctrl = nim_dvb_pinctrl_get_select(&pdev->dev, &weteknims, buf);
+-#endif					
+-				}
+-			}
+-		}
++	amlogic_gpio_request(GPIO_FEC_RESET, NIM_OWNER);
++	for (i = 0; i < NIM_BUSES; i++) {
++		amlogic_gpio_request(gpio_lnb[i], NIM_OWNER);
++		amlogic_gpio_direction_output(gpio_lnb[i], 0, NIM_OWNER);
+ 	}
+-#ifdef CONFIG_ARM64
+-
+-	dvb_demux_reset_ctl = devm_reset_control_get(&pdev->dev, "demux");
+-	dev_info(&pdev->dev, "dmx rst ctl = %p\n", dvb_demux_reset_ctl);
+-	reset_control_deassert(dvb_demux_reset_ctl);
+ 
+-	dvb_afifo_reset_ctl = devm_reset_control_get(&pdev->dev, "asyncfifo");
+-	dev_info(&pdev->dev, "asyncfifo rst ctl = %p\n", dvb_afifo_reset_ctl);
+-	reset_control_deassert(dvb_afifo_reset_ctl);
+-	
+-	dvb_ahbarb0_reset_ctl = devm_reset_control_get(&pdev->dev, "ahbarb0");
+-	dev_info(&pdev->dev, "ahbarb0 rst ctl = %p\n", dvb_ahbarb0_reset_ctl);
+-	reset_control_deassert(dvb_ahbarb0_reset_ctl);
+-	
+-	dvb_uparsertop_reset_ctl = devm_reset_control_get(&pdev->dev, "uparsertop");
+-	dev_info(&pdev->dev, "uparsertop rst ctl = %p\n", dvb_uparsertop_reset_ctl);
+-	reset_control_deassert(dvb_uparsertop_reset_ctl);
+-	
+-	desc = of_get_named_gpiod_flags(pdev->dev.of_node, "fec_reset_gpio-gpios", 0, NULL);
+-    weteknims.fec_reset = desc_to_gpio(desc);
+-	 
+-	desc = of_get_named_gpiod_flags(pdev->dev.of_node, "power_ctrl_gpio-gpios", 0, NULL);
+-    weteknims.power_ctrl = desc_to_gpio(desc);
+-	/* FEC_RESET  GPIOY 13*/
+-	gpio_request(weteknims.fec_reset, "nimdetect"); 
+-	
+-	/* INPUT1 POWER CTRL GPIOY 15*/
+-	gpio_request(weteknims.power_ctrl, "nimdetect"); 
+-	
+-	
+-	/* RESET DEMOD(s) */
+-	reset_demod();
+-#else
+-	/* FEC_RESET */
+-	amlogic_gpio_request(GPIOD_8, "nimdetect"); 
+-	
+-	/* INPUT1 POWER CTRL */
+-	amlogic_gpio_request(GPIOAO_8, "nimdetect");
+-	
+-	/* INPUT2 POWER CTRL */
+-	amlogic_gpio_request(GPIOAO_9, "nimdetect");
+-
+-	amlogic_gpio_direction_output(GPIOAO_8, 0, "nimdetect"); //SWITCH OFF INPUT1 POWER		
+-	amlogic_gpio_direction_output(GPIOAO_9, 0, "nimdetect"); //SWITCH OFF INPUT2 POWER		
+-
+-	/* RESET DEMOD(s) */
+-	reset_demod();
+-#endif
+-
+-	dev_info(&pdev->dev, "Wetek NIM(s) detection in progress ...\n");
+-
+-	for (i = 0; i < TOTAL_DEMODS; i++) {		
+-
+-#ifndef CONFIG_ARM64
+-		dev_info(&pdev->dev, "Checking for Sony CXD2837 DVB-C/T/T2 demod ...\n");
+-
+-		weteknims.fe[i] =  cxd2837_attach(weteknims.i2c[i], &cxd2837cfg);
+-
+-		if (weteknims.fe[i] != NULL) {
+-			if (mxl603_attach(weteknims.fe[i], weteknims.i2c[i], 0x60, &mxl603cfg) == NULL) {
+-				dev_info(&pdev->dev, "Failed to find MxL603 tuner!\n");
+-				dev_info(&pdev->dev, "Detaching Sony CXD2837 DVB-C/T/T2 frontend!\n");
+-				dvb_frontend_detach(weteknims.fe[i]);
+-				goto panasonic;
+-			}
+-
+-			weteknims.total_nims++;
+-			dev_info(&pdev->dev, "Total Wetek NIM(s) found: %d\n", weteknims.total_nims);
+-			return 0;
+-		}
+-#else
+-		dev_info(&pdev->dev, "Checking for Sony CXD2841ER DVB-C/T/T2 demod ...\n");
+-
+-		weteknims.fe[i] =  cxd2841er_attach_t_c(&cxd2841cfg, weteknims.i2c[i]);
+-
+-		if (weteknims.fe[i] != NULL) {
+-			if (mxl603_attach(weteknims.fe[i], weteknims.i2c[i], 0x60, &mxl603cfg) == NULL) {
+-				dev_info(&pdev->dev, "Failed to find MxL603 tuner!\n");
+-				cxd2841cfg.if_agc = 1;
+-				cxd2841cfg.ifagc_adc_range = 0x50;
+-				if (ascot3_attach(weteknims.fe[i], &ascot3cfg, weteknims.i2c[i]) == NULL) {
+-					dev_info(&pdev->dev, "Failed to find Sony ASCOT3 tuner!\n");
+-					dvb_frontend_detach(weteknims.fe[i]);
+-					goto panasonic;
+-				}
+-			} else 
+-				cxd2841cfg.mxl603 = 1;
+-
+-			weteknims.total_nims++;
+-			dev_info(&pdev->dev, "Total Wetek NIM(s) found: %d\n", weteknims.total_nims);
+-			return 0;
+-		}
+-#endif
+-
+-panasonic:			
+-		reset_demod();
+-		dev_info(&pdev->dev, "Checking for Panasonic MN88436 ATSC demod ...\n");	
+-			
+-		weteknims.fe[i] =  mn88436_attach(weteknims.i2c[i], 0);
+-
+-		if (weteknims.fe[i] != NULL) {			
+-												
+-			if (mxl603_attach(weteknims.fe[i], weteknims.i2c[i], 0x60, &mxl603cfg_atsc) == NULL) {
+-				dev_info(&pdev->dev, "Failed to find MxL603 tuner!\n");
+-				dev_info(&pdev->dev, "Detaching Panasonic MN88436 ATSC frontend!\n");
+-				dvb_frontend_detach(weteknims.fe[i]);
+-				goto avl6211;
+-			}
+-				
+-			weteknims.total_nims++;
+-			dev_info(&pdev->dev, "Total Wetek NIM(s) found: %d\n", weteknims.total_nims);
+-			return 0;
+-		}
+-avl6211:		
+-		reset_demod();
+-		dev_info(&pdev->dev, "Checking for AVL6211 DVB-S/S2 demod ...\n");
+-		weteknims.fe[i] = avl6211_attach( weteknims.i2c[i], &avl6211cfg[i], i);
+-		if (i == 0 && weteknims.fe[i] == NULL) {
+-			dev_info(&pdev->dev, "No available NIM(s) found ...\n");
+-			return 0;			
++	nim_count = 0;
++	nim_reset();
++	nim_scan();
++	if (!nim_count) {
++		nim_reset();
++		nim_scan();
++	}
++	if (!nim_count)
++		dev_warn(&pdev->dev, "no tuner found\n");
++
++	for (i = 0; i < nim_count; i++) {
++		ret = swdmx_tsin_register(nim_fe[i], ts[i]);
++		if (ret) {
++			dev_err(&pdev->dev, "tuner %u: no frontend: %d\n", i,
++				ret);
++			nim_fe[i]->ops.release(nim_fe[i]);
++			break;
+ 		}
+-		if (weteknims.fe[i] != NULL)
+-			weteknims.total_nims++;		
++		registered++;
+ 	}
+-	
+-	if (weteknims.total_nims > 0)
+-		dev_info(&pdev->dev, "Total Wetek NIM(s) found: %d\n", weteknims.total_nims);
+-	
++	nim_count = registered;
+ 	return 0;
+ }
+-static int nim_dvb_remove(struct platform_device *pdev)
+-{
+-	int i;
+-	
+-	for (i = 0; i < TOTAL_DEMODS; i++) {
+-		if (weteknims.fe[i] != NULL) 
+-			dvb_frontend_detach(weteknims.fe[i]);
+-	}
+ 
+-	for (i = 0; i < TOTAL_I2C; i++) {
+-		if (weteknims.i2c[i] != NULL)
+-			i2c_put_adapter(weteknims.i2c[i]);
++static int nim_remove(struct platform_device *pdev)
++{
++	unsigned int i;
++
++	swdmx_tsin_unregister_all();
++	for (i = 0; i < nim_count; i++)
++		dvb_frontend_detach(nim_fe[i]);
++	nim_count = 0;
++	for (i = 0; i < NIM_BUSES; i++) {
++		amlogic_gpio_direction_output(gpio_lnb[i], 0, NIM_OWNER);
++		amlogic_gpio_free(gpio_lnb[i], NIM_OWNER);
++		i2c_put_adapter(nim_i2c[i]);
+ 	}
+-#ifdef CONFIG_ARM64
+-	gpio_free(weteknims.fec_reset);
+-	gpio_free(weteknims.power_ctrl);
+-#else
+-	amlogic_gpio_free(GPIOD_8, "nimdetect");
+-	amlogic_gpio_free(GPIOAO_8, "nimdetect");
+-	amlogic_gpio_free(GPIOAO_9, "nimdetect");
+-#endif	
+-#ifdef CONFIG_ARM64
+-	devm_pinctrl_put(weteknims.ts[0].pinctrl);
+-	reset_control_assert(dvb_uparsertop_reset_ctl);
+-	reset_control_assert(dvb_ahbarb0_reset_ctl);
+-	reset_control_assert(dvb_afifo_reset_ctl);
+-	reset_control_assert(dvb_demux_reset_ctl);
+-#else	
+-	nim_dvb_pinctrl_put(&weteknims);
+-#endif	
++	amlogic_gpio_free(GPIO_FEC_RESET, NIM_OWNER);
+ 	return 0;
+ }
+-#ifndef CONFIG_ARM64
+-static int wetekcard_probe(struct platform_device *pdev)
+-{
+-	if (pdev->dev.of_node)
+-		weteknims.card_pinctrl = devm_pinctrl_get_select_default(&pdev->dev);
+ 
+-	return 0;
+-}
+-static int wetekcard_remove(struct platform_device *pdev)
+-{
+-	if(weteknims.card_pinctrl)
+-		devm_pinctrl_put(weteknims.card_pinctrl);
+-	return 0;
+-}
+-#endif
+-static const struct of_device_id nim_dvb_dt_match[] = {
+-	{
+-		.compatible = "amlogic,dvb",
+-	},
+-	{},
++static const struct of_device_id nim_match[] = {
++	{ .compatible = "wetek,play-tuners" },
++	{ },
+ };
+-static struct platform_driver nim_dvb_detection = {
+-	.probe		= nim_dvb_probe,
+-	.remove		= nim_dvb_remove,
+-	.driver		= {
+-		.name	= "wetek-dvb",
+-		.owner	= THIS_MODULE,
+-		.of_match_table = nim_dvb_dt_match,
+-	}
+-};
+-#ifndef CONFIG_ARM64
+-static const struct of_device_id wetekcard_dt_match[]={
+-	{	.compatible = "amlogic,smartcard",
++MODULE_DEVICE_TABLE(of, nim_match);
++
++/* the pins of both transport streams come with the "default" pinctrl state */
++static struct platform_driver nim_driver = {
++	.probe = nim_probe,
++	.remove = nim_remove,
++	.driver = {
++		.name = "wetek-dvb",
++		.owner = THIS_MODULE,
++		.of_match_table = nim_match,
+ 	},
+-	{},
+ };
++module_platform_driver(nim_driver);
+ 
+-static struct platform_driver wetekcard_driver = {
+-	.probe		= wetekcard_probe,
+-    .remove		= wetekcard_remove,
+-	.driver		= {
+-		.name	= "wetek-card",
+-		.owner	= THIS_MODULE,
+-		.of_match_table = wetekcard_dt_match,
+-	}
+-};
+-#endif
+-
+-int __init nim_dvb_init(void)
+-{
+-	int ret;
+-	
+-	memset(&weteknims, 0, sizeof(struct wetek_nims));
+-	
+-	ret = platform_driver_register(&nim_dvb_detection);
+-#ifndef CONFIG_ARM64	
+-	if (!ret)
+-		return platform_driver_register(&wetekcard_driver);
+-#endif		
+-	return ret;
+-}
+-void __exit nim_dvb_exit(void)
+-{
+-	platform_driver_unregister(&nim_dvb_detection);
+-#ifndef CONFIG_ARM64
+-	platform_driver_unregister(&wetekcard_driver);
+-#endif	
+-}
+-
+-module_init(nim_dvb_init);
+-module_exit(nim_dvb_exit);
+-
+-MODULE_DESCRIPTION("Wetek NIMs DVB detection");
++MODULE_DESCRIPTION("WeTek Play tuners");
+ MODULE_AUTHOR("Sasa Savic <sasa.savic.sr@gmail.com>");
++MODULE_FIRMWARE("dvb-fe-avl6211.fw");
++MODULE_FIRMWARE("dvb-fe-mn88436-atsc.fw");
++MODULE_FIRMWARE("dvb-fe-mn88436-pseq.fw");
+ MODULE_LICENSE("GPL");
+diff --git a/drivers/amlogic/wetek/nimdetect.h b/drivers/amlogic/wetek/nimdetect.h
+index ea38c825..14b11660 100644
+--- a/drivers/amlogic/wetek/nimdetect.h
++++ b/drivers/amlogic/wetek/nimdetect.h
+@@ -1,54 +1,7 @@
+-/*
+- * Wetek NIM tuner(s) detection
+- *
+- * Copyright (C) 2014 Sasa Savic <sasa.savic.sr@gmail.com>
+- *
+- *    This program is free software; you can redistribute it and/or modify
+- *    it under the terms of the GNU General Public License as published by
+- *    the Free Software Foundation; either version 2 of the License, or
+- *    (at your option) any later version.
+- *
+- *    This program is distributed in the hope that it will be useful,
+- *    but WITHOUT ANY WARRANTY; without even the implied warranty of
+- *    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+- *    GNU General Public License for more details.
+- *
+- *    You should have received a copy of the GNU General Public License along
+- *    with this program; if not, write to the Free Software Foundation, Inc.,
+- *    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+- */
+- 
+ #ifndef __NIMDETECT_H
+ #define __NIMDETECT_H
+ 
+-#include <linux/kernel.h>
+-#include <linux/module.h>
+-#include <linux/init.h>
+-#include <linux/dvb/version.h>
+-#include <linux/platform_device.h>
+-#include "dvb_frontend.h"
+-
+-struct ts_input {
+-	int                  mode;
+-	struct pinctrl      *pinctrl;
+-	int                  control;
+-};
+-
+-struct wetek_nims {
+-	struct dvb_frontend 	*fe[2];
+-	struct i2c_adapter 		*i2c[2];	
+-	struct ts_input	   		ts[3];
+-	struct device       	*dev;
+-	struct platform_device  *pdev;
+-	struct pinctrl      	*card_pinctrl;
+-	u32 total_nims;
+-#ifdef CONFIG_ARM64
+-	int fec_reset;
+-	int power_ctrl;
+-#endif
+-};
+-
+-void get_nims_infos(struct wetek_nims *p);
++/* the LNB supply of an AVL6211, for its driver */
+ int set_external_vol_gpio(int *demod_id, int on);
+ 
+ #endif /* __NIMDETECT_H */

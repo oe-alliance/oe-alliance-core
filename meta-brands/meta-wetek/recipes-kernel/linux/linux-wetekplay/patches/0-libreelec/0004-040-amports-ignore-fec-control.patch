@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 21:11:33 +0000
+Subject: [PATCH 04/48] LibreELEC 9.0 WeTek_Play:
+ 040-amports_ignore_fec_control
+
+---
+ drivers/amlogic/amports/esparser.c | 3 +++
+ drivers/amlogic/amports/psparser.c | 4 ++++
+ drivers/amlogic/amports/rmparser.c | 3 +++
+ 3 files changed, 10 insertions(+)
+
+diff --git a/drivers/amlogic/amports/esparser.c b/drivers/amlogic/amports/esparser.c
+index cbb2fff4..43648dd1 100755
+--- a/drivers/amlogic/amports/esparser.c
++++ b/drivers/amlogic/amports/esparser.c
+@@ -295,10 +295,13 @@ s32 esparser_init(struct stream_buf_s *buf)
+         WRITE_MPEG_REG(RESET1_REGISTER, RESET_PARSER);
+ 
+         /* TS data path */
++		/* Ignore FEC control for WetekPlay */
++#ifndef CONFIG_WETEK
+ #ifndef CONFIG_AM_DVB
+         WRITE_MPEG_REG(FEC_INPUT_CONTROL, 0);
+ #else
+         tsdemux_set_reset_flag();
++#endif
+ #endif
+         CLEAR_MPEG_REG_MASK(TS_HIU_CTL, 1 << USE_HI_BSF_INTERFACE);
+         CLEAR_MPEG_REG_MASK(TS_HIU_CTL_2, 1 << USE_HI_BSF_INTERFACE);
+diff --git a/drivers/amlogic/amports/psparser.c b/drivers/amlogic/amports/psparser.c
+index 207458b8..35393b6d 100755
+--- a/drivers/amlogic/amports/psparser.c
++++ b/drivers/amlogic/amports/psparser.c
+@@ -891,11 +891,15 @@ s32 psparser_init(u32 vid, u32 aid, u32 sid)
+     WRITE_MPEG_REG(RESET1_REGISTER, RESET_PARSER);
+ 
+     /* TS data path */
++		/* Ignore FEC control for WetekPlay */
++#ifndef CONFIG_WETEK
+ #ifndef CONFIG_AM_DVB
+     WRITE_MPEG_REG(FEC_INPUT_CONTROL, 0);
+ #else
+     tsdemux_set_reset_flag();
+ #endif
++#endif
++
+     CLEAR_MPEG_REG_MASK(TS_HIU_CTL, 1 << USE_HI_BSF_INTERFACE);
+     CLEAR_MPEG_REG_MASK(TS_HIU_CTL_2, 1 << USE_HI_BSF_INTERFACE);
+     CLEAR_MPEG_REG_MASK(TS_HIU_CTL_3, 1 << USE_HI_BSF_INTERFACE);
+diff --git a/drivers/amlogic/amports/rmparser.c b/drivers/amlogic/amports/rmparser.c
+index fbc364f7..d7f12bfa 100755
+--- a/drivers/amlogic/amports/rmparser.c
++++ b/drivers/amlogic/amports/rmparser.c
+@@ -80,10 +80,13 @@ s32 rmparser_init(void)
+     WRITE_MPEG_REG(RESET1_REGISTER, RESET_PARSER);
+ 
+     /* TS data path */
++	/* Ignore FEC control for WetekPlay */
++#ifndef CONFIG_WETEK
+ #ifndef CONFIG_AM_DVB
+     WRITE_MPEG_REG(FEC_INPUT_CONTROL, 0);
+ #else
+     tsdemux_set_reset_flag();
++#endif
+ #endif
+     CLEAR_MPEG_REG_MASK(TS_HIU_CTL, 1 << USE_HI_BSF_INTERFACE);
+     CLEAR_MPEG_REG_MASK(TS_HIU_CTL_2, 1 << USE_HI_BSF_INTERFACE);

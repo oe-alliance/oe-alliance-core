@@ -69,6 +69,7 @@ ENIGMA2_CORE_EXTENDED_PLUGINS = "\
     ${@bb.utils.contains("MACHINE_FEATURES", "himedia", "enigma2-plugin-systemplugins-servicehisilicon", "", d)} \
     "
 
+RDEPENDS:${PN}:remove:openbh = "enigma2-plugin-systemplugins-servicehisilicon"
 RDEPENDS:${PN}:remove:openvix = "enigma2-plugin-systemplugins-servicehisilicon"
 
 RRECOMMENDS:${PN} = "\

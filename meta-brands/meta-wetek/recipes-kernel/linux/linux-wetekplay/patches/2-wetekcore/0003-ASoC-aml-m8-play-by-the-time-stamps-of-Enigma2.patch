@@ -1,0 +1,3026 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 22:34:55 +0000
+Subject: [PATCH 03/23] ASoC: aml: m8: play by the time stamps of Enigma2
+
+The avsync of the Meson6 moves up, the I2S output of the Meson8 uses it too:
+start, padding and drops by the DVB system time clock, a trim of both audio
+clocks, AC-3, E-AC-3 and DTS through the first PCM device. The jiffies timer
+replaces the hardware timer with its 10000 interrupts a second.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/dreamaudio.c |   2 +-
+ sound/soc/aml/Kconfig                |   6 +
+ sound/soc/aml/Makefile               |   3 +
+ sound/soc/aml/aml_avsync.c           | 768 +++++++++++++++++++++++++++
+ sound/soc/aml/aml_avsync.h           | 131 +++++
+ sound/soc/aml/aml_avsync_i2s.c       | 212 ++++++++
+ sound/soc/aml/m6/Makefile            |   2 +-
+ sound/soc/aml/m6/aml_avsync.c        | 755 --------------------------
+ sound/soc/aml/m6/aml_avsync.h        | 122 -----
+ sound/soc/aml/m6/aml_pcm.c           | 192 +------
+ sound/soc/aml/m8/aml_audio_hw.c      |  30 +-
+ sound/soc/aml/m8/aml_audio_hw.h      |   3 +
+ sound/soc/aml/m8/aml_i2s.c           | 246 ++++-----
+ sound/soc/aml/m8/aml_i2s_dai.c       |  58 +-
+ sound/soc/aml/m8/aml_spdif_dai.c     |  77 +--
+ 15 files changed, 1339 insertions(+), 1268 deletions(-)
+ create mode 100644 sound/soc/aml/aml_avsync.c
+ create mode 100644 sound/soc/aml/aml_avsync.h
+ create mode 100644 sound/soc/aml/aml_avsync_i2s.c
+ delete mode 100644 sound/soc/aml/m6/aml_avsync.c
+ delete mode 100644 sound/soc/aml/m6/aml_avsync.h
+
+diff --git a/drivers/amlogic/enigma2/dreamaudio.c b/drivers/amlogic/enigma2/dreamaudio.c
+index 5042d56e..378447be 100644
+--- a/drivers/amlogic/enigma2/dreamaudio.c
++++ b/drivers/amlogic/enigma2/dreamaudio.c
+@@ -36,7 +36,7 @@
+ #include "dvb_stc.h"
+ #include "e2_compat.h"
+ 
+-#include "../../../sound/soc/aml/m6/aml_avsync.h"
++#include "../../../sound/soc/aml/aml_avsync.h"
+ 
+ #define TS_SIZE		188
+ /* a few seconds of a high bitrate audio stream */
+diff --git a/sound/soc/aml/Kconfig b/sound/soc/aml/Kconfig
+index bed2423b..404866b8 100755
+--- a/sound/soc/aml/Kconfig
++++ b/sound/soc/aml/Kconfig
+@@ -1,6 +1,11 @@
++# the output paced by the DVB system time clock
++config SND_AML_AVSYNC
++	tristate
++
+ menuconfig SND_AML_M6_SOC
+ 	tristate "Audio for Amlogic Meson6 SoC"
+ 	depends on PLAT_MESON
++	select SND_AML_AVSYNC
+ 	help
+ 	  Say Y or M if you want to add support for codecs attached to
+ 	  the Amlogic I2S interface. You will also need
+@@ -9,6 +14,7 @@ menuconfig SND_AML_M6_SOC
+ menuconfig SND_AML_M8_SOC
+ 	tristate "Audio for Amlogic Meson8 SoC"
+ 	depends on PLAT_MESON
++	select SND_AML_AVSYNC
+ 	help
+ 	  Say Y or M if you want to add support for codecs attached to
+ 	  the Amlogic I2S interface. You will also need
+diff --git a/sound/soc/aml/Makefile b/sound/soc/aml/Makefile
+index 469a4f12..9eec834f 100755
+--- a/sound/soc/aml/Makefile
++++ b/sound/soc/aml/Makefile
+@@ -1,2 +1,5 @@
++obj-$(CONFIG_SND_AML_AVSYNC)	+= snd-soc-aml-avsync.o
+ obj-$(CONFIG_SND_AML_M6_SOC)	+= m6/
+ obj-$(CONFIG_SND_AML_M8_SOC)	+= m8/
++
++snd-soc-aml-avsync-objs := aml_avsync.o aml_avsync_i2s.o
+diff --git a/sound/soc/aml/aml_avsync.c b/sound/soc/aml/aml_avsync.c
+new file mode 100644
+index 00000000..2f98c81b
+--- /dev/null
++++ b/sound/soc/aml/aml_avsync.c
+@@ -0,0 +1,768 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Audio output paced by the DVB system time clock (dvb_stc), the clock the
++ * video output presents its frames by. Userspace passes the PTS of the
++ * data it writes; the start of the output is held until the first frame
++ * is due, late data is dropped and the output clock is trimmed to follow
++ * the system clock.
++ *
++ * The avsync of the newer boxes of openATV (aiu-avsync.c of the Amlogic AIU
++ * on mainline, sunxi-avsync.c), which goes back to the GTMedia GTX kernel,
++ * for the AIU of the Meson6 and the Meson8 and Linux 3.10.
++ */
++
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <sound/pcm.h>
++
++#include "../../../drivers/media/dvb-core/dvb_stc.h"
++#include "../../../drivers/media/dvb-core/e2_compat.h"
++
++#include "aml_avsync.h"
++
++/* audio plays this much ahead of the system clock */
++static int avsync_offset_ms = -8;
++module_param(avsync_offset_ms, int, 0644);
++MODULE_PARM_DESC(avsync_offset_ms, "audio lead over the system clock in ms");
++
++static int avsync_debug;
++
++int aml_avsync_delay_pcm;
++EXPORT_SYMBOL_GPL(aml_avsync_delay_pcm);
++int aml_avsync_delay_raw;
++EXPORT_SYMBOL_GPL(aml_avsync_delay_raw);
++module_param(avsync_debug, int, 0644);
++MODULE_PARM_DESC(avsync_debug, "1: log the clock trim, 2: also the timing of each write");
++
++#define LATE_DROP_US		20000
++#define EARLY_FIX_US		20000
++/* a live stream comes in real time: run its clock this far behind the audio
++ * when its first audio comes this late
++ */
++#define LIVE_MARGIN_US		500000
++#define LIVE_LATE_US		200000
++#define EARLY_RESTART_US	40000
++#define TIMING_LIMIT_US		2000000
++#define PLAYER_LATE_LIMIT_US	10000000
++#define DROP_MARGIN_US		5000
++#define TRIM_INTERVAL_MS	500
++#define TRIM_KP			50
++#define TRIM_KI			5
++#define TRIM_INTEG_MAX		300
++#define TRIM_PPM_MAX		500
++#define RESTART_HOLDOFF_MS	2000
++#define GATE_MAX_MS		1000
++/* audio this far ahead holds the output until it is due */
++#define GATE_EARLY_US		4000000
++#define GATE_LEAD_US		3000
++#define GATE_POLL_MS		10
++/* demux audio this far behind the system clock is skipped, in 90 kHz */
++#define STALE_PTS		(90 * 200)
++
++static bool avsync_gate_wait(struct aml_avsync *s, s64 *wait_us);
++
++/* the paced outputs, for the PTS the DVB audio device reports */
++#define AVSYNC_OUTPUTS		4
++static struct aml_avsync *avsync_outputs[AVSYNC_OUTPUTS];
++static DEFINE_SPINLOCK(avsync_outputs_lock);
++
++/*
++ * The held output starts when the first written frame is due, GATE_EARLY_US
++ * ahead at most. A full buffer gets no more writes to work that out on: the
++ * timer looks again until the system clock is usable, GATE_MAX_MS at most.
++ */
++static enum hrtimer_restart avsync_gate_fn(struct hrtimer *t)
++{
++	struct aml_avsync *s = container_of(t, struct aml_avsync, gate);
++	unsigned long flags;
++	ktime_t now, next;
++	s64 wait_us;
++
++	spin_lock_irqsave(&s->lock, flags);
++	if (s->gating) {
++		now = ktime_get();
++		if (ktime_before(now, s->gate_until)) {
++			next = ktime_set(0, 0);
++			if (!avsync_gate_wait(s, &wait_us)) {
++				next = ktime_add_ms(now, GATE_POLL_MS);
++				if (ktime_after(next, s->gate_until))
++					next = s->gate_until;
++			} else if (wait_us > 0) {
++				/* a known start time holds the output past GATE_MAX_MS */
++				next = ktime_add_us(now, wait_us);
++				if (ktime_after(next, s->gate_until))
++					s->gate_until = next;
++			}
++			if (ktime_to_ns(next)) {
++				s->start_at = next;
++				hrtimer_set_expires(t, next);
++				spin_unlock_irqrestore(&s->lock, flags);
++				return HRTIMER_RESTART;
++			}
++		}
++		s->gating = false;
++		s->started = true;
++		s->ops->start(s->priv);
++	}
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	return HRTIMER_NORESTART;
++}
++
++void aml_avsync_init(struct aml_avsync *s, const struct aml_avsync_ops *ops,
++		     void *priv)
++{
++	unsigned long flags;
++	int i;
++
++	memset(s, 0, sizeof(*s));
++	spin_lock_init(&s->lock);
++	s->ops = ops;
++	s->priv = priv;
++	s->next_pts = -1;
++	hrtimer_init(&s->gate, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
++	s->gate.function = avsync_gate_fn;
++
++	spin_lock_irqsave(&avsync_outputs_lock, flags);
++	for (i = 0; i < AVSYNC_OUTPUTS; i++) {
++		if (!avsync_outputs[i]) {
++			avsync_outputs[i] = s;
++			break;
++		}
++	}
++	spin_unlock_irqrestore(&avsync_outputs_lock, flags);
++}
++EXPORT_SYMBOL_GPL(aml_avsync_init);
++
++void aml_avsync_exit(struct aml_avsync *s)
++{
++	unsigned long flags;
++	int i;
++
++	hrtimer_cancel(&s->gate);
++
++	spin_lock_irqsave(&avsync_outputs_lock, flags);
++	for (i = 0; i < AVSYNC_OUTPUTS; i++)
++		if (avsync_outputs[i] == s)
++			avsync_outputs[i] = NULL;
++	spin_unlock_irqrestore(&avsync_outputs_lock, flags);
++}
++EXPORT_SYMBOL_GPL(aml_avsync_exit);
++
++void aml_avsync_prepare(struct aml_avsync *s,
++			struct snd_pcm_substream *substream, bool raw,
++			unsigned int rate)
++{
++	unsigned long flags;
++
++	hrtimer_cancel(&s->gate);
++
++	spin_lock_irqsave(&s->lock, flags);
++	s->substream = substream;
++	s->gating = false;
++	s->started = false;
++	s->start_at = ktime_set(0, 0);
++	s->next_pts = -1;
++	s->last_pts = -1;
++	s->reported = false;
++	s->mapped = false;
++	s->shift = 0;
++	s->ptr_shift = 0;
++	s->last_phys = 0;
++	s->rate = rate;
++	s->quantum = raw ? max(1536U * rate / 48000, 1U) : 1;
++	s->raw = raw;
++	s->burst = 0;
++	s->pending = 0;
++	s->err_sum = 0;
++	s->err_cnt = 0;
++	s->integ = 0;
++	s->late_done = false;
++	s->trim_at = ktime_get();
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	/* hw_params may have reset the output clock */
++	if (s->ppm)
++		s->ops->set_ppm(s->priv, s->ppm);
++}
++EXPORT_SYMBOL_GPL(aml_avsync_prepare);
++
++/* the PCM is closed: its runtime goes, the clock follows the PCR again */
++void aml_avsync_close(struct aml_avsync *s)
++{
++	unsigned long flags;
++
++	hrtimer_cancel(&s->gate);
++	spin_lock_irqsave(&s->lock, flags);
++	s->substream = NULL;
++	s->gating = false;
++	s->started = false;
++	s->mapped = false;
++	s->next_pts = -1;
++	s->sysclock = false;
++	spin_unlock_irqrestore(&s->lock, flags);
++}
++EXPORT_SYMBOL_GPL(aml_avsync_close);
++
++/* true: start the output now, false: the gate timer starts it */
++bool aml_avsync_trigger_start(struct aml_avsync *s)
++{
++	unsigned long flags;
++	ktime_t now = ktime_get();
++	ktime_t at;
++	bool start = true;
++
++	spin_lock_irqsave(&s->lock, flags);
++	if (s->mapped) {
++		/* without a start time yet the system clock is not usable, look
++		 * again shortly */
++		at = ktime_to_ns(s->start_at) ? s->start_at :
++			ktime_add_ms(now, GATE_POLL_MS);
++		if (ktime_after(at, now)) {
++			s->gating = true;
++			s->gate_until = ktime_add_ms(now, GATE_MAX_MS);
++			hrtimer_start(&s->gate, at, HRTIMER_MODE_ABS);
++			start = false;
++		}
++	}
++	if (start)
++		s->started = true;
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	return start;
++}
++EXPORT_SYMBOL_GPL(aml_avsync_trigger_start);
++
++void aml_avsync_trigger_stop(struct aml_avsync *s)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&s->lock, flags);
++	s->gating = false;
++	s->started = false;
++	spin_unlock_irqrestore(&s->lock, flags);
++	hrtimer_try_to_cancel(&s->gate);
++}
++EXPORT_SYMBOL_GPL(aml_avsync_trigger_stop);
++
++bool aml_avsync_gating(struct aml_avsync *s)
++{
++	return READ_ONCE(s->gating);
++}
++EXPORT_SYMBOL_GPL(aml_avsync_gating);
++
++void aml_avsync_set_pts(struct aml_avsync *s, s64 pts)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&s->lock, flags);
++	s->next_pts = pts;
++	spin_unlock_irqrestore(&s->lock, flags);
++}
++EXPORT_SYMBOL_GPL(aml_avsync_set_pts);
++
++void aml_avsync_set_sysclock(struct aml_avsync *s, bool on)
++{
++	WRITE_ONCE(s->sysclock, on);
++}
++EXPORT_SYMBOL_GPL(aml_avsync_set_sysclock);
++
++/* a player in pause: hold the system clock */
++void aml_avsync_hold_clock(bool hold)
++{
++	dvb_stc_hold(hold);
++}
++EXPORT_SYMBOL_GPL(aml_avsync_hold_clock);
++
++/*
++ * Audio of a demux PES this far behind the system clock comes too late to
++ * play with the picture.
++ */
++bool aml_avsync_stale(u32 pts)
++{
++	struct dvb_stc_sample stc;
++
++	if (dvb_stc_read(&stc) || !(stc.flags & DVB_STC_PCR) ||
++	    (stc.flags & DVB_STC_STALE))
++		return false;
++
++	return (s32)(pts - (u32)stc.stc) < -STALE_PTS;
++}
++EXPORT_SYMBOL_GPL(aml_avsync_stale);
++
++/* PTS of the frame the first started, paced output plays */
++int aml_avsync_output_pts(u64 *pts)
++{
++	unsigned long flags;
++	int i, ret = -ENODATA;
++
++	spin_lock_irqsave(&avsync_outputs_lock, flags);
++	for (i = 0; i < AVSYNC_OUTPUTS && ret; i++)
++		if (avsync_outputs[i])
++			ret = aml_avsync_get_pts(avsync_outputs[i], pts);
++	spin_unlock_irqrestore(&avsync_outputs_lock, flags);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(aml_avsync_output_pts);
++
++void aml_avsync_get_status(struct aml_avsync *s, long *val, int n)
++{
++	long v[7];
++
++	v[0] = s->last_err_us;
++	v[1] = s->ppm;
++	v[2] = s->shift;
++	v[3] = s->drops;
++	v[4] = s->restarts;
++	v[5] = (s->gating ? 1 : 0) | (s->started ? 2 : 0) | (s->mapped ? 4 : 0);
++	v[6] = s->inserts;
++	memcpy(val, v, sizeof(long) * min_t(int, n, ARRAY_SIZE(v)));
++}
++EXPORT_SYMBOL_GPL(aml_avsync_get_status);
++
++/* ALSA position of the output: DMA position plus the frames dropped */
++snd_pcm_uframes_t aml_avsync_pointer(struct aml_avsync *s,
++				     struct snd_pcm_runtime *runtime,
++				     snd_pcm_uframes_t phys)
++{
++	snd_pcm_sframes_t size = runtime->buffer_size;
++	snd_pcm_sframes_t shift = READ_ONCE(s->shift);
++	snd_pcm_sframes_t played = ((snd_pcm_sframes_t)phys -
++		(snd_pcm_sframes_t)s->last_phys + size) % size;
++
++	if (shift > s->ptr_shift)
++		s->ptr_shift = shift;
++	else if (shift < s->ptr_shift)
++		s->ptr_shift = max(shift, s->ptr_shift - played);
++	s->last_phys = phys;
++
++	return ((snd_pcm_sframes_t)phys + s->ptr_shift % size + size) % size;
++}
++EXPORT_SYMBOL_GPL(aml_avsync_pointer);
++
++int aml_avsync_get_pts(struct aml_avsync *s, u64 *pts)
++{
++	struct snd_pcm_substream *substream;
++	unsigned long flags;
++	s64 frames;
++	int ret = -ENODATA;
++
++	spin_lock_irqsave(&s->lock, flags);
++	substream = s->substream;
++	if (s->started && s->mapped && s->rate && substream &&
++	    substream->runtime) {
++		/* negative while the mapped frame is not played yet: signed
++		 * at the size of the positions, which is 32 bits here */
++		frames = (snd_pcm_sframes_t)(substream->runtime->status->hw_ptr -
++					     s->map_frame);
++		*pts = (s->map_pts + div_s64(frames * 90000, s->rate)) &
++			0x1ffffffffULL;
++		ret = 0;
++	}
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(aml_avsync_get_pts);
++
++static snd_pcm_uframes_t us_to_frames(struct aml_avsync *s, s64 us)
++{
++	return div_u64((u64)us * s->rate, 1000000);
++}
++
++static s64 frames_to_us(struct aml_avsync *s, s64 frames)
++{
++	return div_s64(frames * 1000000, s->rate);
++}
++
++static void avsync_trim(struct aml_avsync *s, ktime_t now, s64 err_us)
++{
++	s64 avg_us;
++	int ppm;
++
++	s->err_sum += err_us;
++	s->err_cnt++;
++	if (ktime_ms_delta(now, s->trim_at) < TRIM_INTERVAL_MS)
++		return;
++
++	/* late: run faster; the integral follows a stream whose audio does
++	 * not run at the rate its PTS say
++	 */
++	avg_us = div_s64(s->err_sum, s->err_cnt);
++	s->integ = clamp_t(int, s->integ + div_s64(avg_us * TRIM_KI, 1000),
++			   -TRIM_INTEG_MAX, TRIM_INTEG_MAX);
++	ppm = clamp_t(int, div_s64(avg_us * TRIM_KP, 1000) + s->integ,
++		      -TRIM_PPM_MAX, TRIM_PPM_MAX);
++	if (abs(ppm - s->ppm) >= 2) {
++		if (avsync_debug)
++			pr_info("avsync: err %lldus ppm %d integ %d\n",
++				avg_us, ppm, s->integ);
++		s->ppm = ppm;
++		s->ops->set_ppm(s->priv, ppm);
++	}
++	s->err_sum = 0;
++	s->err_cnt = 0;
++	s->trim_at = now;
++}
++
++static void avsync_trim_reset(struct aml_avsync *s, ktime_t now)
++{
++	s->err_sum = 0;
++	s->err_cnt = 0;
++	s->trim_at = now;
++}
++
++/*
++ * The system clock: locked to the demux PCR for live TV; for media
++ * playback (sysclock) a free-running clock that the first audio or video
++ * of the player starts. Not usable while held (pause) or without PCRs.
++ */
++static bool avsync_scr(struct aml_avsync *s, u32 *scr)
++{
++	struct dvb_stc_sample stc;
++
++	if (dvb_stc_read(&stc))
++		return false;
++	if (stc.flags & (DVB_STC_HOLD | DVB_STC_STALE))
++		return false;
++	if (!(stc.flags & DVB_STC_PCR) && !READ_ONCE(s->sysclock))
++		return false;
++
++	*scr = (u32)stc.stc;
++	return true;
++}
++
++/* media playback without a running clock: the audio starts it */
++static void avsync_start_clock(struct aml_avsync *s, u64 pts, s64 lead_us)
++{
++	struct dvb_stc_sample stc;
++
++	if (!READ_ONCE(s->sysclock) || dvb_stc_read(&stc) != -ENODATA)
++		return;
++
++	/* modulo 33 bits, which is what the clock and the PTS have */
++	dvb_stc_set(pts - div_s64(lead_us * 9, 100));
++	if (avsync_debug)
++		pr_info("avsync: started the system clock at %llx\n", pts);
++}
++
++/*
++ * The first audio of a live stream in media playback comes late: move the
++ * free-running clock back by margin (90 kHz), once, so that the picture
++ * waits for the audio instead.
++ */
++static bool avsync_audio_late(struct aml_avsync *s, u32 margin)
++{
++	struct dvb_stc_sample stc;
++
++	if (s->late_done || dvb_stc_read(&stc) || (stc.flags & DVB_STC_PCR))
++		return false;
++	if (dvb_stc_set(stc.stc - margin))
++		return false;
++
++	s->late_done = true;
++	return true;
++}
++
++/* s->lock held: until the first written frame is due; false while the
++ * system clock gives no usable time for it */
++static bool avsync_gate_wait(struct aml_avsync *s, s64 *wait_us)
++{
++	struct snd_pcm_substream *substream = s->substream;
++	struct snd_pcm_runtime *runtime;
++	snd_pcm_uframes_t appl;
++	snd_pcm_sframes_t queued;
++	s64 due_us;
++	u32 pts, scr;
++
++	if (!s->mapped || !s->rate || !substream || !substream->runtime ||
++	    !avsync_scr(s, &scr))
++		return false;
++	runtime = substream->runtime;
++	appl = runtime->control->appl_ptr;
++	pts = (u32)s->map_pts +
++		(u32)div_u64((u64)(appl - s->map_frame) * 90000, s->rate);
++	due_us = div_s64((s64)(s32)(pts - scr) * 100, 9) -
++		(s64)(avsync_offset_ms - s->user_offset_ms) * 1000 +
++		div_s64((s64)(s->quantum > 1 ? READ_ONCE(aml_avsync_delay_raw) :
++			      READ_ONCE(aml_avsync_delay_pcm)) * 100, 9);
++	if (due_us < -TIMING_LIMIT_US || due_us > GATE_EARLY_US)
++		return false;
++	queued = (snd_pcm_sframes_t)(appl - runtime->status->hw_ptr) -
++		(s->shift - READ_ONCE(s->ptr_shift));
++	*wait_us = due_us - frames_to_us(s, queued) + GATE_LEAD_US;
++	return true;
++}
++
++/* start the held output at the given time, the gate timer is the fallback */
++static void avsync_set_start(struct aml_avsync *s, ktime_t at)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&s->lock, flags);
++	s->start_at = at;
++	if (s->gating) {
++		/* the time comes from a due frame, GATE_EARLY_US ahead at most */
++		if (ktime_after(at, s->gate_until))
++			s->gate_until = at;
++		hrtimer_start(&s->gate, at, HRTIMER_MODE_ABS);
++	}
++	spin_unlock_irqrestore(&s->lock, flags);
++}
++
++static snd_pcm_uframes_t avsync_ring_pos(struct snd_pcm_runtime *runtime,
++					 snd_pcm_sframes_t frame)
++{
++	snd_pcm_sframes_t size = runtime->buffer_size;
++	snd_pcm_sframes_t pos = frame % size;
++
++	return pos < 0 ? pos + size : pos;
++}
++
++/* silence in the ring, laid out as the output has it */
++static void avsync_zero(struct aml_avsync *s, struct snd_pcm_runtime *runtime,
++			snd_pcm_uframes_t pos, snd_pcm_uframes_t count)
++{
++	snd_pcm_uframes_t first = min(count, runtime->buffer_size - pos);
++
++	s->ops->zero(runtime, pos, first);
++	if (count > first)
++		s->ops->zero(runtime, 0, count - first);
++}
++
++static void avsync_update(struct aml_avsync *s,
++			  struct snd_pcm_substream *substream,
++			  snd_pcm_uframes_t appl, snd_pcm_uframes_t count)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	snd_pcm_sframes_t queued, room;
++	snd_pcm_uframes_t d;
++	unsigned long flags;
++	s64 pts_in, due_us, play_us, err_us;
++	ktime_t now;
++	u32 pts, scr;
++
++	spin_lock_irqsave(&s->lock, flags);
++	pts_in = s->next_pts;
++	s->next_pts = -1;
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	/* frames decoded from one PES packet repeat its PTS */
++	if (pts_in >= 0 && pts_in != s->last_pts) {
++		/* one burst per write: AC-4 and DTS bursts are no 1536 frames */
++		if (s->raw && s->mapped) {
++			d = appl - s->map_frame;
++			if (d == s->burst && d >= 64 && d <= runtime->buffer_size / 4 &&
++			    d != s->quantum) {
++				s->quantum = d;
++				pr_info("avsync: bursts of %lu frames\n", d);
++			}
++			s->burst = d;
++		}
++		s->last_pts = pts_in;
++		s->map_frame = appl;
++		s->map_pts = pts_in & 0x1ffffffffULL;
++		s->mapped = true;
++	}
++	if (!s->mapped || !s->rate)
++		return;
++	if (READ_ONCE(s->sysclock) && !READ_ONCE(s->started)) {
++		queued = (snd_pcm_sframes_t)(appl - runtime->status->hw_ptr) -
++			(s->shift - READ_ONCE(s->ptr_shift));
++		avsync_start_clock(s, s->map_pts +
++				   div_u64((u64)(appl - s->map_frame) * 90000,
++					   s->rate),
++				   frames_to_us(s, queued) + GATE_LEAD_US);
++	}
++	if (!avsync_scr(s, &scr))
++		return;
++
++	now = ktime_get();
++	pts = (u32)s->map_pts +
++		(u32)div_u64((u64)(appl - s->map_frame) * 90000, s->rate);
++	/* when the first frame of this write is due, from now */
++	due_us = div_s64((s64)(s32)(pts - scr) * 100, 9) -
++		(s64)(avsync_offset_ms - s->user_offset_ms) * 1000 +
++		div_s64((s64)(s->quantum > 1 ? READ_ONCE(aml_avsync_delay_raw) :
++			      READ_ONCE(aml_avsync_delay_pcm)) * 100, 9);
++	if (avsync_debug > 1)
++		pr_info_ratelimited("avsync: appl %lu map %lu/%llx pts %x scr %x due %lldus rate %u\n",
++				    appl, s->map_frame, s->map_pts, pts, scr,
++				    due_us, s->rate);
++	/* a player restarts a stream of its own (an audio rendition after an
++	 * inserted ad) and writes its first frames seconds late: drop them
++	 */
++	if (due_us < -(READ_ONCE(s->started) && READ_ONCE(s->sysclock) ?
++		       PLAYER_LATE_LIMIT_US : TIMING_LIMIT_US) ||
++	    due_us > (READ_ONCE(s->started) ? TIMING_LIMIT_US : GATE_EARLY_US))
++		return;
++
++	/* frames ahead of this write in output order */
++	queued = (snd_pcm_sframes_t)(appl - runtime->status->hw_ptr) -
++		(s->shift - READ_ONCE(s->ptr_shift));
++	play_us = frames_to_us(s, queued);
++
++	if (!READ_ONCE(s->started)) {
++		/* the output fetches ahead once started */
++		s64 wait_us = due_us - play_us + GATE_LEAD_US;
++
++		if (wait_us >= 0) {
++			avsync_set_start(s, ktime_add_us(now, wait_us));
++			return;
++		}
++		/* the first audio of a live stream: the clock waits for it;
++		 * audio queued before the clock was valid is no late stream
++		 */
++		if (READ_ONCE(s->sysclock) && -wait_us > LIVE_LATE_US &&
++		    -due_us > LIVE_LATE_US &&
++		    avsync_audio_late(s, (u32)div_u64((LIVE_MARGIN_US - wait_us) * 9, 100))) {
++			avsync_set_start(s, ktime_add_us(now, LIVE_MARGIN_US));
++			return;
++		}
++		/* late: drop what is written and start, the running output
++		 * drops the rest; dropped frames still fill the buffer
++		 */
++		d = roundup(us_to_frames(s, -wait_us), s->quantum);
++		d = min_t(snd_pcm_uframes_t, d, max_t(snd_pcm_sframes_t,
++			  queued + (snd_pcm_sframes_t)count, 0));
++		d = rounddown(d, s->quantum);
++		WRITE_ONCE(s->shift, s->shift + d);
++		if (d)
++			s->drops++;
++		avsync_set_start(s, now);
++		return;
++	}
++
++	err_us = play_us - due_us;
++	s->last_err_us = err_us;
++	if (!s->reported) {
++		s->reported = true;
++		pr_info("avsync: started, %lldus off\n", err_us);
++	}
++
++	if (err_us > LATE_DROP_US || err_us < -EARLY_FIX_US) {
++		/* one stray PTS is no reason to drop or insert */
++		int dir = err_us > 0 ? 1 : -1;
++
++		if (s->pending != dir) {
++			s->pending = dir;
++			s->pending_pts = s->map_pts;
++			return;
++		}
++		if (s->pending_pts == s->map_pts)
++			return;
++	}
++	s->pending = 0;
++
++	if (err_us > LATE_DROP_US) {
++		/* the first audio of a live stream: the clock waits for it */
++		if (READ_ONCE(s->sysclock) && err_us > LIVE_LATE_US &&
++		    -due_us > LIVE_LATE_US &&
++		    avsync_audio_late(s, (u32)div_u64((err_us + LIVE_MARGIN_US) * 9, 100))) {
++			avsync_trim_reset(s, now);
++			return;
++		}
++		/* data written earlier is overwritten */
++		room = queued - (snd_pcm_sframes_t)us_to_frames(s, DROP_MARGIN_US);
++		d = room > 0 ? min_t(snd_pcm_uframes_t,
++				     us_to_frames(s, err_us), room) : 0;
++		/* the reported position jumps by the drop; a jump near the
++		 * buffer size is no progress to ALSA
++		 */
++		d = min_t(snd_pcm_uframes_t, d, runtime->buffer_size / 4);
++		d = rounddown(d, s->quantum);
++		if (!d) {
++			/* less than a burst: the clock trim catches up */
++			avsync_trim(s, now, err_us);
++			return;
++		}
++		WRITE_ONCE(s->shift, s->shift + d);
++		s->drops++;
++		pr_info("avsync: %lldms late, dropped %lu frames\n",
++			div_s64(err_us, 1000), d);
++		avsync_trim_reset(s, now);
++	} else if (err_us < -EARLY_FIX_US) {
++		/* silence before this write, as far as the buffer holds it */
++		room = (snd_pcm_sframes_t)runtime->buffer_size -
++			(snd_pcm_sframes_t)us_to_frames(s, DROP_MARGIN_US) -
++			(queued + (snd_pcm_sframes_t)count);
++		d = room > 0 ? min_t(snd_pcm_uframes_t,
++				     us_to_frames(s, -err_us), room) : 0;
++		d = rounddown(d, s->quantum);
++		if (!d && (us_to_frames(s, -err_us) < s->quantum ||
++			   err_us > -EARLY_RESTART_US)) {
++			/* less than a burst, or no room for silence: the clock
++			 * trim catches up
++			 */
++			avsync_trim(s, now, err_us);
++			return;
++		}
++		if (d) {
++			avsync_zero(s, runtime,
++				    avsync_ring_pos(runtime, appl - s->shift), d);
++			WRITE_ONCE(s->shift, s->shift - d);
++			s->inserts++;
++			pr_info("avsync: %lldms early, inserted %lu frames\n",
++				div_s64(-err_us, 1000), d);
++		} else if (ktime_after(now, s->restart_at)) {
++			s->restarts++;
++			s->restart_at = ktime_add_ms(now, RESTART_HOLDOFF_MS);
++			pr_info("avsync: %lldms early, restarting the output\n",
++				div_s64(-err_us, 1000));
++			snd_pcm_stream_lock_irqsave(substream, flags);
++			if (snd_pcm_running(substream))
++				snd_pcm_stop(substream, SNDRV_PCM_STATE_XRUN);
++			snd_pcm_stream_unlock_irqrestore(substream, flags);
++		}
++		avsync_trim_reset(s, now);
++	} else {
++		avsync_trim(s, now, err_us);
++	}
++}
++
++/*
++ * Before a write: work out where in the ring its first frame goes. The
++ * caller copies count frames there, around the end of the ring if need be.
++ */
++snd_pcm_uframes_t aml_avsync_write(struct aml_avsync *s,
++				   struct snd_pcm_substream *substream,
++				   snd_pcm_uframes_t pos,
++				   snd_pcm_uframes_t count)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++
++	avsync_update(s, substream, runtime->control->appl_ptr, count);
++
++	return avsync_ring_pos(runtime, (snd_pcm_sframes_t)pos - s->shift);
++}
++EXPORT_SYMBOL_GPL(aml_avsync_write);
++
++/*
++ * After the write to dst. After a drop the DMA may run past the data until
++ * the next period interrupt tells ALSA; only the free part of the ring is
++ * silenced, a full ring holds the next data to play there.
++ */
++void aml_avsync_written(struct aml_avsync *s,
++			struct snd_pcm_substream *substream,
++			snd_pcm_uframes_t dst, snd_pcm_uframes_t count)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	snd_pcm_uframes_t size = runtime->buffer_size;
++
++	if (s->shift > READ_ONCE(s->ptr_shift)) {
++		snd_pcm_sframes_t queued = (snd_pcm_sframes_t)
++			(runtime->control->appl_ptr + count -
++			 runtime->status->hw_ptr) -
++			(s->shift - READ_ONCE(s->ptr_shift));
++		snd_pcm_sframes_t room = (snd_pcm_sframes_t)size - queued;
++
++		if (room > 0)
++			avsync_zero(s, runtime, (dst + count) % size,
++				    min_t(snd_pcm_uframes_t, room,
++					  min_t(snd_pcm_uframes_t, s->shift,
++						runtime->period_size)));
++	}
++}
++EXPORT_SYMBOL_GPL(aml_avsync_written);
+diff --git a/sound/soc/aml/aml_avsync.h b/sound/soc/aml/aml_avsync.h
+new file mode 100644
+index 00000000..cb96148c
+--- /dev/null
++++ b/sound/soc/aml/aml_avsync.h
+@@ -0,0 +1,131 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Audio output paced by the DVB system time clock (dvb_stc), the clock the
++ * video output presents its frames by.
++ */
++
++#ifndef _AML_AVSYNC_H
++#define _AML_AVSYNC_H
++
++#include <linux/errno.h>
++#include <linux/hrtimer.h>
++#include <linux/spinlock.h>
++#include <sound/pcm.h>
++
++struct aml_avsync_ops {
++	/* start the output DMA, atomic context */
++	void (*start)(void *priv);
++	/* trim the output clock, process context */
++	void (*set_ppm)(void *priv, int ppm);
++	/* silence frames of the ring, not around its end */
++	void (*zero)(struct snd_pcm_runtime *runtime, snd_pcm_uframes_t pos,
++		     snd_pcm_uframes_t count);
++};
++
++struct aml_avsync {
++	spinlock_t lock;
++	const struct aml_avsync_ops *ops;
++	void *priv;
++	struct snd_pcm_substream *substream;
++	struct hrtimer gate;
++
++	/* timing */
++	bool gating;
++	bool started;
++	ktime_t start_at;
++	ktime_t gate_until;
++	ktime_t restart_at;
++
++	/* PTS of the next written frame, -1 = none */
++	s64 next_pts;
++	s64 last_pts;
++	bool mapped;
++	snd_pcm_uframes_t map_frame;
++	u64 map_pts;
++	unsigned int rate;
++	/*
++	 * Drop granularity in frames, a whole IEC 61937 burst for raw data;
++	 * the frames between two mapped writes, seen twice, give the burst.
++	 */
++	unsigned int quantum;
++	/* a drop or insert waits for the next PTS to confirm the error */
++	int pending;
++	u64 pending_pts;
++	bool raw;
++	snd_pcm_uframes_t burst;
++	/* written data lands this far back: dropped minus inserted frames */
++	snd_pcm_sframes_t shift;
++	/*
++	 * Part of the shift the reported position carries, and the last DMA
++	 * position; dropped frames count as played, inserted ones hold it.
++	 */
++	snd_pcm_sframes_t ptr_shift;
++	snd_pcm_uframes_t last_phys;
++
++	int user_offset_ms;
++	/* the player runs the system clock itself (media playback, no PCR) */
++	bool sysclock;
++	/* the clock was moved back once for late live audio */
++	bool late_done;
++
++	/* clock trim */
++	int ppm;
++	int integ;
++	s64 err_sum;
++	int err_cnt;
++	ktime_t trim_at;
++
++	/* status */
++	bool reported;
++	int last_err_us;
++	unsigned int drops;
++	unsigned int restarts;
++	unsigned int inserts;
++};
++
++void aml_avsync_init(struct aml_avsync *s, const struct aml_avsync_ops *ops,
++		     void *priv);
++void aml_avsync_exit(struct aml_avsync *s);
++/* rate: frames per second the output plays */
++void aml_avsync_prepare(struct aml_avsync *s,
++			struct snd_pcm_substream *substream, bool raw,
++			unsigned int rate);
++void aml_avsync_close(struct aml_avsync *s);
++bool aml_avsync_trigger_start(struct aml_avsync *s);
++void aml_avsync_trigger_stop(struct aml_avsync *s);
++bool aml_avsync_gating(struct aml_avsync *s);
++snd_pcm_uframes_t aml_avsync_write(struct aml_avsync *s,
++				   struct snd_pcm_substream *substream,
++				   snd_pcm_uframes_t pos,
++				   snd_pcm_uframes_t count);
++void aml_avsync_written(struct aml_avsync *s,
++			struct snd_pcm_substream *substream,
++			snd_pcm_uframes_t dst, snd_pcm_uframes_t count);
++void aml_avsync_set_pts(struct aml_avsync *s, s64 pts);
++void aml_avsync_set_sysclock(struct aml_avsync *s, bool on);
++void aml_avsync_get_status(struct aml_avsync *s, long *val, int n);
++snd_pcm_uframes_t aml_avsync_pointer(struct aml_avsync *s,
++				     struct snd_pcm_runtime *runtime,
++				     snd_pcm_uframes_t phys);
++int aml_avsync_get_pts(struct aml_avsync *s, u64 *pts);
++
++/* the ring of the AIU: 32 bytes of each channel in turn (aml_avsync_i2s.c) */
++void aml_avsync_i2s_put(struct snd_pcm_runtime *runtime, snd_pcm_uframes_t pos,
++			const void *from, snd_pcm_uframes_t count);
++void aml_avsync_i2s_zero(struct snd_pcm_runtime *runtime, snd_pcm_uframes_t pos,
++			 snd_pcm_uframes_t count);
++/* the mixer controls of the output, there is one */
++struct snd_soc_platform;
++int aml_avsync_add_controls(struct aml_avsync *s, struct snd_soc_platform *platform);
++
++/* for the DVB audio decoder device */
++void aml_avsync_hold_clock(bool hold);
++bool aml_avsync_stale(u32 pts);
++/* PTS of the frame the running paced output plays */
++int aml_avsync_output_pts(u64 *pts);
++
++/* lipsync delay of the user in 90 kHz, positive plays the audio later */
++extern int aml_avsync_delay_pcm;
++extern int aml_avsync_delay_raw;
++
++#endif /* _AML_AVSYNC_H */
+diff --git a/sound/soc/aml/aml_avsync_i2s.c b/sound/soc/aml/aml_avsync_i2s.c
+new file mode 100644
+index 00000000..6ddd0aa5
+--- /dev/null
++++ b/sound/soc/aml/aml_avsync_i2s.c
+@@ -0,0 +1,212 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * The I2S output of the Amlogic AIU paced by the DVB system time clock: the
++ * parts the PCM drivers of the Meson6 and the Meson8 share. The writer passes
++ * the PTS of its data through the mixer controls below.
++ */
++
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/string.h>
++#include <sound/control.h>
++#include <sound/core.h>
++#include <sound/pcm.h>
++#include <sound/soc.h>
++
++#include "aml_avsync.h"
++
++/* the output the controls belong to */
++static struct aml_avsync *ctl_avsync;
++
++/*
++ * The AIU takes the samples of the channels in turn, 32 bytes of each: 16
++ * frames of 16 bit or 8 frames of 24 and 32 bit. Any frame can be the first.
++ */
++void aml_avsync_i2s_put(struct snd_pcm_runtime *runtime, snd_pcm_uframes_t pos,
++			const void *from, snd_pcm_uframes_t count)
++{
++	unsigned int channels = runtime->channels, ch;
++	snd_pcm_uframes_t i;
++
++	if (runtime->format == SNDRV_PCM_FORMAT_S16_LE) {
++		int16_t *to = (int16_t *)runtime->dma_area;
++		const int16_t *f = from;
++
++		for (i = 0; i < count; i++, pos++) {
++			int16_t *t = to + (pos & ~15UL) * channels + (pos & 15);
++
++			for (ch = 0; ch < channels; ch++, t += 16, f++)
++				*t = *f;
++		}
++	} else {
++		unsigned int shift = runtime->format == SNDRV_PCM_FORMAT_S32_LE ? 8 : 0;
++		int32_t *to = (int32_t *)runtime->dma_area;
++		const int32_t *f = from;
++
++		for (i = 0; i < count; i++, pos++) {
++			int32_t *t = to + (pos & ~7UL) * channels + (pos & 7);
++
++			for (ch = 0; ch < channels; ch++, f++)
++				t[ch * 8] = *f >> shift;
++		}
++	}
++}
++EXPORT_SYMBOL_GPL(aml_avsync_i2s_put);
++
++void aml_avsync_i2s_zero(struct snd_pcm_runtime *runtime, snd_pcm_uframes_t pos,
++			 snd_pcm_uframes_t count)
++{
++	unsigned int block = runtime->format == SNDRV_PCM_FORMAT_S16_LE ? 16 : 8;
++	unsigned int size = 32 / block, ch;
++	char *to = runtime->dma_area;
++
++	while (count) {
++		unsigned int at = pos % block;
++		unsigned int n = min_t(snd_pcm_uframes_t, block - at, count);
++
++		for (ch = 0; ch < runtime->channels; ch++)
++			memset(to + (pos - at) * runtime->channels * size +
++			       ch * 32 + at * size, 0, n * size);
++		pos += n;
++		count -= n;
++	}
++}
++EXPORT_SYMBOL_GPL(aml_avsync_i2s_zero);
++
++static int avsync_pts_info(struct snd_kcontrol *kcontrol,
++			   struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER64;
++	uinfo->count = 1;
++	uinfo->value.integer64.min = 0;
++	uinfo->value.integer64.max = 0x1ffffffffLL;
++	return 0;
++}
++
++static int avsync_pts_get(struct snd_kcontrol *kcontrol,
++			  struct snd_ctl_elem_value *ucontrol)
++{
++	u64 pts;
++
++	if (aml_avsync_get_pts(ctl_avsync, &pts))
++		pts = 0;
++	ucontrol->value.integer64.value[0] = pts;
++	return 0;
++}
++
++/* PTS of the first frame of the next write */
++static int avsync_pts_put(struct snd_kcontrol *kcontrol,
++			  struct snd_ctl_elem_value *ucontrol)
++{
++	aml_avsync_set_pts(ctl_avsync,
++			   ucontrol->value.integer64.value[0]);
++	return 0;
++}
++
++static int avsync_offset_info(struct snd_kcontrol *kcontrol,
++			      struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 1;
++	uinfo->value.integer.min = -1000;
++	uinfo->value.integer.max = 1000;
++	return 0;
++}
++
++static int avsync_offset_get(struct snd_kcontrol *kcontrol,
++			     struct snd_ctl_elem_value *ucontrol)
++{
++	ucontrol->value.integer.value[0] = ctl_avsync->user_offset_ms;
++	return 0;
++}
++
++/* audio delay in ms, positive plays the audio later */
++static int avsync_offset_put(struct snd_kcontrol *kcontrol,
++			     struct snd_ctl_elem_value *ucontrol)
++{
++	long val = ucontrol->value.integer.value[0];
++
++	if (val < -1000 || val > 1000)
++		return -EINVAL;
++	if (ctl_avsync->user_offset_ms == val)
++		return 0;
++	ctl_avsync->user_offset_ms = val;
++	return 1;
++}
++
++static int avsync_clock_get(struct snd_kcontrol *kcontrol,
++			    struct snd_ctl_elem_value *ucontrol)
++{
++	ucontrol->value.integer.value[0] = ACCESS_ONCE(ctl_avsync->sysclock);
++	return 0;
++}
++
++/*
++ * 0: the system clock follows the demux PCR (live TV), 1: a media player
++ * runs it; back to 0 when the output is closed
++ */
++static int avsync_clock_put(struct snd_kcontrol *kcontrol,
++			    struct snd_ctl_elem_value *ucontrol)
++{
++	aml_avsync_set_sysclock(ctl_avsync,
++				!!ucontrol->value.integer.value[0]);
++	return 0;
++}
++
++static int avsync_status_info(struct snd_kcontrol *kcontrol,
++			      struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 7;
++	uinfo->value.integer.min = INT_MIN;
++	uinfo->value.integer.max = INT_MAX;
++	return 0;
++}
++
++/* error us, clock trim ppm, frame shift, drops, restarts, state, inserts */
++static int avsync_status_get(struct snd_kcontrol *kcontrol,
++			     struct snd_ctl_elem_value *ucontrol)
++{
++	aml_avsync_get_status(ctl_avsync, ucontrol->value.integer.value, 7);
++	return 0;
++}
++
++static const struct snd_kcontrol_new aml_avsync_controls[] = {
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "I2S Audio Sync PTS",
++		.info = avsync_pts_info,
++		.get = avsync_pts_get,
++		.put = avsync_pts_put,
++	}, {
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "I2S Audio Sync Offset",
++		.info = avsync_offset_info,
++		.get = avsync_offset_get,
++		.put = avsync_offset_put,
++	}, {
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "I2S Audio Sync Clock",
++		.info = snd_ctl_boolean_mono_info,
++		.get = avsync_clock_get,
++		.put = avsync_clock_put,
++	}, {
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "I2S Audio Sync Status",
++		.access = SNDRV_CTL_ELEM_ACCESS_READ |
++			  SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++		.info = avsync_status_info,
++		.get = avsync_status_get,
++	},
++};
++
++int aml_avsync_add_controls(struct aml_avsync *s, struct snd_soc_platform *platform)
++{
++	ctl_avsync = s;
++	return snd_soc_add_platform_controls(platform, aml_avsync_controls,
++					     ARRAY_SIZE(aml_avsync_controls));
++}
++EXPORT_SYMBOL_GPL(aml_avsync_add_controls);
++
++MODULE_DESCRIPTION("Amlogic I2S output paced by the DVB system time clock");
++MODULE_LICENSE("GPL");
+diff --git a/sound/soc/aml/m6/Makefile b/sound/soc/aml/m6/Makefile
+index 20f4e13c..00e81145 100755
+--- a/sound/soc/aml/m6/Makefile
++++ b/sound/soc/aml/m6/Makefile
+@@ -1,5 +1,5 @@
+ # AML Platform Support
+-snd-soc-aml-pcm-objs := aml_pcm.o aml_avsync.o
++snd-soc-aml-pcm-objs := aml_pcm.o
+ snd-soc-aml-platform-pcm2bt-objs := aml_platform_pcm2bt.o
+ snd-soc-aml-dai-objs := aml_dai.o
+ snd-soc-aml-hw-objs  := aml_audio_hw.o
+diff --git a/sound/soc/aml/m6/aml_avsync.c b/sound/soc/aml/m6/aml_avsync.c
+deleted file mode 100644
+index df59285b..00000000
+--- a/sound/soc/aml/m6/aml_avsync.c
++++ /dev/null
+@@ -1,755 +0,0 @@
+-// SPDX-License-Identifier: GPL-2.0-or-later
+-/*
+- * Audio output paced by the DVB system time clock (dvb_stc), the clock the
+- * video output presents its frames by. Userspace passes the PTS of the
+- * data it writes; the start of the output is held until the first frame
+- * is due, late data is dropped and the output clock is trimmed to follow
+- * the system clock.
+- *
+- * The avsync of the newer boxes of openATV (aiu-avsync.c of the Amlogic AIU
+- * on mainline, sunxi-avsync.c), which goes back to the GTMedia GTX kernel,
+- * for the AIU of the Meson6 and Linux 3.10. The AIU takes 16 bit samples in
+- * blocks of 16 for each channel in turn, aml_pcm.c puts them there.
+- */
+-
+-#include <linux/kernel.h>
+-#include <linux/module.h>
+-#include <linux/mutex.h>
+-#include <sound/pcm.h>
+-
+-#include "../../../../drivers/media/dvb-core/dvb_stc.h"
+-#include "../../../../drivers/media/dvb-core/e2_compat.h"
+-
+-#include "aml_avsync.h"
+-
+-/* audio plays this much ahead of the system clock */
+-static int avsync_offset_ms = -8;
+-module_param(avsync_offset_ms, int, 0644);
+-MODULE_PARM_DESC(avsync_offset_ms, "audio lead over the system clock in ms");
+-
+-static int avsync_debug;
+-
+-int aml_avsync_delay_pcm;
+-EXPORT_SYMBOL_GPL(aml_avsync_delay_pcm);
+-int aml_avsync_delay_raw;
+-EXPORT_SYMBOL_GPL(aml_avsync_delay_raw);
+-module_param(avsync_debug, int, 0644);
+-MODULE_PARM_DESC(avsync_debug, "1: log the clock trim, 2: also the timing of each write");
+-
+-#define LATE_DROP_US		20000
+-#define EARLY_FIX_US		20000
+-/* a live stream comes in real time: run its clock this far behind the audio
+- * when its first audio comes this late
+- */
+-#define LIVE_MARGIN_US		500000
+-#define LIVE_LATE_US		200000
+-#define EARLY_RESTART_US	40000
+-#define TIMING_LIMIT_US		2000000
+-#define PLAYER_LATE_LIMIT_US	10000000
+-#define DROP_MARGIN_US		5000
+-#define TRIM_INTERVAL_MS	500
+-#define TRIM_KP			50
+-#define TRIM_KI			5
+-#define TRIM_INTEG_MAX		300
+-#define TRIM_PPM_MAX		500
+-#define RESTART_HOLDOFF_MS	2000
+-#define GATE_MAX_MS		1000
+-/* audio this far ahead holds the output until it is due */
+-#define GATE_EARLY_US		4000000
+-#define GATE_LEAD_US		3000
+-#define GATE_POLL_MS		10
+-/* demux audio this far behind the system clock is skipped, in 90 kHz */
+-#define STALE_PTS		(90 * 200)
+-
+-static bool avsync_gate_wait(struct aml_avsync *s, s64 *wait_us);
+-
+-/* the paced outputs, for the PTS the DVB audio device reports */
+-#define AVSYNC_OUTPUTS		4
+-static struct aml_avsync *avsync_outputs[AVSYNC_OUTPUTS];
+-static DEFINE_SPINLOCK(avsync_outputs_lock);
+-
+-/*
+- * The held output starts when the first written frame is due, GATE_EARLY_US
+- * ahead at most. A full buffer gets no more writes to work that out on: the
+- * timer looks again until the system clock is usable, GATE_MAX_MS at most.
+- */
+-static enum hrtimer_restart avsync_gate_fn(struct hrtimer *t)
+-{
+-	struct aml_avsync *s = container_of(t, struct aml_avsync, gate);
+-	unsigned long flags;
+-	ktime_t now, next;
+-	s64 wait_us;
+-
+-	spin_lock_irqsave(&s->lock, flags);
+-	if (s->gating) {
+-		now = ktime_get();
+-		if (ktime_before(now, s->gate_until)) {
+-			next = ktime_set(0, 0);
+-			if (!avsync_gate_wait(s, &wait_us)) {
+-				next = ktime_add_ms(now, GATE_POLL_MS);
+-				if (ktime_after(next, s->gate_until))
+-					next = s->gate_until;
+-			} else if (wait_us > 0) {
+-				/* a known start time holds the output past GATE_MAX_MS */
+-				next = ktime_add_us(now, wait_us);
+-				if (ktime_after(next, s->gate_until))
+-					s->gate_until = next;
+-			}
+-			if (ktime_to_ns(next)) {
+-				s->start_at = next;
+-				hrtimer_set_expires(t, next);
+-				spin_unlock_irqrestore(&s->lock, flags);
+-				return HRTIMER_RESTART;
+-			}
+-		}
+-		s->gating = false;
+-		s->started = true;
+-		s->ops->start(s->priv);
+-	}
+-	spin_unlock_irqrestore(&s->lock, flags);
+-
+-	return HRTIMER_NORESTART;
+-}
+-
+-void aml_avsync_init(struct aml_avsync *s, const struct aml_avsync_ops *ops,
+-		     void *priv)
+-{
+-	unsigned long flags;
+-	int i;
+-
+-	memset(s, 0, sizeof(*s));
+-	spin_lock_init(&s->lock);
+-	s->ops = ops;
+-	s->priv = priv;
+-	s->next_pts = -1;
+-	hrtimer_init(&s->gate, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
+-	s->gate.function = avsync_gate_fn;
+-
+-	spin_lock_irqsave(&avsync_outputs_lock, flags);
+-	for (i = 0; i < AVSYNC_OUTPUTS; i++) {
+-		if (!avsync_outputs[i]) {
+-			avsync_outputs[i] = s;
+-			break;
+-		}
+-	}
+-	spin_unlock_irqrestore(&avsync_outputs_lock, flags);
+-}
+-
+-void aml_avsync_exit(struct aml_avsync *s)
+-{
+-	unsigned long flags;
+-	int i;
+-
+-	hrtimer_cancel(&s->gate);
+-
+-	spin_lock_irqsave(&avsync_outputs_lock, flags);
+-	for (i = 0; i < AVSYNC_OUTPUTS; i++)
+-		if (avsync_outputs[i] == s)
+-			avsync_outputs[i] = NULL;
+-	spin_unlock_irqrestore(&avsync_outputs_lock, flags);
+-}
+-
+-void aml_avsync_prepare(struct aml_avsync *s,
+-			struct snd_pcm_substream *substream, bool raw,
+-			unsigned int rate)
+-{
+-	unsigned long flags;
+-
+-	hrtimer_cancel(&s->gate);
+-
+-	spin_lock_irqsave(&s->lock, flags);
+-	s->substream = substream;
+-	s->gating = false;
+-	s->started = false;
+-	s->start_at = ktime_set(0, 0);
+-	s->next_pts = -1;
+-	s->last_pts = -1;
+-	s->reported = false;
+-	s->mapped = false;
+-	s->shift = 0;
+-	s->ptr_shift = 0;
+-	s->last_phys = 0;
+-	s->rate = rate;
+-	s->quantum = raw ? max(1536U * rate / 48000, 1U) : 1;
+-	s->raw = raw;
+-	s->burst = 0;
+-	s->pending = 0;
+-	s->err_sum = 0;
+-	s->err_cnt = 0;
+-	s->integ = 0;
+-	s->late_done = false;
+-	s->trim_at = ktime_get();
+-	spin_unlock_irqrestore(&s->lock, flags);
+-
+-	/* hw_params may have reset the output clock */
+-	if (s->ppm)
+-		s->ops->set_ppm(s->priv, s->ppm);
+-}
+-
+-/* the PCM is closed: its runtime goes, the clock follows the PCR again */
+-void aml_avsync_close(struct aml_avsync *s)
+-{
+-	unsigned long flags;
+-
+-	hrtimer_cancel(&s->gate);
+-	spin_lock_irqsave(&s->lock, flags);
+-	s->substream = NULL;
+-	s->gating = false;
+-	s->started = false;
+-	s->mapped = false;
+-	s->next_pts = -1;
+-	s->sysclock = false;
+-	spin_unlock_irqrestore(&s->lock, flags);
+-}
+-
+-/* true: start the output now, false: the gate timer starts it */
+-bool aml_avsync_trigger_start(struct aml_avsync *s)
+-{
+-	unsigned long flags;
+-	ktime_t now = ktime_get();
+-	ktime_t at;
+-	bool start = true;
+-
+-	spin_lock_irqsave(&s->lock, flags);
+-	if (s->mapped) {
+-		/* without a start time yet the system clock is not usable, look
+-		 * again shortly */
+-		at = ktime_to_ns(s->start_at) ? s->start_at :
+-			ktime_add_ms(now, GATE_POLL_MS);
+-		if (ktime_after(at, now)) {
+-			s->gating = true;
+-			s->gate_until = ktime_add_ms(now, GATE_MAX_MS);
+-			hrtimer_start(&s->gate, at, HRTIMER_MODE_ABS);
+-			start = false;
+-		}
+-	}
+-	if (start)
+-		s->started = true;
+-	spin_unlock_irqrestore(&s->lock, flags);
+-
+-	return start;
+-}
+-
+-void aml_avsync_trigger_stop(struct aml_avsync *s)
+-{
+-	unsigned long flags;
+-
+-	spin_lock_irqsave(&s->lock, flags);
+-	s->gating = false;
+-	s->started = false;
+-	spin_unlock_irqrestore(&s->lock, flags);
+-	hrtimer_try_to_cancel(&s->gate);
+-}
+-
+-bool aml_avsync_gating(struct aml_avsync *s)
+-{
+-	return READ_ONCE(s->gating);
+-}
+-
+-void aml_avsync_set_pts(struct aml_avsync *s, s64 pts)
+-{
+-	unsigned long flags;
+-
+-	spin_lock_irqsave(&s->lock, flags);
+-	s->next_pts = pts;
+-	spin_unlock_irqrestore(&s->lock, flags);
+-}
+-
+-void aml_avsync_set_sysclock(struct aml_avsync *s, bool on)
+-{
+-	WRITE_ONCE(s->sysclock, on);
+-}
+-
+-/* a player in pause: hold the system clock */
+-void aml_avsync_hold_clock(bool hold)
+-{
+-	dvb_stc_hold(hold);
+-}
+-EXPORT_SYMBOL_GPL(aml_avsync_hold_clock);
+-
+-/*
+- * Audio of a demux PES this far behind the system clock comes too late to
+- * play with the picture.
+- */
+-bool aml_avsync_stale(u32 pts)
+-{
+-	struct dvb_stc_sample stc;
+-
+-	if (dvb_stc_read(&stc) || !(stc.flags & DVB_STC_PCR) ||
+-	    (stc.flags & DVB_STC_STALE))
+-		return false;
+-
+-	return (s32)(pts - (u32)stc.stc) < -STALE_PTS;
+-}
+-EXPORT_SYMBOL_GPL(aml_avsync_stale);
+-
+-/* PTS of the frame the first started, paced output plays */
+-int aml_avsync_output_pts(u64 *pts)
+-{
+-	unsigned long flags;
+-	int i, ret = -ENODATA;
+-
+-	spin_lock_irqsave(&avsync_outputs_lock, flags);
+-	for (i = 0; i < AVSYNC_OUTPUTS && ret; i++)
+-		if (avsync_outputs[i])
+-			ret = aml_avsync_get_pts(avsync_outputs[i], pts);
+-	spin_unlock_irqrestore(&avsync_outputs_lock, flags);
+-
+-	return ret;
+-}
+-EXPORT_SYMBOL_GPL(aml_avsync_output_pts);
+-
+-void aml_avsync_get_status(struct aml_avsync *s, long *val, int n)
+-{
+-	long v[7];
+-
+-	v[0] = s->last_err_us;
+-	v[1] = s->ppm;
+-	v[2] = s->shift;
+-	v[3] = s->drops;
+-	v[4] = s->restarts;
+-	v[5] = (s->gating ? 1 : 0) | (s->started ? 2 : 0) | (s->mapped ? 4 : 0);
+-	v[6] = s->inserts;
+-	memcpy(val, v, sizeof(long) * min_t(int, n, ARRAY_SIZE(v)));
+-}
+-
+-/* ALSA position of the output: DMA position plus the frames dropped */
+-snd_pcm_uframes_t aml_avsync_pointer(struct aml_avsync *s,
+-				     struct snd_pcm_runtime *runtime,
+-				     snd_pcm_uframes_t phys)
+-{
+-	snd_pcm_sframes_t size = runtime->buffer_size;
+-	snd_pcm_sframes_t shift = READ_ONCE(s->shift);
+-	snd_pcm_sframes_t played = ((snd_pcm_sframes_t)phys -
+-		(snd_pcm_sframes_t)s->last_phys + size) % size;
+-
+-	if (shift > s->ptr_shift)
+-		s->ptr_shift = shift;
+-	else if (shift < s->ptr_shift)
+-		s->ptr_shift = max(shift, s->ptr_shift - played);
+-	s->last_phys = phys;
+-
+-	return ((snd_pcm_sframes_t)phys + s->ptr_shift % size + size) % size;
+-}
+-
+-int aml_avsync_get_pts(struct aml_avsync *s, u64 *pts)
+-{
+-	struct snd_pcm_substream *substream;
+-	unsigned long flags;
+-	s64 frames;
+-	int ret = -ENODATA;
+-
+-	spin_lock_irqsave(&s->lock, flags);
+-	substream = s->substream;
+-	if (s->started && s->mapped && s->rate && substream &&
+-	    substream->runtime) {
+-		/* negative while the mapped frame is not played yet: signed
+-		 * at the size of the positions, which is 32 bits here */
+-		frames = (snd_pcm_sframes_t)(substream->runtime->status->hw_ptr -
+-					     s->map_frame);
+-		*pts = (s->map_pts + div_s64(frames * 90000, s->rate)) &
+-			0x1ffffffffULL;
+-		ret = 0;
+-	}
+-	spin_unlock_irqrestore(&s->lock, flags);
+-
+-	return ret;
+-}
+-
+-static snd_pcm_uframes_t us_to_frames(struct aml_avsync *s, s64 us)
+-{
+-	return div_u64((u64)us * s->rate, 1000000);
+-}
+-
+-static s64 frames_to_us(struct aml_avsync *s, s64 frames)
+-{
+-	return div_s64(frames * 1000000, s->rate);
+-}
+-
+-static void avsync_trim(struct aml_avsync *s, ktime_t now, s64 err_us)
+-{
+-	s64 avg_us;
+-	int ppm;
+-
+-	s->err_sum += err_us;
+-	s->err_cnt++;
+-	if (ktime_ms_delta(now, s->trim_at) < TRIM_INTERVAL_MS)
+-		return;
+-
+-	/* late: run faster; the integral follows a stream whose audio does
+-	 * not run at the rate its PTS say
+-	 */
+-	avg_us = div_s64(s->err_sum, s->err_cnt);
+-	s->integ = clamp_t(int, s->integ + div_s64(avg_us * TRIM_KI, 1000),
+-			   -TRIM_INTEG_MAX, TRIM_INTEG_MAX);
+-	ppm = clamp_t(int, div_s64(avg_us * TRIM_KP, 1000) + s->integ,
+-		      -TRIM_PPM_MAX, TRIM_PPM_MAX);
+-	if (abs(ppm - s->ppm) >= 2) {
+-		if (avsync_debug)
+-			pr_info("avsync: err %lldus ppm %d integ %d\n",
+-				avg_us, ppm, s->integ);
+-		s->ppm = ppm;
+-		s->ops->set_ppm(s->priv, ppm);
+-	}
+-	s->err_sum = 0;
+-	s->err_cnt = 0;
+-	s->trim_at = now;
+-}
+-
+-static void avsync_trim_reset(struct aml_avsync *s, ktime_t now)
+-{
+-	s->err_sum = 0;
+-	s->err_cnt = 0;
+-	s->trim_at = now;
+-}
+-
+-/*
+- * The system clock: locked to the demux PCR for live TV; for media
+- * playback (sysclock) a free-running clock that the first audio or video
+- * of the player starts. Not usable while held (pause) or without PCRs.
+- */
+-static bool avsync_scr(struct aml_avsync *s, u32 *scr)
+-{
+-	struct dvb_stc_sample stc;
+-
+-	if (dvb_stc_read(&stc))
+-		return false;
+-	if (stc.flags & (DVB_STC_HOLD | DVB_STC_STALE))
+-		return false;
+-	if (!(stc.flags & DVB_STC_PCR) && !READ_ONCE(s->sysclock))
+-		return false;
+-
+-	*scr = (u32)stc.stc;
+-	return true;
+-}
+-
+-/* media playback without a running clock: the audio starts it */
+-static void avsync_start_clock(struct aml_avsync *s, u64 pts, s64 lead_us)
+-{
+-	struct dvb_stc_sample stc;
+-
+-	if (!READ_ONCE(s->sysclock) || dvb_stc_read(&stc) != -ENODATA)
+-		return;
+-
+-	/* modulo 33 bits, which is what the clock and the PTS have */
+-	dvb_stc_set(pts - div_s64(lead_us * 9, 100));
+-	if (avsync_debug)
+-		pr_info("avsync: started the system clock at %llx\n", pts);
+-}
+-
+-/*
+- * The first audio of a live stream in media playback comes late: move the
+- * free-running clock back by margin (90 kHz), once, so that the picture
+- * waits for the audio instead.
+- */
+-static bool avsync_audio_late(struct aml_avsync *s, u32 margin)
+-{
+-	struct dvb_stc_sample stc;
+-
+-	if (s->late_done || dvb_stc_read(&stc) || (stc.flags & DVB_STC_PCR))
+-		return false;
+-	if (dvb_stc_set(stc.stc - margin))
+-		return false;
+-
+-	s->late_done = true;
+-	return true;
+-}
+-
+-/* s->lock held: until the first written frame is due; false while the
+- * system clock gives no usable time for it */
+-static bool avsync_gate_wait(struct aml_avsync *s, s64 *wait_us)
+-{
+-	struct snd_pcm_substream *substream = s->substream;
+-	struct snd_pcm_runtime *runtime;
+-	snd_pcm_uframes_t appl;
+-	snd_pcm_sframes_t queued;
+-	s64 due_us;
+-	u32 pts, scr;
+-
+-	if (!s->mapped || !s->rate || !substream || !substream->runtime ||
+-	    !avsync_scr(s, &scr))
+-		return false;
+-	runtime = substream->runtime;
+-	appl = runtime->control->appl_ptr;
+-	pts = (u32)s->map_pts +
+-		(u32)div_u64((u64)(appl - s->map_frame) * 90000, s->rate);
+-	due_us = div_s64((s64)(s32)(pts - scr) * 100, 9) -
+-		(s64)(avsync_offset_ms - s->user_offset_ms) * 1000 +
+-		div_s64((s64)(s->quantum > 1 ? READ_ONCE(aml_avsync_delay_raw) :
+-			      READ_ONCE(aml_avsync_delay_pcm)) * 100, 9);
+-	if (due_us < -TIMING_LIMIT_US || due_us > GATE_EARLY_US)
+-		return false;
+-	queued = (snd_pcm_sframes_t)(appl - runtime->status->hw_ptr) -
+-		(s->shift - READ_ONCE(s->ptr_shift));
+-	*wait_us = due_us - frames_to_us(s, queued) + GATE_LEAD_US;
+-	return true;
+-}
+-
+-/* start the held output at the given time, the gate timer is the fallback */
+-static void avsync_set_start(struct aml_avsync *s, ktime_t at)
+-{
+-	unsigned long flags;
+-
+-	spin_lock_irqsave(&s->lock, flags);
+-	s->start_at = at;
+-	if (s->gating) {
+-		/* the time comes from a due frame, GATE_EARLY_US ahead at most */
+-		if (ktime_after(at, s->gate_until))
+-			s->gate_until = at;
+-		hrtimer_start(&s->gate, at, HRTIMER_MODE_ABS);
+-	}
+-	spin_unlock_irqrestore(&s->lock, flags);
+-}
+-
+-static snd_pcm_uframes_t avsync_ring_pos(struct snd_pcm_runtime *runtime,
+-					 snd_pcm_sframes_t frame)
+-{
+-	snd_pcm_sframes_t size = runtime->buffer_size;
+-	snd_pcm_sframes_t pos = frame % size;
+-
+-	return pos < 0 ? pos + size : pos;
+-}
+-
+-/* silence in the ring, laid out as the output has it */
+-static void avsync_zero(struct aml_avsync *s, struct snd_pcm_runtime *runtime,
+-			snd_pcm_uframes_t pos, snd_pcm_uframes_t count)
+-{
+-	snd_pcm_uframes_t first = min(count, runtime->buffer_size - pos);
+-
+-	s->ops->zero(runtime, pos, first);
+-	if (count > first)
+-		s->ops->zero(runtime, 0, count - first);
+-}
+-
+-static void avsync_update(struct aml_avsync *s,
+-			  struct snd_pcm_substream *substream,
+-			  snd_pcm_uframes_t appl, snd_pcm_uframes_t count)
+-{
+-	struct snd_pcm_runtime *runtime = substream->runtime;
+-	snd_pcm_sframes_t queued, room;
+-	snd_pcm_uframes_t d;
+-	unsigned long flags;
+-	s64 pts_in, due_us, play_us, err_us;
+-	ktime_t now;
+-	u32 pts, scr;
+-
+-	spin_lock_irqsave(&s->lock, flags);
+-	pts_in = s->next_pts;
+-	s->next_pts = -1;
+-	spin_unlock_irqrestore(&s->lock, flags);
+-
+-	/* frames decoded from one PES packet repeat its PTS */
+-	if (pts_in >= 0 && pts_in != s->last_pts) {
+-		/* one burst per write: AC-4 and DTS bursts are no 1536 frames */
+-		if (s->raw && s->mapped) {
+-			d = appl - s->map_frame;
+-			if (d == s->burst && d >= 64 && d <= runtime->buffer_size / 4 &&
+-			    d != s->quantum) {
+-				s->quantum = d;
+-				pr_info("avsync: bursts of %lu frames\n", d);
+-			}
+-			s->burst = d;
+-		}
+-		s->last_pts = pts_in;
+-		s->map_frame = appl;
+-		s->map_pts = pts_in & 0x1ffffffffULL;
+-		s->mapped = true;
+-	}
+-	if (!s->mapped || !s->rate)
+-		return;
+-	if (READ_ONCE(s->sysclock) && !READ_ONCE(s->started)) {
+-		queued = (snd_pcm_sframes_t)(appl - runtime->status->hw_ptr) -
+-			(s->shift - READ_ONCE(s->ptr_shift));
+-		avsync_start_clock(s, s->map_pts +
+-				   div_u64((u64)(appl - s->map_frame) * 90000,
+-					   s->rate),
+-				   frames_to_us(s, queued) + GATE_LEAD_US);
+-	}
+-	if (!avsync_scr(s, &scr))
+-		return;
+-
+-	now = ktime_get();
+-	pts = (u32)s->map_pts +
+-		(u32)div_u64((u64)(appl - s->map_frame) * 90000, s->rate);
+-	/* when the first frame of this write is due, from now */
+-	due_us = div_s64((s64)(s32)(pts - scr) * 100, 9) -
+-		(s64)(avsync_offset_ms - s->user_offset_ms) * 1000 +
+-		div_s64((s64)(s->quantum > 1 ? READ_ONCE(aml_avsync_delay_raw) :
+-			      READ_ONCE(aml_avsync_delay_pcm)) * 100, 9);
+-	if (avsync_debug > 1)
+-		pr_info_ratelimited("avsync: appl %lu map %lu/%llx pts %x scr %x due %lldus rate %u\n",
+-				    appl, s->map_frame, s->map_pts, pts, scr,
+-				    due_us, s->rate);
+-	/* a player restarts a stream of its own (an audio rendition after an
+-	 * inserted ad) and writes its first frames seconds late: drop them
+-	 */
+-	if (due_us < -(READ_ONCE(s->started) && READ_ONCE(s->sysclock) ?
+-		       PLAYER_LATE_LIMIT_US : TIMING_LIMIT_US) ||
+-	    due_us > (READ_ONCE(s->started) ? TIMING_LIMIT_US : GATE_EARLY_US))
+-		return;
+-
+-	/* frames ahead of this write in output order */
+-	queued = (snd_pcm_sframes_t)(appl - runtime->status->hw_ptr) -
+-		(s->shift - READ_ONCE(s->ptr_shift));
+-	play_us = frames_to_us(s, queued);
+-
+-	if (!READ_ONCE(s->started)) {
+-		/* the output fetches ahead once started */
+-		s64 wait_us = due_us - play_us + GATE_LEAD_US;
+-
+-		if (wait_us >= 0) {
+-			avsync_set_start(s, ktime_add_us(now, wait_us));
+-			return;
+-		}
+-		/* the first audio of a live stream: the clock waits for it;
+-		 * audio queued before the clock was valid is no late stream
+-		 */
+-		if (READ_ONCE(s->sysclock) && -wait_us > LIVE_LATE_US &&
+-		    -due_us > LIVE_LATE_US &&
+-		    avsync_audio_late(s, (u32)div_u64((LIVE_MARGIN_US - wait_us) * 9, 100))) {
+-			avsync_set_start(s, ktime_add_us(now, LIVE_MARGIN_US));
+-			return;
+-		}
+-		/* late: drop what is written and start, the running output
+-		 * drops the rest; dropped frames still fill the buffer
+-		 */
+-		d = roundup(us_to_frames(s, -wait_us), s->quantum);
+-		d = min_t(snd_pcm_uframes_t, d, max_t(snd_pcm_sframes_t,
+-			  queued + (snd_pcm_sframes_t)count, 0));
+-		d = rounddown(d, s->quantum);
+-		WRITE_ONCE(s->shift, s->shift + d);
+-		if (d)
+-			s->drops++;
+-		avsync_set_start(s, now);
+-		return;
+-	}
+-
+-	err_us = play_us - due_us;
+-	s->last_err_us = err_us;
+-	if (!s->reported) {
+-		s->reported = true;
+-		pr_info("avsync: started, %lldus off\n", err_us);
+-	}
+-
+-	if (err_us > LATE_DROP_US || err_us < -EARLY_FIX_US) {
+-		/* one stray PTS is no reason to drop or insert */
+-		int dir = err_us > 0 ? 1 : -1;
+-
+-		if (s->pending != dir) {
+-			s->pending = dir;
+-			s->pending_pts = s->map_pts;
+-			return;
+-		}
+-		if (s->pending_pts == s->map_pts)
+-			return;
+-	}
+-	s->pending = 0;
+-
+-	if (err_us > LATE_DROP_US) {
+-		/* the first audio of a live stream: the clock waits for it */
+-		if (READ_ONCE(s->sysclock) && err_us > LIVE_LATE_US &&
+-		    -due_us > LIVE_LATE_US &&
+-		    avsync_audio_late(s, (u32)div_u64((err_us + LIVE_MARGIN_US) * 9, 100))) {
+-			avsync_trim_reset(s, now);
+-			return;
+-		}
+-		/* data written earlier is overwritten */
+-		room = queued - (snd_pcm_sframes_t)us_to_frames(s, DROP_MARGIN_US);
+-		d = room > 0 ? min_t(snd_pcm_uframes_t,
+-				     us_to_frames(s, err_us), room) : 0;
+-		/* the reported position jumps by the drop; a jump near the
+-		 * buffer size is no progress to ALSA
+-		 */
+-		d = min_t(snd_pcm_uframes_t, d, runtime->buffer_size / 4);
+-		d = rounddown(d, s->quantum);
+-		if (!d) {
+-			/* less than a burst: the clock trim catches up */
+-			avsync_trim(s, now, err_us);
+-			return;
+-		}
+-		WRITE_ONCE(s->shift, s->shift + d);
+-		s->drops++;
+-		pr_info("avsync: %lldms late, dropped %lu frames\n",
+-			div_s64(err_us, 1000), d);
+-		avsync_trim_reset(s, now);
+-	} else if (err_us < -EARLY_FIX_US) {
+-		/* silence before this write, as far as the buffer holds it */
+-		room = (snd_pcm_sframes_t)runtime->buffer_size -
+-			(snd_pcm_sframes_t)us_to_frames(s, DROP_MARGIN_US) -
+-			(queued + (snd_pcm_sframes_t)count);
+-		d = room > 0 ? min_t(snd_pcm_uframes_t,
+-				     us_to_frames(s, -err_us), room) : 0;
+-		d = rounddown(d, s->quantum);
+-		if (!d && (us_to_frames(s, -err_us) < s->quantum ||
+-			   err_us > -EARLY_RESTART_US)) {
+-			/* less than a burst, or no room for silence: the clock
+-			 * trim catches up
+-			 */
+-			avsync_trim(s, now, err_us);
+-			return;
+-		}
+-		if (d) {
+-			avsync_zero(s, runtime,
+-				    avsync_ring_pos(runtime, appl - s->shift), d);
+-			WRITE_ONCE(s->shift, s->shift - d);
+-			s->inserts++;
+-			pr_info("avsync: %lldms early, inserted %lu frames\n",
+-				div_s64(-err_us, 1000), d);
+-		} else if (ktime_after(now, s->restart_at)) {
+-			s->restarts++;
+-			s->restart_at = ktime_add_ms(now, RESTART_HOLDOFF_MS);
+-			pr_info("avsync: %lldms early, restarting the output\n",
+-				div_s64(-err_us, 1000));
+-			snd_pcm_stream_lock_irqsave(substream, flags);
+-			if (snd_pcm_running(substream))
+-				snd_pcm_stop(substream, SNDRV_PCM_STATE_XRUN);
+-			snd_pcm_stream_unlock_irqrestore(substream, flags);
+-		}
+-		avsync_trim_reset(s, now);
+-	} else {
+-		avsync_trim(s, now, err_us);
+-	}
+-}
+-
+-/*
+- * Before a write: work out where in the ring its first frame goes. The
+- * caller copies count frames there, around the end of the ring if need be.
+- */
+-snd_pcm_uframes_t aml_avsync_write(struct aml_avsync *s,
+-				   struct snd_pcm_substream *substream,
+-				   snd_pcm_uframes_t pos,
+-				   snd_pcm_uframes_t count)
+-{
+-	struct snd_pcm_runtime *runtime = substream->runtime;
+-
+-	avsync_update(s, substream, runtime->control->appl_ptr, count);
+-
+-	return avsync_ring_pos(runtime, (snd_pcm_sframes_t)pos - s->shift);
+-}
+-
+-/*
+- * After the write to dst. After a drop the DMA may run past the data until
+- * the next period interrupt tells ALSA; only the free part of the ring is
+- * silenced, a full ring holds the next data to play there.
+- */
+-void aml_avsync_written(struct aml_avsync *s,
+-			struct snd_pcm_substream *substream,
+-			snd_pcm_uframes_t dst, snd_pcm_uframes_t count)
+-{
+-	struct snd_pcm_runtime *runtime = substream->runtime;
+-	snd_pcm_uframes_t size = runtime->buffer_size;
+-
+-	if (s->shift > READ_ONCE(s->ptr_shift)) {
+-		snd_pcm_sframes_t queued = (snd_pcm_sframes_t)
+-			(runtime->control->appl_ptr + count -
+-			 runtime->status->hw_ptr) -
+-			(s->shift - READ_ONCE(s->ptr_shift));
+-		snd_pcm_sframes_t room = (snd_pcm_sframes_t)size - queued;
+-
+-		if (room > 0)
+-			avsync_zero(s, runtime, (dst + count) % size,
+-				    min_t(snd_pcm_uframes_t, room,
+-					  min_t(snd_pcm_uframes_t, s->shift,
+-						runtime->period_size)));
+-	}
+-}
+diff --git a/sound/soc/aml/m6/aml_avsync.h b/sound/soc/aml/m6/aml_avsync.h
+deleted file mode 100644
+index 84ddc116..00000000
+--- a/sound/soc/aml/m6/aml_avsync.h
++++ /dev/null
+@@ -1,122 +0,0 @@
+-/* SPDX-License-Identifier: GPL-2.0-or-later */
+-/*
+- * Audio output paced by the DVB system time clock (dvb_stc), the clock the
+- * video output presents its frames by.
+- */
+-
+-#ifndef _AML_M6_AVSYNC_H
+-#define _AML_M6_AVSYNC_H
+-
+-#include <linux/errno.h>
+-#include <linux/hrtimer.h>
+-#include <linux/spinlock.h>
+-#include <sound/pcm.h>
+-
+-struct aml_avsync_ops {
+-	/* start the output DMA, atomic context */
+-	void (*start)(void *priv);
+-	/* trim the output clock, process context */
+-	void (*set_ppm)(void *priv, int ppm);
+-	/* silence frames of the ring, not around its end */
+-	void (*zero)(struct snd_pcm_runtime *runtime, snd_pcm_uframes_t pos,
+-		     snd_pcm_uframes_t count);
+-};
+-
+-struct aml_avsync {
+-	spinlock_t lock;
+-	const struct aml_avsync_ops *ops;
+-	void *priv;
+-	struct snd_pcm_substream *substream;
+-	struct hrtimer gate;
+-
+-	/* timing */
+-	bool gating;
+-	bool started;
+-	ktime_t start_at;
+-	ktime_t gate_until;
+-	ktime_t restart_at;
+-
+-	/* PTS of the next written frame, -1 = none */
+-	s64 next_pts;
+-	s64 last_pts;
+-	bool mapped;
+-	snd_pcm_uframes_t map_frame;
+-	u64 map_pts;
+-	unsigned int rate;
+-	/*
+-	 * Drop granularity in frames, a whole IEC 61937 burst for raw data;
+-	 * the frames between two mapped writes, seen twice, give the burst.
+-	 */
+-	unsigned int quantum;
+-	/* a drop or insert waits for the next PTS to confirm the error */
+-	int pending;
+-	u64 pending_pts;
+-	bool raw;
+-	snd_pcm_uframes_t burst;
+-	/* written data lands this far back: dropped minus inserted frames */
+-	snd_pcm_sframes_t shift;
+-	/*
+-	 * Part of the shift the reported position carries, and the last DMA
+-	 * position; dropped frames count as played, inserted ones hold it.
+-	 */
+-	snd_pcm_sframes_t ptr_shift;
+-	snd_pcm_uframes_t last_phys;
+-
+-	int user_offset_ms;
+-	/* the player runs the system clock itself (media playback, no PCR) */
+-	bool sysclock;
+-	/* the clock was moved back once for late live audio */
+-	bool late_done;
+-
+-	/* clock trim */
+-	int ppm;
+-	int integ;
+-	s64 err_sum;
+-	int err_cnt;
+-	ktime_t trim_at;
+-
+-	/* status */
+-	bool reported;
+-	int last_err_us;
+-	unsigned int drops;
+-	unsigned int restarts;
+-	unsigned int inserts;
+-};
+-
+-void aml_avsync_init(struct aml_avsync *s, const struct aml_avsync_ops *ops,
+-		     void *priv);
+-void aml_avsync_exit(struct aml_avsync *s);
+-/* rate: frames per second the output plays */
+-void aml_avsync_prepare(struct aml_avsync *s,
+-			struct snd_pcm_substream *substream, bool raw,
+-			unsigned int rate);
+-void aml_avsync_close(struct aml_avsync *s);
+-bool aml_avsync_trigger_start(struct aml_avsync *s);
+-void aml_avsync_trigger_stop(struct aml_avsync *s);
+-bool aml_avsync_gating(struct aml_avsync *s);
+-snd_pcm_uframes_t aml_avsync_write(struct aml_avsync *s,
+-				   struct snd_pcm_substream *substream,
+-				   snd_pcm_uframes_t pos,
+-				   snd_pcm_uframes_t count);
+-void aml_avsync_written(struct aml_avsync *s,
+-			struct snd_pcm_substream *substream,
+-			snd_pcm_uframes_t dst, snd_pcm_uframes_t count);
+-void aml_avsync_set_pts(struct aml_avsync *s, s64 pts);
+-void aml_avsync_set_sysclock(struct aml_avsync *s, bool on);
+-void aml_avsync_get_status(struct aml_avsync *s, long *val, int n);
+-snd_pcm_uframes_t aml_avsync_pointer(struct aml_avsync *s,
+-				     struct snd_pcm_runtime *runtime,
+-				     snd_pcm_uframes_t phys);
+-int aml_avsync_get_pts(struct aml_avsync *s, u64 *pts);
+-
+-/* for the DVB audio decoder device */
+-void aml_avsync_hold_clock(bool hold);
+-bool aml_avsync_stale(u32 pts);
+-/* PTS of the frame the running paced output plays */
+-int aml_avsync_output_pts(u64 *pts);
+-
+-/* lipsync delay of the user in 90 kHz, positive plays the audio later */
+-extern int aml_avsync_delay_pcm;
+-extern int aml_avsync_delay_raw;
+-
+-#endif /* _AML_M6_AVSYNC_H */
+diff --git a/sound/soc/aml/m6/aml_pcm.c b/sound/soc/aml/m6/aml_pcm.c
+index 9f302cd9..92007128 100755
+--- a/sound/soc/aml/m6/aml_pcm.c
++++ b/sound/soc/aml/m6/aml_pcm.c
+@@ -29,7 +29,7 @@
+ #include <mach/mod_gate.h>
+ 
+ #include "aml_pcm.h"
+-#include "aml_avsync.h"
++#include "../aml_avsync.h"
+ #include "aml_audio_hw.h"
+ #include "aml_platform.h"
+ 
+@@ -139,59 +139,6 @@ static void aml_codec_power_switch_queue(struct work_struct* work)
+  */
+ static struct aml_avsync aml_i2s_avsync;
+ 
+-/*
+- * The AIU takes the samples of the channels in turn, 32 bytes of each: 16
+- * frames of 16 bit or 8 frames of 24 and 32 bit. Any frame can be the first.
+- */
+-static void aml_i2s_put(struct snd_pcm_runtime *runtime, snd_pcm_uframes_t pos,
+-			const void *from, snd_pcm_uframes_t count)
+-{
+-	unsigned int channels = runtime->channels, ch;
+-	snd_pcm_uframes_t i;
+-
+-	if (runtime->format == SNDRV_PCM_FORMAT_S16_LE) {
+-		int16_t *to = (int16_t *)runtime->dma_area;
+-		const int16_t *f = from;
+-
+-		for (i = 0; i < count; i++, pos++) {
+-			int16_t *t = to + (pos & ~15UL) * channels + (pos & 15);
+-
+-			for (ch = 0; ch < channels; ch++, t += 16, f++)
+-				*t = *f;
+-		}
+-	} else {
+-		unsigned int shift = runtime->format == SNDRV_PCM_FORMAT_S32_LE ? 8 : 0;
+-		int32_t *to = (int32_t *)runtime->dma_area;
+-		const int32_t *f = from;
+-
+-		for (i = 0; i < count; i++, pos++) {
+-			int32_t *t = to + (pos & ~7UL) * channels + (pos & 7);
+-
+-			for (ch = 0; ch < channels; ch++, f++)
+-				t[ch * 8] = *f >> shift;
+-		}
+-	}
+-}
+-
+-static void aml_i2s_zero(struct snd_pcm_runtime *runtime, snd_pcm_uframes_t pos,
+-			 snd_pcm_uframes_t count)
+-{
+-	unsigned int block = runtime->format == SNDRV_PCM_FORMAT_S16_LE ? 16 : 8;
+-	unsigned int size = 32 / block, ch;
+-	char *to = runtime->dma_area;
+-
+-	while (count) {
+-		unsigned int at = pos % block;
+-		unsigned int n = min_t(snd_pcm_uframes_t, block - at, count);
+-
+-		for (ch = 0; ch < runtime->channels; ch++)
+-			memset(to + (pos - at) * runtime->channels * size +
+-			       ch * 32 + at * size, 0, n * size);
+-		pos += n;
+-		count -= n;
+-	}
+-}
+-
+ static void aml_i2s_avsync_start(void *priv)
+ {
+ 	audio_enable_ouput(1);
+@@ -206,134 +153,7 @@ static void aml_i2s_avsync_ppm(void *priv, int ppm)
+ static const struct aml_avsync_ops aml_i2s_avsync_ops = {
+ 	.start = aml_i2s_avsync_start,
+ 	.set_ppm = aml_i2s_avsync_ppm,
+-	.zero = aml_i2s_zero,
+-};
+-
+-static int avsync_pts_info(struct snd_kcontrol *kcontrol,
+-			   struct snd_ctl_elem_info *uinfo)
+-{
+-	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER64;
+-	uinfo->count = 1;
+-	uinfo->value.integer64.min = 0;
+-	uinfo->value.integer64.max = 0x1ffffffffLL;
+-	return 0;
+-}
+-
+-static int avsync_pts_get(struct snd_kcontrol *kcontrol,
+-			  struct snd_ctl_elem_value *ucontrol)
+-{
+-	u64 pts;
+-
+-	if (aml_avsync_get_pts(&aml_i2s_avsync, &pts))
+-		pts = 0;
+-	ucontrol->value.integer64.value[0] = pts;
+-	return 0;
+-}
+-
+-/* PTS of the first frame of the next write */
+-static int avsync_pts_put(struct snd_kcontrol *kcontrol,
+-			  struct snd_ctl_elem_value *ucontrol)
+-{
+-	aml_avsync_set_pts(&aml_i2s_avsync,
+-			   ucontrol->value.integer64.value[0]);
+-	return 0;
+-}
+-
+-static int avsync_offset_info(struct snd_kcontrol *kcontrol,
+-			      struct snd_ctl_elem_info *uinfo)
+-{
+-	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+-	uinfo->count = 1;
+-	uinfo->value.integer.min = -1000;
+-	uinfo->value.integer.max = 1000;
+-	return 0;
+-}
+-
+-static int avsync_offset_get(struct snd_kcontrol *kcontrol,
+-			     struct snd_ctl_elem_value *ucontrol)
+-{
+-	ucontrol->value.integer.value[0] = aml_i2s_avsync.user_offset_ms;
+-	return 0;
+-}
+-
+-/* audio delay in ms, positive plays the audio later */
+-static int avsync_offset_put(struct snd_kcontrol *kcontrol,
+-			     struct snd_ctl_elem_value *ucontrol)
+-{
+-	long val = ucontrol->value.integer.value[0];
+-
+-	if (val < -1000 || val > 1000)
+-		return -EINVAL;
+-	if (aml_i2s_avsync.user_offset_ms == val)
+-		return 0;
+-	aml_i2s_avsync.user_offset_ms = val;
+-	return 1;
+-}
+-
+-static int avsync_clock_get(struct snd_kcontrol *kcontrol,
+-			    struct snd_ctl_elem_value *ucontrol)
+-{
+-	ucontrol->value.integer.value[0] = ACCESS_ONCE(aml_i2s_avsync.sysclock);
+-	return 0;
+-}
+-
+-/*
+- * 0: the system clock follows the demux PCR (live TV), 1: a media player
+- * runs it; back to 0 when the output is closed
+- */
+-static int avsync_clock_put(struct snd_kcontrol *kcontrol,
+-			    struct snd_ctl_elem_value *ucontrol)
+-{
+-	aml_avsync_set_sysclock(&aml_i2s_avsync,
+-				!!ucontrol->value.integer.value[0]);
+-	return 0;
+-}
+-
+-static int avsync_status_info(struct snd_kcontrol *kcontrol,
+-			      struct snd_ctl_elem_info *uinfo)
+-{
+-	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+-	uinfo->count = 7;
+-	uinfo->value.integer.min = INT_MIN;
+-	uinfo->value.integer.max = INT_MAX;
+-	return 0;
+-}
+-
+-/* error us, clock trim ppm, frame shift, drops, restarts, state, inserts */
+-static int avsync_status_get(struct snd_kcontrol *kcontrol,
+-			     struct snd_ctl_elem_value *ucontrol)
+-{
+-	aml_avsync_get_status(&aml_i2s_avsync, ucontrol->value.integer.value, 7);
+-	return 0;
+-}
+-
+-static const struct snd_kcontrol_new aml_i2s_avsync_controls[] = {
+-	{
+-		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+-		.name = "I2S Audio Sync PTS",
+-		.info = avsync_pts_info,
+-		.get = avsync_pts_get,
+-		.put = avsync_pts_put,
+-	}, {
+-		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+-		.name = "I2S Audio Sync Offset",
+-		.info = avsync_offset_info,
+-		.get = avsync_offset_get,
+-		.put = avsync_offset_put,
+-	}, {
+-		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+-		.name = "I2S Audio Sync Clock",
+-		.info = snd_ctl_boolean_mono_info,
+-		.get = avsync_clock_get,
+-		.put = avsync_clock_put,
+-	}, {
+-		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+-		.name = "I2S Audio Sync Status",
+-		.access = SNDRV_CTL_ELEM_ACCESS_READ |
+-			  SNDRV_CTL_ELEM_ACCESS_VOLATILE,
+-		.info = avsync_status_info,
+-		.get = avsync_status_get,
+-	},
++	.zero = aml_avsync_i2s_zero,
+ };
+ 
+ /*--------------------------------------------------------------------------*\
+@@ -1367,7 +1187,7 @@ static int aml_pcm_copy_playback(struct snd_pcm_substream *substream,
+ 		if (copy_from_user(prtd->buf, buf + frames_to_bytes(runtime, done),
+ 				   frames_to_bytes(runtime, n)))
+ 			return -EFAULT;
+-		aml_i2s_put(runtime, dst, prtd->buf, n);
++		aml_avsync_i2s_put(runtime, dst, prtd->buf, n);
+ 		dst += n;
+ 		if (dst == runtime->buffer_size)
+ 			dst = 0;
+@@ -1459,7 +1279,7 @@ int aml_pcm_silence(struct snd_pcm_substream *substream, int channel,
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+-		aml_i2s_zero(runtime, pos, count);
++		aml_avsync_i2s_zero(runtime, pos, count);
+ 	else
+ 		memset(runtime->dma_area + frames_to_bytes(runtime, pos), 0,
+ 		       frames_to_bytes(runtime, count));
+@@ -1493,9 +1313,7 @@ static int aml_pcm_new(struct snd_soc_pcm_runtime *rtd)
+ 
+ 	if (pcm->device == 0 && !aml_i2s_avsync.ops) {
+ 		aml_avsync_init(&aml_i2s_avsync, &aml_i2s_avsync_ops, NULL);
+-		ret = snd_soc_add_platform_controls(rtd->platform,
+-				aml_i2s_avsync_controls,
+-				ARRAY_SIZE(aml_i2s_avsync_controls));
++		ret = aml_avsync_add_controls(&aml_i2s_avsync, rtd->platform);
+ 		if (ret)
+ 			return ret;
+ 	}
+diff --git a/sound/soc/aml/m8/aml_audio_hw.c b/sound/soc/aml/m8/aml_audio_hw.c
+index 90acd1fd..fe141fdc 100755
+--- a/sound/soc/aml/m8/aml_audio_hw.c
++++ b/sound/soc/aml/m8/aml_audio_hw.c
+@@ -538,6 +538,32 @@ enum clk_enum
+ };
+ 
+ // iec958 and i2s clock are separated after M6TV.
++/* what the clocks of the I2S output and of the S/PDIF encoder are set to */
++static unsigned int i2s_mpll_reg, i2s_mpll_base;
++static unsigned int iec958_mpll_base;
++
++/*
++ * The output of the multi-phase PLL is 2.55 GHz by N2 + SDM / 16384. One step
++ * of the SDM is 15 ppm at 48 kHz.
++ */
++static void audio_trim_mpll(unsigned int reg, unsigned int base, int ppm)
++{
++    int n2 = (base >> 16) & 0x1ff;
++    int divider = n2 * 16384 + (base & 0x3fff);
++    int sdm = divider - divider * ppm / 1000000 - n2 * 16384;
++
++    if (!base || sdm < 0 || sdm > 0x3fff)
++        return;
++    WRITE_MPEG_REG(reg, (base & ~0x3fff) | sdm);
++}
++
++/* run the audio clocks faster by ppm, or slower; callable in atomic context */
++void audio_trim_clk(int ppm)
++{
++    audio_trim_mpll(i2s_mpll_reg, i2s_mpll_base, ppm);
++    audio_trim_mpll(MPLL_958_CNTL, iec958_mpll_base, ppm);
++}
++
+ void audio_set_i2s_clk(unsigned freq, unsigned fs_config, unsigned mpll)
+ {
+     int i, index = 0, xtal = 0;
+@@ -630,6 +656,8 @@ void audio_set_i2s_clk(unsigned freq, unsigned fs_config, unsigned mpll)
+     WRITE_MPEG_REG_BITS(HHI_AUD_CLK_CNTL, clk_src, 9, 2);
+ 
+     // Configure Multi-Phase PLLX
++    i2s_mpll_reg = mpll_reg;
++    i2s_mpll_base = audio_clock_config[index][0];
+     WRITE_MPEG_REG(mpll_reg, audio_clock_config[index][0]);
+     // Set the XD value
+     WRITE_MPEG_REG_BITS(HHI_AUD_CLK_CNTL, audio_clock_config[index][1], 0, 8);
+@@ -681,7 +709,6 @@ void audio_set_958_clk(unsigned freq, unsigned fs_config)
+     int (*audio_clock_config)[2];
+ 
+     int index=0;
+-    printk("audio_set_958_clk, freq=%d,\n",freq);
+     switch(freq)
+     {
+         case AUDIO_CLK_FREQ_192:
+@@ -751,6 +778,7 @@ void audio_set_958_clk(unsigned freq, unsigned fs_config)
+     WRITE_MPEG_REG_BITS( HHI_AUD_CLK_CNTL2, I958_PLL_SRC, 25, 2);
+ 
+     // Configure Multi-Phase PLL1
++    iec958_mpll_base = audio_clock_config[index][0];
+     WRITE_MPEG_REG(MPLL_958_CNTL, audio_clock_config[index][0]);
+     // Set the XD value
+ #if IEC958_OVERCLOCK==1
+diff --git a/sound/soc/aml/m8/aml_audio_hw.h b/sound/soc/aml/m8/aml_audio_hw.h
+index 8aab3080..49b810e2 100755
+--- a/sound/soc/aml/m8/aml_audio_hw.h
++++ b/sound/soc/aml/m8/aml_audio_hw.h
+@@ -114,6 +114,9 @@ unsigned int audio_in_i2s_rd_ptr(void);
+ unsigned int audio_in_i2s_wr_ptr(void);
+ unsigned int audio_in_spdif_wr_ptr(void);
+ void audio_set_i2s_mode(u32 mode);
++void audio_trim_clk(int ppm);
++void aml_i2s_output_enable(int on);
++bool aml_iec958_bitstream(void);
+ void audio_set_i2s_clk(unsigned freq, unsigned fs_config, unsigned mpll);
+ void audio_set_958_clk(unsigned freq, unsigned fs_config);
+ void audio_enable_ouput(int flag);
+diff --git a/sound/soc/aml/m8/aml_i2s.c b/sound/soc/aml/m8/aml_i2s.c
+index eefbabfa..e871ec26 100755
+--- a/sound/soc/aml/m8/aml_i2s.c
++++ b/sound/soc/aml/m8/aml_i2s.c
+@@ -30,6 +30,7 @@
+ 
+ #include "aml_i2s.h"
+ #include "aml_audio_hw.h"
++#include "../aml_avsync.h"
+ #define USE_HRTIMER 0
+ #define HRTIMER_PERIOD (1000000000UL/1000)
+ //#define DEBUG_ALSA_PLATFRORM
+@@ -88,7 +89,11 @@ EXPORT_SYMBOL(aml_audio_hw_trigger);
+ // timer count: 16bits
+ #define TIMER_COUNT    100
+ 
+-#define USE_HW_TIMER
++/*
++ * The timer D ran at 1 us and gave 10000 interrupts a second while a stream
++ * is open. The jiffies timer looks whether a period has passed.
++ */
++#undef USE_HW_TIMER
+ 
+ #ifdef USE_HW_TIMER
+ static DEFINE_MUTEX(timer_mutex);
+@@ -128,6 +133,41 @@ static int snd_free_hw_timer_irq(void *data)
+ #endif
+ 
+ 
++/*
++ * Enigma2: the I2S output follows the DVB system time clock (aml_avsync.c)
++ * when the writer passes the PTS of its data. It feeds HDMI and S/PDIF too.
++ */
++struct aml_avsync aml_i2s_avsync;
++
++/*
++ * A bitstream in IEC 61937 bursts comes to this output as well: the S/PDIF
++ * encoder reads the same buffer by its own clock, the position is its one.
++ */
++static unsigned int aml_i2s_play_ptr(audio_stream_t *s)
++{
++    if (s->device_type == AML_AUDIO_I2SOUT && !aml_iec958_bitstream()) {
++        return read_i2s_rd_ptr();
++    }
++    return read_iec958_rd_ptr();
++}
++
++static void aml_i2s_avsync_start(void *priv)
++{
++    aml_i2s_output_enable(1);
++}
++
++/* the system clock follows the PCR, by up to 500 ppm after a zap */
++static void aml_i2s_avsync_ppm(void *priv, int ppm)
++{
++    audio_trim_clk(ppm);
++}
++
++static const struct aml_avsync_ops aml_i2s_avsync_ops = {
++    .start = aml_i2s_avsync_start,
++    .set_ppm = aml_i2s_avsync_ppm,
++    .zero = aml_avsync_i2s_zero,
++};
++
+ /*--------------------------------------------------------------------------*\
+  * Hardware definition
+ \*--------------------------------------------------------------------------*/
+@@ -148,7 +188,7 @@ static const struct snd_pcm_hardware aml_i2s_hardware = {
+     .buffer_bytes_max   = 128 * 1024 * 2 * 2,
+ 
+     .rate_min = 8000,
+-    .rate_max = 48000,
++    .rate_max = 192000,
+     .channels_min = 2,
+     .channels_max = 8,
+     .fifo_size = 0,
+@@ -403,12 +443,16 @@ static snd_pcm_uframes_t aml_i2s_pointer(
+     unsigned int addr, ptr;
+ 
+     if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++        ptr = aml_i2s_play_ptr(s);
++        addr = ptr - s->I2S_addr;
++        /* not running yet the register may hold anything */
++        if (addr >= runtime->dma_bytes) {
++            addr = 0;
++        }
+         if (s->device_type == AML_AUDIO_I2SOUT) {
+-            ptr = read_i2s_rd_ptr();
+-        } else {
+-            ptr = read_iec958_rd_ptr();
++            return aml_avsync_pointer(&aml_i2s_avsync, runtime,
++                                      bytes_to_frames(runtime, addr));
+         }
+-        addr = ptr - s->I2S_addr;
+         return bytes_to_frames(runtime, addr);
+     } else {
+         if (s->device_type == AML_AUDIO_I2SIN) {
+@@ -486,11 +530,7 @@ static void aml_i2s_timer_callback(unsigned long data)
+     if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+         if (s->active == 1) {
+             spin_lock(&s->lock);
+-            if (s->device_type == AML_AUDIO_I2SOUT) {
+-                last_ptr = read_i2s_rd_ptr();
+-            } else {
+-                last_ptr = read_iec958_rd_ptr();
+-            }
++            last_ptr = aml_i2s_play_ptr(s);
+             if (last_ptr < s->last_ptr) {
+                 size = runtime->dma_bytes + last_ptr - (s->last_ptr);
+             } else {
+@@ -633,6 +673,9 @@ static int aml_i2s_close(struct snd_pcm_substream *substream)
+     struct aml_runtime_data *prtd = substream->runtime->private_data;
+     audio_stream_t *s = &prtd->s;
+     ALSA_TRACE();
++    if (s->device_type == AML_AUDIO_I2SOUT) {
++        aml_avsync_close(&aml_i2s_avsync);
++    }
+     mutex_lock(&gate_mutex);
+     audio_gate_status  &= ~s->device_type;
+     if (audio_gate_status == 0) {
+@@ -643,7 +686,6 @@ static int aml_i2s_close(struct snd_pcm_substream *substream)
+     //  if(s->device_type == AML_AUDIO_SPDIFOUT)
+     //      WRITE_MPEG_REG_BITS( HHI_MPLL_CNTL8, 0,14, 1);
+ #if USE_HRTIMER == 0
+-    printk("aml_i2s_close device type %d \n", s->device_type);
+ #ifdef USE_HW_TIMER
+     snd_free_hw_timer_irq(prtd);
+ #else
+@@ -665,140 +707,42 @@ extern void audio_out_i2s_enable(unsigned flag);
+ extern void aml_hw_iec958_init(struct snd_pcm_substream *substream);
+ extern void audio_hw_958_enable(unsigned flag);
+ 
+-static int aml_i2s_copy_playback(struct snd_pcm_runtime *runtime, int channel,
++static int aml_i2s_copy_playback(struct snd_pcm_substream *substream,
+                                  snd_pcm_uframes_t pos,
+-                                 void __user *buf, snd_pcm_uframes_t count, struct snd_pcm_substream *substream)
++                                 const char __user *buf, snd_pcm_uframes_t count)
+ {
+-    int res = 0;
+-    int n;
+-    int i = 0, j = 0;
+-    int  align = runtime->channels * 32 / runtime->byte_align;
+-    char *hwbuf = runtime->dma_area + frames_to_bytes(runtime, pos);
++    struct snd_pcm_runtime *runtime = substream->runtime;
+     struct aml_runtime_data *prtd = runtime->private_data;
+-    struct snd_dma_buffer *buffer = &substream->dma_buffer;
+-    struct aml_audio_buffer *tmp_buf = buffer->private_data;
+-    void *ubuf = tmp_buf->buffer_start;
+-    audio_stream_t *s = &prtd->s;
+-    if (s->device_type == AML_AUDIO_I2SOUT) {
+-        aml_i2s_alsa_write_addr = frames_to_bytes(runtime, pos);
+-    }
+-    n = frames_to_bytes(runtime, count);
+-    if (aml_i2s_playback_enable == 0 && s->device_type == AML_AUDIO_I2SOUT) {
+-        return res;
+-    }
+-    res = copy_from_user(ubuf, buf, n);
+-    if (res) {
+-        return -EFAULT;
++    struct aml_audio_buffer *tmp_buf = substream->dma_buffer.private_data;
++    bool i2s = prtd->s.device_type == AML_AUDIO_I2SOUT;
++    snd_pcm_uframes_t max = bytes_to_frames(runtime, 4096);
++    snd_pcm_uframes_t start = pos, dst, done, n;
++
++    if (i2s) {
++        if (aml_i2s_playback_enable == 0) {
++            return 0;
++        }
++        start = aml_avsync_write(&aml_i2s_avsync, substream, pos, count);
++        aml_i2s_alsa_write_addr = frames_to_bytes(runtime, start);
+     }
+-    if (access_ok(VERIFY_READ, buf, frames_to_bytes(runtime, count))) {
+-        if (runtime->format == SNDRV_PCM_FORMAT_S16_LE) {
+-
+-            int16_t * tfrom, *to, *left, *right;
+-            tfrom = (int16_t*)ubuf;
+-            to = (int16_t*)hwbuf;
+-
+-            left = to;
+-            right = to + 16;
+-            if (pos % align) {
+-                printk("audio data unligned: pos=%d, n=%d, align=%d\n", (int)pos, n, align);
+-            }
+-            if (set_android_gain_enable == 0) {
+-                for (j = 0; j < n; j += 64) {
+-                    for (i = 0; i < 16; i++) {
+-                        *left++ = (*tfrom++) ;
+-                        *right++ = (*tfrom++);
+-                    }
+-                    left += 16;
+-                    right += 16;
+-                }
+-            } else {
+-                for (j = 0; j < n; j += 64) {
+-                    for (i = 0; i < 16; i++) {
+-                        *left++ = (int16_t)(((*tfrom++) * android_left_gain) >> 8);
+-                        *right++ = (int16_t)(((*tfrom++) * android_right_gain) >> 8);
+-                    }
+-                    left += 16;
+-                    right += 16;
+-                }
+-            }
+-        } else if (runtime->format == SNDRV_PCM_FORMAT_S24_LE && I2S_MODE == AIU_I2S_MODE_PCM24) {
+-            int32_t *tfrom, *to, *left, *right;
+-            tfrom = (int32_t*)ubuf;
+-            to = (int32_t*) hwbuf;
+-
+-            left = to;
+-            right = to + 8;
+-
+-            if (pos % align) {
+-                printk("audio data unaligned: pos=%d, n=%d, align=%d\n", (int)pos, n, align);
+-            }
+-            for (j = 0; j < n; j += 64) {
+-                for (i = 0; i < 8; i++) {
+-                    *left++  = (*tfrom ++);
+-                    *right++  = (*tfrom ++);
+-                }
+-                left += 8;
+-                right += 8;
+-            }
+-
+-        } else if (runtime->format == SNDRV_PCM_FORMAT_S32_LE /*&& I2S_MODE == AIU_I2S_MODE_PCM32*/) {
+-            int32_t *tfrom, *to, *left, *right;
+-            tfrom = (int32_t*)ubuf;
+-            to = (int32_t*) hwbuf;
+-
+-            left = to;
+-            right = to + 8;
+-
+-            if (pos % align) {
+-                printk("audio data unaligned: pos=%d, n=%d, align=%d\n", (int)pos, n, align);
+-            }
+-
+-            if (runtime->channels == 8) {
+-                int32_t *lf, *cf, *rf, *ls, *rs, *lef, *sbl, *sbr;
+-                lf  = to;
+-                cf  = to + 8 * 1;
+-                rf  = to + 8 * 2;
+-                ls  = to + 8 * 3;
+-                rs  = to + 8 * 4;
+-                lef = to + 8 * 5;
+-                sbl = to + 8 * 6;
+-                sbr = to + 8 * 7;
+-                for (j = 0; j < n; j += 256) {
+-                    for (i = 0; i < 8; i++) {
+-                        *lf++  = (*tfrom ++) >> 8;
+-                        *cf++  = (*tfrom ++) >> 8;
+-                        *rf++  = (*tfrom ++) >> 8;
+-                        *ls++  = (*tfrom ++) >> 8;
+-                        *rs++  = (*tfrom ++) >> 8;
+-                        *lef++ = (*tfrom ++) >> 8;
+-                        *sbl++ = (*tfrom ++) >> 8;
+-                        *sbr++ = (*tfrom ++) >> 8;
+-                    }
+-                    lf  += 7 * 8;
+-                    cf  += 7 * 8;
+-                    rf  += 7 * 8;
+-                    ls  += 7 * 8;
+-                    rs  += 7 * 8;
+-                    lef += 7 * 8;
+-                    sbl += 7 * 8;
+-                    sbr += 7 * 8;
+-                }
+-            } else {
+-                for (j = 0; j < n; j += 64) {
+-                    for (i = 0; i < 8; i++) {
+-                        *left++  = (*tfrom ++) >> 8;
+-                        *right++  = (*tfrom ++) >> 8;
+-                    }
+-                    left += 8;
+-                    right += 8;
+-                }
+-            }
++    for (done = 0, dst = start; done < count; done += n) {
++        n = min(count - done, max);
++        n = min(n, runtime->buffer_size - dst);
++        if (copy_from_user(tmp_buf->buffer_start,
++                           buf + frames_to_bytes(runtime, done),
++                           frames_to_bytes(runtime, n))) {
++            return -EFAULT;
++        }
++        aml_avsync_i2s_put(runtime, dst, tmp_buf->buffer_start, n);
++        dst += n;
++        if (dst == runtime->buffer_size) {
++            dst = 0;
+         }
+-
+-    } else {
+-        res = -EFAULT;
+     }
+-    return res;
++    if (i2s) {
++        aml_avsync_written(&aml_i2s_avsync, substream, start, count);
++    }
++    return 0;
+ }
+ 
+ static unsigned int aml_get_in_wr_ptr(void)
+@@ -872,7 +816,7 @@ static int aml_i2s_copy(struct snd_pcm_substream *substream, int channel,
+     int ret = 0;
+ 
+     if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-        ret = aml_i2s_copy_playback(runtime, channel, pos, buf, count, substream);
++        ret = aml_i2s_copy_playback(substream, pos, buf, count);
+     } else {
+         ret = aml_i2s_copy_capture(runtime, channel, pos, buf, count, substream);
+     }
+@@ -882,14 +826,14 @@ static int aml_i2s_copy(struct snd_pcm_substream *substream, int channel,
+ int aml_i2s_silence(struct snd_pcm_substream *substream, int channel,
+                     snd_pcm_uframes_t pos, snd_pcm_uframes_t count)
+ {
+-    char* ppos;
+-    int n;
+     struct snd_pcm_runtime *runtime = substream->runtime;
+-    ALSA_TRACE();
+ 
+-    n = frames_to_bytes(runtime, count);
+-    ppos = runtime->dma_area + frames_to_bytes(runtime, pos);
+-    memset(ppos, 0, n);
++    if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++        aml_avsync_i2s_zero(runtime, pos, count);
++    } else {
++        memset(runtime->dma_area + frames_to_bytes(runtime, pos), 0,
++               frames_to_bytes(runtime, count));
++    }
+     return 0;
+ }
+ 
+@@ -918,6 +862,14 @@ static int aml_i2s_new(struct snd_soc_pcm_runtime *rtd)
+     struct snd_soc_card *card = rtd->card;
+     struct snd_pcm *pcm = rtd->pcm ;
+     ALSA_TRACE();
++
++    if (pcm->device == 0 && !aml_i2s_avsync.ops) {
++        aml_avsync_init(&aml_i2s_avsync, &aml_i2s_avsync_ops, NULL);
++        ret = aml_avsync_add_controls(&aml_i2s_avsync, rtd->platform);
++        if (ret) {
++            return ret;
++        }
++    }
+     if (!card->dev->dma_mask) {
+         card->dev->dma_mask = &aml_i2s_dmamask;
+     }
+diff --git a/sound/soc/aml/m8/aml_i2s_dai.c b/sound/soc/aml/m8/aml_i2s_dai.c
+index aa781f99..d9b94bf7 100755
+--- a/sound/soc/aml/m8/aml_i2s_dai.c
++++ b/sound/soc/aml/m8/aml_i2s_dai.c
+@@ -24,8 +24,12 @@
+ #include "aml_pcm.h"
+ #include "aml_i2s.h"
+ #include "aml_audio_hw.h"
++#include "../aml_avsync.h"
+ #include <linux/of.h>
+ 
++/* aml_i2s.c */
++extern struct aml_avsync aml_i2s_avsync;
++
+ static aml_dai_info_t dai_info[3] = { {0} };
+ 
+ static int i2s_pos_sync;
+@@ -178,8 +182,10 @@ static int aml_dai_i2s_prepare(struct snd_pcm_substream *substream,
+ 		audio_clk_config = AUDIO_CLK_FREQ_441;
+ 		break;
+ 	};
+-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+ 		audio_out_i2s_enable(0);
++		audio_trim_clk(0);
++	}
+ 	if (i2s->old_samplerate != runtime->rate) {
+ 		ALSA_PRINT("enterd %s,old_samplerate:%d,sample_rate=%d\n",
+ 			   __func__, i2s->old_samplerate, runtime->rate);
+@@ -204,23 +210,39 @@ static int aml_dai_i2s_prepare(struct snd_pcm_substream *substream,
+ 	} else {
+ 		s->device_type = AML_AUDIO_I2SOUT;
+ 		aml_hw_i2s_init(runtime);
+-/* i2s/958 share the same audio hw buffer when PCM mode */
+-		if (IEC958_mode_codec == 0) {
+-			aml_hw_iec958_init(substream);
+-			/* use the hw same sync for i2s/958 */
+-			WRITE_MPEG_REG_BITS(AIU_I2S_MISC, 1, 3, 1);
+-		}
+-		else
+-			WRITE_MPEG_REG_BITS(AIU_I2S_MISC, 0, 3, 1);
++		/*
++		 * i2s/958 share the same audio hw buffer. With PCM they are
++		 * in step, a bitstream runs by the clock of the 958 alone.
++		 */
++		aml_hw_iec958_init(substream);
++		WRITE_MPEG_REG_BITS(AIU_I2S_MISC, !aml_iec958_bitstream(), 3, 1);
++		aml_avsync_prepare(&aml_i2s_avsync, substream,
++				   aml_iec958_bitstream(), runtime->rate);
+ 	}
+ 	if (runtime->channels == 8) {
+ 		ALSA_PRINT("[%s,%d]8ch PCM output->notify HDMI\n", __func__,
+ 			   __LINE__);
+ 		aout_notifier_call_chain(AOUT_EVENT_IEC_60958_PCM, substream);
+-	}
++	
++}
+ 	return 0;
+ }
+ 
++/* the output and the S/PDIF encoder, which feeds HDMI too, atomic context */
++void aml_i2s_output_enable(int on)
++{
++	if (!on) {
++		audio_out_i2s_enable(0);
++		audio_hw_958_enable(0);
++		return;
++	}
++	/* a bitstream is noise on an analog output */
++	if (!aml_iec958_bitstream())
++		audio_out_i2s_enable(1);
++	audio_hw_958_enable(1);
++}
++EXPORT_SYMBOL_GPL(aml_i2s_output_enable);
++
+ static int aml_dai_i2s_trigger(struct snd_pcm_substream *substream, int cmd,
+ 			       struct snd_soc_dai *dai)
+ {
+@@ -233,12 +255,8 @@ static int aml_dai_i2s_trigger(struct snd_pcm_substream *substream, int cmd,
+ 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+ 		/* TODO */
+ 		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-			ALSA_PRINT("aiu i2s playback enable\n\n");
+-			audio_out_i2s_enable(1);
+-			if (IEC958_mode_codec == 0) {
+-				ALSA_PRINT("audio_hw_958_enable  1\n");
+-				audio_hw_958_enable(1);
+-			}
++			if (aml_avsync_trigger_start(&aml_i2s_avsync))
++				aml_i2s_output_enable(1);
+ 		} else {
+ 			audio_in_i2s_enable(1);
+ 			ppp = (int *)(rtd->dma_area + rtd->dma_bytes * 2 - 8);
+@@ -250,12 +268,8 @@ static int aml_dai_i2s_trigger(struct snd_pcm_substream *substream, int cmd,
+ 	case SNDRV_PCM_TRIGGER_SUSPEND:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+ 		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-			ALSA_PRINT("aiu i2s playback disable\n\n");
+-			audio_out_i2s_enable(0);
+-			if (IEC958_mode_codec == 0) {
+-				ALSA_PRINT("audio_hw_958_enable  0\n");
+-				audio_hw_958_enable(0);
+-			}
++			aml_avsync_trigger_stop(&aml_i2s_avsync);
++			aml_i2s_output_enable(0);
+ 		} else {
+ 			audio_in_i2s_enable(0);
+ 		}
+diff --git a/sound/soc/aml/m8/aml_spdif_dai.c b/sound/soc/aml/m8/aml_spdif_dai.c
+index c9ae2cb9..c4e3c848 100755
+--- a/sound/soc/aml/m8/aml_spdif_dai.c
++++ b/sound/soc/aml/m8/aml_spdif_dai.c
+@@ -128,6 +128,38 @@ static int aml_dai_spdif_trigger(struct snd_pcm_substream *substream, int cmd,
+ 	return 0;
+ }
+ 
++/*
++ * A bitstream in IEC 61937 bursts, 16 bit stereo, from the player: AC-3 (2,
++ * also E-AC-3 at four times the rate) and DTS (3). The S/PDIF encoder feeds
++ * HDMI as well and marks the samples as no PCM.
++ */
++bool aml_iec958_bitstream(void)
++{
++	return IEC958_mode_codec != 0;
++}
++EXPORT_SYMBOL_GPL(aml_iec958_bitstream);
++
++/* sampling frequency in the channel status, IEC 60958-3 */
++static unsigned aml_iec958_rate(unsigned rate)
++{
++	switch (rate) {
++	case 32000:
++		return 0x300;
++	case 44100:
++		return 0;
++	case 88200:
++		return 0x800;
++	case 96000:
++		return 0xa00;
++	case 176400:
++		return 0xc00;
++	case 192000:
++		return 0xe00;
++	default:
++		return 0x200;
++	}
++}
++
+ /*
+ special call by the audiodsp,add these code,as there are three cases for 958 s/pdif output
+ 1)NONE-PCM  raw output ,only available when ac3/dts audio,when raw output mode is selected by user.
+@@ -154,7 +186,7 @@ void aml_hw_iec958_init(struct snd_pcm_substream *substream)
+ 	memset((void *)(&set), 0, sizeof(set));
+ 	memset((void *)(&chstat), 0, sizeof(chstat));
+ 	set.chan_stat = &chstat;
+-	printk("----aml_hw_iec958_init,runtime->rate=%d--\n", runtime->rate);
++	pr_debug("----aml_hw_iec958_init,runtime->rate=%d--\n", runtime->rate);
+ 	switch (runtime->rate) {
+ 	case 192000:
+ 		sample_rate = AUDIO_CLK_FREQ_192;
+@@ -201,12 +233,12 @@ void aml_hw_iec958_init(struct snd_pcm_substream *substream)
+ 	};
+ 	audio_hw_958_enable(0);
+ 	if (last_iec_clock != sample_rate) {
+-		ALSA_PRINT("enterd %s,set_clock:%d,sample_rate=%d\n", __func__,
++		ALSA_DEBUG("enterd %s,set_clock:%d,sample_rate=%d\n", __func__,
+ 			   last_iec_clock, sample_rate);
+ 		last_iec_clock = sample_rate;
+ 		audio_set_958_clk(sample_rate, AUDIO_CLK_256FS);
+ 	}
+-	printk("----aml_hw_iec958_init,runtime->rate=%d,sample_rate=%d--\n",
++	pr_debug("----aml_hw_iec958_init,runtime->rate=%d,sample_rate=%d--\n",
+ 	       runtime->rate, sample_rate);
+ 	audio_util_set_dac_958_format(AUDIO_ALGOUT_DAC_FORMAT_DSP);
+ 	/*clear the same source function as new raw data output */
+@@ -228,10 +260,10 @@ void aml_hw_iec958_init(struct snd_pcm_substream *substream)
+ 	if (IEC958_mode_codec) {
+ 		if (IEC958_mode_codec == 1) {	/* dts, use raw sync-word mode */
+ 			iec958_mode = AIU_958_MODE_RAW;
+-			printk("iec958 mode RAW\n");
++			pr_debug("iec958 mode RAW\n");
+ 		} else {	/* ac3,use the same pcm mode as i2s configuration */
+ 			iec958_mode = AIU_958_MODE_PCM_RAW;
+-			printk("iec958 mode %s\n",
++			pr_debug("iec958 mode %s\n",
+ 			       (i2s_mode ==
+ 				AIU_I2S_MODE_PCM32) ? "PCM32_RAW" : ((I2S_MODE
+ 								      ==
+@@ -248,7 +280,7 @@ void aml_hw_iec958_init(struct snd_pcm_substream *substream)
+ 			iec958_mode = AIU_958_MODE_PCM24;
+ 		else
+ 			iec958_mode = AIU_958_MODE_PCM16;
+-		printk("iec958 mode %s\n",
++		pr_debug("iec958 mode %s\n",
+ 		       (i2s_mode ==
+ 			AIU_I2S_MODE_PCM32) ? "PCM32" : ((i2s_mode ==
+ 							  AIU_I2S_MODE_PCM24) ?
+@@ -259,19 +291,8 @@ void aml_hw_iec958_init(struct snd_pcm_substream *substream)
+ 	    || iec958_mode == AIU_958_MODE_PCM32) {
+ 		set.chan_stat->chstat0_l = 0x0100;
+ 		set.chan_stat->chstat0_r = 0x0100;
+-		set.chan_stat->chstat1_l = 0x200;
+-		set.chan_stat->chstat1_r = 0x200;
+-		if (sample_rate == AUDIO_CLK_FREQ_882) {
+-			printk("----sample_rate==AUDIO_CLK_FREQ_882---\n");
+-			set.chan_stat->chstat1_l = 0x800;
+-			set.chan_stat->chstat1_r = 0x800;
+-		}
+-
+-		if (sample_rate == AUDIO_CLK_FREQ_96) {
+-			printk("----sample_rate==AUDIO_CLK_FREQ_96---\n");
+-			set.chan_stat->chstat1_l = 0xa00;
+-			set.chan_stat->chstat1_r = 0xa00;
+-		}
++		set.chan_stat->chstat1_l = aml_iec958_rate(runtime->rate);
++		set.chan_stat->chstat1_r = aml_iec958_rate(runtime->rate);
+ 		start = buf->addr;
+ 		size = snd_pcm_lib_buffer_bytes(substream);
+ 		audio_set_958outbuf(start, size, 0);
+@@ -292,17 +313,9 @@ void aml_hw_iec958_init(struct snd_pcm_substream *substream)
+ 				set.chan_stat->chstat1_l = 0Xe00;
+ 				set.chan_stat->chstat1_r = 0Xe00;
+ 			}
+-		} else {	/* DTS,DD */
+-			if (runtime->rate == 32000) {
+-				set.chan_stat->chstat1_l = 0x300;
+-				set.chan_stat->chstat1_r = 0x300;
+-			} else if (runtime->rate == 44100) {
+-				set.chan_stat->chstat1_l = 0;
+-				set.chan_stat->chstat1_r = 0;
+-			} else {
+-				set.chan_stat->chstat1_l = 0x200;
+-				set.chan_stat->chstat1_r = 0x200;
+-			}
++		} else {	/* DTS, DD, DD+ at its real rate */
++			set.chan_stat->chstat1_l = aml_iec958_rate(runtime->rate);
++			set.chan_stat->chstat1_r = aml_iec958_rate(runtime->rate);
+ 		}
+ 		start = buf->addr;
+ 		size = snd_pcm_lib_buffer_bytes(substream);
+@@ -315,7 +328,7 @@ void aml_hw_iec958_init(struct snd_pcm_substream *substream)
+ 	if (IEC958_mode_codec == 4 || IEC958_mode_codec == 5
+ 	    || IEC958_mode_codec == 7 || IEC958_mode_codec == 8) {
+ 		WRITE_MPEG_REG_BITS(AIU_CLK_CTRL, 0, 4, 2);	/* 4x than i2s */
+-		printk("IEC958_mode_codec/%d  4x than i2s\n",
++		pr_debug("IEC958_mode_codec/%d  4x than i2s\n",
+ 		       IEC958_mode_codec);
+ 	} else {
+ #if OVERCLOCK == 1 || IEC958_OVERCLOCK == 1
+@@ -342,7 +355,7 @@ void aml_hw_iec958_init(struct snd_pcm_substream *substream)
+ 	} else {
+ 		aout_notifier_call_chain(AOUT_EVENT_IEC_60958_PCM, substream);
+ 	}
+-	ALSA_PRINT("spdif dma %x,phy addr %x\n", (unsigned)runtime->dma_area,
++	ALSA_DEBUG("spdif dma %x,phy addr %x\n", (unsigned)runtime->dma_area,
+ 		   (unsigned)runtime->dma_addr);
+ }
+ 

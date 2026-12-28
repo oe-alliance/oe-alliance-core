@@ -55,6 +55,9 @@ HAVE_UBIMB = "${@bb.utils.contains("MACHINE_FEATURES", "ubimb", "True", "False",
 
 RCTYPE ??= "0"
 RCNAME ??= "dmm1"
+# "1": one image for the boxes of many makers. The pictures of the box and of its remote control
+# are chosen at every start (box-pictures of oe-alliance-remote).
+UNIVERSAL_IMAGE ??= "0"
 RCIDNUM ??= "2"
 RCHARDWARE ??= "N/A"
 

@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 22:34:55 +0000
+Subject: [PATCH 04/23] amlogic: enigma2: for the Meson8
+
+The WeTek Core has no built-in tuners. Its HDMI CEC sits somewhere else, that
+of the Meson6 stays out. An OSD that cannot be mapped does not crash any more.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/Kconfig  | 10 +++++-----
+ drivers/amlogic/enigma2/Makefile | 11 ++++++++---
+ drivers/amlogic/enigma2/e2osd.c  |  7 ++++++-
+ drivers/amlogic/enigma2/swdmx.h  | 27 +++++++++++++++++++++++++++
+ 4 files changed, 46 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/amlogic/enigma2/Kconfig b/drivers/amlogic/enigma2/Kconfig
+index 346fd260..b1256e09 100644
+--- a/drivers/amlogic/enigma2/Kconfig
++++ b/drivers/amlogic/enigma2/Kconfig
+@@ -1,15 +1,15 @@
+ #
+-# Enigma2 on the first WeTek Play
++# Enigma2 on the first WeTek Play and the first WeTek Core
+ #
+ menu "Enigma2 set-top box drivers"
+ 
+ config WETEK_SWDEMUX
+ 	tristate "Demux in software with vtuner and CA devices for Enigma2"
+-	depends on DVB_CORE && ARCH_MESON6
++	depends on DVB_CORE && (ARCH_MESON6 || ARCH_MESON8)
+ 	help
+ 	  DVB adapter 0 with four demux, dvr and CA devices that filter and
+ 	  descramble (DVB-CSA, for a softcam) in software, the built-in
+-	  tuners as its first frontends and the vtuner devices through which
++	  tuners of the Meson6 boxes as its first frontends and the vtuner devices through which
+ 	  Enigma2 adds USB tuners and SAT>IP clients.
+ 
+ 	  Build it in, so that it gets adapter 0 before any USB tuner. As a
+@@ -17,9 +17,9 @@ config WETEK_SWDEMUX
+ 
+ config WETEK_E2STB
+ 	bool "Output control, HDMI CEC and DVB decoder devices for Enigma2"
+-	depends on DVB_CORE=y && ARCH_MESON6
++	depends on DVB_CORE=y && (ARCH_MESON6 || ARCH_MESON8)
+ 	depends on AM_VIDEO=y && AM_STREAMING=y && FB_AM=y && AML_HDMI_TX=y
+-	depends on SND_AML_M6_SOC=y
++	depends on SND_AML_M6_SOC=y || SND_AML_M8_SOC=y
+ 	help
+ 	  /proc/stb, through which Enigma2 sets the output mode and reads the
+ 	  attributes of the stream, /dev/hdmi_cec, and the DVB video and audio decoder
+diff --git a/drivers/amlogic/enigma2/Makefile b/drivers/amlogic/enigma2/Makefile
+index 440da972..ca1933be 100644
+--- a/drivers/amlogic/enigma2/Makefile
++++ b/drivers/amlogic/enigma2/Makefile
+@@ -1,11 +1,16 @@
+-# Enigma2 on the first WeTek Play
++# Enigma2 on the first WeTek Play and the first WeTek Core
+ 
+ ccflags-y += -Idrivers/media/dvb-core
+ 
+ obj-$(CONFIG_WETEK_SWDEMUX) += wetek-swdemux.o
+-obj-$(CONFIG_WETEK_E2STB) += e2stb.o e2osd.o e2cec.o dreamvideo.o dreamaudio.o
++obj-$(CONFIG_WETEK_E2STB) += e2stb.o e2osd.o dreamvideo.o dreamaudio.o
++ifeq ($(CONFIG_ARCH_MESON6),y)
++obj-$(CONFIG_WETEK_E2STB) += e2cec.o
++endif
+ 
+-wetek-swdemux-y := swdmx.o tsin.o vtuner.o csa.o
++wetek-swdemux-y := swdmx.o vtuner.o csa.o
++# built-in tuners
++wetek-swdemux-$(CONFIG_ARCH_MESON6) += tsin.o
+ 
+ # software DVB-CSA, the bitslice code of libdvbcsa
+ csa-objs := dvbcsa_bs_block.o dvbcsa_bs_key.o dvbcsa_bs_stream.o \
+diff --git a/drivers/amlogic/enigma2/e2osd.c b/drivers/amlogic/enigma2/e2osd.c
+index ed05cec1..d6582cad 100644
+--- a/drivers/amlogic/enigma2/e2osd.c
++++ b/drivers/amlogic/enigma2/e2osd.c
+@@ -410,8 +410,13 @@ int __init e2osd_init(struct fb_info *info,
+ 	e2osd.pages = (__force void *)ioremap_cached(info->fix.smem_start,
+ 						     info->fix.smem_len);
+ 	e2osd.ge2d = create_ge2d_work_queue();
+-	if (!e2osd.virt || !e2osd.pages || !e2osd.ge2d)
++	if (!e2osd.virt || !e2osd.pages || !e2osd.ge2d) {
++		pr_err("e2osd: cannot map the memory\n");
++		if (e2osd.ge2d)
++			destroy_ge2d_work_queue(e2osd.ge2d);
++		e2osd.ge2d = NULL;
+ 		return -ENOMEM;
++	}
+ 	e2osd.info = info;
+ 	e2osd_ops.set_par = set_par;
+ 	osd_client = &e2osd_ops;
+diff --git a/drivers/amlogic/enigma2/swdmx.h b/drivers/amlogic/enigma2/swdmx.h
+index c03971ea..fa1301c8 100644
+--- a/drivers/amlogic/enigma2/swdmx.h
++++ b/drivers/amlogic/enigma2/swdmx.h
+@@ -5,6 +5,7 @@
+ #ifndef _WETEK_SWDEMUX_H_
+ #define _WETEK_SWDEMUX_H_
+ 
++#include <linux/errno.h>
+ #include <linux/types.h>
+ 
+ struct dvb_adapter;
+@@ -47,11 +48,37 @@ void swdmx_vtuner_exit(void);
+ int swdmx_tsin_register(struct dvb_frontend *fe, int ts);
+ void swdmx_tsin_unregister_all(void);
+ 
++#ifdef CONFIG_ARCH_MESON6
+ int swdmx_tsin_init(void);
+ void swdmx_tsin_exit(void);
+ /* -ENOENT if @source is no built-in tuner; dmxdev->mutex held */
+ int swdmx_tsin_attach(struct dvb_demux *demux, unsigned int source);
+ bool swdmx_tsin_attached(struct dvb_demux *demux);
+ void swdmx_tsin_detach(struct dvb_demux *demux);
++#else
++/* a box without built-in tuners */
++static inline int swdmx_tsin_init(void)
++{
++	return 0;
++}
++
++static inline void swdmx_tsin_exit(void)
++{
++}
++
++static inline int swdmx_tsin_attach(struct dvb_demux *demux, unsigned int source)
++{
++	return -ENOENT;
++}
++
++static inline bool swdmx_tsin_attached(struct dvb_demux *demux)
++{
++	return false;
++}
++
++static inline void swdmx_tsin_detach(struct dvb_demux *demux)
++{
++}
++#endif
+ 
+ #endif

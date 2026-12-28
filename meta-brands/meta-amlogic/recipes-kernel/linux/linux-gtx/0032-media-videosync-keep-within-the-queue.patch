@@ -1,0 +1,25 @@
+From: FARES3NZI
+Date: Sat, 26 Dec 2026 05:00:00 +0300
+Subject: [PATCH] media: videosync: keep within the queue
+
+The queue was checked once and then took all pictures there were. More than it
+holds wrapped it to empty: the pictures were lost, the decoder ran out of
+buffers and the PiP stopped for good.
+
+Copyright 2026 FARES3NZI (this change).
+Signed-off-by: FARES3NZI
+Origin: https://github.com/3bdlios/x5m-images
+Upstream-Status: Inappropriate [vendor driver]
+---
+--- a/common_drivers/drivers/media/video_processor/videosync/videosync.c
++++ b/common_drivers/drivers/media/video_processor/videosync/videosync.c
+@@ -1530,7 +1530,8 @@
+ 			continue;
+ 		}
+ #ifdef CONFIG_AMLOGIC_MEDIA_VFM
+-		while (vf_peek(dev_s->vf_receiver_name)) {
++		while (!vfq_full(&dev_s->queued_q) &&
++		       vf_peek(dev_s->vf_receiver_name)) {
+ 			vf = vf_get(dev_s->vf_receiver_name);
+ 			if (vf) {
+ 				vfq_push(&dev_s->queued_q, vf);

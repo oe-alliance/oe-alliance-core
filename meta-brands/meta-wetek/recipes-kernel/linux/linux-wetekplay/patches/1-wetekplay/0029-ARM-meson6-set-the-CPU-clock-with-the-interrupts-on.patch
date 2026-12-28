@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 07:29:31 +0000
+Subject: [PATCH 37/48] ARM: meson6: set the CPU clock with the interrupts on
+
+The other core switches the clock, by smp_call_function(), which must not be
+called with the interrupts off: two warnings with a backtrace at each start.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/mach-meson6/clock.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/mach-meson6/clock.c b/arch/arm/mach-meson6/clock.c
+index d1f42756..ac810d01 100755
+--- a/arch/arm/mach-meson6/clock.c
++++ b/arch/arm/mach-meson6/clock.c
+@@ -2836,7 +2836,8 @@ static int __init meson_clock_init(void)
+ 	CLK_DEFINE(a9_clk, pll_sys, -1, clk_set_rate_a9, clk_get_rate_a9, NULL, NULL, NULL);
+ 	clk_a9_clk.min = setup_a9_clk_min;
+ 	clk_a9_clk.max = setup_a9_clk_max;
+-	//clk_a9_clk.open_irq = 1;
++	/* the other core switches the clock, by smp_call_function() */
++	clk_a9_clk.open_irq = 1;
+ 	CLK_PLL_CHILD_DEF(a9_clk,sys);
+ 
+ #ifdef CONFIG_HAVE_ARM_TWD

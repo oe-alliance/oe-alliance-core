@@ -51,14 +51,10 @@ RRECOMMENDS:${PN} = "\
     enigma2-plugin-extensions-fritzcall \
     enigma2-plugin-extensions-imdb \
     enigma2-plugin-extensions-netzkino \
-    enigma2-plugin-extensions-schiffe \
     enigma2-plugin-extensions-shoutcast \
     enigma2-plugin-extensions-simplerss \
     enigma2-plugin-extensions-srfmediathek \
-    enigma2-plugin-extensions-sudoku \
-    enigma2-plugin-extensions-tetris \
     enigma2-plugin-extensions-werbezapper \
-    enigma2-plugin-extensions-vierg \
     enigma2-plugin-extensions-zdfmediathek \
     enigma2-plugin-extensions-bmediacenter \
     enigma2-plugin-extensions-audiorestart \
@@ -68,7 +64,6 @@ RRECOMMENDS:${PN} = "\
     enigma2-plugin-extensions-cdinfo \
     enigma2-plugin-extensions-epgbackup \
     enigma2-plugin-extensions-epgexport \
-    enigma2-plugin-extensions-esame \
     enigma2-plugin-extensions-partnerbox \
     enigma2-plugin-systemplugins-aspectratioswitch \
     enigma2-plugin-systemplugins-automaticcleanup \

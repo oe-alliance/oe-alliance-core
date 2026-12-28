@@ -1,0 +1,78 @@
+From 78776a171d5f6b512acdf731a1a1a360b593e330 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 14:42:50 +0000
+Subject: [PATCH 53/54] wetek: mxl603: the level at the input as signal
+ strength
+
+The AGC value of the CXD2837 says nothing, the MxL603 has an AGC of its own: it
+was always 0 percent for DVB-C and 99 percent for DVB-T2.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/wetek/cxd2837.c |  4 ++++
+ drivers/amlogic/wetek/mxl603.c  | 27 +++++++++++++++++++++++++++
+ 2 files changed, 31 insertions(+)
+
+diff --git a/drivers/amlogic/wetek/cxd2837.c b/drivers/amlogic/wetek/cxd2837.c
+index 210389c8..8d6f4133 100644
+--- a/drivers/amlogic/wetek/cxd2837.c
++++ b/drivers/amlogic/wetek/cxd2837.c
+@@ -1359,6 +1359,10 @@ static int read_signal_strength(struct dvb_frontend *fe, u16 *strength)
+ 	if (state->last_status != 0x1f)
+ 		return 0;
+ 			
++	/* the AGC of the demodulator is not used with a tuner that has its own */
++	if (fe->ops.tuner_ops.get_rf_strength)
++		return fe->ops.tuner_ops.get_rf_strength(fe, strength);
++
+ 	switch (state->delivery_system) {
+ 	case SYS_DVBC_ANNEX_A:
+ 		ret = get_signal_strengthC(state, strength);
+diff --git a/drivers/amlogic/wetek/mxl603.c b/drivers/amlogic/wetek/mxl603.c
+index 55d12810..b33a37a4 100644
+--- a/drivers/amlogic/wetek/mxl603.c
++++ b/drivers/amlogic/wetek/mxl603.c
+@@ -915,6 +915,32 @@ err:
+ 	return ret;
+ }
+ 
++/* the level at the input: -90 dBm is 0, -20 dBm and more is 65535 */
++static int mxl603_get_rf_strength(struct dvb_frontend *fe, u16 *strength)
++{
++	struct mxl603_state *state = fe->tuner_priv;
++	int ret, level;
++	u8 lo, hi;
++
++	if (fe->ops.i2c_gate_ctrl)
++		fe->ops.i2c_gate_ctrl(fe, 1);
++	ret = mxl603_read_reg(state, 0x1D, &lo);
++	if (!ret)
++		ret = mxl603_read_reg(state, 0x1E, &hi);
++	if (fe->ops.i2c_gate_ctrl)
++		fe->ops.i2c_gate_ctrl(fe, 0);
++	if (ret)
++		return ret;
++
++	/* 10 bits with a sign, 1/4 dBm */
++	level = (hi & 0x03) << 8 | lo;
++	if (level & 0x200)
++		level -= 0x400;
++	dev_dbg(&state->i2c->dev, "%s: %d/4 dBm\n", __func__, level);
++	*strength = clamp(level + 90 * 4, 0, 70 * 4) * 65535 / (70 * 4);
++	return 0;
++}
++
+ static int mxl603_get_frequency(struct dvb_frontend *fe, u32 *frequency)
+ {
+ 	struct mxl603_state *state = fe->tuner_priv;
+@@ -1019,6 +1045,7 @@ static struct dvb_tuner_ops mxl603_tuner_ops = {
+ 	.sleep             = mxl603_sleep,
+ 	.set_params        = mxl603_set_params,
+ 	.get_status        = mxl603_get_status,
++	.get_rf_strength   = mxl603_get_rf_strength,
+ 	.get_frequency     = mxl603_get_frequency,
+ 	.get_bandwidth     = mxl603_get_bandwidth,
+ 	.release           = mxl603_release,
+-- 
+2.43.0
+

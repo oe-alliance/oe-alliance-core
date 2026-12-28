@@ -46,6 +46,7 @@ amlx3sd, S905X3:
   sm1_s905x3_mecool_k5.dtb              Mecool K5
   sm1_s905x3_beacon_bi60r.dtb           Beacon UCA-BI60R
   sm1_s905x3_mutant_inferno_se.dtb      Mutant Inferno SE (tested)
+  sm1_s905x3_starsat_x77.dtb            Starsat SR-X77, XCONN X-Cyber
   sm1_s905x3_ugoos_x3_pro_4g_1gbit.dtb  Ugoos X3 Pro
   sm1_s905x3_beelink_gt1mini2_4g.dtb    Beelink GT1 mini 2
 amlx3sd, S905X2:
@@ -55,6 +56,8 @@ amlx3sd, S905X2:
   g12a_s905x2_4g.dtb, _4g_1gbit.dtb     generic S905X2, 4 GB RAM
 amlx4sd, S905X4:
   sc2_s905x4_octagon_spirit_pro_max.dtb Octagon Spirit Pro Max (tested)
+  sc2_s905x4_mecool_kt1_s2x.dtb         Mecool KT1 with satellite tuner
+  sc2_s905x4_mecool_kt1.dtb             Mecool KT1 with antenna and cable tuner
   sc2_s905x4_2g.dtb, _2g_1gbit.dtb      generic S905X4, 2 GB RAM
   sc2_s905x4_4g.dtb, _4g_1gbit.dtb      generic S905X4, 4 GB RAM
 amlx4sd, S905Y4:
@@ -64,6 +67,20 @@ amlx4sd, S905Y4:
 amlx4sd, S905Y5:
   s7_s905y5_hs86_pro_16.dtb             HS86 Pro 16 (tested)
   s7_s905y5_2g.dtb, s7_s905y5_4g.dtb    generic S905Y5, 2 or 4 GB RAM
+
+amlx3sd, S922X:
+  g12b_s922x_beelink_gt_king_rev_a.dtb  Beelink GT-King, first series (not tested)
+  g12b_s922x_beelink_gt_king.dtb        Beelink GT-King, later series (not tested)
+
+ODROID-C2 (S905): use the image with "odroid-c2" in its name, it has the U-Boot of the board and
+  the device tree already. The screen stays black until the boot menu appears. An eMMC module
+  starts before the card: take it out.
+  Recovery > Storage installs LibreELEC and Ubuntu from their servers, next to the slots. They
+  start from the boot menu, once: a restart of them leads back to openATV.
+
+ODROID-N2 (S922X): use the image with "odroid-n2" in its name, it has the U-Boot of the board
+  and the device tree already. N2+: copy device_trees/g12b_s922x_odroid_n2plus.dtb to dtb.img.
+  Slide switch to MMC. The card starts before the eMMC module.
 
 amlx4sd, S905X5M and S905A:
   s7d_s905a_x88_pro_x5m.dtb             X88 Pro X5M, S905A, 2 GB RAM (tested)

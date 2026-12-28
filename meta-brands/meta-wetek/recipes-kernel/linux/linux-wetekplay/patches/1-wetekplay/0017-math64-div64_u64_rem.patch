@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 22:25:01 +0000
+Subject: [PATCH 25/48] math64: div64_u64_rem()
+
+The WLAN drivers for the RTL8852 use it; as in Linux 3.12.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ include/linux/math64.h | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/include/linux/math64.h b/include/linux/math64.h
+index 2913b86e..3533fc33 100644
+--- a/include/linux/math64.h
++++ b/include/linux/math64.h
+@@ -30,6 +30,15 @@ static inline s64 div_s64_rem(s64 dividend, s32 divisor, s32 *remainder)
+ 	return dividend / divisor;
+ }
+ 
++/**
++ * div64_u64_rem - unsigned 64bit divide with 64bit divisor and 64bit remainder
++ */
++static inline u64 div64_u64_rem(u64 dividend, u64 divisor, u64 *remainder)
++{
++	*remainder = dividend % divisor;
++	return dividend / divisor;
++}
++
+ /**
+  * div64_u64 - unsigned 64bit divide with 64bit divisor
+  */
+@@ -67,6 +76,14 @@ extern s64 div_s64_rem(s64 dividend, s32 divisor, s32 *remainder);
+ extern u64 div64_u64(u64 dividend, u64 divisor);
+ #endif
+ 
++static inline u64 div64_u64_rem(u64 dividend, u64 divisor, u64 *remainder)
++{
++	u64 quot = div64_u64(dividend, divisor);
++
++	*remainder = dividend - quot * divisor;
++	return quot;
++}
++
+ #ifndef div64_s64
+ extern s64 div64_s64(s64 dividend, s64 divisor);
+ #endif

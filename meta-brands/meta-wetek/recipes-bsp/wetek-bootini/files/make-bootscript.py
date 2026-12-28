@@ -25,7 +25,7 @@ SPLASH_SECTOR = RAW_START + 2 * MIB  # +2 MiB, read as 4 MiB
 # there ends in a synchronous abort and a reset (measured 10.12.2026 at
 # 0x6040000). Also clear of the menu (0x3000000..0x3300000), text files
 # (0x7800000), the kernel (0x8000000, 32 MiB), BL31 at 0x10000000 and the
-# logo framebuffer (0x3d800000):
+# logo framebuffer (0x3d800000, 0x3f800000 with the U-Boot of 2016):
 #   0x20000000  p1 FAT of the eMMC, read whole for the menu (go --fat)
 #   0x22000000  boot data built by the menu (0xc000 bytes)
 #   0x22010000  first sector of the eMMC recovery (uImage magic)
@@ -33,6 +33,11 @@ SPLASH_SECTOR = RAW_START + 2 * MIB  # +2 MiB, read as 4 MiB
 P1_SECTOR = 4 * MIB
 P1_SECTORS = 32 * MIB
 P1_ADDR = 0x20000000
+# The partitions of the eMMC for Linux, EMMC_BLKDEVPARTS of wetek-recovery.py.
+# The recovery puts them into the U-Boot environment too (wetek_emmcparts), but
+# U-Boot sets that back to the factory values in some cases, and without them
+# the kernel starts and finds no root.
+EMMC_BLKDEVPARTS = "blkdevparts=mmcblk0:32M@4M(wetekboot),32M@108M(wetekkernel),-@836M(wetekroot),32M@140M(wetekrecovery)"
 BD_ADDR = 0x22000000
 # boot data built by the boot menu (fat.h): STARTUP 0x400, STARTUP_ONCE
 # 0x800, settings.txt 0x1000, bootconfig.txt 0x2000, STARTUP_1..32 from
@@ -88,6 +93,7 @@ def fill(template, menuWord, sdKernelStart=SD_KERNEL_START):
 		"MENU_HI": f"0x{menuWord >> 16:04x}",
 		"EMMC_MENU_SLOTS": emmcMenuSlots(),
 		"EMMC_SELECT_SLOT": emmcSelectSlot(),
+		"EMMC_BLKDEVPARTS": EMMC_BLKDEVPARTS,
 		"P1_SECTOR": f"0x{P1_SECTOR:x}",
 		"P1_SECTORS": f"0x{P1_SECTORS:x}",
 		"P1_ADDR": f"0x{P1_ADDR:x}",

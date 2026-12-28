@@ -12,7 +12,7 @@ SRCREV = "${AUTOREV}"
 PV = "${IMAGE_VERSION}+git"
 PKGV = "${IMAGE_VERSION}+git${GITPKGV}"
 PR = "${@bb.utils.contains_any("DISTRO_NAME", "openvix openhdf", "${IMAGE_BUILD}-${MACHINEBUILD}" , "r${DATE}-${MACHINEBUILD}", d)}"
-PR:openatv = "r4-${MACHINEBUILD}"
+PR:openatv = "r5-${MACHINEBUILD}"
 
 SSTATE_SKIP_CREATION = "1"
 
@@ -261,15 +261,11 @@ do_install:append() {
         ln -sf /usr/share/enigma2/ustym4kprosingle.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/ustym4kprosingle.png
         install -m 0644 ${S}/BoxBranding/boxes/ustym4kprotwin.png ${D}/usr/share/enigma2/ustym4kprotwin.png
         ln -sf /usr/share/enigma2/ustym4kprotwin.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/ustym4kprotwin.png
-    # amlgxlsd: the picture of the X3 SD image stands in until BoxBranding/boxes/amlgxlsd.png
-    # is in the branding repository; then this branch can go.
-    elif [ ${MACHINEBUILD} = "amlgxlsd" ]; then
-        install -m 0644 ${S}/BoxBranding/boxes/amlx3sd.png ${D}/usr/share/enigma2/amlgxlsd.png
-        ln -sf /usr/share/enigma2/amlgxlsd.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/amlgxlsd.png
-    # allwinnerh6, allwinnerh616: likewise until BoxBranding/boxes/<machine>.png exists.
-    elif [ ${MACHINEBUILD} = "allwinnerh6" ] || [ ${MACHINEBUILD} = "allwinnerh616" ]; then
-        install -m 0644 ${S}/BoxBranding/boxes/amlx3sd.png ${D}/usr/share/enigma2/${MACHINEBUILD}.png
-        ln -sf /usr/share/enigma2/${MACHINEBUILD}.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/${MACHINEBUILD}.png
+    # One image for the boxes of many makers: the picture of the box, which box-pictures of
+    # oe-alliance-remote chooses at every start.
+    elif [ "${UNIVERSAL_IMAGE}" = "1" ]; then
+        ln -sf /usr/share/enigma2/hardware/${MACHINEBUILD}_front.png ${D}/usr/share/enigma2/${MACHINEBUILD}.png
+        ln -sf /usr/share/enigma2/hardware/${MACHINEBUILD}_front.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/${MACHINEBUILD}.png
     else
         install -m 0644 ${S}/BoxBranding/boxes/${MACHINEBUILD}.png ${D}/usr/share/enigma2/${MACHINEBUILD}.png
         ln -sf /usr/share/enigma2/${MACHINEBUILD}.png ${D}${libdir}/enigma2/python/Plugins/Extensions/OpenWebif/public/images/boxes/${MACHINEBUILD}.png

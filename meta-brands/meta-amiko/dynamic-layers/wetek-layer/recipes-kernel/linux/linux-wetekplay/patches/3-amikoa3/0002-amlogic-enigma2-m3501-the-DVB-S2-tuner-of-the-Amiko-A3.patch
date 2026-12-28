@@ -1,0 +1,1258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 08:51:33 +0000
+Subject: [PATCH 02/17] amlogic: enigma2: m3501: the DVB-S2 tuner of the Amiko
+ A3
+
+ALi M3501C with an AV2012 tuner behind its I2C gate, on the transport stream input 2. The registers and their values are those of the vendor kernel.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/amlogic/amikoa3.dts    |    9 +-
+ drivers/amlogic/amports/esparser.c       |    2 +-
+ drivers/amlogic/amports/psparser.c       |    2 +-
+ drivers/amlogic/amports/rmparser.c       |    2 +-
+ drivers/amlogic/enigma2/Kconfig          |    7 +
+ drivers/amlogic/enigma2/Makefile         |    1 +
+ drivers/amlogic/enigma2/m3501.c          | 1126 ++++++++++++++++++++++
+ drivers/amlogic/wifi/rtl8xxx_EU/Makefile |    2 +
+ 8 files changed, 1146 insertions(+), 5 deletions(-)
+ create mode 100644 drivers/amlogic/enigma2/m3501.c
+
+diff --git a/arch/arm/boot/dts/amlogic/amikoa3.dts b/arch/arm/boot/dts/amlogic/amikoa3.dts
+index 1cf779fa..543bada7 100644
+--- a/arch/arm/boot/dts/amlogic/amikoa3.dts
++++ b/arch/arm/boot/dts/amlogic/amikoa3.dts
+@@ -247,7 +247,8 @@
+ 		#address-cells = <1>;
+ 		#size-cells = <0>;
+ 		use_pio = <0>;
+-		master_i2c_speed = <300000>;
++		/* as the vendor: the tuner behind the gate of the demodulator */
++		master_i2c_speed = <100000>;
+ 	};
+ 
+ 	i2c@c11087c0{ /*I2C-B*/
+@@ -845,8 +846,12 @@
+ 	 */
+ 	tuners{
+ 		compatible = "amiko,a3-tuner";
+-		dev_name = "wetek-dvb";
++		dev_name = "a3-tuner";
++		i2c-bus = <1>;
+ 		ts-inputs = <2>;
++		reset = "GPIOD_8";
++		lnb-power = "GPIOC_3";
++		lnb-high = "GPIOD_3";
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&dvb_p_ts2_pins>;
+ 	};
+diff --git a/drivers/amlogic/amports/esparser.c b/drivers/amlogic/amports/esparser.c
+index 174951c4..1d00d4bd 100755
+--- a/drivers/amlogic/amports/esparser.c
++++ b/drivers/amlogic/amports/esparser.c
+@@ -296,7 +296,7 @@ s32 esparser_init(struct stream_buf_s *buf)
+ 
+         /* TS data path */
+ 		/* Ignore FEC control for WetekPlay */
+-#if !IS_ENABLED(CONFIG_WETEK)
++#if !IS_ENABLED(CONFIG_WETEK) && !IS_ENABLED(CONFIG_DVB_M3501C)
+ #ifndef CONFIG_AM_DVB
+         WRITE_MPEG_REG(FEC_INPUT_CONTROL, 0);
+ #else
+diff --git a/drivers/amlogic/amports/psparser.c b/drivers/amlogic/amports/psparser.c
+index efd47c7e..24fdc3d9 100755
+--- a/drivers/amlogic/amports/psparser.c
++++ b/drivers/amlogic/amports/psparser.c
+@@ -892,7 +892,7 @@ s32 psparser_init(u32 vid, u32 aid, u32 sid)
+ 
+     /* TS data path */
+ 		/* Ignore FEC control for WetekPlay */
+-#if !IS_ENABLED(CONFIG_WETEK)
++#if !IS_ENABLED(CONFIG_WETEK) && !IS_ENABLED(CONFIG_DVB_M3501C)
+ #ifndef CONFIG_AM_DVB
+     WRITE_MPEG_REG(FEC_INPUT_CONTROL, 0);
+ #else
+diff --git a/drivers/amlogic/amports/rmparser.c b/drivers/amlogic/amports/rmparser.c
+index 77e1a0e1..e4b75828 100755
+--- a/drivers/amlogic/amports/rmparser.c
++++ b/drivers/amlogic/amports/rmparser.c
+@@ -81,7 +81,7 @@ s32 rmparser_init(void)
+ 
+     /* TS data path */
+ 	/* Ignore FEC control for WetekPlay */
+-#if !IS_ENABLED(CONFIG_WETEK)
++#if !IS_ENABLED(CONFIG_WETEK) && !IS_ENABLED(CONFIG_DVB_M3501C)
+ #ifndef CONFIG_AM_DVB
+     WRITE_MPEG_REG(FEC_INPUT_CONTROL, 0);
+ #else
+diff --git a/drivers/amlogic/enigma2/Kconfig b/drivers/amlogic/enigma2/Kconfig
+index bc026124..3d25e985 100644
+--- a/drivers/amlogic/enigma2/Kconfig
++++ b/drivers/amlogic/enigma2/Kconfig
+@@ -33,4 +33,11 @@ config AMIKO_A3
+ 	  The four digit display (CH455) as /dev/dbox/lcd0 and the power of the
+ 	  USB sockets, the SATA bridge and WLAN.
+ 
++config DVB_M3501C
++	tristate "ALi M3501C with AV2012 tuner (Amiko A3)"
++	depends on WETEK_SWDEMUX && I2C && ARCH_MESON6
++	help
++	  The built-in DVB-S/S2 tuner of the Amiko A3. As a module it is
++	  called m3501.
++
+ endmenu
+diff --git a/drivers/amlogic/enigma2/Makefile b/drivers/amlogic/enigma2/Makefile
+index d5cf01d2..6f2b9072 100644
+--- a/drivers/amlogic/enigma2/Makefile
++++ b/drivers/amlogic/enigma2/Makefile
+@@ -5,6 +5,7 @@ ccflags-y += -Idrivers/media/dvb-core
+ obj-$(CONFIG_WETEK_SWDEMUX) += wetek-swdemux.o
+ obj-$(CONFIG_WETEK_E2STB) += e2stb.o e2osd.o e2cec.o dreamvideo.o dreamaudio.o
+ obj-$(CONFIG_AMIKO_A3) += e2panel.o e2power.o
++obj-$(CONFIG_DVB_M3501C) += m3501.o
+ 
+ wetek-swdemux-y := swdmx.o vtuner.o csa.o
+ # built-in tuners
+diff --git a/drivers/amlogic/enigma2/m3501.c b/drivers/amlogic/enigma2/m3501.c
+new file mode 100644
+index 00000000..166022eb
+--- /dev/null
++++ b/drivers/amlogic/enigma2/m3501.c
+@@ -0,0 +1,1126 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * ALi M3501C DVB-S/S2 demodulator with an Airoha AV2012 (or AV2011) tuner
++ * behind its I2C gate, as in the Amiko A3
++ *
++ * The registers and their values are those of the vendor kernel of the box.
++ *
++ * The demodulator looks for DVB-S and DVB-S2 and for every code rate by
++ * itself. An interrupt bit tells that it has locked. Its transport stream goes
++ * through a smoothing FIFO, that has to be reset at every new lock.
++ */
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/jiffies.h>
++#include <linux/math64.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/amlogic/aml_gpio_consumer.h>
++#include <mach/am_regs.h>
++
++#include "dvb_frontend.h"
++#include "swdmx.h"
++
++#define OWNER			"m3501"
++#define M3501_ADDR		0x33
++#define AV2012_ADDR		0x61
++
++/* chip id: 01 35 d0 00 and, in another register, the variant C */
++#define M3501_ID_HIGH		0x35
++#define M3501_SUB_C		0xcc
++
++#define R00_CTRL		0x00
++#define R01_ADC			0x01
++#define R02_IERR		0x02
++#define  IERR_LOCKED		0x02
++#define R03_IMASK		0x03
++#define R04_STATUS		0x04
++#define R05_TIMEOUT		0x05
++#define R07_AGC1_CTRL		0x07
++#define R08_AGC1_SPEED		0x08
++#define R0A_AGC1_LOCK		0x0a
++#define R0B_AGC1_GAIN		0x0b
++#define R0E_EQ_ACCESS		0x0e
++#define R11_EQ_DATA		0x11
++#define R1B_TR_TIMEOUT		0x1b
++#define R21_BEQ_CTRL		0x21
++#define R25_BEQ_MASK		0x25
++#define R29_PL_TIMEOUT		0x29
++#define R2C_PL_16APSK		0x2c
++#define R36_CR_CTRL		0x36
++#define R37_CR_CTRL_S2		0x37
++#define R45_CR_LEVEL		0x45
++#define R47_HBCD_TIMEOUT	0x47
++#define R57_LDPC		0x57
++#define R5B_WORK_MODE		0x5b
++#define  WORK_MODE_AUTO		0x73
++#define  WORK_MODE_NO_S2_CLOCK	0x77
++#define  WORK_MODE_OFF		0x3f
++#define R5C_CARRIER		0x5c
++#define R5F_SYMBOL_RATE		0x5f
++#define R62_CARRIER_RANGE	0x62
++#define R64_SYMBOL_RANGE	0x64
++#define R66_TR_SEARCH		0x66
++#define R67_CR_RETRY		0x67
++#define R68_REPORT_MODE		0x68
++#define R69_REPORT_CARRIER	0x69
++#define R6C_REPORT_SYMBOLS	0x6c
++#define R76_BIT_ERRORS		0x76
++#define R79_PACKET_ERRORS	0x79
++#define R7C_DISEQC_CTRL		0x7c
++#define  DISEQC_OFF		0
++#define  DISEQC_TONE		1
++#define  DISEQC_BURST_A		2
++#define  DISEQC_BURST_B		3
++#define  DISEQC_MESSAGE		4
++#define  DISEQC_18V		0x40
++#define R7D_DISEQC_STATE	0x7d
++#define R7E_DISEQC_DATA		0x7e
++#define R8E_DISEQC_TIME		0x8e
++#define R90_DISEQC_CLOCK	0x90
++#define R9C_DEMAP		0x9c
++#define R9D_EQ_ADDR		0x9d
++#define R9E_DEMAP_INDEX		0x9e
++#define R9F_DEMAP_SELECT	0x9f
++#define RA2_ADC_POWER		0xa2
++#define RA3_CHIP_ID		0xa3
++#define RA7_I2C			0xa7
++#define RAB_SUB_ID		0xab
++#define RAD_TS_SYMBOL		0xad
++#define RAE_TS_WIDTH		0xae
++#define RAF_TS_PADS		0xaf
++#define  TS_OFF			0x10
++#define RB1_TS_DRIVE		0xb1
++#define RB3_PINS		0xb3
++#define  PINS_GATE		0x04
++#define RB5_CR_TRACK		0xb5
++#define RBA_AGC1_REPORT		0xba
++#define RBD_TS_FORMAT		0xbd
++#define RC0_TS_MODE		0xc0
++#define RC1_LDPC		0xc1
++#define RCB_I2C_GATE		0xcb
++#define RCC_STRAPS		0xcc
++#define RCF_POWER		0xcf
++#define RD7_EQ			0xd7
++#define RDC_EQ_TS		0xdc
++#define RF0_CLOCK		0xf0
++#define  CLOCK_DSP		0xc0
++#define  CLOCK_NULL_PACKETS	0x02
++#define RF1_TS_RATE		0xf1
++#define RF5_TS_FIFO		0xf5
++#define RF6_TS_ERROR		0xf6
++#define  TS_ERROR_INVERT	0x08
++#define RFA_TS_RESET		0xfa
++#define RFE_TS_RESET		0xfe
++#define RFF_TS_ENABLE		0xff
++
++/* the tuner gets low symbol rates away from its DC offset */
++#define LOW_SYMBOL_RATE		6500000
++#define LOW_SYMBOL_OFFSET	3000	/* kHz */
++/* above it the DSP runs with 135 instead of 90 MHz */
++#define FAST_SYMBOL_RATE	44000000
++
++struct m3501 {
++	struct dvb_frontend fe;
++	struct device *dev;
++	struct i2c_adapter *i2c;
++	int gpio_reset;
++	int gpio_lnb_power;
++	int gpio_lnb_high;	/* 1: 13.5 and 18.5 V */
++
++	unsigned int dsp_khz;
++	bool set_up;		/* locked, and the output runs */
++	bool error_inverted;
++	unsigned long timeout;	/* jiffies without a lock */
++	unsigned long deadline;
++	u32 ber;
++	u32 ucblocks;
++};
++
++static int m3501_debug;
++module_param_named(debug, m3501_debug, int, 0644);
++MODULE_PARM_DESC(debug, "1: every tuning and every lock, 2: status as well");
++
++#define dbg(state, level, fmt, ...) do {				\
++	if (m3501_debug >= (level))					\
++		dev_info((state)->dev, fmt, ##__VA_ARGS__);		\
++} while (0)
++
++/* registers of the demodulator */
++
++static int m3501_read_regs(struct m3501 *st, u8 reg, u8 *val, int len)
++{
++	struct i2c_msg msg[] = {
++		{ .addr = M3501_ADDR, .len = 1, .buf = &reg },
++		{ .addr = M3501_ADDR, .flags = I2C_M_RD, .len = len,
++		  .buf = val },
++	};
++	int ret = i2c_transfer(st->i2c, msg, ARRAY_SIZE(msg));
++
++	if (ret == ARRAY_SIZE(msg))
++		return 0;
++	memset(val, 0, len);
++	dev_err_ratelimited(st->dev, "register %02x: no answer: %d\n", reg,
++			    ret);
++	return ret < 0 ? ret : -EREMOTEIO;
++}
++
++static int m3501_write_regs(struct m3501 *st, u8 reg, const u8 *val, int len)
++{
++	u8 buf[8];
++	struct i2c_msg msg = { .addr = M3501_ADDR, .len = len + 1, .buf = buf };
++	int ret;
++
++	if (WARN_ON(len >= (int)sizeof(buf)))
++		return -EINVAL;
++	buf[0] = reg;
++	memcpy(buf + 1, val, len);
++	ret = i2c_transfer(st->i2c, &msg, 1);
++	if (ret == 1)
++		return 0;
++	dev_err_ratelimited(st->dev, "register %02x: not written: %d\n", reg,
++			    ret);
++	return ret < 0 ? ret : -EREMOTEIO;
++}
++
++static u8 m3501_read(struct m3501 *st, u8 reg)
++{
++	u8 val;
++
++	m3501_read_regs(st, reg, &val, 1);
++	return val;
++}
++
++static int m3501_write(struct m3501 *st, u8 reg, u8 val)
++{
++	return m3501_write_regs(st, reg, &val, 1);
++}
++
++static int m3501_update(struct m3501 *st, u8 reg, u8 clear, u8 set)
++{
++	u8 val;
++	int ret = m3501_read_regs(st, reg, &val, 1);
++
++	return ret ? ret : m3501_write(st, reg, (val & ~clear) | set);
++}
++
++/* AV2012 */
++
++static int m3501_gate(struct m3501 *st, bool open)
++{
++	int ret;
++
++	if (open) {
++		ret = m3501_write(st, RCB_I2C_GATE, 0xd4);
++		if (!ret)
++			ret = m3501_update(st, RB3_PINS, 0, PINS_GATE);
++		udelay(200);
++	} else {
++		udelay(200);
++		ret = m3501_update(st, RB3_PINS, PINS_GATE, 0);
++		if (!ret)
++			ret = m3501_write(st, RCB_I2C_GATE, 0xc4);
++	}
++	return ret;
++}
++
++static int av2012_write(struct m3501 *st, u8 reg, const u8 *val, int len)
++{
++	u8 buf[16];
++	struct i2c_msg msg = { .addr = AV2012_ADDR, .len = len + 1,
++			       .buf = buf };
++	int ret;
++
++	if (WARN_ON(len >= (int)sizeof(buf)))
++		return -EINVAL;
++	buf[0] = reg;
++	memcpy(buf + 1, val, len);
++	ret = i2c_transfer(st->i2c, &msg, 1);
++	return ret == 1 ? 0 : ret < 0 ? ret : -EREMOTEIO;
++}
++
++static int av2012_read(struct m3501 *st, u8 reg, u8 *val)
++{
++	struct i2c_msg msg[] = {
++		{ .addr = AV2012_ADDR, .len = 1, .buf = &reg },
++		{ .addr = AV2012_ADDR, .flags = I2C_M_RD, .len = 1,
++		  .buf = val },
++	};
++	int i, ret;
++
++	/* it wants a stop between both */
++	for (i = 0; i < 2; i++) {
++		ret = i2c_transfer(st->i2c, &msg[i], 1);
++		if (ret != 1)
++			return ret < 0 ? ret : -EREMOTEIO;
++	}
++	return 0;
++}
++
++static const u8 av2012_init_regs[] = {
++	0x38, 0x00, 0x00, 0x50, 0x1f, 0xa3, 0xfd, 0x58, 0x0e, 0x82, 0x88, 0xb4,
++	0xd6, 0x40, 0x94, 0x4a, 0x66, 0x40, 0x80, 0x2b, 0x6a, 0x50, 0x91, 0x27,
++	0x8f, 0xcc, 0x21, 0x10, 0x80, 0x02, 0xf5, 0x7f, 0x4a, 0x9b, 0xe0, 0xe0,
++	0x36, 0x00, 0xab, 0x97, 0xc5, 0xa8,
++};
++
++/* twice, as the vendor does; register 12 starts it and comes last */
++static int av2012_init(struct m3501 *st)
++{
++	const u8 *r = av2012_init_regs;
++	int i, ret;
++
++	ret = m3501_gate(st, true);
++	for (i = 0; !ret && i < 2; i++) {
++		ret = av2012_write(st, 0, r, 12);
++		if (!ret)
++			ret = av2012_write(st, 13, r + 13, 12);
++		if (!ret)
++			ret = av2012_write(st, 25, r + 25, 11);
++		if (!ret)
++			ret = av2012_write(st, 36, r + 36, 6);
++		if (!ret)
++			ret = av2012_write(st, 12, r + 12, 1);
++		msleep(5);
++	}
++	m3501_gate(st, false);
++	return ret;
++}
++
++static int av2012_power(struct m3501 *st, bool on)
++{
++	const u8 val = on ? 0xd6 : 0xf6;
++	int ret = m3501_gate(st, true);
++
++	if (!ret)
++		ret = av2012_write(st, 12, &val, 1);
++	m3501_gate(st, false);
++	return ret;
++}
++
++static int av2012_tune(struct m3501 *st, u32 khz, u32 symbol_rate)
++{
++	const u8 fine_tune = 0x06, gain = 0x96;
++	u32 pll, bandwidth;
++	u8 reg[4], filter, locked = 0;
++	int i, ret;
++
++	/* the PLL counts in 27 MHz / 2^17 */
++	pll = div_u64((u64)khz << 17, 27000);
++	reg[0] = min_t(u32, (khz + 13500) / 27000, 0xff);
++	reg[1] = pll >> 9;
++	reg[2] = pll >> 1;
++	reg[3] = (pll << 7) | 0x50;
++
++	/* half the signal with a roll-off of 35 %, and some margin */
++	bandwidth = symbol_rate / 1000 * 135 / 200;
++	if (symbol_rate < LOW_SYMBOL_RATE)
++		bandwidth += 6000;
++	bandwidth = (bandwidth + 2000) * 108 / 100;
++	bandwidth = clamp_t(u32, bandwidth, 4000, 40000);
++	filter = (bandwidth * 127 + 21100 / 2) / 21100;
++
++	ret = m3501_gate(st, true);
++	for (i = 0; !ret && i < 2; i++) {
++		ret = av2012_write(st, 0, reg, 4);
++		msleep(4);
++		if (!ret)
++			ret = av2012_write(st, 5, &filter, 1);
++		if (!ret)
++			ret = av2012_write(st, 37, &fine_tune, 1);
++		if (!ret)
++			ret = av2012_write(st, 12, &gain, 1);
++		msleep(4);
++	}
++	if (!ret)
++		ret = av2012_read(st, 11, &locked);
++	m3501_gate(st, false);
++	if (!ret && !(locked & 1))
++		dbg(st, 1, "the PLL of the tuner is not locked (%02x)\n",
++		    locked);
++	return ret;
++}
++
++/* the output */
++
++static void m3501_ts_fifo_reset(struct m3501 *st)
++{
++	m3501_write(st, RFA_TS_RESET, 0xfe);
++	m3501_write(st, RFE_TS_RESET, 0xbf);
++	m3501_write(st, RFE_TS_RESET, 0xff);
++	m3501_write(st, RFA_TS_RESET, 0xff);
++}
++
++/* the error signal is turned round as long as there is no lock */
++static void m3501_ts_error_invert(struct m3501 *st, bool invert)
++{
++	m3501_update(st, RF6_TS_ERROR, TS_ERROR_INVERT,
++		     invert ? TS_ERROR_INVERT : 0);
++	st->error_inverted = invert;
++}
++
++/* equalizer, reached through an address and a data register */
++
++static void m3501_eq_write(struct m3501 *st, u8 addr, u16 val)
++{
++	const u8 data[2] = { val & 0xff, (val >> 8) | 0x10 };
++
++	m3501_write(st, R9D_EQ_ADDR, addr);
++	m3501_write_regs(st, R11_EQ_DATA, data, 2);
++}
++
++static void m3501_eq_init(struct m3501 *st)
++{
++	static const u16 level[14][2] = {
++		{ 0x280, 0x29e }, { 0x240, 0x267 }, { 0x20d, 0x233 },
++		{ 0x1df, 0x201 }, { 0x1b4, 0x1d4 }, { 0x18d, 0x1aa },
++		{ 0x168, 0x184 }, { 0x148, 0x15f }, { 0x129, 0x13f },
++		{ 0x10b, 0x121 }, { 0x0f2, 0x105 }, { 0x0db, 0x0ea },
++		{ 0x0c6, 0x0d5 }, { 0x078, 0x0c1 },
++	};
++	static const u16 loop_8psk_3_5[14] = {
++		0x14b0, 0x14b0, 0x14b0, 0x13a0, 0x129a, 0x1295, 0x1295,
++		0x1295, 0x1295, 0x1295, 0x1295, 0x1295, 0x1290, 0x1290,
++	};
++	static const u16 loop_8psk[14] = {
++		0x14b0, 0x14b0, 0x14b0, 0x13b0, 0x13a0, 0x13a0, 0x129a,
++		0x129a, 0x1295, 0x1295, 0x1295, 0x1295, 0x1290, 0x1290,
++	};
++	static const u16 last[4] = { 0x029, 0x000, 0x002, 0x1f8 };
++	int i, j;
++
++	m3501_write(st, R0E_EQ_ACCESS, 0xe1);
++	for (j = 0; j < 2; j++)
++		for (i = 0; i < 14; i++)
++			m3501_eq_write(st, j << 4 | i, level[i][j]);
++	for (j = 2; j < 8; j++)
++		for (i = 0; i < 14; i++) {
++			u16 val = j == 2 ? loop_8psk_3_5[i] : loop_8psk[i];
++
++			m3501_eq_write(st, j << 4 | i,
++				       val >> 4 | (val & 3) << 9);
++		}
++	for (i = 0; i < 4; i++)
++		m3501_eq_write(st, 0xf0 | i, last[i]);
++	m3501_write(st, R0E_EQ_ACCESS, 0xe0);
++	m3501_write(st, R0E_EQ_ACCESS, 0x81);
++}
++
++static void m3501_eq_symbol_rate(struct m3501 *st, u32 ksym)
++{
++	bool low = ksym > 3000 && ksym <= 10000;
++	u16 val = ksym > 5000 ? 0x129 : 0x128;
++	int j;
++
++	m3501_write(st, R0E_EQ_ACCESS, 0xe1);
++	m3501_eq_write(st, 0xf2, low ? 0x002 : 0x000);
++	m3501_eq_write(st, 0xf3, !low && ksym <= 1800 ? 0x3f8 : 0x1f8);
++	for (j = 2; j < 8; j++) {
++		m3501_eq_write(st, j << 4 | 13, val);
++		m3501_eq_write(st, j << 4 | 12, val);
++		m3501_eq_write(st, j << 4 | 11, val);
++	}
++	m3501_write(st, R0E_EQ_ACCESS, 0xe0);
++}
++
++/* the DSP clock is the base of the 22 kHz as well */
++static void m3501_dsp_clock(struct m3501 *st, bool fast)
++{
++	st->dsp_khz = fast ? 135000 : 90000;
++	m3501_update(st, RF0_CLOCK, CLOCK_DSP, fast ? CLOCK_DSP : 0);
++	m3501_write(st, R90_DISEQC_CLOCK, fast ? 0x87 : 0x5a);
++}
++
++/* converters, clocks and the I2C gate to the tuner */
++static int m3501_power_on(struct m3501 *st)
++{
++	int ret = m3501_write(st, RA2_ADC_POWER, 0x00);
++
++	if (ret)
++		return ret;
++	m3501_write(st, R5B_WORK_MODE, WORK_MODE_AUTO);
++	m3501_update(st, RCF_POWER, 0, 0x01);
++	m3501_write(st, RA7_I2C, 0xc0);
++	m3501_update(st, RCC_STRAPS, 0x05, 0x20);
++	return m3501_write(st, RB3_PINS, 0x10);
++}
++
++static int m3501_init(struct dvb_frontend *fe)
++{
++	static const u8 demap_beta[32] = {
++		188, 188, 190, 205, 205, 180, 180, 180,
++		155, 168, 150, 150, 180, 180, 170, 180,
++		150, 150, 180, 180, 180, 170, 155, 155,
++		155, 155, 155, 155, 155, 155, 155, 155,
++	};
++	struct m3501 *st = fe->demodulator_priv;
++	int i, ret;
++
++	ret = m3501_power_on(st);
++	if (ret)
++		return ret;
++	m3501_write(st, R1B_TR_TIMEOUT, 0x1f);
++	m3501_write(st, R29_PL_TIMEOUT, 0x84);
++	m3501_write(st, R05_TIMEOUT, 0xff);
++	m3501_write(st, R21_BEQ_CTRL, 0x04);
++	m3501_write(st, R25_BEQ_MASK, 0x24);
++	m3501_write(st, RAF_TS_PADS, 0x00);
++	m3501_write(st, RB1_TS_DRIVE, 0x00);
++	m3501_write(st, R2C_PL_16APSK, 0x6c);
++	m3501_write(st, R01_ADC, 0x0a);
++	m3501_eq_init(st);
++	m3501_write(st, RD7_EQ, 0x00);
++	m3501_update(st, RDC_EQ_TS, 0, 0x81);
++
++	m3501_write(st, R00_CTRL, 0x91);
++	m3501_write(st, R02_IERR, 0x00);
++	m3501_write(st, R03_IMASK, 0xff);
++	m3501_write(st, R0A_AGC1_LOCK, 0x50);
++	m3501_write(st, RBA_AGC1_REPORT, 0x40);
++	m3501_write(st, R8E_DISEQC_TIME, 0x88);
++	m3501_write(st, R8E_DISEQC_TIME + 1, 0xff);
++
++	/* the transport stream: 8 bits, through the FIFO */
++	m3501_write(st, RF5_TS_FIFO, 0x6f);
++	m3501_write(st, RF0_CLOCK, 0x13);
++	m3501_write(st, RF1_TS_RATE, 0x08);
++	m3501_write(st, RF6_TS_ERROR, 0x01);
++	m3501_ts_error_invert(st, true);
++	m3501_write(st, RFF_TS_ENABLE, 0xef);
++	m3501_update(st, RAF_TS_PADS, TS_OFF, 0);
++	m3501_write(st, RC0_TS_MODE, 0x80);
++	m3501_write(st, RBD_TS_FORMAT, 0xd0);
++	m3501_write(st, RAE_TS_WIDTH, 0xc0);
++	m3501_write(st, RAD_TS_SYMBOL, 0x02);
++	m3501_dsp_clock(st, false);
++
++	for (i = 0; i < 32; i++) {
++		m3501_write(st, R9E_DEMAP_INDEX, i);
++		m3501_write(st, R9C_DEMAP, i ? 0x01 : 0x00);
++		m3501_write(st, R9F_DEMAP_SELECT, 0x04);
++		m3501_write(st, R9C_DEMAP, demap_beta[i]);
++		m3501_write(st, R9F_DEMAP_SELECT, 0x03);
++	}
++
++	ret = av2012_init(st);
++	if (ret)
++		dev_err(st->dev, "no answer from the tuner: %d\n", ret);
++	return ret;
++}
++
++static int m3501_sleep(struct dvb_frontend *fe)
++{
++	struct m3501 *st = fe->demodulator_priv;
++
++	av2012_power(st, false);
++	m3501_write(st, R00_CTRL, 0x90);
++	m3501_update(st, R7C_DISEQC_CTRL, 0x07, DISEQC_OFF);
++	m3501_write(st, RA2_ADC_POWER, 0x07);
++	m3501_write(st, R5B_WORK_MODE, WORK_MODE_OFF);
++	return 0;
++}
++
++/* how long it may take to find the signal, in ms */
++static unsigned int m3501_lock_time(u32 ksym)
++{
++	unsigned int tries;
++
++	if (ksym > 40000)
++		tries = 204;
++	else if (ksym < 2000)
++		tries = 2000;
++	else if (ksym < 4000)
++		tries = 1604 - ksym / 40;
++	else if (ksym < 6500)
++		tries = 1004 - ksym / 60;
++	else
++		tries = 604 - ksym / 100;
++	return tries * 4;
++}
++
++static void m3501_set_symbol_rate(struct m3501 *st, u32 symbol_rate)
++{
++	static const struct {
++		u32 below;
++		u8 rate;
++	} ts_rate[] = {
++		{ 7000, 0x10 }, { 15000, 0x20 }, { 23000, 0x30 },
++		{ 31000, 0x40 }, { 39000, 0x50 }, { 47000, 0x60 },
++		{ 54000, 0x70 }, { 59000, 0x90 }, { 62000, 0xa0 },
++		{ 65000, 0xb0 }, { UINT_MAX, 0xc0 },
++	};
++	u32 ksym = symbol_rate / 1000, val;
++	u8 data[3];
++	int i;
++
++	for (i = 0; ksym >= ts_rate[i].below; i++)
++		;
++	m3501_write(st, RF1_TS_RATE, ts_rate[i].rate);
++
++	val = div_u64((u64)symbol_rate * 2048 * 90, st->dsp_khz);
++	val = min_t(u32, val / 1000, 0x16800);
++	data[0] = val;
++	data[1] = val >> 8;
++	data[2] = val >> 16;
++	m3501_write_regs(st, R5F_SYMBOL_RATE, data, 3);
++}
++
++static void m3501_set_carrier(struct m3501 *st, int khz)
++{
++	/* 17 bits with a sign */
++	int val = khz * 1024 / 1000 * 90 / (int)(st->dsp_khz / 1000);
++	const u8 data[3] = { val, val >> 8, (val >> 16) & 1 };
++
++	m3501_write_regs(st, R5C_CARRIER, data, 3);
++}
++
++static int m3501_start(struct m3501 *st)
++{
++	static const u8 ldpc[3] = { 0x32, 0xc8, 0x08 };
++	struct dtv_frontend_properties *c = &st->fe.dtv_property_cache;
++	u32 ksym = c->symbol_rate / 1000;
++	bool low = c->symbol_rate < LOW_SYMBOL_RATE;
++	int offset = low ? LOW_SYMBOL_OFFSET : 0;
++	u8 range;
++	int ret;
++
++	st->set_up = false;
++	st->timeout = msecs_to_jiffies(m3501_lock_time(ksym));
++	st->deadline = jiffies + st->timeout;
++
++	ret = m3501_write(st, R00_CTRL, 0x91);
++	if (ret)
++		return ret;
++	m3501_dsp_clock(st, c->symbol_rate >= FAST_SYMBOL_RATE);
++	msleep(5);
++	m3501_write(st, R66_TR_SEARCH, 0x59);
++	m3501_write(st, R67_CR_RETRY, 0x33);
++
++	ret = av2012_tune(st, c->frequency + offset, c->symbol_rate);
++	if (ret) {
++		dev_err_ratelimited(st->dev, "the tuner does not answer: %d\n",
++				    ret);
++		return ret;
++	}
++	m3501_write(st, RB3_PINS, 0x10);
++
++	m3501_write(st, R01_ADC, 0x0a);
++	m3501_write(st, R02_IERR, 0x00);
++	m3501_write(st, R03_IMASK, 0xff);
++	m3501_write(st, R05_TIMEOUT, 0xff);
++	m3501_write(st, R07_AGC1_CTRL, low ? 0x2f : 0x35);
++	m3501_write(st, R08_AGC1_SPEED, 0x58);
++
++	m3501_set_symbol_rate(st, c->symbol_rate);
++	m3501_set_carrier(st, -offset);
++
++	m3501_write(st, R36_CR_CTRL, 0xaa);
++	m3501_write(st, R37_CR_CTRL_S2, 0x45);
++	m3501_write(st, R37_CR_CTRL_S2 + 1, 0x87);
++	m3501_write(st, RB5_CR_TRACK, 0xaa);
++	m3501_write(st, R5B_WORK_MODE, WORK_MODE_AUTO);
++
++	/* 2 to 5 MHz for the carrier, 3 for the symbol rate */
++	range = ksym > 18000 ? 80 : ksym > 15000 ? 64 : ksym > 4000 ? 48 : 32;
++	m3501_write(st, R62_CARRIER_RANGE, range);
++	m3501_write(st, R62_CARRIER_RANGE + 1, 0xb0);
++	m3501_write(st, R64_SYMBOL_RANGE, 4320000 / st->dsp_khz);
++	m3501_write(st, R64_SYMBOL_RANGE + 1, 0x30);
++
++	m3501_write_regs(st, R57_LDPC, ldpc, 3);
++	m3501_write(st, RC1_LDPC, 0x01);
++	m3501_write(st, R47_HBCD_TIMEOUT, 0x00);
++
++	m3501_ts_error_invert(st, true);
++	m3501_update(st, RAF_TS_PADS, 0, TS_OFF);
++	m3501_ts_fifo_reset(st);
++	m3501_write(st, R1B_TR_TIMEOUT,
++		    ksym < 2000 ? 0x08 : ksym < 3000 ? 0x0a : 0x1f);
++	m3501_eq_symbol_rate(st, ksym);
++
++	dbg(st, 1, "tuning to %u kHz, %u kSym/s\n", c->frequency, ksym);
++	return m3501_write(st, R00_CTRL, 0x51);
++}
++
++/* 0: DVB-S, 1: DVB-S2, 2: the backward compatible DVB-S2 */
++static bool m3501_is_s2(struct m3501 *st)
++{
++	return (m3501_read(st, R68_REPORT_MODE) & 3) == 1;
++}
++
++/* the first lock after a tuning */
++static void m3501_set_up_output(struct m3501 *st)
++{
++	bool s2 = m3501_is_s2(st);
++
++	m3501_update(st, RAF_TS_PADS, 0, TS_OFF);
++	m3501_update(st, RF0_CLOCK, CLOCK_NULL_PACKETS,
++		     s2 ? CLOCK_NULL_PACKETS : 0);
++	m3501_ts_fifo_reset(st);
++	m3501_update(st, RAF_TS_PADS, TS_OFF, 0);
++	m3501_ts_error_invert(st, false);
++
++	if (s2) {
++		m3501_write(st, R37_CR_CTRL_S2, 0x52);
++		m3501_write(st, RB5_CR_TRACK, 0xba);
++	} else {
++		m3501_write(st, R5B_WORK_MODE, WORK_MODE_NO_S2_CLOCK);
++	}
++	m3501_write(st, R02_IERR, 0x00);
++	m3501_update(st, R00_CTRL, 0, 0x10);
++	st->set_up = true;
++	dbg(st, 1, "locked to %s\n", s2 ? "DVB-S2" : "DVB-S");
++}
++
++static int m3501_read_status(struct dvb_frontend *fe, enum fe_status *status)
++{
++	struct m3501 *st = fe->demodulator_priv;
++	u8 val[3];	/* interrupts, their mask, status */
++	int ret = m3501_read_regs(st, R02_IERR, val, 3);
++	bool locked;
++
++	*status = 0;
++	if (ret)
++		return ret;
++	dbg(st, 2, "interrupts %02x, status %02x\n", val[0], val[2]);
++
++	if (val[0] & IERR_LOCKED) {
++		if (!st->set_up) {
++			m3501_set_up_output(st);
++		} else {
++			/* it was away in between */
++			m3501_update(st, RAF_TS_PADS, 0, TS_OFF);
++			m3501_ts_fifo_reset(st);
++			m3501_update(st, RAF_TS_PADS, TS_OFF, 0);
++			m3501_update(st, R02_IERR, IERR_LOCKED, 0);
++		}
++	}
++
++	locked = st->set_up && ((val[2] & 0x3f) == 0x3f ||
++				(val[2] & 0xaf) == 0xaf);
++	if (locked == st->error_inverted)
++		m3501_ts_error_invert(st, !locked);
++
++	if (val[2] & 0x01)
++		*status |= FE_HAS_SIGNAL;
++	if (val[2] & 0x04)
++		*status |= FE_HAS_CARRIER;
++	if (locked)
++		*status |= FE_HAS_SIGNAL | FE_HAS_CARRIER | FE_HAS_VITERBI |
++			   FE_HAS_SYNC | FE_HAS_LOCK;
++	return 0;
++}
++
++static int m3501_tune(struct dvb_frontend *fe, bool re_tune,
++		      unsigned int mode_flags, unsigned int *delay,
++		      enum fe_status *status)
++{
++	struct m3501 *st = fe->demodulator_priv;
++	int ret;
++
++	*delay = HZ / 50;
++	if (re_tune) {
++		*status = 0;
++		return m3501_start(st);
++	}
++
++	ret = m3501_read_status(fe, status);
++	if (ret)
++		return ret;
++	if (*status & FE_HAS_LOCK) {
++		*delay = HZ / 5;
++		st->deadline = jiffies + max(st->timeout, HZ * 2UL);
++	} else if (time_after(jiffies, st->deadline)) {
++		dbg(st, 1, "no lock, once more\n");
++		ret = m3501_start(st);
++	}
++	return ret;
++}
++
++static enum dvbfe_algo m3501_algo(struct dvb_frontend *fe)
++{
++	return DVBFE_ALGO_HW;
++}
++
++static int m3501_get_frontend(struct dvb_frontend *fe)
++{
++	static const enum fe_code_rate fec_s[] = {
++		FEC_1_2, FEC_2_3, FEC_3_4, FEC_5_6, FEC_6_7, FEC_7_8,
++	};
++	static const enum fe_code_rate fec_s2[] = {
++		FEC_NONE, FEC_NONE, FEC_2_5, FEC_1_2, FEC_3_5, FEC_2_3,
++		FEC_3_4, FEC_4_5, FEC_5_6, FEC_8_9, FEC_9_10,
++	};
++	static const enum fe_rolloff rolloff[] = {
++		ROLLOFF_35, ROLLOFF_25, ROLLOFF_20, ROLLOFF_AUTO,
++	};
++	struct m3501 *st = fe->demodulator_priv;
++	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
++	unsigned int rate, map;
++	u8 report, symbols;
++
++	if (!st->set_up)
++		return 0;
++	report = m3501_read(st, R69_REPORT_CARRIER + 2);
++	symbols = m3501_read(st, R6C_REPORT_SYMBOLS + 2);
++	rate = report >> 1 & 0x0f;
++	map = report >> 5;
++
++	c->inversion = symbols & 0x10 ? INVERSION_ON : INVERSION_OFF;
++	if (m3501_is_s2(st)) {
++		c->delivery_system = SYS_DVBS2;
++		c->fec_inner = rate < ARRAY_SIZE(fec_s2) ? fec_s2[rate] :
++							   FEC_AUTO;
++		c->modulation = map == 3 ? PSK_8 : map == 4 ? APSK_16 : QPSK;
++		c->rolloff = rolloff[symbols >> 5 & 3];
++		c->pilot = PILOT_AUTO;
++	} else {
++		c->delivery_system = SYS_DVBS;
++		c->fec_inner = rate < ARRAY_SIZE(fec_s) ? fec_s[rate] :
++							  FEC_AUTO;
++		c->modulation = QPSK;
++		c->rolloff = ROLLOFF_35;
++	}
++	return 0;
++}
++
++/* signal */
++
++/* the level of the carrier loop, an index into the vendor's quality curve */
++static int m3501_level(struct m3501 *st)
++{
++	u8 val[2];
++	int level;
++
++	if (m3501_read_regs(st, R45_CR_LEVEL, val, 2))
++		return 0;
++	level = (s16)(val[0] | val[1] << 8) / 32;
++	level = level * (m3501_read(st, R07_AGC1_CTRL) & 0x1f) / 21 - 27;
++	return clamp(level, 0, 176);
++}
++
++static int m3501_read_snr(struct dvb_frontend *fe, u16 *snr)
++{
++	struct m3501 *st = fe->demodulator_priv;
++	int i, level = 0;
++
++	*snr = 0;
++	if (!st->set_up)
++		return 0;
++	for (i = 0; i < 4; i++)
++		level += m3501_level(st);
++	*snr = min(level * 65535 / (4 * 176), 65535);
++	return 0;
++}
++
++static int m3501_read_signal_strength(struct dvb_frontend *fe, u16 *strength)
++{
++	struct m3501 *st = fe->demodulator_priv;
++
++	/* the gain that is needed: the less, the better */
++	*strength = (255 - (u8)(m3501_read(st, R0B_AGC1_GAIN) ^ 0x80)) * 257;
++	return 0;
++}
++
++static int m3501_read_ber(struct dvb_frontend *fe, u32 *ber)
++{
++	struct m3501 *st = fe->demodulator_priv;
++	u8 val[3];
++
++	/* bit 7 falls when a new count is there and starts the next one */
++	if (!m3501_read_regs(st, R76_BIT_ERRORS, val, 3) && !(val[2] & 0x80)) {
++		st->ber = (val[2] << 16 | val[1] << 8 | val[0]) * 100 / 1632;
++		m3501_write(st, R76_BIT_ERRORS + 2, 0x80);
++	}
++	*ber = st->ber;
++	return 0;
++}
++
++static int m3501_read_ucblocks(struct dvb_frontend *fe, u32 *ucblocks)
++{
++	struct m3501 *st = fe->demodulator_priv;
++	u8 val[2];
++
++	if (!m3501_read_regs(st, R79_PACKET_ERRORS, val, 2) &&
++	    !(val[1] & 0x80)) {
++		st->ucblocks += val[1] << 8 | val[0];
++		m3501_write(st, R79_PACKET_ERRORS + 1, 0x80);
++	}
++	*ucblocks = st->ucblocks;
++	return 0;
++}
++
++/* dish */
++
++static int m3501_set_tone(struct dvb_frontend *fe, enum fe_sec_tone_mode tone)
++{
++	struct m3501 *st = fe->demodulator_priv;
++
++	return m3501_update(st, R7C_DISEQC_CTRL, 0x07,
++			    tone == SEC_TONE_ON ? DISEQC_TONE : DISEQC_OFF);
++}
++
++static int m3501_set_voltage(struct dvb_frontend *fe,
++			     enum fe_sec_voltage voltage)
++{
++	struct m3501 *st = fe->demodulator_priv;
++	int ret = 0;
++
++	if (voltage == SEC_VOLTAGE_OFF) {
++		amlogic_gpio_direction_output(st->gpio_lnb_power, 0, OWNER);
++		return 0;
++	}
++	ret = m3501_update(st, R7C_DISEQC_CTRL, DISEQC_18V,
++			   voltage == SEC_VOLTAGE_18 ? DISEQC_18V : 0);
++	amlogic_gpio_direction_output(st->gpio_lnb_power, 1, OWNER);
++	return ret;
++}
++
++static int m3501_enable_high_lnb_voltage(struct dvb_frontend *fe, long arg)
++{
++	struct m3501 *st = fe->demodulator_priv;
++
++	amlogic_gpio_direction_output(st->gpio_lnb_high, !!arg, OWNER);
++	return 0;
++}
++
++static int m3501_send_master_cmd(struct dvb_frontend *fe,
++				 struct dvb_diseqc_master_cmd *cmd)
++{
++	struct m3501 *st = fe->demodulator_priv;
++	unsigned long end;
++	int i;
++
++	if (cmd->msg_len < 1 || cmd->msg_len > sizeof(cmd->msg))
++		return -EINVAL;
++	m3501_update(st, R7C_DISEQC_CTRL, 0x07, DISEQC_OFF);
++	m3501_update(st, R7C_DISEQC_CTRL, 0x38, (cmd->msg_len - 1) << 3);
++	for (i = 0; i < cmd->msg_len; i++)
++		m3501_write(st, R7E_DISEQC_DATA + i, cmd->msg[i]);
++	m3501_update(st, R7D_DISEQC_STATE, 0x07, 0);
++	m3501_update(st, R7C_DISEQC_CTRL, 0x07, DISEQC_MESSAGE);
++
++	/* 13.5 ms for a byte */
++	end = jiffies + msecs_to_jiffies(75 + 14 * cmd->msg_len);
++	do {
++		msleep(5);
++		i = m3501_read(st, R7D_DISEQC_STATE) & 0x07;
++	} while (!i && time_before(jiffies, end));
++	m3501_update(st, R7C_DISEQC_CTRL, 0x07, DISEQC_OFF);
++	return i == 1 ? 0 : -ETIMEDOUT;
++}
++
++static int m3501_send_burst(struct dvb_frontend *fe, enum fe_sec_mini_cmd burst)
++{
++	struct m3501 *st = fe->demodulator_priv;
++	int ret = m3501_update(st, R7C_DISEQC_CTRL, 0x07,
++			       burst == SEC_MINI_A ? DISEQC_BURST_A :
++						     DISEQC_BURST_B);
++
++	msleep(16);
++	m3501_update(st, R7C_DISEQC_CTRL, 0x07, DISEQC_OFF);
++	return ret;
++}
++
++static void m3501_release(struct dvb_frontend *fe)
++{
++	/* the state belongs to the platform device */
++}
++
++static const struct dvb_frontend_ops m3501_ops = {
++	.delsys = { SYS_DVBS, SYS_DVBS2 },
++	.info = {
++		.name = "ALi M3501",
++		.frequency_min = 950000,
++		.frequency_max = 2150000,
++		.frequency_stepsize = 0,
++		.symbol_rate_min = 1000000,
++		.symbol_rate_max = 45000000,
++		.caps = FE_CAN_INVERSION_AUTO | FE_CAN_FEC_AUTO |
++			FE_CAN_FEC_1_2 | FE_CAN_FEC_2_3 | FE_CAN_FEC_3_4 |
++			FE_CAN_FEC_4_5 | FE_CAN_FEC_5_6 | FE_CAN_FEC_6_7 |
++			FE_CAN_FEC_7_8 | FE_CAN_QPSK | FE_CAN_RECOVER |
++			FE_CAN_2G_MODULATION,
++	},
++	.release = m3501_release,
++	.init = m3501_init,
++	.sleep = m3501_sleep,
++	.tune = m3501_tune,
++	.get_frontend_algo = m3501_algo,
++	.get_frontend = m3501_get_frontend,
++	.read_status = m3501_read_status,
++	.read_ber = m3501_read_ber,
++	.read_snr = m3501_read_snr,
++	.read_signal_strength = m3501_read_signal_strength,
++	.read_ucblocks = m3501_read_ucblocks,
++	.set_tone = m3501_set_tone,
++	.set_voltage = m3501_set_voltage,
++	.enable_high_lnb_voltage = m3501_enable_high_lnb_voltage,
++	.diseqc_send_master_cmd = m3501_send_master_cmd,
++	.diseqc_send_burst = m3501_send_burst,
++};
++
++/* registers of the running chip, to compare them with the vendor's */
++static ssize_t registers_show(struct device *dev, struct device_attribute *attr,
++			      char *buf)
++{
++	struct m3501 *st = dev_get_drvdata(dev);
++	ssize_t len = 0;
++	int i;
++
++	for (i = 0; i < 256; i++)
++		len += scnprintf(buf + len, PAGE_SIZE - len, "%02x%c",
++				 m3501_read(st, i), (i & 15) == 15 ? '\n' : ' ');
++	return len;
++}
++static DEVICE_ATTR(registers, 0400, registers_show, NULL);
++
++static int m3501_gpio(struct platform_device *pdev, const char *prop, int value)
++{
++	const char *name;
++	int ret, pin;
++
++	ret = of_property_read_string(pdev->dev.of_node, prop, &name);
++	if (ret)
++		return ret;
++	pin = amlogic_gpio_name_map_num(name);
++	if (pin < 0)
++		return -EINVAL;
++	ret = amlogic_gpio_request(pin, OWNER);
++	if (ret)
++		return ret;
++	amlogic_gpio_direction_output(pin, value, OWNER);
++	return pin;
++}
++
++static int m3501_find(struct m3501 *st)
++{
++	u8 id[4], sub, tuner;
++	int tries, ret;
++
++	amlogic_gpio_direction_output(st->gpio_reset, 1, OWNER);
++	msleep(10);
++	amlogic_gpio_direction_output(st->gpio_reset, 0, OWNER);
++	msleep(50);
++	amlogic_gpio_direction_output(st->gpio_reset, 1, OWNER);
++	msleep(50);
++
++	ret = m3501_read_regs(st, RA3_CHIP_ID, id, sizeof(id));
++	if (ret)
++		return ret;
++	sub = m3501_read(st, RAB_SUB_ID);
++	if (id[1] != M3501_ID_HIGH || sub != M3501_SUB_C) {
++		dev_err(st->dev,
++			"no M3501C but %02x %02x %02x %02x, variant %02x/%02x\n",
++			id[0], id[1], id[2], id[3], sub,
++			m3501_read(st, RC0_TS_MODE));
++		return -ENODEV;
++	}
++
++	m3501_power_on(st);
++	for (tries = 0; tries < 5; tries++) {
++		ret = m3501_gate(st, true);
++		if (!ret)
++			ret = av2012_read(st, 0, &tuner);
++		m3501_gate(st, false);
++		if (!ret)
++			break;
++		msleep(20);
++	}
++	if (ret)
++		dev_err(st->dev, "M3501C without an AV2012 tuner: %d\n", ret);
++	return ret;
++}
++
++static int m3501_probe(struct platform_device *pdev)
++{
++	u32 ts = 2, bus = 1;
++	struct m3501 *st;
++	int ret;
++
++	st = devm_kzalloc(&pdev->dev, sizeof(*st), GFP_KERNEL);
++	if (!st)
++		return -ENOMEM;
++	st->dev = &pdev->dev;
++	platform_set_drvdata(pdev, st);
++
++	of_property_read_u32(pdev->dev.of_node, "ts-inputs", &ts);
++	of_property_read_u32(pdev->dev.of_node, "i2c-bus", &bus);
++	st->i2c = i2c_get_adapter(bus);
++	if (!st->i2c)
++		return -EPROBE_DEFER;
++
++	st->gpio_reset = m3501_gpio(pdev, "reset", 1);
++	st->gpio_lnb_power = m3501_gpio(pdev, "lnb-power", 0);
++	st->gpio_lnb_high = m3501_gpio(pdev, "lnb-high", 0);
++	if (st->gpio_reset < 0 || st->gpio_lnb_power < 0 ||
++	    st->gpio_lnb_high < 0) {
++		dev_err(&pdev->dev, "no pins: %d %d %d\n", st->gpio_reset,
++			st->gpio_lnb_power, st->gpio_lnb_high);
++		ret = -EINVAL;
++		goto err;
++	}
++
++	ret = m3501_find(st);
++	if (ret)
++		goto err;
++
++	st->fe.ops = m3501_ops;
++	st->fe.demodulator_priv = st;
++	ret = swdmx_tsin_register(&st->fe, ts);
++	if (ret) {
++		dev_err(&pdev->dev, "no frontend: %d\n", ret);
++		goto err;
++	}
++	if (device_create_file(&pdev->dev, &dev_attr_registers))
++		dev_warn(&pdev->dev, "no attribute for the registers\n");
++	dev_info(&pdev->dev, "M3501C with AV2012, transport stream input %u\n",
++		 ts);
++	return 0;
++
++err:
++	if (st->gpio_reset > 0)
++		amlogic_gpio_free(st->gpio_reset, OWNER);
++	if (st->gpio_lnb_power > 0)
++		amlogic_gpio_free(st->gpio_lnb_power, OWNER);
++	if (st->gpio_lnb_high > 0)
++		amlogic_gpio_free(st->gpio_lnb_high, OWNER);
++	i2c_put_adapter(st->i2c);
++	return ret;
++}
++
++static int m3501_remove(struct platform_device *pdev)
++{
++	struct m3501 *st = platform_get_drvdata(pdev);
++
++	device_remove_file(&pdev->dev, &dev_attr_registers);
++	swdmx_tsin_unregister_all();
++	amlogic_gpio_direction_output(st->gpio_lnb_power, 0, OWNER);
++	amlogic_gpio_free(st->gpio_lnb_power, OWNER);
++	amlogic_gpio_free(st->gpio_lnb_high, OWNER);
++	amlogic_gpio_free(st->gpio_reset, OWNER);
++	i2c_put_adapter(st->i2c);
++	return 0;
++}
++
++static const struct of_device_id m3501_match[] = {
++	{ .compatible = "amiko,a3-tuner" },
++	{ },
++};
++MODULE_DEVICE_TABLE(of, m3501_match);
++
++static struct platform_driver m3501_driver = {
++	.probe = m3501_probe,
++	.remove = m3501_remove,
++	.driver = {
++		.name = "a3-tuner",
++		.owner = THIS_MODULE,
++		.of_match_table = m3501_match,
++	},
++};
++module_platform_driver(m3501_driver);
++
++MODULE_DESCRIPTION("ALi M3501C DVB-S2 demodulator with AV2012 tuner");
++MODULE_LICENSE("GPL v2");
+diff --git a/drivers/amlogic/wifi/rtl8xxx_EU/Makefile b/drivers/amlogic/wifi/rtl8xxx_EU/Makefile
+index 26811d24..a9908432 100755
+--- a/drivers/amlogic/wifi/rtl8xxx_EU/Makefile
++++ b/drivers/amlogic/wifi/rtl8xxx_EU/Makefile
+@@ -1,3 +1,5 @@
++# the inline functions of the headers with a compiler of today
++EXTRA_CFLAGS += -fgnu89-inline
+ EXTRA_CFLAGS += $(USER_EXTRA_CFLAGS)
+ EXTRA_CFLAGS += -O1
+ #EXTRA_CFLAGS += -O3

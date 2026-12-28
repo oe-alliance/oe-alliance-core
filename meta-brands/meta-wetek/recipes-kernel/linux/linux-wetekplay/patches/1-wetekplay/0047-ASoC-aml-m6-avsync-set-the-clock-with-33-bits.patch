@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 21:05:33 +0000
+Subject: [PATCH] ASoC: aml: m6: avsync: set the clock with 33 bits
+
+The output starts the system clock ahead of the first audio and puts it back
+when the audio comes late. Both cut the time to 32 bits. At the start of a
+file, with PTS from 0 on, the clock was at 0xffff5902 then instead of
+0x1ffff5902 and went on from 0x100000000 instead of 0: the player read a time
+13 hours ahead.
+
+Kodi took the output for broken and opened it anew three times in the first
+seconds of a film, each time with a pause.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/aml/m6/aml_avsync.c | 15 ++++++++-------
+ 1 file changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/sound/soc/aml/m6/aml_avsync.c b/sound/soc/aml/m6/aml_avsync.c
+index 8654d008..df59285b 100644
+--- a/sound/soc/aml/m6/aml_avsync.c
++++ b/sound/soc/aml/m6/aml_avsync.c
+@@ -424,16 +424,17 @@ static bool avsync_scr(struct aml_avsync *s, u32 *scr)
+ }
+ 
+ /* media playback without a running clock: the audio starts it */
+-static void avsync_start_clock(struct aml_avsync *s, u32 pts, s64 lead_us)
++static void avsync_start_clock(struct aml_avsync *s, u64 pts, s64 lead_us)
+ {
+ 	struct dvb_stc_sample stc;
+ 
+ 	if (!READ_ONCE(s->sysclock) || dvb_stc_read(&stc) != -ENODATA)
+ 		return;
+ 
+-	dvb_stc_set((u32)(pts - (u32)div_s64(lead_us * 9, 100)));
++	/* modulo 33 bits, which is what the clock and the PTS have */
++	dvb_stc_set(pts - div_s64(lead_us * 9, 100));
+ 	if (avsync_debug)
+-		pr_info("avsync: started the system clock at %x\n", pts);
++		pr_info("avsync: started the system clock at %llx\n", pts);
+ }
+ 
+ /*
+@@ -447,7 +448,7 @@ static bool avsync_audio_late(struct aml_avsync *s, u32 margin)
+ 
+ 	if (s->late_done || dvb_stc_read(&stc) || (stc.flags & DVB_STC_PCR))
+ 		return false;
+-	if (dvb_stc_set((u32)stc.stc - margin))
++	if (dvb_stc_set(stc.stc - margin))
+ 		return false;
+ 
+ 	s->late_done = true;
+@@ -559,9 +560,9 @@ static void avsync_update(struct aml_avsync *s,
+ 	if (READ_ONCE(s->sysclock) && !READ_ONCE(s->started)) {
+ 		queued = (snd_pcm_sframes_t)(appl - runtime->status->hw_ptr) -
+ 			(s->shift - READ_ONCE(s->ptr_shift));
+-		avsync_start_clock(s, (u32)s->map_pts +
+-				   (u32)div_u64((u64)(appl - s->map_frame) * 90000,
+-						s->rate),
++		avsync_start_clock(s, s->map_pts +
++				   div_u64((u64)(appl - s->map_frame) * 90000,
++					   s->rate),
+ 				   frames_to_us(s, queued) + GATE_LEAD_US);
+ 	}
+ 	if (!avsync_scr(s, &scr))

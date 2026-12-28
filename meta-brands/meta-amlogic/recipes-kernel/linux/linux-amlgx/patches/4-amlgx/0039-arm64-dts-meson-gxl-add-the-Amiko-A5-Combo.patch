@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 18:26:32 +0000
+Subject: [PATCH 39/39] arm64: dts: meson-gxl: add the Amiko A5 Combo
+
+S905D with 2 GiB RAM, Gigabit LAN, RTL8189ES WLAN, DVB-S2 and DVB-T2/C tuner. Laid out as the P230, the rest from the device tree of its old Enigma2 image.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/amlogic/Makefile          |   1 +
+ .../meson-gxl-s905d-amiko-a5-combo.dts        | 128 ++++++++++++++++++
+ 2 files changed, 129 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/amlogic/meson-gxl-s905d-amiko-a5-combo.dts
+
+diff --git a/arch/arm64/boot/dts/amlogic/Makefile b/arch/arm64/boot/dts/amlogic/Makefile
+index 4de9be0..1ee612b 100644
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -63,6 +63,7 @@ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s805x-p241.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s805y-xiaomi-aquaman.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-gtmedia-gtt2.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-libretech-pc.dtb
++dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-amiko-a5-combo.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-beoutq-b9s2x.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-gtmedia-gts.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-mecool-kii-pro.dtb
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-amiko-a5-combo.dts b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-amiko-a5-combo.dts
+new file mode 100644
+index 0000000..98ee397
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-amiko-a5-combo.dts
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Amiko A5 Combo (Alien5): Amlogic S905D, 2 GiB RAM, 16 GB eMMC, microSD, Gigabit
++ * LAN (RTL8211F), RTL8189ES WLAN, DVB-S2 and DVB-T2/C tuner, card reader.
++ *
++ * Laid out as the reference board P230. The rest from the device tree of its old
++ * Enigma2 image (Linux 3.14) and from the running box.
++ */
++
++/dts-v1/;
++
++#include "meson-gxl-s905d.dtsi"
++#include "meson-gx-p23x-q20x.dtsi"
++#include <dt-bindings/input/input.h>
++
++/ {
++	compatible = "amiko,a5-combo", "amlogic,s905d", "amlogic,meson-gxl";
++	model = "Amiko A5 Combo";
++
++	adc-keys {
++		compatible = "adc-keys";
++		io-channels = <&saradc 0>;
++		io-channel-names = "buttons";
++		keyup-threshold-microvolt = <1710000>;
++
++		button-function {
++			label = "Update";
++			linux,code = <KEY_VENDOR>;
++			press-threshold-microvolt = <10000>;
++		};
++	};
++
++	gpio-keys-polled {
++		compatible = "gpio-keys-polled";
++		poll-interval = <100>;
++
++		button {
++			label = "power";
++			linux,code = <KEY_POWER>;
++			gpios = <&gpio_ao GPIOAO_2 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	/*
++	 * The LEDs in the lid hang on an FD650: the first two of its four digits
++	 * are red, the other two blue (seen on the box).
++	 */
++	front-led {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		fd650-clk-gpios = <&gpio GPIODV_16 GPIO_ACTIVE_HIGH>;
++		fd650-dio-gpios = <&gpio GPIODV_17 GPIO_ACTIVE_HIGH>;
++		red-segments = <0xffff0000>;
++		blue-segments = <0x0000ffff>;
++		off-color = <0x000000>;
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++
++	/*
++	 * The box was made with different tuners: the driver looks for the
++	 * chips. GPIOAO_6 has the 5 V for an active antenna.
++	 */
++	dvb-demux {
++		ts0 = "parallel";
++		ts0_control = <0x0>;
++		ts0_invert = <0x0>;
++		pinctrl-names = "p_ts0";
++		pinctrl-0 = <&dvb_p_ts0_pins>;
++
++		frontend {
++			compatible = "amiko,a5-combo";
++			i2c-bus = <&i2c_B>;
++			fec-reset-gpios = <&gpio GPIODV_24 GPIO_ACTIVE_HIGH>;
++			antenna-power-gpios = <&gpio_ao GPIOAO_6 GPIO_ACTIVE_HIGH>;
++		};
++	};
++
++	/* as on the Mecool KII Pro: 2160p with 10 bits in Kodi */
++	reserved-memory {
++		linux,cma {
++			size = <0x0 0x28000000>;
++		};
++	};
++};
++
++/*
++ * GPIOH_3 also feeds the tuner. The pin is an open drain with a pull-up: driven as a plain
++ * output it stays low here even when set high, and the I2C bus of the tuner is silent.
++ */
++&hdmi_5v {
++	gpio = <&gpio GPIOH_3 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN | GPIO_PULL_UP)>;
++};
++
++&i2c_B {
++	status = "okay";
++	pinctrl-0 = <&i2c_b_pins>;
++	pinctrl-names = "default";
++	clock-frequency = <300000>;
++};
++
++&ethmac {
++	pinctrl-0 = <&eth_pins>;
++	pinctrl-names = "default";
++	phy-handle = <&external_phy>;
++	phy-mode = "rgmii";
++	amlogic,tx-delay-ns = <2>;
++};
++
++&external_mdio {
++	external_phy: ethernet-phy@0 {
++		/* Realtek RTL8211F (0x001cc916) */
++		reg = <0>;
++		max-speed = <1000>;
++		reset-assert-us = <10000>;
++		reset-deassert-us = <80000>;
++		reset-gpios = <&gpio GPIOZ_14 GPIO_ACTIVE_LOW>;
++		eee-broken-1000t;
++	};
++};
++
++&sd_emmc_a {
++	/* Realtek RTL8189ES (024c:8179) */
++	max-frequency = <50000000>;
++
++	wifi@1 {
++		reg = <1>;
++	};
++};

@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 13:32:37 +0000
+Subject: [PATCH 48/48] ARM: cacheflush: write back the L1 caches, flush the
+ whole range
+
+Programs packed with UPX crash from time to time: UPX unpacks the code,
+announces it with this call and only then corrects its branches. It never
+announces that. What is still in an L1 data cache when the code runs gets
+executed in its old form: the branches go somewhere. bash, ip and others of
+the image died of it about once in some thousand starts.
+
+UPX has one more call for the few bytes behind the code when all is done. So
+write back the L1 data caches of all CPUs with every call. A program that
+checks 16000 branches of its own after unpacking found old ones in 29 of 3427
+starts, now in none of 3442. The image packs without that step now, but there
+are packed programs of others, too.
+
+Also flush the whole range as mainline does since 3.12: only the first mapping
+in it was flushed. That is a gap of its own, none of the packed programs looked
+at runs into it.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/kernel/traps.c | 41 ++++++++++++++++++++++++++++-------------
+ 1 file changed, 28 insertions(+), 13 deletions(-)
+
+diff --git a/arch/arm/kernel/traps.c b/arch/arm/kernel/traps.c
+index a2a2804b..3cd3a98d 100644
+--- a/arch/arm/kernel/traps.c
++++ b/arch/arm/kernel/traps.c
+@@ -25,6 +25,7 @@
+ #include <linux/delay.h>
+ #include <linux/init.h>
+ #include <linux/sched.h>
++#include <linux/smp.h>
+ 
+ #include <linux/atomic.h>
+ #include <asm/cacheflush.h>
+@@ -505,28 +506,42 @@ static int bad_syscall(int n, struct pt_regs *regs)
+ 	return regs->ARM_r0;
+ }
+ 
++static void flush_l1(void *unused)
++{
++	flush_cache_louis();
++}
++
++/*
++ * Programs packed with UPX (up to 5.2.1 at least) announce their code before
++ * they correct its branches, and after that only the few bytes behind it. Part
++ * of the corrected code is then still in the L1 data cache, maybe the one of
++ * the other CPU, and the old branches get executed. So write back all of it.
++ */
+ static inline int
+ do_cache_op(unsigned long start, unsigned long end, int flags)
+ {
+-	struct mm_struct *mm = current->active_mm;
+-	struct vm_area_struct *vma;
++	int ret, err = 0;
+ 
+ 	if (end < start || flags)
+ 		return -EINVAL;
++	if (!access_ok(VERIFY_READ, start, end - start))
++		return -EFAULT;
+ 
+-	down_read(&mm->mmap_sem);
+-	vma = find_vma(mm, start);
+-	if (vma && vma->vm_start < end) {
+-		if (start < vma->vm_start)
+-			start = vma->vm_start;
+-		if (end > vma->vm_end)
+-			end = vma->vm_end;
++	on_each_cpu(flush_l1, NULL, 1);
+ 
+-		up_read(&mm->mmap_sem);
+-		return flush_cache_user_range(start, end);
++	while (start < end) {
++		unsigned long next = min((start & PAGE_MASK) + PAGE_SIZE, end);
++
++		if (fatal_signal_pending(current))
++			return 0;
++		/* a hole: go on behind it */
++		ret = flush_cache_user_range(start, next);
++		if (ret)
++			err = ret;
++		cond_resched();
++		start = next;
+ 	}
+-	up_read(&mm->mmap_sem);
+-	return -EINVAL;
++	return err;
+ }
+ 
+ /*

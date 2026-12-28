@@ -11,9 +11,14 @@
 #
 # udev calls this when the interface appears, before anything brings it up. An
 # interface that is up already goes down for the change and comes back up.
+#
+# allwinnersd-ethaddr -n <interface> only prints the address, also before the interface
+# exists (for a driver that takes it when it loads: allwinnersd-xr819).
 
+print=
+[ "$1" = -n ] && print=1 && shift
 iface=${1:-eth0}
-[ -e "/sys/class/net/$iface" ] || exit 0
+[ -n "$print" ] || [ -e "/sys/class/net/$iface" ] || exit 0
 case "$iface" in
 eth*) keys="mac mac_addr" ;;
 wlan*) keys="wifi_mac" ;;
@@ -72,6 +77,10 @@ fi
 [ -n "$mac" ] || exit 0
 
 lower=$(echo "$mac" | tr 'A-F' 'a-f')
+if [ -n "$print" ]; then
+	echo "$lower"
+	exit 0
+fi
 [ "$(cat "/sys/class/net/$iface/address")" = "$lower" ] && exit 0
 
 up=

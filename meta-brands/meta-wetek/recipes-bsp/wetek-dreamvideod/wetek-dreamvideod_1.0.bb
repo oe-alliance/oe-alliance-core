@@ -5,9 +5,9 @@ require conf/license/license-gplv2.inc
 # the private ffmpeg is LGPL-2.1+
 LICENSE = "GPL-2.0-or-later AND LGPL-2.1-or-later"
 LIC_FILES_CHKSUM += "file://${FFMPEG_DIR}/COPYING.LGPLv2.1;md5=eed22b3456132611e3d4aa7a7ec64dac"
-PR = "r1"
+PR = "r3"
 
-COMPATIBLE_MACHINE = "^wetekplay2$"
+COMPATIBLE_MACHINE = "^wetek-gxbb$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 DEPENDS = "libdrm udev virtual/kernel"

@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 27 Dec 2026 19:24:52 +0000
+Subject: [PATCH] xradio: take the MAC address from a module parameter
+
+The firmware gets its station address once, when the interface comes up for
+the first time, and xradio_add_interface() refuses an address other than the
+ones made at probe. An address set on the interface later therefore ends in
+"Invalid argument" when it is brought up. Without an address in the device
+tree the driver makes a random one at every start.
+
+Add the parameter macaddr, so that the init script can give the stable
+address of the box when it loads the driver.
+---
+ main.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/main.c b/main.c
+index 9cf41b5..8e8582e 100644
+--- a/main.c
++++ b/main.c
+@@ -9,6 +9,7 @@
+  * published by the Free Software Foundation.
+  */
+ 
++#include <linux/hex.h>
+ #include <linux/firmware.h>
+ #include <net/cfg80211.h>
+ #include <linux/of_net.h>
+@@ -26,6 +27,10 @@
+ #include "pm.h"
+ #include "sdio.h"
+ 
++static char *macaddr;
++module_param(macaddr, charp, 0444);
++MODULE_PARM_DESC(macaddr, "MAC address, else that of the device tree, else a random one");
++
+ /* TODO: use rates and channels from the device */
+ #define RATETAB_ENT(_rate, _rateid, _flags)		\
+ 	{						\
+@@ -529,9 +534,10 @@ int xradio_core_init(struct sdio_func* func)
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0)
+ 	// fill in mac addresses
+-	if (hw_priv->pdev->of_node) {
++	if (macaddr && mac_pton(macaddr, addr) && is_valid_ether_addr(addr))
++		err = 0;
++	else if (hw_priv->pdev->of_node)
+ 		err = of_get_mac_address(hw_priv->pdev->of_node, addr);
+-	}
+ 	if (err < 0) {
+ 		dev_warn(hw_priv->pdev, "no mac address provided, using random\n");
+ 		eth_random_addr(addr);
+-- 
+2.43.0
+

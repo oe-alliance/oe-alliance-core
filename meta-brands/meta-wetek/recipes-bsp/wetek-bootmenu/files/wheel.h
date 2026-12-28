@@ -40,7 +40,7 @@ static void draw_wheel(struct screen *s, int selected, int count,
 	*slot_number(p, count) = 0;
 	if (first) {
 		fill(s, 0, 0, s->width, s->height, 0);
-		centered(s, &wheel_active, 184, "WeTek Play2", active);
+		centered(s, &wheel_active, 184, RECEIVER_NAME, active);
 		draw_timer(s, -1);
 		centered(s, &wheel_hint, 951, "Arrows to select     OK to start     EXIT to return", RGB(150, 151, 149));
 	}

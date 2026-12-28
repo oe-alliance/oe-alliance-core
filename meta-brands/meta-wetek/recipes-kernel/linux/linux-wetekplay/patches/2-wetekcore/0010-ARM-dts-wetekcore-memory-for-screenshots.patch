@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 22:52:36 +0000
+Subject: [PATCH 10/23] ARM: dts: wetekcore: memory for screenshots
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/amlogic/wetekcore.dts | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/amlogic/wetekcore.dts b/arch/arm/boot/dts/amlogic/wetekcore.dts
+index b337e4ac..668cca39 100644
+--- a/arch/arm/boot/dts/amlogic/wetekcore.dts
++++ b/arch/arm/boot/dts/amlogic/wetekcore.dts
+@@ -199,7 +199,9 @@
+ 	amvideocap{
+ 		compatible = "amlogic,amvideocap";
+ 		dev_name = "amvideocap.0";
+-		status = "disabled";
++		status = "okay";
++		reserve-memory = <0x00a00000>;	/* 1920 * 1088 * 4, screenshots */
++		reserve-iomap = "true";
+ 	};
+ 
+     rtc{

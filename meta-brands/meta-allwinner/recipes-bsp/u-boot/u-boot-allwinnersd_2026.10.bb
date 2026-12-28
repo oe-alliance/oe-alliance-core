@@ -35,10 +35,14 @@ SRC_URI = "git://git.u-boot-project.org/u-boot/u-boot.git;protocol=https;branch=
     file://libreelec/0011-sunxi-h616-Select-the-integrated-EPHY-from-the-SID.patch \
     file://0100-sunxi-H6-program-the-AXP805-in-SPL-add-the-Maxytec-Infinity-Dark.patch \
     "
+SRC_URI:append:allwinnerh6 = " \
+    file://0103-sunxi-H6-add-the-T95-Max.patch \
+    "
 # The H616 boxes (machine allwinnerh616); the boot loader of the H6 stays as it is.
 SRC_URI:append:allwinnerh616 = " \
     file://0101-sunxi-H616-add-the-Mutant-XtreamZ.patch \
     file://0102-sunxi-H616-add-the-Axas-A1-HD-4K.patch \
+    file://0104-sunxi-H616-add-the-X96Q-with-LPDDR3.patch \
     "
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 B = "${WORKDIR}/build"

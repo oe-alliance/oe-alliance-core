@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 15:11:09 +0000
+Subject: [PATCH 11/17] amlogic: remote: a line without an infrared receiver
+
+The receiver of the radio remote control of the Amiko A3 sends the keys as NEC
+frames as well. Once the start menu had learnt them each press counted twice.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/amlogic/amikoa3.dts    |  2 ++
+ drivers/amlogic/input/remote/am_remote.c | 10 ++++++++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/arch/arm/boot/dts/amlogic/amikoa3.dts b/arch/arm/boot/dts/amlogic/amikoa3.dts
+index 8d7e12c8..31d39dbe 100644
+--- a/arch/arm/boot/dts/amlogic/amikoa3.dts
++++ b/arch/arm/boot/dts/amlogic/amikoa3.dts
+@@ -423,6 +423,8 @@
+ 		 * infrared line: the button of the box, power of the remote
+ 		 */
+ 		wake-codes = <0x00018877 0x00078877>;
++		/* and nothing else is on that line */
++		no-receiver;
+ 	};
+ 
+ 	spi@cc000000{
+diff --git a/drivers/amlogic/input/remote/am_remote.c b/drivers/amlogic/input/remote/am_remote.c
+index 0ded950e..b525045f 100755
+--- a/drivers/amlogic/input/remote/am_remote.c
++++ b/drivers/amlogic/input/remote/am_remote.c
+@@ -421,6 +421,13 @@ static void remote_fiq_interrupt(void)
+ #endif
+ }
+ 
++/*
++ * No infrared receiver ("no-receiver" in the device tree): on the line are codes
++ * that another chip of the board makes up, to switch the box on. Its keys come
++ * another way, here they would count twice.
++ */
++static bool remote_no_receiver;
++
+ static inline int remote_hw_reprot_key(struct remote *remote_data)
+ {
+ 	int key_index;
+@@ -433,6 +440,8 @@ static inline int remote_hw_reprot_key(struct remote *remote_data)
+ 	if (!scan_code)
+ 		scan_code = am_remote_read_reg(AM_IR_DEC_FRAME);
+ 	status = am_remote_read_reg(AM_IR_DEC_STATUS);
++	if (remote_no_receiver)
++		return -1;
+ 	//printk("scan_code:%x\n", scan_code);
+ 	//printk("status:%x\n", status);
+ 	//printk("reg_0:%x\n", am_remote_read_reg(AM_IR_DEC_REG0));
+@@ -1071,6 +1080,7 @@ static int remote_probe(struct platform_device *pdev)
+ 		printk("aml_remote: pdev->dev.of_node == NULL!\n");
+ 		return -1;
+ 	}
++	remote_no_receiver = of_property_read_bool(pdev->dev.of_node, "no-receiver");
+ 	ret = of_property_read_u32(pdev->dev.of_node,"ao_baseaddr",&ao_baseaddr);
+ 	if(ret){
+ 		printk("don't find  match ao_baseaddr\n");

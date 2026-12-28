@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 15:47:40 +0000
+Subject: [PATCH 13/17] ARM: dts: Amiko A3: only the power keys switch the box
+ on
+
+7 is down, not power.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/amlogic/amikoa3.dts | 7 ++++---
+ arch/arm/mach-meson6/ir_wake.c        | 8 +++++---
+ drivers/amlogic/enigma2/e2wand.c      | 2 +-
+ 3 files changed, 10 insertions(+), 7 deletions(-)
+
+diff --git a/arch/arm/boot/dts/amlogic/amikoa3.dts b/arch/arm/boot/dts/amlogic/amikoa3.dts
+index 31d39dbe..ed72570e 100644
+--- a/arch/arm/boot/dts/amlogic/amikoa3.dts
++++ b/arch/arm/boot/dts/amlogic/amikoa3.dts
+@@ -419,10 +419,11 @@
+ 		pinctrl-names="default";
+ 		pinctrl-0=<&remote_pins>;
+ 		/*
+-		 * The receiver of the radio remote control sends these on the
+-		 * infrared line: the button of the box, power of the remote
++		 * The receiver of the radio remote control sends some keys on
++		 * the infrared line: 1 is power, of the remote and of the box,
++		 * 6 to 10 are up, down, left, right and OK
+ 		 */
+-		wake-codes = <0x00018877 0x00078877>;
++		wake-codes = <0x00018877>;
+ 		/* and nothing else is on that line */
+ 		no-receiver;
+ 	};
+diff --git a/arch/arm/mach-meson6/ir_wake.c b/arch/arm/mach-meson6/ir_wake.c
+index 13ec0d3a..06596217 100644
+--- a/arch/arm/mach-meson6/ir_wake.c
++++ b/arch/arm/mach-meson6/ir_wake.c
+@@ -147,8 +147,9 @@ static unsigned int find_loop(const u8 *image, const struct firmware_loop **fl)
+ }
+ 
+ /*
+- * More keys, for a receiver that has codes of its own while the box is off:
+- * "wake-codes", key code << 16 | custom code
++ * The keys of a board that has another chip in place of an infrared receiver:
++ * "wake-codes", key code << 16 | custom code. Those of am_remote do not count
++ * then.
+  */
+ static int board_codes(u32 *codes, int max)
+ {
+@@ -178,7 +179,8 @@ void meson6_ir_wake_prepare(void)
+ 	BUILD_BUG_ON(sizeof(a3_compare) != LIST - COMPARE);
+ 
+ 	count = board_codes(codes, MAX_CODES);
+-	count += am_remote_power_codes(codes + count, MAX_CODES - count);
++	if (!count)
++		count = am_remote_power_codes(codes, MAX_CODES);
+ 	if (count <= 0)
+ 		return;
+ 
+diff --git a/drivers/amlogic/enigma2/e2wand.c b/drivers/amlogic/enigma2/e2wand.c
+index 47275b25..10c20f65 100644
+--- a/drivers/amlogic/enigma2/e2wand.c
++++ b/drivers/amlogic/enigma2/e2wand.c
+@@ -54,7 +54,7 @@ static const struct {
+ 	u16 key, second;
+ } e2wand_keys[] = {
+ 	{ 0x66, KEY_POWER, KEY_SLEEP },
+-	{ 0x82, KEY_POWER },			/* the button of the box */
++	{ 0x82, KEY_POWER, KEY_SLEEP },		/* also the button of the box */
+ 	{ 0x7f, KEY_MUTE },
+ 	{ 0x29, KEY_MENU, KEY_HELP },
+ 	{ 0x3b, KEY_EXIT, KEY_TV },

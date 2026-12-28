@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 11:16:12 +0000
+Subject: [PATCH 05/17] ARM: dts: Amiko A3: the card reader
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/amlogic/amikoa3.dts | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/boot/dts/amlogic/amikoa3.dts b/arch/arm/boot/dts/amlogic/amikoa3.dts
+index 6a43b250..ca2c9a71 100644
+--- a/arch/arm/boot/dts/amlogic/amikoa3.dts
++++ b/arch/arm/boot/dts/amlogic/amikoa3.dts
+@@ -540,10 +540,12 @@
+ 		reset_delay = <20>;
+ 	};
+ 
++	/* the card detection is on the pins of the controller */
+ 	smartcard{
+ 		compatible = "amlogic,smartcard";
+-		smc_reset_level = <1>;
+-		smc_reset = "GPIOX_31";
++		smc0_reset_pin = "GPIOX_31";
++		smc0_reset_level = <1>;
++		smc0_irq = <69>;
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&smc_pins>;
+ 	};

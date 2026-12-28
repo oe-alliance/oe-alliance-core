@@ -11,9 +11,11 @@ SRC_URI = "git://github.com/oe-alliance-kernels/linux-amlogic.git;protocol=https
 SRCREV = "${AUTOREV}"
 PKGV = "${PV}+git${GITPKGV}"
 # r5 (gtcombo r7, gtxcombo r6): an update puts the kernel into the shared boot image
-PR = "r5"
-PR:gtcombo = "r7"
-PR:gtxcombo = "r6"
+# r6 (gtcombo r8, gtxcombo r7): an old wake-up time is cleared at power-off (0029)
+# r7 (gtcombo r9, gtxcombo r8): PiP no longer stops for good (0032)
+PR = "r13"
+PR:gtcombo = "r10"
+PR:gtxcombo = "r9"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/linux-gtx:"
@@ -35,6 +37,15 @@ SRC_URI += "file://0026-media-dw2102-SU3000-with-an-M88DS3103B-Geniatech-HD-Star
 # All boxes: the lock of a slow frontend (m88ds3103: DVBSky S960CI, HD Star) is reported
 # when it comes instead of after its min_delay of 3 s, zaps about 2 s faster
 SRC_URI += "file://0028-media-dvb_frontend-report-the-lock-of-a-slow-frontend-when-it-comes.patch"
+
+# All boxes: without a timer the firmware got the wake-up time of the last one again
+SRC_URI += "file://0029-rtc-meson-vrtc-clear-an-old-alarm-at-power-off.patch"
+
+# All boxes: the PiP stopped for good when its queue overflowed (by FARES3NZI, X5M image)
+SRC_URI += "file://0032-media-videosync-keep-within-the-queue.patch"
+
+# All boxes: SDR channels in BT.2020 went to the TV as HLG, too dark and red (found on a STARNET Twin 4000)
+SRC_URI += "file://0042-media-amdolby_vision-do-not-take-BT.2020-SDR-for-HLG.patch"
 
 # Generic SD images (amlx3sd S905X3, amlx4sd S905X4): board files of the boxes and of
 # CoreELEC (SM1, SC2) plus board detection.
@@ -61,6 +72,21 @@ SRC_URI:append:amlsd = " file://0001-amlx3sd-boards.patch \
     file://0025-amlx3sd-beacon-uca-bi60r-board.patch \
     file://0027-amlx3sd-mutant-inferno-se-board.patch"
 
+# Found by FARES3NZI on the S905X5M (X5M image). SC2 demux: a stream or recording of the
+# channel on TV, files on every demux. HDMI: Enigma2 sees the real state of the output,
+# and a colour the mode cannot have is replaced. S7D: size of a 2160p channel in the PiP.
+SRC_URI:append:amlsd = " file://0030-media-sc2-demux-share-a-pid-between-the-feeds.patch \
+    file://0031-media-sc2-demux-play-files-on-every-demux.patch \
+    file://0033-media-hdmitx21-tell-the-state-of-the-phy.patch \
+    file://0034-drm-meson-hdmi-a-colour-that-fits-the-mode.patch \
+    file://0035-media-video_sink-size-of-a-2160p-second-picture-on-s7d.patch \
+    file://0036-amlx4sd-mecool-kt1-boards.patch \
+    file://0037-amlx3sd-odroid-n2-boards.patch \
+    file://0038-amlx3sd-beelink-gt-king-boards.patch \
+    file://0039-platform-gtx-stb-info-name-the-chip-of-the-box.patch \
+    file://0040-rtc-pcf8563-tell-Enigma2-that-the-alarm-switched-the-box-on.patch \
+    file://0041-amlx3sd-starsat-sr-x77-board.patch"
+
 DEPENDS += "flex-native openssl-native"
 
 # OE installs DTBs from arch/arm64/boot/dts. Keep the vendor header search path.
@@ -79,6 +105,8 @@ do_configure:append:amlsd() {
     ${S}/scripts/config --file ${B}/.config --module BRCMFMAC --enable BRCMFMAC_SDIO
     # Enigma2 starts wpa_supplicant with -D wext: the cfg80211 compatibility layer.
     ${S}/scripts/config --file ${B}/.config --enable CFG80211_WEXT
+    # Clock with a battery on the ODROID-N2: built in, for the time before the first log line.
+    ${S}/scripts/config --file ${B}/.config --enable RTC_DRV_PCF8563
     ${KERNEL_CONFIG_COMMAND}
 }
 

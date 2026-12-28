@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 11:51:04 +0000
+Subject: [PATCH 44/48] mmc: switch an SD card off and on when it does not
+ answer any more
+
+After a timeout the block layer got an error, every other request as well:
+with the root file system on the card the box stood still until the power was
+cut. A card seen here stops for seconds under mixed load. Switch it off and
+on, start it anew and repeat the request, as mainline does, with more
+patience.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/mmc/aml_sdio.c |  3 +++
+ drivers/mmc/card/block.c       |  6 +++++-
+ drivers/mmc/core/core.c        | 30 ++++++++++++++++++++++++++++++
+ 3 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/amlogic/mmc/aml_sdio.c b/drivers/amlogic/mmc/aml_sdio.c
+index cce35fcc..a110d3d5 100755
+--- a/drivers/amlogic/mmc/aml_sdio.c
++++ b/drivers/amlogic/mmc/aml_sdio.c
+@@ -1026,6 +1026,9 @@ static void aml_sdio_set_power(struct amlsd_platform* pdata, u32 power_mode)
+             break;
+         case MMC_POWER_OFF:
+         default:
++            /* set the pins anew for the next command */
++            if (!aml_card_type_sdio(pdata))
++                aml_devm_pinctrl_put(pdata->host);
+             if(pdata->pwr_pre)
+                 pdata->pwr_pre(pdata);
+             if(pdata->pwr_off)
+diff --git a/drivers/mmc/card/block.c b/drivers/mmc/card/block.c
+index 586a31ba..c82f51d9 100755
+--- a/drivers/mmc/card/block.c
++++ b/drivers/mmc/card/block.c
+@@ -108,6 +108,7 @@ struct mmc_blk_data {
+ 	unsigned int	part_type;
+ 	unsigned int	name_idx;
+ 	unsigned int	reset_done;
++	unsigned int	sd_resets;	/* without a transfer in between */
+ #define MMC_BLK_READ		BIT(0)
+ #define MMC_BLK_WRITE		BIT(1)
+ #define MMC_BLK_DISCARD		BIT(2)
+@@ -934,7 +935,9 @@ static int mmc_blk_reset(struct mmc_blk_data *md, struct mmc_host *host,
+ {
+ 	int err;
+ 
+-	if (md->reset_done & type){
++	/* the system may run from an SD card: do not give it up that soon */
++	if ((md->reset_done & type) &&
++	    (!mmc_card_sd(host->card) || ++md->sd_resets > 5)) {
+         pr_err("%s %d reset error md->reset_done:%d and type:%d\n",
+             __func__, __LINE__, md->reset_done, type);
+ 		return -EEXIST;
+@@ -963,6 +966,7 @@ static int mmc_blk_reset(struct mmc_blk_data *md, struct mmc_host *host,
+ static inline void mmc_blk_reset_success(struct mmc_blk_data *md, int type)
+ {
+ 	md->reset_done &= ~type;
++	md->sd_resets = 0;
+ }
+ 
+ int mmc_access_rpmb(struct mmc_queue *mq)
+diff --git a/drivers/mmc/core/core.c b/drivers/mmc/core/core.c
+index 0a983c04..de4140c9 100755
+--- a/drivers/mmc/core/core.c
++++ b/drivers/mmc/core/core.c
+@@ -2228,6 +2228,33 @@ int mmc_can_reset(struct mmc_card *card)
+ }
+ EXPORT_SYMBOL(mmc_can_reset);
+ 
++/*
++ * An SD card has no reset line: switch it off and on and start it anew. A card
++ * that hangs may need several tries, and the system may run from it.
++ */
++static int mmc_sd_power_reset(struct mmc_host *host)
++{
++	u32 ocr = host->ocr;
++	int err, try;
++
++	for (try = 1; try <= 10; try++) {
++		mmc_power_off(host);
++		mmc_delay(min(200 * try, 2000));
++		host->ocr = ocr;
++		mmc_power_up(host);
++		err = host->bus_ops->power_restore(host);
++		if (!err || err == -ENOMEDIUM || err == -ENOENT)
++			break;
++	}
++	if (err)
++		pr_err("%s: the card does not start again (%d)\n",
++		       mmc_hostname(host), err);
++	else
++		pr_warn("%s: card switched off and on after an error, try %d\n",
++			mmc_hostname(host), try);
++	return err;
++}
++
+ static int mmc_do_hw_reset(struct mmc_host *host, int check)
+ {
+ 	struct mmc_card *card = host->card;
+@@ -2235,6 +2262,9 @@ static int mmc_do_hw_reset(struct mmc_host *host, int check)
+ 	if (!host->bus_ops->power_restore)
+ 		return -EOPNOTSUPP;
+ 
++	if (card && mmc_card_sd(card))
++		return mmc_sd_power_reset(host);
++
+ 	if (!(host->caps & MMC_CAP_HW_RESET) || !host->ops->hw_reset)
+ 		return -EOPNOTSUPP;
+ 

@@ -1,0 +1,266 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 27 Dec 2026 14:55:00 +0000
+Subject: [PATCH] media: meson: amvdec: hevc: skip a damaged picture and go on
+
+UHD1 (2160p50) on an ODROID-C2 stopped again and again, for 10 seconds or
+for good, while the sound went on. One lost transport stream packet was
+enough. Two things happened, depending on where the packet was missing:
+
+- The slice data ended before the last block. The firmware reported that
+  its buffer was empty (0x20), the driver took that for missing input and
+  waited. The interrupt had disarmed the watchdog, nothing armed it again.
+- The firmware gave the picture up early (0x0a, "early completion"), and
+  the driver ended the whole session.
+
+In the 10 seconds until the player started a new session its buffer ran
+over, so the next one met the gap and stopped as well.
+
+A request is one picture, and what it takes to go on is there already: the
+restart of the core between two pictures for the 31 bit position counter.
+Give the damaged picture back with an error, restart the core before the
+next one and keep the references. Arm the watchdog again after an empty
+buffer, with a short time once all of the input was read. A reference that
+is missing altogether is replaced by the nearest picture. After 16 damaged
+pictures in a row the session ends as before.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+--- a/drivers/media/platform/amlogic/amvdec/codec_hevc.c
++++ b/drivers/media/platform/amlogic/amvdec/codec_hevc.c
+@@ -29,6 +29,8 @@
+ #define STALL_DISABLED		3
+ #define STALL_TIMEOUT_MS	200
+ #define STALL_GRACE_MS		10
++/* damaged pictures in a row before the session is given up */
++#define DAMAGED_MAX		16
+ #define HEVC_RPM_BUFFER		HEVC_ASSIST_SCRATCH_1
+ #define HEVC_SHORT_TERM_RPS	HEVC_ASSIST_SCRATCH_2
+ #define HEVC_VPS_BUFFER		HEVC_ASSIST_SCRATCH_3
+@@ -271,6 +273,7 @@
+ 	u32 stall_status;
+ 	u32 stall_shift;
+ 	u32 stall_ticks;
++	u32 stall_ms;
+ 	u32 stall_recoveries;
+ 
+ 	/* Common part of the HEVC decoder */
+@@ -340,6 +343,9 @@
+ 	 * cross 0x80000000; acted on between pictures, with nothing queued.
+ 	 */
+ 	bool restream_pending;
++	/* The current picture was given back damaged, the core restarts next. */
++	bool damaged;
++	unsigned int damaged_run;
+ };
+ 
+ static void codec_hevc_stall_arm(struct codec_hevc *hevc);
+@@ -642,6 +648,7 @@
+ 	hevc->request_origin = 0;
+ 	hevc->request_parked = false;
+ 	hevc->restream_pending = false;
++	hevc->damaged = false;
+ 	return 0;
+ }
+ 
+@@ -1569,7 +1576,7 @@
+ }
+ 
+ /* (Re)arm the stall watchdog: the firmware now owes us an interrupt */
+-static void codec_hevc_stall_arm(struct codec_hevc *hevc)
++static void codec_hevc_stall_arm_ms(struct codec_hevc *hevc, u32 ms)
+ {
+ 	if (atomic_read(&hevc->stall_state) == STALL_DISABLED)
+ 		return;
+@@ -1577,9 +1584,51 @@
+ 	hevc->stall_status = 0xffffffff;
+ 	hevc->stall_shift = 0xffffffff;
+ 	hevc->stall_ticks = 0;
++	hevc->stall_ms = ms;
+ 	atomic_set(&hevc->stall_state, STALL_ARMED);
+-	mod_delayed_work(system_dfl_wq, &hevc->stall_work,
+-			 msecs_to_jiffies(STALL_TIMEOUT_MS));
++	mod_delayed_work(system_dfl_wq, &hevc->stall_work, msecs_to_jiffies(ms));
++}
++
++static void codec_hevc_stall_arm(struct codec_hevc *hevc)
++{
++	codec_hevc_stall_arm_ms(hevc, STALL_TIMEOUT_MS);
++}
++
++/*
++ * A lost transport stream packet leaves a picture the firmware cannot finish:
++ * the slice data end before the last block, or the headers make no sense. Give
++ * the picture back with an error and restart the core before the next one, the
++ * references stay. Nothing is queued then, a request is one picture.
++ */
++static void codec_hevc_damaged(struct amvdec_session *sess, u32 dec_status)
++{
++	struct amvdec_core *core = sess->core;
++	struct codec_hevc *hevc = sess->priv;
++	struct hevc_frame *f = hevc->cur_frame;
++
++	if (!f || !f->show || f->vbuf != sess->request_job.dst ||
++	    ++hevc->damaged_run > DAMAGED_MAX) {
++		hevc->request_failed = true;
++		meson_amvdec_abort(sess);
++		return;
++	}
++	dev_warn_ratelimited(core->dev,
++			     "damaged picture skipped: status=%x slice=%u/%u lcu=%x total=%u shift=%u size=%u\n",
++			     dec_status, f->cur_slice_idx, sess->request_job.num_slices,
++			     meson_amvdec_read_dos(core, HEVC_PARSER_LCU_START) & 0xffffff,
++			     hevc->lcu_total,
++			     meson_amvdec_read_dos(core, HEVC_SHIFT_BYTE_COUNT),
++			     f->input_end);
++	atomic_set(&hevc->stall_state, STALL_IDLE);
++	hevc->damaged = true;
++	hevc->request_parked = true;
++	hevc->restream_pending = true;
++	f->show = 0;
++	hevc->frames_num--;
++	/* The restarted firmware needs the parameter sets again. */
++	sess->hevc_headers_valid = false;
++	sess->request_job.error = true;
++	meson_amvdec_request_signal(sess, f->vbuf);
+ }
+ 
+ static void codec_hevc_stall_work(struct work_struct *work)
+@@ -1614,7 +1663,7 @@
+ 		hevc->stall_shift = shift;
+ 		hevc->stall_ticks = 0;
+ 		mod_delayed_work(system_dfl_wq, &hevc->stall_work,
+-				 msecs_to_jiffies(STALL_TIMEOUT_MS));
++				 msecs_to_jiffies(hevc->stall_ms));
+ 		return;
+ 	}
+ 
+@@ -1661,20 +1710,21 @@
+ 			 atomic_read(&sess->esparser_queued_bufs),
+ 			 v4l2_m2m_num_src_bufs_ready(sess->m2m_ctx));
+ 	}
+-	dev_warn_ratelimited(core->dev,
+-			     "decode stall status=%08x lcu=%06x shift=%08x ticks=%u queued=%d recoveries=%u wait=%08x rd=%08x wr=%08x - recovering in place\n",
++	dev_dbg(core->dev,
++		"decode stall status=%08x lcu=%06x shift=%08x ticks=%u queued=%d recoveries=%u wait=%08x rd=%08x wr=%08x - recovering in place\n",
+ 		 status, meson_amvdec_read_dos(core, HEVC_PARSER_LCU_START), shift,
+ 		 hevc->stall_ticks, atomic_read(&sess->esparser_queued_bufs),
+ 		 hevc->stall_recoveries, meson_amvdec_read_dos(core, HEVC_WAIT_FLAG),
+ 		 meson_amvdec_read_dos(core, HEVC_STREAM_RD_PTR),
+ 		 meson_amvdec_read_dos(core, HEVC_STREAM_WR_PTR));
+-	dev_err(core->dev,
+-		"request stall status=%x shift=%u size=%u lcu=%x total=%u; abort, no recovery completion\n",
++	dev_dbg(core->dev,
++		"request stall status=%x shift=%u size=%u lcu=%x total=%u\n",
+ 		status, shift, meson_amvdec_read_dos(core, HEVC_DECODE_SIZE),
+ 		meson_amvdec_read_dos(core, HEVC_PARSER_LCU_START), hevc->lcu_total);
+-	hevc->request_failed = true;
+-	atomic_set(&hevc->stall_state, STALL_DISABLED);
+-	meson_amvdec_abort(sess);
++	hevc->stall_recoveries++;
++	codec_hevc_damaged(sess, status);
++	if (hevc->request_failed)
++		atomic_set(&hevc->stall_state, STALL_DISABLED);
+ 	mutex_unlock(&hevc->lock);
+ }
+ 
+@@ -1770,6 +1820,10 @@
+ 
+ 			if (idx >= d->num_active_dpb_entries || (used & BIT(idx)))
+ 				return -EINVAL;
++			/* Lost with its packets: predict from the nearest one. */
++			if (!dpb[idx])
++				dpb[idx] = codec_hevc_nearest_done_frame(hevc, frame,
++						d->dpb[idx].pic_order_cnt_val);
+ 			if (!dpb[idx]) {
+ 				dev_err_ratelimited(sess->core->dev,
+ 						    "HEVC DPB[%u] reference timestamp %llu not found\n",
+@@ -1900,16 +1954,7 @@
+ 		sess->request_job.timestamp, idx, sess->request_job.num_slices,
+ 		slice_segment_address, meson_amvdec_read_dos(core, HEVC_PARSER_LCU_START));
+ 	if (codec_hevc_refs_from_ctrl(sess)) {
+-		struct hevc_frame *bad = hevc->cur_frame;
+-
+ 		dev_err_ratelimited(core->dev, "HEVC invalid request references; failing current picture\n");
+-		meson_amvdec_dst_buf_error_stateless(sess, bad->vbuf);
+-		meson_amvdec_remove_ts(sess, bad->vbuf->vb2_buf.timestamp);
+-		hevc->frames_num--;
+-		list_del(&bad->list);
+-		hevc->cur_frame = NULL;
+-		hevc->col_frame = NULL;
+-		kfree(bad);
+ 		return -EINVAL;
+ 	}
+ 	codec_hevc_update_ldc_flag(hevc);
+@@ -2142,7 +2187,7 @@
+ 	meson_amvdec_codec_hevc_setup_decode_head(sess, hevc->is_10bit);
+ 	codec_hevc_process_segment_header(sess);
+ 	if (codec_hevc_process_segment(sess))
+-		meson_amvdec_abort(sess);
++		codec_hevc_damaged(sess, HEVC_SLICE_SEGMENT_DONE);
+ }
+ 
+ /* Called after input DMA and input-credit publication. The corresponding
+@@ -2208,7 +2253,7 @@
+ 		return IRQ_HANDLED;
+ 
+ 	mutex_lock(&hevc->lock);
+-	if (hevc->request_failed)
++	if (hevc->request_failed || hevc->damaged)
+ 		goto unlock;
+ 	meson_amvdec_trace(sess, AMVDEC_TR_IRQ, dec_status,
+ 		     meson_amvdec_read_dos(core, HEVC_SHIFT_BYTE_COUNT),
+@@ -2239,14 +2284,14 @@
+ 			sess->request_job.num_slices, lcu, hevc->lcu_total);
+ 		if (f->cur_slice_idx + 1 != sess->request_job.num_slices ||
+ 		    !hevc->lcu_total || lcu != hevc->lcu_total - 1) {
+-			dev_err(core->dev,
++			dev_dbg(core->dev,
+ 				"early completion: slice=%u/%u lcu=%x total=%u\n",
+ 				f->cur_slice_idx, sess->request_job.num_slices,
+ 				lcu, hevc->lcu_total);
+-			hevc->request_failed = true;
+-			meson_amvdec_abort(sess);
++			codec_hevc_damaged(sess, dec_status);
+ 			goto unlock;
+ 		}
++		hevc->damaged_run = 0;
+ 		meson_amvdec_trace(sess, AMVDEC_TR_DONE,
+ 				   meson_amvdec_read_dos(core, HEVC_SHIFT_BYTE_COUNT),
+ 				   meson_amvdec_read_dos(core, HEVC_DECODE_SIZE), lcu);
+@@ -2269,6 +2314,15 @@
+ 			"input starved status=%x queued=%d; waiting\n",
+ 			dec_status,
+ 			atomic_read(&sess->esparser_queued_bufs));
++		/*
++		 * The interrupt disarmed the watchdog: a damaged picture stays
++		 * here. With the endpoint of the last slice published and
++		 * passed no more input comes, a few samples are enough.
++		 */
++		codec_hevc_stall_arm_ms(hevc, hevc->cur_frame && hevc->cur_frame->show &&
++			meson_amvdec_read_dos(core, HEVC_DECODE_SIZE) &&
++			meson_amvdec_read_dos(core, HEVC_SHIFT_BYTE_COUNT) >=
++			hevc->cur_frame->input_end ? STALL_GRACE_MS : STALL_TIMEOUT_MS);
+ 		goto unlock;
+ 	}
+ 	/*
+@@ -2285,8 +2339,7 @@
+ 			meson_amvdec_read_dos(core, HEVC_DECODE_SIZE),
+ 			meson_amvdec_read_dos(core, HEVC_SHIFT_BYTE_COUNT),
+ 			hevc->request_origin);
+-		hevc->request_failed = true;
+-		meson_amvdec_abort(sess);
++		codec_hevc_damaged(sess, dec_status);
+ 		goto unlock;
+ 	}
+ 
+@@ -2310,7 +2363,7 @@
+ 
+ 	codec_hevc_process_segment_header(sess);
+ 	if (codec_hevc_process_segment(sess))
+-		meson_amvdec_abort(sess);
++		codec_hevc_damaged(sess, dec_status);
+ 
+ unlock:
+ 	mutex_unlock(&hevc->lock);

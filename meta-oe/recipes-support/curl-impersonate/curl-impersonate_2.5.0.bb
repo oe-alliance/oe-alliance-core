@@ -29,7 +29,7 @@ SRC_URI = " \
     https://github.com/c-ares/c-ares/releases/download/v1.34.9/c-ares-1.34.9.tar.gz;name=cares;unpack=0 \
     git://github.com/curl/curl.git;protocol=https;nobranch=1;name=curl;destsuffix=sources/curl \
 "
-SRCREV_impersonate = "050900aaeb01946c27362033f9b65033a7e03499"
+SRCREV_impersonate = "75bc7621008f3722d4d5ce78876088ad2db8c8f9"
 SRC_URI[zlib.sha256sum] = "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
 SRC_URI[zstd.sha256sum] = "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8"
 SRCREV_brotli = "db24a98aed38a16de78cc05ca15cdd8dc2a0d92d"

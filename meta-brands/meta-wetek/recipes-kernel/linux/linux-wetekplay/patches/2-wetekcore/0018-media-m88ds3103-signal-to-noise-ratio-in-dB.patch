@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 01:04:04 +0000
+Subject: [PATCH 18/23] media: m88ds3103: signal to noise ratio in dB
+
+As DTV_STAT_CNR like in later kernels, Enigma2 showed 0.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/dvb-frontends/m88ds3103.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/media/dvb-frontends/m88ds3103.c b/drivers/media/dvb-frontends/m88ds3103.c
+index ba4ee0b4..bb610905 100644
+--- a/drivers/media/dvb-frontends/m88ds3103.c
++++ b/drivers/media/dvb-frontends/m88ds3103.c
+@@ -186,12 +186,15 @@ err:
+ 	return ret;
+ }
+ 
++static int m88ds3103_read_snr(struct dvb_frontend *fe, u16 *snr);
++
+ static int m88ds3103_read_status(struct dvb_frontend *fe, fe_status_t *status)
+ {
+ 	struct m88ds3103_priv *priv = fe->demodulator_priv;
+ 	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
+ 	int ret;
+ 	u8 u8tmp;
++	u16 snr;
+ 
+ 	*status = 0;
+ 
+@@ -230,6 +233,15 @@ static int m88ds3103_read_status(struct dvb_frontend *fe, fe_status_t *status)
+ 
+ 	priv->fe_status = *status;
+ 
++	/* in dB for applications that ask for DTV_STAT_CNR, as later kernels do */
++	c->cnr.len = 1;
++	if (*status & FE_HAS_LOCK && !m88ds3103_read_snr(fe, &snr)) {
++		c->cnr.stat[0].scale = FE_SCALE_DECIBEL;
++		c->cnr.stat[0].svalue = snr * 100;
++	} else {
++		c->cnr.stat[0].scale = FE_SCALE_NOT_AVAILABLE;
++	}
++
+ 	dev_dbg(&priv->i2c->dev, "%s: lock=%02x status=%02x\n",
+ 			__func__, u8tmp, *status);
+ 

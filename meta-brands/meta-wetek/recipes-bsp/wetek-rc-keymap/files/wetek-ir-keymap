@@ -3,7 +3,37 @@
 # (rc0). Loads the Enigma2 keymap over the Kodi table of the kernel.
 rc=$1
 case "$rc" in rc[0-9]*) ;; *) exit 1 ;; esac
-/usr/bin/ir-keytable -c -w /etc/rc_keymaps/wetek-play2-e2.toml -s "$rc" || exit 1
+/usr/bin/ir-keytable -c -w /etc/rc_keymaps/@TOML@ -s "$rc" || exit 1
+
+# A remote taught in the recovery (Remote control): rc_keymap.toml on the
+# boot partition, that of the medium with the running system first. Its keys
+# come on top of those of the box.
+taught=/run/wetek-rc_keymap.toml
+rm -f "$taught"
+root=$(awk '$2 == "/" { print $1 }' /proc/mounts | tail -n 1)
+for dev in "${root%p*}p1" /dev/mmcblk0p1 /dev/mmcblk1p1; do
+	[ -b "$dev" ] && blkid "$dev" 2>/dev/null | grep -q 'LABEL="WETEKBOOT"' || continue
+	mounted=$(awk -v dev="$dev" '$1 == dev { print $2; exit }' /proc/mounts)
+	if [ -n "$mounted" ]; then
+		cp "$mounted/rc_keymap.toml" "$taught" 2>/dev/null
+	else
+		tmp=/run/wetek-rc.$$
+		mkdir -p "$tmp" && mount -t vfat -o ro "$dev" "$tmp" && {
+			cp "$tmp/rc_keymap.toml" "$taught" 2>/dev/null
+			umount "$tmp"
+		}
+		rmdir "$tmp" 2>/dev/null
+	fi
+	[ -s "$taught" ] && break
+done
+if [ -s "$taught" ]; then
+	for decoder in rc5 rc6 sony jvc sanyo sharp rcmm xmp; do
+		/sbin/modprobe "ir-$decoder-decoder" 2>/dev/null
+	done
+	/usr/bin/ir-keytable -s "$rc" -w "$taught"
+	# ir-keytable leaves only the protocols of the file on
+	echo +nec > "/sys/class/rc/$rc/protocols"
+fi
 
 # The raw NEC decoder timestamps the edges in the interrupt handler. The demux,
 # DVR FIFO, video decoder and vsync interrupts all run on CPU 0 and can delay

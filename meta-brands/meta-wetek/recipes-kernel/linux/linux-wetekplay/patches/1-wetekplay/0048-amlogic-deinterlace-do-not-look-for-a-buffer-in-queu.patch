@@ -1,0 +1,72 @@
+From 98a4f96e70e52544fa83a75d8e2f10e77605847b Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 10:41:33 +0000
+Subject: [PATCH] amlogic: deinterlace: do not look for a buffer in queue[-1]
+
+When the decoder goes, di_uninit_buf() takes the buffers of the picture on the
+screen out of their queues. One in no queue has the index -1. is_in_queue()
+then read the memory in front of the array, which holds the size of the last
+picture. With 540 lines it looks like an entry the search never gets past: an
+endless loop in the interrupt, with the locks held, and the box hangs. A seek in
+a 960x540 video was enough.
+
+process_post_vframe() gives the lock back where it returns without a free buffer,
+and the index of a linked buffer stays inside its array.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/deinterlace/deinterlace.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/amlogic/deinterlace/deinterlace.c b/drivers/amlogic/deinterlace/deinterlace.c
+index 99d9f631..801e5aaf 100644
+--- a/drivers/amlogic/deinterlace/deinterlace.c
++++ b/drivers/amlogic/deinterlace/deinterlace.c
+@@ -1590,6 +1590,10 @@ static bool is_in_queue(di_buf_t* di_buf, int queue_idx)
+ 	bool ret = 0;
+ 	di_buf_t *p = NULL;
+ 	int itmp;
++
++	/* a buffer in no queue has the index -1 */
++	if (queue_idx < 0 || queue_idx >= QUEUE_NUM)
++		return 0;
+ 	queue_for_each_entry(p, ptmp, queue_idx, list) {
+ 		if (p == di_buf) {
+ 			ret = 1;
+@@ -2712,7 +2716,8 @@ static void di_uninit_buf(void)
+ 						if (is_in_queue(p->di_buf_dup_p[i],p->di_buf_dup_p[i]->queue_index))
+ 							queue_out(p->di_buf_dup_p[i]);
+ 				ii++;
+-						if (p->di_buf_dup_p[i]->di_wr_linked_buf)
++						if (p->di_buf_dup_p[i]->di_wr_linked_buf &&
++						    ii < USED_LOCAL_BUF_MAX)
+ 							used_local_buf_index[ii] = p->di_buf_dup_p[i]->di_wr_linked_buf->index;
+ 					}
+ 			}
+@@ -5838,6 +5843,7 @@ static int process_post_vframe(void)
+ 				di_lock_irqfiq_save(irq_flag2, fiq_flag);
+ 				di_buf = get_di_buf_head(QUEUE_POST_FREE);
+ 				if (check_di_buf(di_buf, 17)) {
++					di_unlock_irqfiq_restore(irq_flag2, fiq_flag);
+ 					return 0;
+ 				}
+ 				queue_out(di_buf);
+@@ -6003,6 +6009,7 @@ static int process_post_vframe(void)
+ 					di_buf = get_di_buf_head(QUEUE_POST_FREE);
+ 
+ 					if (check_di_buf(di_buf, 19)) {
++						di_unlock_irqfiq_restore(irq_flag2, fiq_flag);
+ 						return 0;
+ 					}
+ 					queue_out(di_buf);
+@@ -6122,6 +6129,7 @@ static int process_post_vframe(void)
+ 				di_buf = get_di_buf_head(QUEUE_POST_FREE);
+ 
+ 				if (check_di_buf(di_buf, 20)) {
++					di_unlock_irqfiq_restore(irq_flag2, fiq_flag);
+ 					return 0;
+ 				}
+ 
+-- 
+2.43.0
+

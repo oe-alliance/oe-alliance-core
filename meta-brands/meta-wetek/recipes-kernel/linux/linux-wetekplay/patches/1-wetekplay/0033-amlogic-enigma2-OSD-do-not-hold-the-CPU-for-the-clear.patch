@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 08:33:00 +0000
+Subject: [PATCH 41/48] amlogic: enigma2: OSD: do not hold the CPU for the
+ clear
+
+memset_io() writes byte by byte: 0.3 s for the 16 MB of both buffers, and
+that for every value Enigma2 writes for the position of the OSD. Nothing
+else ran on that CPU for up to 3 s at its start, so the WLAN driver missed
+the answers of its chip and took it for dead. Clear a buffer only after a
+change, before it is drawn in and with room for others. With the same
+screen as before, draw in the buffer that is not shown.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/e2osd.c | 43 +++++++++++++++++++++++++++------
+ 1 file changed, 35 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/amlogic/enigma2/e2osd.c b/drivers/amlogic/enigma2/e2osd.c
+index 6988a7b8..a5e9d0cc 100644
+--- a/drivers/amlogic/enigma2/e2osd.c
++++ b/drivers/amlogic/enigma2/e2osd.c
+@@ -78,6 +78,8 @@ static struct {
+ 	bool manual;
+ 	int users;
+ 	unsigned int front;
++	/* buffers with something else around the window, a bit each */
++	unsigned int stale;
+ 	/* the page of Enigma2 */
+ 	unsigned int xres, yres, stride, page;
+ 	phys_addr_t page_phys;
+@@ -88,6 +90,21 @@ static struct {
+ 	.lock = __MUTEX_INITIALIZER(e2osd.lock),
+ };
+ 
++/* lock held: normal memory, not cached. No preemption here, so let others in */
++static void e2osd_clear(unsigned int buffer)
++{
++	size_t size = (size_t)e2osd.width * e2osd.height * 4;
++	char *p = (__force char *)e2osd.virt + buffer * size;
++	size_t n;
++
++	for (; size; size -= n, p += n) {
++		n = min_t(size_t, size, SZ_64K);
++		memset(p, 0, n);
++		cond_resched();
++	}
++	e2osd.stale &= ~BIT(buffer);
++}
++
+ /* lock held: the page of Enigma2 into the buffer not shown */
+ static int e2osd_copy(unsigned int buffer)
+ {
+@@ -96,6 +113,8 @@ static int e2osd_copy(unsigned int buffer)
+ 	size_t size = (size_t)e2osd.yres * e2osd.stride;
+ 	ktime_t start = ktime_get();
+ 
++	if (e2osd.stale & BIT(buffer))
++		e2osd_clear(buffer);
+ 	dmac_map_area(e2osd.pages + offset, size, DMA_TO_DEVICE);
+ 	outer_clean_range(e2osd.page_phys + offset,
+ 			  e2osd.page_phys + offset + size);
+@@ -231,6 +250,7 @@ void e2osd_window(struct fb_info *info, unsigned int width,
+ {
+ 	struct myfb_dev *fbdev = info->par;
+ 	size_t size = (size_t)width * height * 4;
++	unsigned int next = 0;
+ 	bool on = e2osd.ge2d && size * 2 <= e2osd.size && w && h &&
+ 		  info->var.bits_per_pixel == 32;
+ 
+@@ -241,6 +261,13 @@ void e2osd_window(struct fb_info *info, unsigned int width,
+ 
+ 	mutex_lock(&e2osd.lock);
+ 	if (on) {
++		/* the same screen: draw in the buffer not shown */
++		if (e2osd.on && e2osd.width == width && e2osd.height == height)
++			next = !e2osd.front;
++		else
++			e2osd.stale = 3;
++		if (e2osd.x != x || e2osd.y != y || e2osd.w != w || e2osd.h != h)
++			e2osd.stale = 3;
+ 		e2osd.xres = info->var.xres;
+ 		e2osd.yres = info->var.yres;
+ 		e2osd.stride = info->fix.line_length;
+@@ -251,21 +278,21 @@ void e2osd_window(struct fb_info *info, unsigned int width,
+ 		e2osd.y = y;
+ 		e2osd.w = w;
+ 		e2osd.h = h;
+-		e2osd.front = 0;
+-		memset_io(e2osd.virt, 0, size * 2);
+ 		canvas_config(SRC_CANVAS, info->fix.smem_start,
+ 			      info->fix.line_length, info->var.yres_virtual,
+ 			      CANVAS_ADDR_NOWRAP, CANVAS_BLKMODE_LINEAR);
+ 		canvas_config(DST_CANVAS, e2osd.phys, width * 4, height * 2,
+ 			      CANVAS_ADDR_NOWRAP, CANVAS_BLKMODE_LINEAR);
+-		on = !e2osd_copy(0);
++		on = !e2osd_copy(next);
+ 	}
+-	if (on)
+-		osd_setup(&fbdev->osd_ctl, 0, 0, width, height, width,
+-			  height * 2, 0, 0, width - 1, height - 1, e2osd.phys,
+-			  fbdev->color, 0);
+-	else if (e2osd.on)
++	if (on) {
++		osd_setup(&fbdev->osd_ctl, 0, next * height, width, height,
++			  width, height * 2, 0, 0, width - 1, height - 1,
++			  e2osd.phys, fbdev->color, 0);
++		e2osd.front = next;
++	} else if (e2osd.on) {
+ 		osddev_set(fbdev);
++	}
+ 	e2osd.on = on;
+ 	/* lines of both fields or of a whole picture, by the new mode */
+ 	osddev_free_scale_mode(0, 1);

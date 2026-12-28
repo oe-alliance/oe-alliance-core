@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 21:33:17 +0000
+Subject: [PATCH 16/48] media: dvb_frontend: report the lock of a slow frontend
+ when it comes
+
+---
+ drivers/media/dvb-core/dvb_frontend.c | 27 ++++++++++++++++++++++++++-
+ 1 file changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/dvb-core/dvb_frontend.c b/drivers/media/dvb-core/dvb_frontend.c
+index 46a98429..7a5a40b6 100644
+--- a/drivers/media/dvb-core/dvb_frontend.c
++++ b/drivers/media/dvb-core/dvb_frontend.c
+@@ -66,6 +66,12 @@ MODULE_PARM_DESC(dvb_powerdown_on_sleep, "0: do not power down, 1: turn LNB volt
+ module_param(dvb_mfe_wait_time, int, 0644);
+ MODULE_PARM_DESC(dvb_mfe_wait_time, "Wait up to <mfe_wait_time> seconds on open() for multi-frontend to become available (default:5 seconds)");
+ 
++/*
++ * Software zigzag: how often the status is read while waiting for the
++ * lock of a tune, for frontends whose min_delay is longer
++ */
++#define DVB_FE_LOCK_POLL (HZ / 10)
++
+ #define FESTATE_IDLE 1
+ #define FESTATE_RETUNE 2
+ #define FESTATE_TUNING_FAST 4
+@@ -131,6 +137,8 @@ struct dvb_frontend_private {
+ 	unsigned int auto_sub_step;
+ 	unsigned int started_auto_step;
+ 	unsigned int min_delay;
++	/* jiffies of the last tune of the zigzag */
++	unsigned long tune_jiffies;
+ 	unsigned int max_drift;
+ 	unsigned int step_size;
+ 	int quality;
+@@ -419,6 +427,7 @@ static int dvb_frontend_swzigzag_autotune(struct dvb_frontend *fe, int check_wra
+ 		fepriv->state = FESTATE_ERROR;
+ 		return fe_set_err;
+ 	}
++	fepriv->tune_jiffies = jiffies;
+ 
+ 	c->frequency = original_frequency;
+ 	c->inversion = original_inversion;
+@@ -526,7 +535,23 @@ static void dvb_frontend_swzigzag(struct dvb_frontend *fe)
+ 
+ 	/* fast zigzag. */
+ 	if ((fepriv->state & FESTATE_SEARCHING_FAST) || (fepriv->state & FESTATE_RETUNE)) {
+-		fepriv->delay = fepriv->min_delay;
++		/*
++		 * A frontend that takes long to lock (m88ds3103: 3 s) is
++		 * tuned again only after its min_delay, but its status is
++		 * read more often meanwhile: the lock event goes out when
++		 * the lock comes, not seconds later (Enigma2 starts the
++		 * demux on it, so a zap took that much longer).
++		 */
++		if (!(fepriv->state & FESTATE_RETUNE) &&
++		    fepriv->min_delay > DVB_FE_LOCK_POLL &&
++		    time_before(jiffies, fepriv->tune_jiffies + fepriv->min_delay)) {
++			fepriv->delay = min_t(unsigned long, DVB_FE_LOCK_POLL,
++					      fepriv->tune_jiffies +
++					      fepriv->min_delay - jiffies);
++			return;
++		}
++		fepriv->delay = min(fepriv->min_delay,
++				    (unsigned int)DVB_FE_LOCK_POLL);
+ 
+ 		/* perform a tune */
+ 		retval = dvb_frontend_swzigzag_autotune(fe,

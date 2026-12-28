@@ -7,6 +7,10 @@
 # On return init starts Enigma2 again, which finds /etc/enigma2/.deep and
 # reads /proc/stb/fp/was_timer_wakeup. A non-zero exit status makes
 # enigma2.sh fall back to /sbin/halt.
+#
+# The firmware knows only the power key of the remote of the box. With another
+# remote taught in the recovery (wetek-ir-keymap) the system stays on instead
+# and waits for the power key of both (wetek-waitstandby).
 
 DWC2=/sys/bus/platform/drivers/dwc2
 
@@ -26,7 +30,11 @@ for d in "$DWC2"/*.usb; do
 	echo "$d" > "$DWC2/unbind" && usb="$usb $d"
 done
 
-echo mem > /sys/power/state
+if grep -q '"KEY_POWER"' /run/wetek-rc_keymap.toml 2>/dev/null; then
+	/usr/bin/wetek-waitstandby
+else
+	echo mem > /sys/power/state
+fi
 ret=$?
 
 for d in $usb; do

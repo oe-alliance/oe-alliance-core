@@ -61,17 +61,19 @@ MACHINE_EXTRA_RDEPENDS += "amlgx-dvb-usb"
 # Realtek RTL8189FS/RTL8189FTV (SDIO WLAN), e.g. Mutant Legend: mainline has no driver for it;
 # udev loads the module only where the card is. As on amlx3sd/amlx4sd (amlsd.inc).
 MACHINE_EXTRA_RRECOMMENDS += "rtl8189fs"
+# Realtek RTL8189ES (SDIO 024c:8179), e.g. Amiko A5 Combo: the same way
+MACHINE_EXTRA_RRECOMMENDS += "rtl8189es"
 # Qualcomm QCA9377 (SDIO 0271:0701), e.g. Mecool KII Pro: mainline ath10k_sdio, loaded by
 # udev only where the card is. The firmware (firmware-sdio-5.bin) is in linux-firmware.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-ath10k-sdio linux-firmware-ath10k-qca9377"
 # Its Bluetooth (hci_qca, ROME on the UART): rampatch and NVM of linux-firmware
 MACHINE_EXTRA_RRECOMMENDS += "linux-firmware-qca-qca61x4-serial"
 # Broadcom BCM4335 (SDIO 02d0:4335), e.g. Mecool KIII Pro, and BCM43455 (AP6255), KII Pro with
-# the S905: mainline brcmfmac, which loads its vendor module itself; firmware, board NVRAM and
-# the Bluetooth patch (BCM4335A0/C0, BCM4345C0, hci_uart with btbcm) from LibreELEC.
+# the S905 and KI Pro: mainline brcmfmac, which loads its vendor module itself; firmware, board
+# NVRAM and the Bluetooth patch (BCM4335A0/C0, BCM4345C0, hci_uart with btbcm) from LibreELEC.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-brcmfmac kernel-module-brcmfmac-wcc \
     kernel-module-brcmfmac-cyw kernel-module-brcmfmac-bca amlgx-brcmfmac-firmware"
-# Built-in tuner of the Mecool KII Pro and KIII Pro (meson-demux "videostrong,avl6862-r848"):
+# Built-in tuner of the Mecool KI Pro, KII Pro and KIII Pro ("videostrong,avl6862-r848"):
 # meson-demux takes the demod and tuner through dvb_attach, so no module dependency pulls them in.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-avl6862 kernel-module-r848"
 # Videostrong KII Pro with the S905 ("videostrong,kii-pro-nim"): AVL6862 + R912, the first
@@ -81,6 +83,12 @@ MACHINE_EXTRA_RRECOMMENDS += "kernel-module-r912 kernel-module-avl6211"
 # ("beoutq,m88rs6060"): M88RS6060 with its firmware dvb-demod-m88rs6060.fw.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-cxd2841er kernel-module-av201x \
     kernel-module-m88rs6060 firmware-dvb-demod-m88rs6060"
+# Amiko A5 Combo ("amiko,a5-combo"): M88DM6000 with its three firmware files, TS2022 for
+# satellite and MxL603 for antenna and cable
+MACHINE_EXTRA_RRECOMMENDS += "kernel-module-m88dm6000 kernel-module-ts2020 kernel-module-mxl603 \
+    firmware-dvb-demod-m88dm6000"
+# Card reader of the SoC as /dev/sci0, for softcams (Amiko A5 Combo)
+MACHINE_EXTRA_RRECOMMENDS += "kernel-module-meson-sci"
 # GPU, RTC for wakeup
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-lima kernel-module-panfrost kernel-module-rtc-meson-vrtc"
 # Power button of the device as gpio-keys-polled (Mecool KII Pro, Phicomm N1, P230, Khadas VIM,
@@ -170,6 +178,8 @@ PREFERRED_RPROVIDER_virtual-kodi = "stb-kodi-amlgx"
 
 # Boot menu slots, reboot policy and the remote control taught in the boot menu.
 MACHINE_EXTRA_RDEPENDS += "amlx3sd-multiboot amlx3sd-rc-keymap"
+# Grows the root file system to the end of the SD card or USB stick; slots: the boot menu does it.
+MACHINE_EXTRA_RDEPENDS += "resizerootfs"
 # Front display and LED; the modules bind only to their device tree nodes (Mutant Legend).
 MACHINE_EXTRA_RDEPENDS += "amlx3sd-fp-led"
 # Deep standby: the boot firmware of the GX boxes tried (Mutant Legend, Mecool KII Pro and

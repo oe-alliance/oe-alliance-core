@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 17:55:25 +0000
+Subject: [PATCH] amlogic: mali: do not let the module be unloaded
+
+rmmod mali restarted the box at once. The exit path switches the GPU off, it
+is not needed: nothing unloads the driver. Without an exit function the kernel
+refuses to.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/gpu/mali/linux/mali_kernel_linux.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/amlogic/gpu/mali/linux/mali_kernel_linux.c b/drivers/amlogic/gpu/mali/linux/mali_kernel_linux.c
+index 4cd2f704..474a0c4c 100644
+--- a/drivers/amlogic/gpu/mali/linux/mali_kernel_linux.c
++++ b/drivers/amlogic/gpu/mali/linux/mali_kernel_linux.c
+@@ -908,7 +908,7 @@ static int mali_ioctl(struct inode *inode, struct file *filp, unsigned int cmd,
+ 
+ 
+ module_init(mali_module_init);
+-module_exit(mali_module_exit);
++/* no module_exit(): the box restarts when the driver is unloaded */
+ 
+ MODULE_LICENSE(MALI_KERNEL_LINUX_LICENSE);
+ MODULE_AUTHOR("ARM Ltd.");

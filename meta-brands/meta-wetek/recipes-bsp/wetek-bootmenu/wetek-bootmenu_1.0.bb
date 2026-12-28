@@ -1,4 +1,4 @@
-SUMMARY = "Infrared boot menu of the WeTek Play2"
+SUMMARY = "Infrared boot menu of the WeTek Play2 and Hub"
 DESCRIPTION = "bootmenu.bin, a standalone application for go of the WeTek \
 U-Boot, shows the Enigma2 slots, the recovery and the other medium with a \
 countdown on the default slot. Taken from the GT Combo (oe-alliance/gtx-bootmenu), \
@@ -8,6 +8,7 @@ LIC_FILES_CHKSUM = "file://${UNPACKDIR}/dream/LICENSE;md5=c79ff39f19dfec6d293b95
     file://${UNPACKDIR}/dream/fonts/LICENSE;md5=89aea4e17d99a7cacdbeed46a0096b10"
 COMPATIBLE_MACHINE = "^wetek-gxbb$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
+PR = "r2"
 inherit deploy nopackages python3native
 DEPENDS = "python3-pillow-native"
 
@@ -35,7 +36,7 @@ do_compile() {
         -fno-pic -fno-pie -fno-stack-protector -mgeneral-regs-only -mstrict-align -ffixed-x18 \
         -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections \
         -fno-tree-loop-distribute-patterns -mbranch-protection=none \
-        -I${S}/dream/src -I${B} -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections \
+        -DRECEIVER_NAME='"${WETEK_NAME}"' -I${S}/dream/src -I${B} -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections \
         -Wl,-T,${S}/dream/src/menu.lds -Wl,--defsym,LOAD_ADDR=${WETEK_BOOTMENU_ADDR} \
         -o ${B}/bootmenu.elf ${S}/menu.c
     ${OBJCOPY} -O binary ${B}/bootmenu.elf ${B}/bootmenu.bin
