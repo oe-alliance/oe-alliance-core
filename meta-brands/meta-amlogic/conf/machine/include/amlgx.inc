@@ -61,7 +61,7 @@ MACHINE_EXTRA_RDEPENDS += "amlgx-dvb-usb"
 # Realtek RTL8189FS/RTL8189FTV (SDIO WLAN), e.g. Mutant Legend: mainline has no driver for it;
 # udev loads the module only where the card is. As on amlx3sd/amlx4sd (amlsd.inc).
 MACHINE_EXTRA_RRECOMMENDS += "rtl8189fs"
-# Realtek RTL8189ES (SDIO 024c:8179), e.g. Amiko A5 Combo: the same way
+# Realtek RTL8189ES (SDIO 024c:8179), e.g. Amiko A5 Combo, beoutQ B9S2X: the same way
 MACHINE_EXTRA_RRECOMMENDS += "rtl8189es"
 # Qualcomm QCA9377 (SDIO 0271:0701), e.g. Mecool KII Pro: mainline ath10k_sdio, loaded by
 # udev only where the card is. The firmware (firmware-sdio-5.bin) is in linux-firmware.
@@ -79,7 +79,7 @@ MACHINE_EXTRA_RRECOMMENDS += "kernel-module-avl6862 kernel-module-r848"
 # Videostrong KII Pro with the S905 ("videostrong,kii-pro-nim"): AVL6862 + R912, the first
 # board revision an AVL6211.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-r912 kernel-module-avl6211"
-# GTMedia GTS ("gtmedia,gts"): Sony demodulator (cxd2841er) with the AV2018. beoutQ B9S2X
+# GTMedia GTS ("gtmedia,gts"): Sony CXD2856ER (cxd2841er) with the AV2018. beoutQ B9S2X
 # ("beoutq,m88rs6060"): M88RS6060 with its firmware dvb-demod-m88rs6060.fw.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-cxd2841er kernel-module-av201x \
     kernel-module-m88rs6060 firmware-dvb-demod-m88rs6060"
