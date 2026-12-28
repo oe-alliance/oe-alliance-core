@@ -82,6 +82,7 @@ RDEPENDS:${PN} = "\
     enigma2-plugin-extensions-xmodem \
     enigma2-plugin-extensions-xpower \
     enigma2-plugin-extensions-xstreamity \
+    enigma2-plugin-extensions-yahooweather \
     enigma2-plugin-extensions-yampmusicplayer \
     enigma2-plugin-extensions-youtube \
     enigma2-plugin-systemplugins-3gmodemmanager \
