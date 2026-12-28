@@ -1,0 +1,121 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 08:10:00 +0000
+Subject: [PATCH] drm/meson: dreamvideo: take packed YUYV pictures
+
+The GXBB/GXL deinterlacer writes packed 4:2:2 (YUYV) only. To put its
+output on the screen, DREAMVIDEO_QUEUE and the external video layer
+accept DRM_FORMAT_YUYV next to NV12 and NV21: one plane, fd[0], offset[0]
+and pitch[0] (at least twice the width). The overlay code already
+programs VD1 (or VD2 with overlay_vd2) for YUYV.
+
+Upstream-Status: Inappropriate [oe-specific]
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -656,6 +656,8 @@
+ 			   const struct dreamvideo_frame *q)
+ {
+ 	struct device *dma = meson_ext_video_dma_device(dev->ev);
++	/* YUYV: one packed plane */
++	unsigned int planes = q->fourcc == DRM_FORMAT_YUYV ? 1 : 2;
+ 	size_t size[2];
+ 	dma_addr_t addr;
+ 	unsigned int i;
+@@ -666,7 +668,7 @@
+ 	size[0] = (size_t)q->pitch[0] * q->height;
+ 	size[1] = (size_t)q->pitch[1] * (q->height / 2);
+ 
+-	for (i = 0; i < 2; i++) {
++	for (i = 0; i < planes; i++) {
+ 		if (i == 1 && q->fd[1] < 0) {
+ 			/* the chroma plane follows in the first buffer */
+ 			ret = dv_contig_addr(f->sgt[0], q->offset[1] + size[1],
+@@ -712,9 +714,12 @@
+ 
+ 	if (copy_from_user(&q, uarg, sizeof(q)))
+ 		return -EFAULT;
+-	if (q.fourcc != DRM_FORMAT_NV12 && q.fourcc != DRM_FORMAT_NV21)
++	if (q.fourcc != DRM_FORMAT_NV12 && q.fourcc != DRM_FORMAT_NV21 &&
++	    q.fourcc != DRM_FORMAT_YUYV)
+ 		return -EINVAL;
+-	if (!q.width || !q.height || (q.width | q.height) & 1 ||
++	if (!q.width || !q.height || (q.width | q.height) & 1)
++		return -EINVAL;
++	if (q.fourcc == DRM_FORMAT_YUYV ? q.pitch[0] < q.width * 2 :
+ 	    q.pitch[0] < q.width || q.pitch[1] < q.width)
+ 		return -EINVAL;
+ 	if (q.crop_width &&
+--- a/drivers/gpu/drm/meson/meson_ext_video.c
++++ b/drivers/gpu/drm/meson/meson_ext_video.c
+@@ -88,8 +88,8 @@
+ 	unsigned int i;
+ 
+ 	f.format = fr->format;
+-	f.num_planes = 2;
+-	for (i = 0; i < 2; i++) {
++	f.num_planes = fr->format == DRM_FORMAT_YUYV ? 1 : 2;
++	for (i = 0; i < f.num_planes; i++) {
+ 		f.addr[i] = fr->addr[i];
+ 		f.pitch[i] = fr->pitch[i];
+ 		f.height[i] = drm_format_info_plane_height(info, fr->height, i);
+@@ -273,13 +273,18 @@
+ 
+ static bool meson_ext_frame_valid(const struct meson_ext_frame *f)
+ {
+-	if (f->format != DRM_FORMAT_NV12 && f->format != DRM_FORMAT_NV21)
++	if (f->format != DRM_FORMAT_NV12 && f->format != DRM_FORMAT_NV21 &&
++	    f->format != DRM_FORMAT_YUYV)
+ 		return false;
+ 	if (!f->width || !f->height || f->width > EXT_MAX_WIDTH ||
+ 	    f->height > EXT_MAX_HEIGHT || (f->width | f->height) & 1)
+ 		return false;
+-	if (f->pitch[0] < f->width || f->pitch[1] < f->width)
++	if (f->format == DRM_FORMAT_YUYV) {
++		if (f->pitch[0] < f->width * 2)
++			return false;
++	} else if (f->pitch[0] < f->width || f->pitch[1] < f->width) {
+ 		return false;
++	}
+ 	if (f->src_w > 0 &&
+ 	    (f->src_x < 0 || f->src_y < 0 || f->src_h <= 0 ||
+ 	     f->src_x + f->src_w > f->width ||
+--- a/drivers/gpu/drm/meson/meson_ext_video.h
++++ b/drivers/gpu/drm/meson/meson_ext_video.h
+@@ -27,10 +27,11 @@
+ 
+ /**
+  * struct meson_ext_frame - a picture in memory the VPU reads directly
+- * @format: DRM_FORMAT_NV12 or DRM_FORMAT_NV21
++ * @format: DRM_FORMAT_NV12, DRM_FORMAT_NV21 or DRM_FORMAT_YUYV (one plane)
+  * @width: buffer size in pixels
+  * @height: buffer size in pixels
+- * @addr: DMA address of the luma and the chroma plane, each contiguous
++ * @addr: DMA address of the luma and the chroma plane, each contiguous;
++ *	YUYV uses @addr[0] only
+  * @pitch: bytes per line of each plane
+  * @src_x: visible part in pixels; @src_w = 0 takes the whole buffer
+  * @src_y: visible part in pixels
+--- a/include/uapi/linux/dvb/dreamvideo.h
++++ b/include/uapi/linux/dvb/dreamvideo.h
+@@ -35,14 +35,16 @@
+ 
+ /*
+  * A decoded picture. Each plane is a dma-buf in contiguous memory; with
+- * fd[1] = -1 the chroma plane lies in the buffer of fd[0]. The kernel keeps
+- * the buffers until it hands the cookie back by DREAMVIDEO_DEQUEUE.
++ * fd[1] = -1 the chroma plane lies in the buffer of fd[0]. YUYV (packed
++ * 4:2:2, the output of the deinterlacer) has one plane: fd[1], offset[1]
++ * and pitch[1] are not used. The kernel keeps the buffers until it hands
++ * the cookie back by DREAMVIDEO_DEQUEUE.
+  */
+ struct dreamvideo_frame {
+ 	__u64 cookie;
+ 	__u64 pts;		/* 90 kHz, or DREAMVIDEO_NO_PTS */
+ 	__u32 duration;		/* 90 kHz, 0 if unknown */
+-	__u32 fourcc;		/* DRM_FORMAT_NV12 or DRM_FORMAT_NV21 */
++	__u32 fourcc;		/* DRM_FORMAT_NV12, _NV21 or _YUYV */
+ 	__u32 width;		/* buffer size in pixels */
+ 	__u32 height;
+ 	__s32 fd[2];

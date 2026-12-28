@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 27 Dec 2026 19:55:31 +0000
+Subject: [PATCH] media: amdolby_vision: do not take BT.2020 SDR for HLG
+
+A test switch, on by default, handles every picture with BT.2020 primaries
+and the BT.2020 transfer (14) as HLG. SDR channels in BT.2020 (ON SPORT MAX
+HD, 7.0W) go to the TV as HLG: too dark, red faces.
+
+HLG channels do not need it. Those that signal 14 for old receivers send the
+transfer 18 in the "alternative transfer characteristics" SEI, which the
+H.265 decoder already puts into the signal type of the picture.
+
+Found and tried by the owner of a STARNET Twin 4000: SDR right, an HLG channel
+(Rai 4K) unchanged.
+
+The switch stays as module parameter test_dv (0x100).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../drivers/media/enhancement/amdolby_vision/amdv_hw5.c         | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw5.c b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw5.c
+index 84912aa..726d44e 100644
+--- a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw5.c
++++ b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw5.c
+@@ -82,7 +82,7 @@ static u32 top2_err_cnt;
+ bool top1_enable_changed;
+ bool force_bypass_precision;
+ 
+-u32 test_dv = DEBUG_SDR2020_FORCE_HLG;
++u32 test_dv;
+ module_param(test_dv, uint, 0664);
+ MODULE_PARM_DESC(test_dv, "\n test_dv\n");
+ 
+-- 
+2.43.0
+

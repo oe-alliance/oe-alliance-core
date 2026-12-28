@@ -1,0 +1,245 @@
+From 8e52538b6cc9dc525e3df3fe12872055813e9c81 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 18:46:45 +0000
+Subject: [PATCH] drm/meson: e2osd: draw into a cached shadow buffer
+
+Enigma2 has no blitter on this box and draws in immediate mode: every
+widget and every PNG goes straight into the page on screen, blended by
+the CPU, which reads each destination pixel back. The OSD buffer is a
+DMA buffer mapped write-combined, where such reads are slow, and every
+step of a redraw (clear the area, then draw the picture) showed. The
+virtual keyboard, a PNG per key, flickered while it built up.
+
+Let Enigma2 draw into a vmalloc shadow copy with normal cached mappings
+and copy the pages it wrote to the scanout buffer with fbdev deferred
+I/O, 20 ms after the first write, so the steps of a redraw reach the
+screen together. FBIOPAN_DISPLAY flushes pending copies first, so a
+page goes on screen complete. The console and write() copy at once.
+
+Blending a 600x400 ARGB picture into /dev/fb0 the way Enigma2 does
+took 12.6 ms and takes 5.5 ms.
+---
+ drivers/gpu/drm/meson/Kconfig       |  2 +-
+ drivers/gpu/drm/meson/meson_e2osd.c | 87 ++++++++++++++++++++++++++---
+ 2 files changed, 79 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/gpu/drm/meson/Kconfig b/drivers/gpu/drm/meson/Kconfig
+index 083159b..73a3af8 100644
+--- a/drivers/gpu/drm/meson/Kconfig
++++ b/drivers/gpu/drm/meson/Kconfig
+@@ -33,7 +33,7 @@ config DRM_MESON_DW_MIPI_DSI
+ config DRM_MESON_E2OSD
+ 	bool "Enigma2 OSD and output control"
+ 	depends on DRM_MESON && FB && PROC_FS
+-	select FB_DMAMEM_HELPERS
++	select FB_SYSMEM_HELPERS_DEFERRED
+ 	help
+ 	  Replace the generic fbdev emulation of meson-drm with a framebuffer
+ 	  for the OSD of Enigma2: up to 1920x1080 in two pages, scaled to
+diff --git a/drivers/gpu/drm/meson/meson_e2osd.c b/drivers/gpu/drm/meson/meson_e2osd.c
+index 1294ac3..55f6fab 100644
+--- a/drivers/gpu/drm/meson/meson_e2osd.c
++++ b/drivers/gpu/drm/meson/meson_e2osd.c
+@@ -13,6 +13,13 @@
+  * mode the output runs, and procfs sets that mode. The video layer stays
+  * with meson_ext_video (dreamvideo); commits here leave it alone.
+  *
++ * Enigma2 draws straight into the page on screen and blends every PNG
++ * with the CPU, reading each pixel back. The scanout buffer is mapped
++ * write-combined, where such reads are slow, and each step of a redraw
++ * (clear, then the picture) showed. It draws into a cached shadow copy
++ * instead; deferred I/O copies the pages it wrote to the scanout buffer
++ * once per E2OSD_DEFIO_DELAY, with the steps of a redraw in one go.
++ *
+  * It also creates /proc/stb with what belongs to the box and its outputs
+  * rather than to a decoder: info, video/videomode*, the OSD window
+  * fb/dst_* and the audio settings the audio service reads. The decoder
+@@ -29,6 +36,7 @@
+ #include <linux/slab.h>
+ #include <linux/string.h>
+ #include <linux/uaccess.h>
++#include <linux/vmalloc.h>
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_uapi.h>
+@@ -45,7 +53,6 @@
+ #include <drm/drm_modes.h>
+ #include <drm/drm_modeset_lock.h>
+ #include <drm/drm_plane.h>
+-#include <drm/drm_prime.h>
+ #include <drm/drm_print.h>
+ #include <drm/drm_rect.h>
+ #include <drm/drm_vblank.h>
+@@ -64,6 +71,8 @@ MODULE_PARM_DESC(e2osd, "fbdev OSD and /proc/stb for Enigma2 instead of the gene
+ #define OSD_MAX_W	1920
+ #define OSD_MAX_H	1080
+ #define OSD_PAGES	2
++/* deferred I/O: from the first write to a page until the copy */
++#define E2OSD_DEFIO_DELAY	(HZ / 50)
+ #define MODE_NAME_LEN	16
+ #define SETTING_LEN	24
+ 
+@@ -141,6 +150,9 @@ struct meson_e2osd {
+ 	/* all below; taken inside the lock of the fb_info */
+ 	struct mutex lock;
+ 	struct drm_client_buffer *buffer;
++	/* the scanout buffer; Enigma2 draws into the shadow, info->screen_buffer */
++	void *vram;
++	struct fb_deferred_io defio;
+ 	struct fb_info *info;
+ 	u32 pseudo_palette[16];
+ 	struct drm_connector *connector;
+@@ -505,6 +517,9 @@ static int e2osd_fb_pan_display(struct fb_var_screeninfo *var,
+ 	struct meson_e2osd *osd = info->par;
+ 	int ret;
+ 
++	/* the page goes on screen complete */
++	flush_delayed_work(&info->deferred_work);
++
+ 	mutex_lock(&osd->lock);
+ 	osd->yoffset = var->yoffset;
+ 	ret = e2osd_commit(osd);
+@@ -553,29 +568,61 @@ static int e2osd_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ 	}
+ }
+ 
+-static int e2osd_fb_mmap(struct fb_info *info, struct vm_area_struct *vma)
++/* shadow to scanout buffer */
++static void e2osd_copy(struct fb_info *info, unsigned long off, size_t len)
+ {
+ 	struct meson_e2osd *osd = info->par;
+ 
+-	return drm_gem_prime_mmap(osd->buffer->fb->obj[0], vma);
++	if (off >= info->screen_size)
++		return;
++	len = min_t(size_t, len, info->screen_size - off);
++	memcpy(osd->vram + off, info->screen_buffer + off, len);
++}
++
++static void e2osd_deferred_io(struct fb_info *info, struct list_head *pagereflist)
++{
++	struct fb_deferred_io_pageref *pageref;
++
++	list_for_each_entry(pageref, pagereflist, list)
++		e2osd_copy(info, pageref->offset, PAGE_SIZE);
++}
++
++/* the console and write(): copied at once */
++static void e2osd_damage_range(struct fb_info *info, off_t off, size_t len)
++{
++	e2osd_copy(info, off, len);
++}
++
++static void e2osd_damage_area(struct fb_info *info, u32 x, u32 y, u32 width,
++			      u32 height)
++{
++	u32 pitch = info->fix.line_length;
++	u32 i;
++
++	for (i = 0; i < height; i++)
++		e2osd_copy(info, (unsigned long)(y + i) * pitch + x * 4,
++			   (size_t)width * 4);
+ }
+ 
++FB_GEN_DEFAULT_DEFERRED_SYSMEM_OPS(e2osd, e2osd_damage_range,
++				   e2osd_damage_area)
++
+ static void e2osd_fb_destroy(struct fb_info *info)
+ {
++	fb_deferred_io_cleanup(info);
++	vfree(info->screen_buffer);
+ 	framebuffer_release(info);
+ }
+ 
+ static const struct fb_ops e2osd_fb_ops = {
+ 	.owner = THIS_MODULE,
+-	__FB_DEFAULT_DMAMEM_OPS_RDWR,
+-	__FB_DEFAULT_DMAMEM_OPS_DRAW,
++	FB_DEFAULT_DEFERRED_OPS(e2osd),
+ 	.fb_check_var = e2osd_fb_check_var,
+ 	.fb_set_par = e2osd_fb_set_par,
+ 	.fb_pan_display = e2osd_fb_pan_display,
+ 	.fb_blank = e2osd_fb_blank,
+ 	.fb_setcolreg = e2osd_fb_setcolreg,
+ 	.fb_ioctl = e2osd_fb_ioctl,
+-	.fb_mmap = e2osd_fb_mmap,
+ 	.fb_destroy = e2osd_fb_destroy,
+ };
+ 
+@@ -586,6 +633,7 @@ static int e2osd_fb_create(struct meson_e2osd *osd)
+ 	struct drm_client_buffer *buffer;
+ 	struct iosys_map map;
+ 	struct fb_info *info;
++	void *shadow;
+ 	u32 pitch;
+ 	int ret;
+ 
+@@ -606,8 +654,15 @@ static int e2osd_fb_create(struct meson_e2osd *osd)
+ 	/* transparent */
+ 	memset(map.vaddr, 0, (size_t)pitch * OSD_MAX_H * OSD_PAGES);
+ 
++	shadow = vzalloc((size_t)pitch * OSD_MAX_H * OSD_PAGES);
++	if (!shadow) {
++		ret = -ENOMEM;
++		goto err_vunmap;
++	}
++
+ 	info = framebuffer_alloc(0, dev->dev);
+ 	if (!info) {
++		vfree(shadow);
+ 		ret = -ENOMEM;
+ 		goto err_vunmap;
+ 	}
+@@ -615,7 +670,7 @@ static int e2osd_fb_create(struct meson_e2osd *osd)
+ 	info->fbops = &e2osd_fb_ops;
+ 	info->flags = FBINFO_VIRTFB;
+ 	info->pseudo_palette = osd->pseudo_palette;
+-	info->screen_buffer = map.vaddr;
++	info->screen_buffer = shadow;
+ 	info->screen_size = (size_t)pitch * OSD_MAX_H * OSD_PAGES;
+ 
+ 	strscpy(info->fix.id, "meson-e2osd", sizeof(info->fix.id));
+@@ -633,7 +688,18 @@ static int e2osd_fb_create(struct meson_e2osd *osd)
+ 	info->var.activate = FB_ACTIVATE_NOW;
+ 	e2osd_fill_var(&info->var);
+ 
++	osd->defio.delay = E2OSD_DEFIO_DELAY;
++	osd->defio.deferred_io = e2osd_deferred_io;
++	info->fbdefio = &osd->defio;
++	ret = fb_deferred_io_init(info);
++	if (ret) {
++		framebuffer_release(info);
++		vfree(shadow);
++		goto err_vunmap;
++	}
++
+ 	osd->buffer = buffer;
++	osd->vram = map.vaddr;
+ 	osd->info = info;
+ 	osd->xres = info->var.xres;
+ 	osd->yres = info->var.yres;
+@@ -643,7 +709,7 @@ static int e2osd_fb_create(struct meson_e2osd *osd)
+ 	if (ret) {
+ 		osd->info = NULL;
+ 		osd->buffer = NULL;
+-		framebuffer_release(info);
++		e2osd_fb_destroy(info);
+ 		goto err_vunmap;
+ 	}
+ 	drm_info(dev, "fb%d: Enigma2 OSD, up to %dx%d, %d pages\n",
+@@ -1086,8 +1152,11 @@ static void e2osd_client_unregister(struct drm_client_dev *client)
+ 					       client);
+ 
+ 	proc_remove(osd->stb);
+-	if (osd->info)
++	if (osd->info) {
++		/* no copy into the scanout buffer once it is gone */
++		cancel_delayed_work_sync(&osd->info->deferred_work);
+ 		unregister_framebuffer(osd->info);
++	}
+ 	if (osd->buffer) {
+ 		drm_client_buffer_vunmap(osd->buffer);
+ 		drm_client_buffer_delete(osd->buffer);
+-- 
+2.43.0
+

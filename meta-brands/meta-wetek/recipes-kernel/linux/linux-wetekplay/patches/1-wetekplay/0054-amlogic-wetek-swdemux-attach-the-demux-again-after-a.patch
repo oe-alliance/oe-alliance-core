@@ -1,0 +1,71 @@
+From 9ac68ea662c3a8150830419743e3b066804b71c2 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 14:42:50 +0000
+Subject: [PATCH 54/54] amlogic: wetek-swdemux: attach the demux again after a
+ reload of the tuners
+
+A demux that had the same source before got no data any more once the module
+with the tuners had been loaded anew.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/swdmx.c |  2 +-
+ drivers/amlogic/enigma2/swdmx.h |  1 +
+ drivers/amlogic/enigma2/tsin.c  | 16 ++++++++++++++++
+ 3 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/amlogic/enigma2/swdmx.c b/drivers/amlogic/enigma2/swdmx.c
+index 79d1f4e4..7e471f80 100644
+--- a/drivers/amlogic/enigma2/swdmx.c
++++ b/drivers/amlogic/enigma2/swdmx.c
+@@ -172,7 +172,7 @@ static int swdmx_set_source(struct dmxdev *dmxdev, unsigned int source)
+ 	int ret;
+ 
+ 	/* Enigma2 sets it again for each filter: leave the running ones be */
+-	if (d->tsin && d->source == source)
++	if (d->tsin && d->source == source && swdmx_tsin_attached(&d->demux))
+ 		return 0;
+ 	swdmx_tsin_detach(&d->demux);
+ 	swdmx_set_tsin(d, false);
+diff --git a/drivers/amlogic/enigma2/swdmx.h b/drivers/amlogic/enigma2/swdmx.h
+index e1cb6c57..c03971ea 100644
+--- a/drivers/amlogic/enigma2/swdmx.h
++++ b/drivers/amlogic/enigma2/swdmx.h
+@@ -51,6 +51,7 @@ int swdmx_tsin_init(void);
+ void swdmx_tsin_exit(void);
+ /* -ENOENT if @source is no built-in tuner; dmxdev->mutex held */
+ int swdmx_tsin_attach(struct dvb_demux *demux, unsigned int source);
++bool swdmx_tsin_attached(struct dvb_demux *demux);
+ void swdmx_tsin_detach(struct dvb_demux *demux);
+ 
+ #endif
+diff --git a/drivers/amlogic/enigma2/tsin.c b/drivers/amlogic/enigma2/tsin.c
+index aaaeb43a..d814a55a 100644
+--- a/drivers/amlogic/enigma2/tsin.c
++++ b/drivers/amlogic/enigma2/tsin.c
+@@ -438,6 +438,22 @@ int swdmx_tsin_attach(struct dvb_demux *demux, unsigned int source)
+ 	return ret;
+ }
+ 
++/* not when the driver of the tuners was loaded anew in between */
++bool swdmx_tsin_attached(struct dvb_demux *demux)
++{
++	unsigned int i, j;
++	bool ret = false;
++
++	for (i = 0; i < tsin_count; i++) {
++		mutex_lock(&tsin[i].users);
++		for (j = 0; j < SWDMX_COUNT; j++)
++			if (tsin[i].demux[j] == demux)
++				ret = true;
++		mutex_unlock(&tsin[i].users);
++	}
++	return ret;
++}
++
+ void swdmx_tsin_detach(struct dvb_demux *demux)
+ {
+ 	unsigned int i, j;
+-- 
+2.43.0
+

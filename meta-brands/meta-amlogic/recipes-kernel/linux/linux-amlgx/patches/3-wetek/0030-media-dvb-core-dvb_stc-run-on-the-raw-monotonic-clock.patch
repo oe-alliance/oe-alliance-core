@@ -1,0 +1,111 @@
+From 738c54ad90599c1e369f5aca80ec05855b78fc07 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 18:38:48 +0000
+Subject: [PATCH] media: dvb-core: dvb_stc: run on the raw monotonic clock
+
+Live TV lost its audio for a few seconds about 34 minutes after boot,
+with "dvb_stc: offset of -68 ms, the clock steps" five times in a row,
+one second apart. chrony (pool, minpoll 11) corrected the system clock
+then and slewed it at its default maxslewrate of 83333 ppm. That slew
+also changes the rate of CLOCK_MONOTONIC; the PI loop follows at most
++-500 ppm, so the clock stepped every 8 PCRs until the slew was done.
+Between corrections the loop sat at about 345 ppm, tracking the slew
+rather than the local oscillator (chrony drift -0.4 ppm).
+
+Keep the base and the PCR times on CLOCK_MONOTONIC_RAW, which NTP does
+not touch. The interface stays on CLOCK_MONOTONIC: the times callers
+pass are moved by the current difference of both clocks, which is
+exact up to the slew over the distance from now (a few us for the
+next vsync).
+
+With the tick raised by 5 % for 6 s (adjtimex ADJ_TICK) the clock no
+longer steps; the PCR error stays below 0.25 ms and the loop at about
+0.1 ppm.
+---
+ drivers/media/dvb-core/dvb_stc.c | 27 +++++++++++++++++++++++----
+ 1 file changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/dvb-core/dvb_stc.c b/drivers/media/dvb-core/dvb_stc.c
+index 8c04426..e22d562 100644
+--- a/drivers/media/dvb-core/dvb_stc.c
++++ b/drivers/media/dvb-core/dvb_stc.c
+@@ -11,6 +11,11 @@
+  * Each PCR is compared with the clock at the time the demux captured it;
+  * the error drives a critically damped PI loop on the rate. Large errors
+  * and signalled discontinuities make the clock jump and bump the epoch.
++ *
++ * Internally the clock runs on CLOCK_MONOTONIC_RAW. CLOCK_MONOTONIC follows
++ * the NTP slew, which chrony applies at up to 8 % (83333 ppm by default):
++ * far beyond the +-500 ppm the loop follows, so each slew stepped the clock
++ * and the audio dropped out. Callers pass and get CLOCK_MONOTONIC times.
+  */
+ 
+ #define pr_fmt(fmt) "dvb_stc: " fmt
+@@ -95,8 +100,21 @@ static void stc_rebase(ktime_t t)
+ 	stc.base_time = t;
+ }
+ 
++/*
++ * CLOCK_MONOTONIC time to CLOCK_MONOTONIC_RAW. The times callers pass are
++ * close to now, so the current difference of both clocks is exact up to
++ * the slew over that distance (1.6 us per 20 ms at the fastest slew).
++ */
++static ktime_t stc_raw(ktime_t mono)
++{
++	ktime_t raw = ktime_get_raw();
++
++	return ktime_add(mono, ktime_sub(raw, ktime_get()));
++}
++
+ int dvb_stc_read_at(ktime_t time, struct dvb_stc_sample *s)
+ {
++	ktime_t raw = stc_raw(time);
+ 	unsigned int seq;
+ 	int ret;
+ 
+@@ -108,14 +126,14 @@ int dvb_stc_read_at(ktime_t time, struct dvb_stc_sample *s)
+ 		}
+ 
+ 		ret = 0;
+-		s->stc = stc_ns_to_90k(stc_ns_at(time)) & DVB_STC_MASK;
++		s->stc = stc_ns_to_90k(stc_ns_at(raw)) & DVB_STC_MASK;
+ 		s->time = time;
+ 		s->epoch = stc.epoch;
+ 		s->ppb = stc.ppb;
+ 		s->flags = 0;
+ 		if (stc.pcr) {
+ 			s->flags |= DVB_STC_PCR;
+-			if (ktime_to_ns(ktime_sub(time, stc.last_pcr)) >
++			if (ktime_to_ns(ktime_sub(raw, stc.last_pcr)) >
+ 			    STC_STALE_NS)
+ 				s->flags |= DVB_STC_STALE;
+ 		}
+@@ -164,6 +182,7 @@ void dvb_stc_pcr_update(u64 pcr, ktime_t time, bool discontinuity)
+ 	bool jump;
+ 
+ 	pcr &= DVB_STC_MASK;
++	time = stc_raw(time);
+ 
+ 	write_seqlock_irqsave(&stc.lock, flags);
+ 	if (!stc.pcr)
+@@ -266,7 +285,7 @@ int dvb_stc_set(u64 pts)
+ 	if (stc.pcr) {
+ 		ret = -EBUSY;
+ 	} else {
+-		stc.base_time = ktime_get();
++		stc.base_time = ktime_get_raw();
+ 		stc.base_ns = stc_90k_to_ns(pts & DVB_STC_MASK);
+ 		stc.ppb = 0;
+ 		stc.state = STC_RUNNING;
+@@ -285,7 +304,7 @@ void dvb_stc_hold(bool hold)
+ 
+ 	write_seqlock_irqsave(&stc.lock, flags);
+ 	if (!stc.pcr && stc.hold != hold) {
+-		ktime_t now = ktime_get();
++		ktime_t now = ktime_get_raw();
+ 
+ 		if (hold) {
+ 			stc_rebase(now);
+-- 
+2.43.0
+

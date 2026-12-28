@@ -1,0 +1,43 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 19 Dec 2026 10:40:00 +0100
+Subject: [PATCH] drm/meson: gxm: set the vendor default bit 13 of VPP_DOLBY_CTRL
+
+On GXM (S912) the vendor kernel writes 0x22000 to VPP_DOLBY_CTRL as its
+"default 10bit setting for gxm"; mainline writes only the PPS dummy data
+mode (bit 17). Without bit 13 the video plane scanned out through VD2 and
+the preblend (overlay_vd2, needed for the deinterlacer) reaches the VPP
+four times too large: the VPP probe at the vadj1 input reads luma mostly
+and chroma always at 1023, the picture shows overexposed and magenta.
+With bit 13 the probe reads neutral chroma around 512, as on the VD1 path.
+Seen on a Mecool KIII Pro.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/gpu/drm/meson/meson_registers.h
++++ b/drivers/gpu/drm/meson/meson_registers.h
+@@ -564,6 +564,7 @@
+ #define VPP_PEAKING_NLP_1 0x1d93
+ #define VPP_DOLBY_CTRL 0x1d93
+ #define VPP_PPS_DUMMY_DATA_MODE (1 << 17)
++#define VPP_GXM_DEFAULT_10BIT (1 << 13)
+ #define VPP_PEAKING_NLP_2 0x1d94
+ #define VPP_PEAKING_NLP_3 0x1d95
+ #define VPP_PEAKING_NLP_4 0x1d96
+--- a/drivers/gpu/drm/meson/meson_vpp.c
++++ b/drivers/gpu/drm/meson/meson_vpp.c
+@@ -96,7 +96,14 @@
+ 	else if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM)) {
+ 		writel_bits_relaxed(0xff << 16, 0xff << 16,
+ 				    priv->io_base + _REG(VIU_MISC_CTRL1));
+-		writel_relaxed(VPP_PPS_DUMMY_DATA_MODE,
++		/*
++		 * The vendor default ("default 10bit setting for gxm") also
++		 * sets bit 13. Without it the video plane through VD2 and the
++		 * preblend (overlay_vd2) reaches the VPP four times too large:
++		 * an overexposed picture with chroma stuck at the top, magenta.
++		 * VD1 straight to the postblend is not affected.
++		 */
++		writel_relaxed(VPP_PPS_DUMMY_DATA_MODE | VPP_GXM_DEFAULT_10BIT,
+ 			       priv->io_base + _REG(VPP_DOLBY_CTRL));
+ 		writel_relaxed(0x1020080,
+ 				priv->io_base + _REG(VPP_DUMMY_DATA1));

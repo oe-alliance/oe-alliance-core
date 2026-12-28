@@ -1,0 +1,51 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 16 Dec 2026 06:00:00 +0000
+Subject: [PATCH] mmc: meson-g12a: acknowledge an interrupt without a request
+
+The SD_EMMC interrupt is level triggered. When a status arrives while no
+command is active (a late status after a time-sharing switch between the SD
+card and SDIO on one controller, as on the DreamTV Mini UltraHD with its
+BCM43455), the handler returned without clearing it and the interrupt fired
+again at once: a soft lockup within a minute of WLAN traffic. Also read
+cmd->data only after the NULL check.
+
+Upstream-Status: Inappropriate [Amlogic vendor driver]
+---
+--- a/common_drivers/drivers/mmc/host/meson-g12a-mmc.c
++++ b/common_drivers/drivers/mmc/host/meson-g12a-mmc.c
+@@ -1898,8 +1898,10 @@
+ 
+ 	if (!host->cmd && (aml_card_type_mmc(pdata) ||
+ 			aml_card_type_non_sdio(pdata))) {
+-		pr_debug("ignore irq.[%s]status:0x%x\n",
+-			__func__, readl(host->regs + SD_EMMC_STATUS));
++		raw_status = readl(host->regs + SD_EMMC_STATUS);
++		pr_debug("ignore irq.[%s]status:0x%x\n", __func__, raw_status);
++		/* acknowledge it: the interrupt is level triggered */
++		writel(raw_status & 0x3fff, host->regs + SD_EMMC_STATUS);
+ 		return IRQ_HANDLED;
+ 	}
+ 
+@@ -1928,11 +1930,17 @@
+ 	}
+ 
+ 	cmd = host->cmd;
+-	data = cmd->data;
+-	if (WARN_ON(!host->cmd)) {
+-		dev_err(host->dev, "host->cmd is NULL.\n");
++	if (!cmd) {
++		/*
++		 * A late status without a request, e.g. after a time-sharing switch
++		 * between the SD card and SDIO: acknowledge it, the interrupt is level
++		 * triggered and would otherwise fire again at once.
++		 */
++		dev_err_ratelimited(host->dev, "irq without request, status 0x%x\n", status);
++		writel(status & 0x3fff, host->regs + SD_EMMC_STATUS);
+ 		return IRQ_HANDLED;
+ 	}
++	data = cmd->data;
+ 
+ 	cmd->error = 0;
+ 	if (status & IRQ_CRC_ERR) {
+-- 
+2.43.0

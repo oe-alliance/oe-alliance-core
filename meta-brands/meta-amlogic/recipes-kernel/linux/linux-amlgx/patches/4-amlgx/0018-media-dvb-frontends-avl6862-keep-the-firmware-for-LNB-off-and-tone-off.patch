@@ -1,0 +1,72 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 19 Dec 2026 11:10:00 +0100
+Subject: [PATCH] media: dvb-frontends: avl6862: keep the firmware for LNB
+ off and tone off
+
+Enigma2 switches the LNB supply and the 22 kHz tone off before every
+terrestrial or cable tune. avl6862_set_voltage() and avl6862_set_tone()
+switched the demodulator to DVB-S first, so every DVB-T/T2 tune loaded the
+DVB-S/S2 firmware and then the DVB-T/T2 firmware again, more than a second
+of I2C traffic per tune (Mecool KIII Pro, a DVB-T2 scan).
+
+The LNB supply is a GPIO of the demodulator and is written the same way in
+every mode, and there is no tone to switch off outside DVB-S. Keep the
+running firmware for these two requests; 13 V, 18 V, tone on and DiSEqC
+still switch to DVB-S.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/media/dvb-frontends/avl6862.c
++++ b/drivers/media/dvb-frontends/avl6862.c
+@@ -1438,6 +1438,13 @@
+ 	return (r);
+ }
+ 
++/* A firmware other than DVB-S/S2 runs: DVB-T/T2 or DVB-C after a tune */
++static bool avl6862_runs_other_mode(struct avl6862_priv *priv)
++{
++	return priv->delivery_system != SYS_DVBS &&
++	       priv->delivery_system != (enum fe_delivery_system)-1;
++}
++
+ static int avl6862_diseqc(struct dvb_frontend *fe,
+ 			  struct dvb_diseqc_master_cmd *cmd)
+ {
+@@ -1472,6 +1479,15 @@
+ 	int ret;
+ 	u32 reg;
+ 
++	/*
++	 * Enigma2 switches the tone off before every terrestrial or cable
++	 * tune. Outside DVB-S there is no tone to switch off, and switching
++	 * to DVB-S here reloaded the DVB-S/S2 firmware, followed by the
++	 * DVB-T/T2 or DVB-C firmware for the tune itself.
++	 */
++	if (tone == SEC_TONE_OFF && avl6862_runs_other_mode(priv))
++		return 0;
++
+ 	ret = avl6862_set_dvbmode(fe, SYS_DVBS);
+ 	if (ret)
+ 		return ret;
+@@ -1505,9 +1521,16 @@
+ 	u32 pwr, vol;
+ 	int ret;
+ 
+-	ret = avl6862_set_dvbmode(fe, SYS_DVBS);
+-	if (ret)
+-		return ret;
++	/*
++	 * The LNB supply is a GPIO of the demodulator, written the same way
++	 * in every mode. Switching it off for a terrestrial or cable tune
++	 * keeps the running firmware, as for the tone above.
++	 */
++	if (voltage != SEC_VOLTAGE_OFF || !avl6862_runs_other_mode(priv)) {
++		ret = avl6862_set_dvbmode(fe, SYS_DVBS);
++		if (ret)
++			return ret;
++	}
+ 
+ 	dbg_avl("volt: %d", voltage);
+ 

@@ -15,4 +15,7 @@ PKGV = "2.0+git${GITPKGV}"
 
 SRC_URI = "git://github.com/oe-alliance/aio-grab.git;protocol=https;branch=master"
 
+EXTRA_OECONF:append:openbh = " --enable-osd-fb-fallback"
+EXTRA_OECONF:append:openvix = " --enable-osd-fb-fallback"
+
 inherit autotools pkgconfig

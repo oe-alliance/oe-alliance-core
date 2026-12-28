@@ -1,0 +1,351 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 22:24:23 +0000
+Subject: [PATCH 24/48] cfg80211: backport external authentication
+
+The WLAN drivers of oe-alliance-drivers offload the SAE of WPA3 to
+wpa_supplicant and expect the interface of 4.17. This is the 3.12 patch of
+kernel-patches in meta-oe for Linux 3.10.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ include/net/cfg80211.h       |  35 +++++++++++-
+ include/uapi/linux/nl80211.h |  20 +++++++
+ net/wireless/core.h          |   4 ++
+ net/wireless/nl80211.c       | 105 ++++++++++++++++++++++++++++++++++-
+ net/wireless/rdev-ops.h      |  14 +++++
+ net/wireless/trace.h         |  23 ++++++++
+ 6 files changed, 198 insertions(+), 3 deletions(-)
+
+diff --git a/include/net/cfg80211.h b/include/net/cfg80211.h
+index 26b5b692..f83ef7b1 100644
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -1435,8 +1435,9 @@ struct cfg80211_auth_request {
+  * @ASSOC_REQ_DISABLE_VHT:  Disable VHT
+  */
+ enum cfg80211_assoc_req_flags {
+-	ASSOC_REQ_DISABLE_HT		= BIT(0),
+-	ASSOC_REQ_DISABLE_VHT		= BIT(1),
++	ASSOC_REQ_DISABLE_HT			= BIT(0),
++	ASSOC_REQ_DISABLE_VHT			= BIT(1),
++	CONNECT_REQ_EXTERNAL_AUTH_SUPPORT	= BIT(3),
+ };
+ 
+ /**
+@@ -1779,6 +1780,23 @@ struct cfg80211_update_ft_ies_params {
+ 	size_t ie_len;
+ };
+ 
++/**
++ * struct cfg80211_external_auth_params - Trigger External authentication.
++ *
++ * @action: action type / trigger for external authentication
++ * @bssid: BSSID of the peer to authenticate with
++ * @ssid: SSID of the AP
++ * @key_mgmt_suite: AKM suite of the respective authentication
++ * @status: status code, %WLAN_STATUS_SUCCESS for successful authentication
++ */
++struct cfg80211_external_auth_params {
++	enum nl80211_external_auth_action action;
++	u8 bssid[ETH_ALEN] __aligned(2);
++	struct cfg80211_ssid ssid;
++	unsigned int key_mgmt_suite;
++	u16 status;
++};
++
+ /**
+  * struct cfg80211_ops - backend description for wireless configuration
+  *
+@@ -2243,6 +2261,8 @@ struct cfg80211_ops {
+ 				    u16 duration);
+ 	void	(*crit_proto_stop)(struct wiphy *wiphy,
+ 				   struct wireless_dev *wdev);
++	int	(*external_auth)(struct wiphy *wiphy, struct net_device *dev,
++				 struct cfg80211_external_auth_params *params);
+ };
+ 
+ /*
+@@ -4206,4 +4226,15 @@ void cfg80211_crit_proto_stopped(struct wireless_dev *wdev, gfp_t gfp);
+ #define wiphy_WARN(wiphy, format, args...)			\
+ 	WARN(1, "wiphy: %s\n" format, wiphy_name(wiphy), ##args);
+ 
++/**
++ * cfg80211_external_auth_request - userspace request for authentication
++ * @netdev: network device
++ * @params: External authentication parameters
++ * @gfp: allocation flags
++ * Returns: 0 on success, < 0 on error
++ */
++int cfg80211_external_auth_request(struct net_device *netdev,
++				   struct cfg80211_external_auth_params *params,
++				   gfp_t gfp);
++
+ #endif /* __NET_CFG80211_H */
+diff --git a/include/uapi/linux/nl80211.h b/include/uapi/linux/nl80211.h
+index d1e48b5e..1d2bde17 100644
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -808,6 +808,8 @@ enum nl80211_commands {
+ 	NL80211_CMD_CRIT_PROTOCOL_START,
+ 	NL80211_CMD_CRIT_PROTOCOL_STOP,
+ 
++	NL80211_CMD_EXTERNAL_AUTH = 127,
++
+ 	/* add new commands above here */
+ 
+ 	/* used to define NL80211_CMD_MAX below */
+@@ -1727,6 +1729,13 @@ enum nl80211_attrs {
+ 	NL80211_ATTR_CRIT_PROT_ID,
+ 	NL80211_ATTR_MAX_CRIT_PROT_DURATION,
+ 
++	NL80211_ATTR_SOCKET_OWNER = 204,
++
++	NL80211_ATTR_BSSID = 245,
++
++	NL80211_ATTR_EXTERNAL_AUTH_ACTION = 260,
++	NL80211_ATTR_EXTERNAL_AUTH_SUPPORT,
++
+ 	/* add attributes here, update the policy in nl80211.c */
+ 
+ 	__NL80211_ATTR_AFTER_LAST,
+@@ -3721,4 +3730,15 @@ enum nl80211_crit_proto_id {
+ /* maximum duration for critical protocol measures */
+ #define NL80211_CRIT_PROTO_MAX_DURATION		5000 /* msec */
+ 
++/**
++ * enum nl80211_external_auth_action - Action to perform with external
++ *     authentication request. Used by NL80211_ATTR_EXTERNAL_AUTH_ACTION.
++ * @NL80211_EXTERNAL_AUTH_START: Start the authentication.
++ * @NL80211_EXTERNAL_AUTH_ABORT: Abort the ongoing authentication.
++ */
++enum nl80211_external_auth_action {
++	NL80211_EXTERNAL_AUTH_START,
++	NL80211_EXTERNAL_AUTH_ABORT,
++};
++
+ #endif /* __LINUX_NL80211_H */
+diff --git a/net/wireless/core.h b/net/wireless/core.h
+index d06da43e..f490b6c5 100644
+--- a/net/wireless/core.h
++++ b/net/wireless/core.h
+@@ -92,6 +92,10 @@ struct cfg80211_registered_device {
+ 	/* netlink port which started critical protocol (0 means not started) */
+ 	u32 crit_proto_nlportid;
+ 
++	/* netlink port owning the connection of conn_owner_wdev (0 means none) */
++	u32 conn_owner_nlportid;
++	struct wireless_dev *conn_owner_wdev;
++
+ 	/* must be last because of the way we do wiphy_priv(),
+ 	 * and it should at least be aligned to NETDEV_ALIGN */
+ 	struct wiphy wiphy __aligned(NETDEV_ALIGN);
+diff --git a/net/wireless/nl80211.c b/net/wireless/nl80211.c
+index da79f9b8..de13ae2d 100644
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -377,6 +377,9 @@ static const struct nla_policy nl80211_policy[NL80211_ATTR_MAX+1] = {
+ 	[NL80211_ATTR_MDID] = { .type = NLA_U16 },
+ 	[NL80211_ATTR_IE_RIC] = { .type = NLA_BINARY,
+ 				  .len = IEEE80211_MAX_DATA_LEN },
++	[NL80211_ATTR_SOCKET_OWNER] = { .type = NLA_FLAG },
++	[NL80211_ATTR_BSSID] = { .len = ETH_ALEN },
++	[NL80211_ATTR_EXTERNAL_AUTH_SUPPORT] = { .type = NLA_FLAG },
+ };
+ 
+ /* policy for the key attributes */
+@@ -3033,6 +3036,10 @@ static bool nl80211_valid_auth_type(struct cfg80211_registered_device *rdev,
+ 			return false;
+ 		return true;
+ 	case NL80211_CMD_CONNECT:
++		if (!(rdev->wiphy.features & NL80211_FEATURE_SAE) &&
++		    auth_type == NL80211_AUTHTYPE_SAE)
++			return false;
++		return true;
+ 	case NL80211_CMD_START_AP:
+ 		/* SAE not supported yet */
+ 		if (auth_type == NL80211_AUTHTYPE_SAE)
+@@ -6738,7 +6745,19 @@ static int nl80211_connect(struct sk_buff *skb, struct genl_info *info)
+ 		       sizeof(connect.vht_capa));
+ 	}
+ 
++	if (nla_get_flag(info->attrs[NL80211_ATTR_EXTERNAL_AUTH_SUPPORT])) {
++		if (!info->attrs[NL80211_ATTR_SOCKET_OWNER]) {
++			kfree(connkeys);
++			return -EINVAL;
++		}
++		connect.flags |= CONNECT_REQ_EXTERNAL_AUTH_SUPPORT;
++	}
++
+ 	err = cfg80211_connect(rdev, dev, &connect, connkeys);
++	if (!err && info->attrs[NL80211_ATTR_SOCKET_OWNER]) {
++		rdev->conn_owner_nlportid = info->snd_portid;
++		rdev->conn_owner_wdev = dev->ieee80211_ptr;
++	}
+ 	if (err)
+ 		kfree(connkeys);
+ 	return err;
+@@ -8312,6 +8331,41 @@ static int nl80211_crit_protocol_stop(struct sk_buff *skb,
+ 	return 0;
+ }
+ 
++static int nl80211_external_auth(struct sk_buff *skb, struct genl_info *info)
++{
++	struct cfg80211_registered_device *rdev = info->user_ptr[0];
++	struct net_device *dev = info->user_ptr[1];
++	struct cfg80211_external_auth_params params;
++
++	if (!rdev->ops->external_auth)
++		return -EOPNOTSUPP;
++
++	if (!info->attrs[NL80211_ATTR_SSID])
++		return -EINVAL;
++
++	if (!info->attrs[NL80211_ATTR_BSSID])
++		return -EINVAL;
++
++	if (!info->attrs[NL80211_ATTR_STATUS_CODE])
++		return -EINVAL;
++
++	memset(&params, 0, sizeof(params));
++
++	params.ssid.ssid_len = nla_len(info->attrs[NL80211_ATTR_SSID]);
++	if (params.ssid.ssid_len == 0 ||
++	    params.ssid.ssid_len > IEEE80211_MAX_SSID_LEN)
++		return -EINVAL;
++	memcpy(params.ssid.ssid, nla_data(info->attrs[NL80211_ATTR_SSID]),
++	       params.ssid.ssid_len);
++
++	memcpy(params.bssid, nla_data(info->attrs[NL80211_ATTR_BSSID]),
++	       ETH_ALEN);
++
++	params.status = nla_get_u16(info->attrs[NL80211_ATTR_STATUS_CODE]);
++
++	return rdev_external_auth(rdev, dev, &params);
++}
++
+ #define NL80211_FLAG_NEED_WIPHY		0x01
+ #define NL80211_FLAG_NEED_NETDEV	0x02
+ #define NL80211_FLAG_NEED_RTNL		0x04
+@@ -9016,7 +9070,15 @@ static struct genl_ops nl80211_ops[] = {
+ 		.flags = GENL_ADMIN_PERM,
+ 		.internal_flags = NL80211_FLAG_NEED_WDEV_UP |
+ 				  NL80211_FLAG_NEED_RTNL,
+-	}
++	},
++	{
++		.cmd = NL80211_CMD_EXTERNAL_AUTH,
++		.doit = nl80211_external_auth,
++		.policy = nl80211_policy,
++		.flags = GENL_ADMIN_PERM,
++		.internal_flags = NL80211_FLAG_NEED_NETDEV_UP |
++				  NL80211_FLAG_NEED_RTNL,
++	},
+ };
+ 
+ static struct genl_multicast_group nl80211_mlme_mcgrp = {
+@@ -10804,6 +10866,47 @@ void cfg80211_crit_proto_stopped(struct wireless_dev *wdev, gfp_t gfp)
+ }
+ EXPORT_SYMBOL(cfg80211_crit_proto_stopped);
+ 
++int cfg80211_external_auth_request(struct net_device *dev,
++				   struct cfg80211_external_auth_params *params,
++				   gfp_t gfp)
++{
++	struct wireless_dev *wdev = dev->ieee80211_ptr;
++	struct cfg80211_registered_device *rdev = wiphy_to_dev(wdev->wiphy);
++	struct sk_buff *msg;
++	void *hdr;
++
++	if (!rdev->conn_owner_nlportid || rdev->conn_owner_wdev != wdev)
++		return -EINVAL;
++
++	msg = nlmsg_new(NLMSG_DEFAULT_SIZE, gfp);
++	if (!msg)
++		return -ENOMEM;
++
++	hdr = nl80211hdr_put(msg, 0, 0, 0, NL80211_CMD_EXTERNAL_AUTH);
++	if (!hdr)
++		goto nla_put_failure;
++
++	if (nla_put_u32(msg, NL80211_ATTR_WIPHY, rdev->wiphy_idx) ||
++	    nla_put_u32(msg, NL80211_ATTR_IFINDEX, dev->ifindex) ||
++	    nla_put_u32(msg, NL80211_ATTR_AKM_SUITES, params->key_mgmt_suite) ||
++	    nla_put_u32(msg, NL80211_ATTR_EXTERNAL_AUTH_ACTION,
++			params->action) ||
++	    nla_put(msg, NL80211_ATTR_BSSID, ETH_ALEN, params->bssid) ||
++	    nla_put(msg, NL80211_ATTR_SSID, params->ssid.ssid_len,
++		    params->ssid.ssid))
++		goto nla_put_failure;
++
++	genlmsg_end(msg, hdr);
++	genlmsg_unicast(wiphy_net(&rdev->wiphy), msg,
++			rdev->conn_owner_nlportid);
++	return 0;
++
++ nla_put_failure:
++	nlmsg_free(msg);
++	return -ENOBUFS;
++}
++EXPORT_SYMBOL(cfg80211_external_auth_request);
++
+ /* initialisation/exit functions */
+ 
+ int nl80211_init(void)
+diff --git a/net/wireless/rdev-ops.h b/net/wireless/rdev-ops.h
+index 9f15f0ac..5615c90f 100644
+--- a/net/wireless/rdev-ops.h
++++ b/net/wireless/rdev-ops.h
+@@ -923,4 +923,18 @@ static inline void rdev_crit_proto_stop(struct cfg80211_registered_device *rdev,
+ 	trace_rdev_return_void(&rdev->wiphy);
+ }
+ 
++static inline int
++rdev_external_auth(struct cfg80211_registered_device *rdev,
++		   struct net_device *dev,
++		   struct cfg80211_external_auth_params *params)
++{
++	int ret = -EOPNOTSUPP;
++
++	trace_rdev_external_auth(&rdev->wiphy, dev, params);
++	if (rdev->ops->external_auth)
++		ret = rdev->ops->external_auth(&rdev->wiphy, dev, params);
++	trace_rdev_return_int(&rdev->wiphy, ret);
++	return ret;
++}
++
+ #endif /* __CFG80211_RDEV_OPS */
+diff --git a/net/wireless/trace.h b/net/wireless/trace.h
+index bc5a75b1..9e3132ef 100644
+--- a/net/wireless/trace.h
++++ b/net/wireless/trace.h
+@@ -1841,6 +1841,29 @@ TRACE_EVENT(rdev_crit_proto_stop,
+ 		  WIPHY_PR_ARG, WDEV_PR_ARG)
+ );
+ 
++TRACE_EVENT(rdev_external_auth,
++	    TP_PROTO(struct wiphy *wiphy, struct net_device *netdev,
++		     struct cfg80211_external_auth_params *params),
++	    TP_ARGS(wiphy, netdev, params),
++	    TP_STRUCT__entry(WIPHY_ENTRY
++			     NETDEV_ENTRY
++			     MAC_ENTRY(bssid)
++			     __array(u8, ssid, IEEE80211_MAX_SSID_LEN + 1)
++			     __field(u16, status)
++	    ),
++	    TP_fast_assign(WIPHY_ASSIGN;
++			   NETDEV_ASSIGN;
++			   MAC_ASSIGN(bssid, params->bssid);
++			   memset(__entry->ssid, 0, IEEE80211_MAX_SSID_LEN + 1);
++			   memcpy(__entry->ssid, params->ssid.ssid,
++				  params->ssid.ssid_len);
++			   __entry->status = params->status;
++	    ),
++	    TP_printk(WIPHY_PR_FMT ", " NETDEV_PR_FMT ", bssid: " MAC_PR_FMT
++		      ", ssid: %s, status: %u", WIPHY_PR_ARG, NETDEV_PR_ARG,
++		      __entry->bssid, __entry->ssid, __entry->status)
++);
++
+ /*************************************************************
+  *	     cfg80211 exported functions traces		     *
+  *************************************************************/

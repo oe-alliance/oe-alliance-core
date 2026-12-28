@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Wed, 16 Dec 2026 22:00:00 +0000
+Subject: [PATCH] arm64: dts: amlx4sd: add S905X5M/S905A boards and the X88 Pro X5M
+
+The S7D boards of CoreELEC with the demux of the amlx4sd image, and the X88 Pro
+X5M with S905A: its CPU table and the HT1628 display.
+---
+diff -Nur a/arch/arm64/boot/dts/amlogic/Makefile b/arch/arm64/boot/dts/amlogic/Makefile
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -84,6 +84,11 @@
+ dtb-y += s7_s905y5_2g_amlx4sd.dtb
+ dtb-y += s7_s905y5_4g_amlx4sd.dtb
+ dtb-y += s7_s905y5_hs86_pro_16_amlx4sd.dtb
++dtb-y += s7d_s905x5m_2g_amlx4sd.dtb
++dtb-y += s7d_s905x5m_2g_1gbit_amlx4sd.dtb
++dtb-y += s7d_s905x5m_4g_amlx4sd.dtb
++dtb-y += s7d_s905x5m_4g_1gbit_amlx4sd.dtb
++dtb-y += s7d_s905a_x88_pro_x5m_amlx4sd.dtb
+ dtb-y += g12a_s905x2_2g_amlx3sd.dtb
+ dtb-y += g12a_s905x2_2g_1gbit_amlx3sd.dtb
+ dtb-y += g12a_s905x2_4g_amlx3sd.dtb
+diff -Nur a/arch/arm64/boot/dts/amlogic/s7d_s905a_x88_pro_x5m_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/s7d_s905a_x88_pro_x5m_amlx4sd.dts
+--- a/arch/arm64/boot/dts/amlogic/s7d_s905a_x88_pro_x5m_amlx4sd.dts
++++ b/arch/arm64/boot/dts/amlogic/s7d_s905a_x88_pro_x5m_amlx4sd.dts
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* X88 Pro X5M with S905A: Android board s7d_s905a_bm221, 2 GB, 1 Gbit/s Ethernet. */
++#include "s7d_s905x5m_2g_1gbit_amlx4sd.dts"
++
++/ {
++	model = "X88 Pro X5M";
++	compatible = "x88,pro-x5m", "oe-alliance,amlx4sd", "amlogic, s7d";
++	coreelec-dt-id = "s7d_s905a_x88_pro_x5m";
++
++	/* HT1628 as in the HS86 Pro 16, on other pins */
++	frontdisplay {
++		compatible = "oe-alliance,amlx3sd-ht1628";
++		clk-gpios = <&gpio GPIODV_3 GPIO_ACTIVE_HIGH>;
++		dio-gpios = <&gpio GPIODV_4 GPIO_ACTIVE_HIGH>;
++		stb-gpios = <&gpio GPIODV_5 GPIO_ACTIVE_HIGH>;
++		colon-bits = <0x10>;
++		power-bits = <0x04>;
++		lan-bits = <0x08>;
++		wifi-bits = <0x60>;
++	};
++};
++
++&ir_wakeup_key {
++	/* Power keys of the original remotes, from the Android of the box */
++	key_num = <6>;
++	wakeup_key = <0xbf40fe01 IR_NORMAL KEY_POWER
++		      0xf50af709 IR_NORMAL KEY_POWER
++		      0xe31cdf00 IR_NORMAL KEY_POWER
++		      0xf20dfe01 IR_NORMAL KEY_POWER
++		      0xe51afb04 IR_NORMAL KEY_POWER
++		      0xde217788 IR_NORMAL KEY_POWER>;
++};
++
++&CPU0 {
++	operating-points-v2 = <&cpu_opp_table0_s905a>,
++				<&cpu_opp_table1_s905a>,
++				<&cpu_opp_table2_s905a>,
++				<&cpu_opp_table3_s905a>;
++};
+diff -Nur a/arch/arm64/boot/dts/amlogic/s7d_s905x5m_2g_1gbit_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_2g_1gbit_amlx4sd.dts
+--- a/arch/arm64/boot/dts/amlogic/s7d_s905x5m_2g_1gbit_amlx4sd.dts
++++ b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_2g_1gbit_amlx4sd.dts
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* S905X5M / S905A (S7D) in the amlx4sd image: the same driver stack as the S905X4 (SC2). */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/s7d_s905x5m_2g_1gbit.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Amlogic S905X5M 2GB 1 Gbit/s";
++	compatible = "amlogic,s7d-s905x5m-2g-1gbit", "oe-alliance,amlx4sd", "amlogic, s7d";
++	coreelec-dt-id = "s7d_s905x5m_2g_1gbit";
++
++	/* As on the S7: the CoreELEC files have no demux, the S7D uses the SC2 driver. */
++	dvb-demux {
++		compatible = "amlogic sc2, dvb-demux";
++		dev_name = "dvb-demux";
++		reg = <0x0 0xfe000000 0x0 0x480000>;
++		tsn_from = "demod";
++	};
++};
+diff -Nur a/arch/arm64/boot/dts/amlogic/s7d_s905x5m_2g_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_2g_amlx4sd.dts
+--- a/arch/arm64/boot/dts/amlogic/s7d_s905x5m_2g_amlx4sd.dts
++++ b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_2g_amlx4sd.dts
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* S905X5M / S905A (S7D) in the amlx4sd image: the same driver stack as the S905X4 (SC2). */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/s7d_s905x5m_2g.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Amlogic S905X5M 2GB";
++	compatible = "amlogic,s7d-s905x5m-2g", "oe-alliance,amlx4sd", "amlogic, s7d";
++	coreelec-dt-id = "s7d_s905x5m_2g";
++
++	/* As on the S7: the CoreELEC files have no demux, the S7D uses the SC2 driver. */
++	dvb-demux {
++		compatible = "amlogic sc2, dvb-demux";
++		dev_name = "dvb-demux";
++		reg = <0x0 0xfe000000 0x0 0x480000>;
++		tsn_from = "demod";
++	};
++};
+diff -Nur a/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_1gbit_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_1gbit_amlx4sd.dts
+--- a/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_1gbit_amlx4sd.dts
++++ b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_1gbit_amlx4sd.dts
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* S905X5M / S905A (S7D) in the amlx4sd image: the same driver stack as the S905X4 (SC2). */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_1gbit.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Amlogic S905X5M 4GB 1 Gbit/s";
++	compatible = "amlogic,s7d-s905x5m-4g-1gbit", "oe-alliance,amlx4sd", "amlogic, s7d";
++	coreelec-dt-id = "s7d_s905x5m_4g_1gbit";
++
++	/* As on the S7: the CoreELEC files have no demux, the S7D uses the SC2 driver. */
++	dvb-demux {
++		compatible = "amlogic sc2, dvb-demux";
++		dev_name = "dvb-demux";
++		reg = <0x0 0xfe000000 0x0 0x480000>;
++		tsn_from = "demod";
++	};
++};
+diff -Nur a/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_amlx4sd.dts
+--- a/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_amlx4sd.dts
++++ b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_amlx4sd.dts
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* S905X5M / S905A (S7D) in the amlx4sd image: the same driver stack as the S905X4 (SC2). */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Amlogic S905X5M 4GB";
++	compatible = "amlogic,s7d-s905x5m-4g", "oe-alliance,amlx4sd", "amlogic, s7d";
++	coreelec-dt-id = "s7d_s905x5m_4g";
++
++	/* As on the S7: the CoreELEC files have no demux, the S7D uses the SC2 driver. */
++	dvb-demux {
++		compatible = "amlogic sc2, dvb-demux";
++		dev_name = "dvb-demux";
++		reg = <0x0 0xfe000000 0x0 0x480000>;
++		tsn_from = "demod";
++	};
++};

@@ -1,0 +1,261 @@
+From d4ceec218a9e419863eb4bb9cbbd3595f06d5b12 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 11:45:43 +0000
+Subject: [PATCH] media: cedrus: no stall on missing HEVC references and a hung
+ bit reader
+
+UHD1 (HEVC Main 10, 2160p50) on the H616 stalled the video engine
+after a minute or two: the engine read through the IOMMU from
+addresses that were not mapped, "frame processing timed out!"
+followed, and from then on every job failed in setup with "timed out
+waiting to skip bits" and "Failed to setup decoding job: -22". After a
+switch to an H.264 channel the decoding thread spun in the kernel for
+good and could not be killed.
+
+- HEVC: a reference that is in no capture buffer, or one that was never
+  decoded, was skipped, so the frame info of an old and maybe freed
+  buffer stayed in the SRAM, or the motion vector buffer address was 0.
+  Point such an entry at the destination picture instead, like hantro
+  does for missing references.
+- HEVC: stop the setup when skipping bits times out instead of reading
+  garbage from the bit reader.
+- H.264: wait for the bit reader with a time limit instead of spinning
+  for ever.
+- After a failed setup, reset the decoder; after a timeout, reset the
+  whole engine like the watchdog does. The watchdog only covers jobs
+  that were started.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../staging/media/sunxi/cedrus/cedrus_dec.c   | 13 ++++++
+ .../staging/media/sunxi/cedrus/cedrus_h264.c  | 34 +++++++++++----
+ .../staging/media/sunxi/cedrus/cedrus_h265.c  | 42 +++++++++++++++----
+ 3 files changed, 72 insertions(+), 17 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
+index e9c586f8f..7d356c533 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
+@@ -13,6 +13,8 @@
+  * Marek Szyprowski, <m.szyprowski@samsung.com>
+  */
+ 
++#include <linux/reset.h>
++
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-ioctl.h>
+ #include <media/v4l2-event.h>
+@@ -153,6 +155,17 @@ void cedrus_device_run(void *priv)
+ 
+ 		ctx->current_codec->trigger(ctx);
+ 	} else {
++		/*
++		 * A failed setup can leave the bit reader of the engine busy,
++		 * and the next job would wait on it. A timeout means the
++		 * engine hangs: reset all of it like the watchdog does.
++		 * Otherwise resetting the decoder is enough.
++		 */
++		if (error == -ETIMEDOUT)
++			reset_control_reset(dev->rstc);
++		cedrus_engine_reset(dev);
++		dev->last_codec = NULL;
++
+ 		v4l2_m2m_buf_done_and_job_finish(ctx->dev->m2m_dev,
+ 						 ctx->fh.m2m_ctx,
+ 						 VB2_BUF_STATE_ERROR);
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
+index a71695565..e52f72607 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
+@@ -334,9 +334,10 @@ static void cedrus_write_pred_weight_table(struct cedrus_ctx *ctx,
+  * rare cases frame is not decoded correctly. However, setting offset to 0 and
+  * skipping appropriate amount of bits with flush bits trigger always works.
+  */
+-static void cedrus_skip_bits(struct cedrus_dev *dev, int num)
++static int cedrus_skip_bits(struct cedrus_dev *dev, int num)
+ {
+ 	int count = 0;
++	u32 reg;
+ 
+ 	while (count < num) {
+ 		int tmp = min(num - count, 32);
+@@ -344,15 +345,27 @@ static void cedrus_skip_bits(struct cedrus_dev *dev, int num)
+ 		cedrus_write(dev, VE_H264_TRIGGER_TYPE,
+ 			     VE_H264_TRIGGER_TYPE_FLUSH_BITS |
+ 			     VE_H264_TRIGGER_TYPE_N_BITS(tmp));
+-		while (cedrus_read(dev, VE_H264_STATUS) & VE_H264_STATUS_VLD_BUSY)
+-			udelay(1);
++		/*
++		 * Wait with a time limit: on a hung bit reader an endless
++		 * wait spins in the kernel for good, the decoding thread can
++		 * no longer be killed and every later job is stuck.
++		 */
++		if (readl_poll_timeout_atomic(dev->base + VE_H264_STATUS, reg,
++					      !(reg & VE_H264_STATUS_VLD_BUSY),
++					      1, 1000)) {
++			dev_err_ratelimited(dev->dev,
++					    "timed out waiting to skip bits\n");
++			return -ETIMEDOUT;
++		}
+ 
+ 		count += tmp;
+ 	}
++
++	return 0;
+ }
+ 
+-static void cedrus_set_params(struct cedrus_ctx *ctx,
+-			      struct cedrus_run *run)
++static int cedrus_set_params(struct cedrus_ctx *ctx,
++			     struct cedrus_run *run)
+ {
+ 	const struct v4l2_ctrl_h264_decode_params *decode = run->h264.decode_params;
+ 	const struct v4l2_ctrl_h264_slice_params *slice = run->h264.slice_params;
+@@ -365,6 +378,7 @@ static void cedrus_set_params(struct cedrus_ctx *ctx,
+ 	unsigned int pic_width_in_mbs;
+ 	bool mbaff_pic;
+ 	u32 reg;
++	int ret;
+ 
+ 	cedrus_write(dev, VE_H264_VLD_LEN, slice_bytes * 8);
+ 	cedrus_write(dev, VE_H264_VLD_OFFSET, 0);
+@@ -399,7 +413,9 @@ static void cedrus_set_params(struct cedrus_ctx *ctx,
+ 	cedrus_write(dev, VE_H264_TRIGGER_TYPE,
+ 		     VE_H264_TRIGGER_TYPE_INIT_SWDEC);
+ 
+-	cedrus_skip_bits(dev, slice->header_bit_size);
++	ret = cedrus_skip_bits(dev, slice->header_bit_size);
++	if (ret)
++		return ret;
+ 
+ 	if (V4L2_H264_CTRL_PRED_WEIGHTS_REQUIRED(pps, slice))
+ 		cedrus_write_pred_weight_table(ctx, run);
+@@ -491,6 +507,8 @@ static void cedrus_set_params(struct cedrus_ctx *ctx,
+ 		     VE_H264_CTRL_SLICE_DECODE_INT |
+ 		     VE_H264_CTRL_DECODE_ERR_INT |
+ 		     VE_H264_CTRL_VLD_DATA_REQ_INT);
++
++	return 0;
+ }
+ 
+ static enum cedrus_irq_status
+@@ -544,9 +562,7 @@ static int cedrus_h264_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	if (ret)
+ 		return ret;
+ 
+-	cedrus_set_params(ctx, run);
+-
+-	return 0;
++	return cedrus_set_params(ctx, run);
+ }
+ 
+ static int cedrus_h264_start(struct cedrus_ctx *ctx)
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+index d242a91bb..7cd5113fb 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+@@ -135,7 +135,8 @@ static void cedrus_h265_frame_info_write_single(struct cedrus_ctx *ctx,
+ 
+ static void cedrus_h265_frame_info_write_dpb(struct cedrus_ctx *ctx,
+ 					     const struct v4l2_hevc_dpb_entry *dpb,
+-					     u8 num_active_dpb_entries)
++					     u8 num_active_dpb_entries,
++					     struct vb2_buffer *dst_buf)
+ {
+ 	struct vb2_queue *vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx,
+ 					       V4L2_BUF_TYPE_VIDEO_CAPTURE);
+@@ -148,8 +149,19 @@ static void cedrus_h265_frame_info_write_dpb(struct cedrus_ctx *ctx,
+ 			dpb[i].pic_order_cnt_val
+ 		};
+ 
+-		if (!buf)
+-			continue;
++		/*
++		 * A reference that is in no capture buffer (the player lost
++		 * it, say after dropping pictures) or that was never decoded
++		 * has no motion vector buffer. Skipping it left the frame
++		 * info of an old, maybe freed buffer in the SRAM, and a
++		 * missing motion vector buffer has the address 0: either way
++		 * the engine stalled on an IOMMU page fault. Point such an
++		 * entry at the destination picture, like hantro does for
++		 * missing references: the prediction is wrong for a moment,
++		 * but every address is valid.
++		 */
++		if (!buf || !vb2_to_cedrus_buffer(buf)->codec.h265.mv_col_buf_size)
++			buf = dst_buf;
+ 
+ 		cedrus_h265_frame_info_write_single(ctx, i, dpb[i].field_pic,
+ 						    pic_order_cnt,
+@@ -225,7 +237,7 @@ static void cedrus_h265_pred_weight_write(struct cedrus_dev *dev,
+ 	}
+ }
+ 
+-static void cedrus_h265_skip_bits(struct cedrus_dev *dev, int num)
++static int cedrus_h265_skip_bits(struct cedrus_dev *dev, int num)
+ {
+ 	int count = 0;
+ 
+@@ -236,11 +248,19 @@ static void cedrus_h265_skip_bits(struct cedrus_dev *dev, int num)
+ 			     VE_DEC_H265_TRIGGER_FLUSH_BITS |
+ 			     VE_DEC_H265_TRIGGER_TYPE_N_BITS(tmp));
+ 
+-		if (cedrus_wait_for(dev, VE_DEC_H265_STATUS, VE_DEC_H265_STATUS_VLD_BUSY))
++		/*
++		 * Stop on a hung bit reader: going on only reads garbage
++		 * and leaves the engine busy for the next job.
++		 */
++		if (cedrus_wait_for(dev, VE_DEC_H265_STATUS, VE_DEC_H265_STATUS_VLD_BUSY)) {
+ 			dev_err_ratelimited(dev->dev, "timed out waiting to skip bits\n");
++			return -ETIMEDOUT;
++		}
+ 
+ 		count += tmp;
+ 	}
++
++	return 0;
+ }
+ 
+ static u32 cedrus_h265_show_bits(struct cedrus_dev *dev, int num)
+@@ -423,6 +443,7 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	u8 padding;
+ 	int count;
+ 	u32 reg;
++	int ret;
+ 
+ 	sps = run->h265.sps;
+ 	pps = run->h265.pps;
+@@ -527,7 +548,9 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	if (slice_params->data_byte_offset == 0)
+ 		return -EOPNOTSUPP;
+ 
+-	cedrus_h265_skip_bits(dev, (slice_params->data_byte_offset - 1) * 8);
++	ret = cedrus_h265_skip_bits(dev, (slice_params->data_byte_offset - 1) * 8);
++	if (ret)
++		return ret;
+ 
+ 	padding = cedrus_h265_show_bits(dev, 8);
+ 
+@@ -542,7 +565,9 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	/* Include the one bit. */
+ 	count++;
+ 
+-	cedrus_h265_skip_bits(dev, 8 - count);
++	ret = cedrus_h265_skip_bits(dev, 8 - count);
++	if (ret)
++		return ret;
+ 
+ 	/* Bitstream parameters. */
+ 
+@@ -749,7 +774,8 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 
+ 	/* Write decoded picture buffer in pic list. */
+ 	cedrus_h265_frame_info_write_dpb(ctx, decode_params->dpb,
+-					 decode_params->num_active_dpb_entries);
++					 decode_params->num_active_dpb_entries,
++					 &run->dst->vb2_buf);
+ 
+ 	/* Output frame. */
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,64 @@
+From b376c8796b8957e7c837f181e2f7a716febdb973 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 19 Dec 2026 21:10:41 +0000
+Subject: [PATCH] media: dw2102: SU3000 with an M88DS3103B (Geniatech HD Star
+ v3.0)
+
+The SU3000 (1f4d:3000) is attached with ds3000 + ts2020 only. Later
+boards of the Geniatech HD Star carry an M88DS3103B at 0x6a with a
+TS2022, the parts of the TechnoTrend S2-4600 of the same design. Probe
+0x6a after the power-on commands and take the S2-4600 attach for it.
+
+An M88DS3103 at 0x68 passes the chip id check of ds3000 as well, so
+that one is only driven with m88ds3103 on su3000_m88ds3103=1.
+
+Patch by taki_tr.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/media/usb/dvb-usb/dw2102.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/drivers/media/usb/dvb-usb/dw2102.c b/drivers/media/usb/dvb-usb/dw2102.c
+index c84d1c7..b8bed4b 100644
+--- a/drivers/media/usb/dvb-usb/dw2102.c
++++ b/drivers/media/usb/dvb-usb/dw2102.c
+@@ -1425,6 +1425,21 @@ static int prof_7500_frontend_attach(struct dvb_usb_adapter *d)
+ 	return 0;
+ }
+ 
++/*
++ * Later SU3000 boards (Geniatech HD Star v3.0) carry an M88DS3103B at 0x6a,
++ * with a TS2022: the parts of the TechnoTrend S2-4600 of the same design,
++ * driven by m88ds3103. An M88DS3103 at 0x68 answers the DS3000 chip id
++ * check too, so it is only taken with su3000_m88ds3103=1.
++ */
++static bool su3000_m88ds3103;
++module_param(su3000_m88ds3103, bool, 0444);
++MODULE_PARM_DESC(su3000_m88ds3103,
++		 "SU3000: drive the demod at 0x68 with m88ds3103, not ds3000");
++
++static int tt_s2_4600_frontend_attach_probe_demod(struct dvb_usb_device *d,
++						  const int probe_addr);
++static int tt_s2_4600_frontend_attach(struct dvb_usb_adapter *adap);
++
+ static int su3000_frontend_attach(struct dvb_usb_adapter *adap)
+ {
+ 	struct dvb_usb_device *d = adap->dev;
+@@ -1466,6 +1481,13 @@ static int su3000_frontend_attach(struct dvb_usb_adapter *adap)
+ 	if (dvb_usb_generic_rw(d, state->data, 1, state->data, 1, 0) < 0)
+ 		err("command 0x51 transfer failed.");
+ 
++	if (su3000_m88ds3103 ||
++	    tt_s2_4600_frontend_attach_probe_demod(d, 0x6a)) {
++		mutex_unlock(&d->data_mutex);
++		info("SU3000 with M88DS3103(B)/TS2022");
++		return tt_s2_4600_frontend_attach(adap);
++	}
++
+ 	mutex_unlock(&d->data_mutex);
+ 
+ 	adap->fe_adap[0].fe = dvb_attach(ds3000_attach, &su3000_ds3000_config,
+-- 
+2.43.0
+

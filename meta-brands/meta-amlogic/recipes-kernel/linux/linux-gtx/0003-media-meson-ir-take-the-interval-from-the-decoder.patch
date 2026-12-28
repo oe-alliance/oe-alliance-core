@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Sun, 13 Dec 2026 09:30:00 +0000
+Subject: [PATCH] media: meson-ir: take the interval from the decoder
+
+The driver timestamped every IR edge in its interrupt handler. Any
+interrupt latency went straight into the pulse and space lengths, and a
+NEC bit lasts only 0.56 ms. On the generic S905X3 SD image (amlx3sd)
+most NEC frames of the remote broke: Enigma2 reacted to a key late or
+not at all, only the short repeat codes came through.
+
+The decoder latches the length of the interval that an edge ends in
+REG1 (TIME_IV, 10 us steps). Read it there, as the mainline driver
+does. The multi-format decoder of these SoCs measures only in REG2 raw
+mode, so set that mode also when the device tree says meson6-ir. rc-core
+adds the trailing timeout, the driver's own flush timer goes away.
+
+Measured on a Mecool KM1 (S905X3), IR interrupt on CPU 3 next to the
+video decoder: most frames broke before, 1 in 25 after, with the kernel
+messages no longer printed on the serial console. That printing keeps
+interrupts off for milliseconds, and then whole edges are lost.
+---
+  drivers/media/rc/meson-ir.c |   47 ++++++++++++++++++-------------------------
+  1 file changed, 20 insertions(+), 27 deletions(-)
+
+diff --git a/drivers/media/rc/meson-ir.c b/drivers/media/rc/meson-ir.c
+index 3c4de52..0170652 100644
+--- a/drivers/media/rc/meson-ir.c
++++ b/drivers/media/rc/meson-ir.c
+@@ -73,7 +73,6 @@ struct meson_ir {
+ 	void __iomem	*reg;
+ 	struct rc_dev	*rc;
+ 	spinlock_t	lock;
+-	struct timer_list flush_timer;
+ 	int irq;
+ };
+ 
+@@ -95,34 +94,29 @@ static void meson_ir_set_mask(struct meson_ir *ir, unsigned int reg,
+ static irqreturn_t meson_ir_irq(int irqno, void *dev_id)
+ {
+ 	struct meson_ir *ir = dev_id;
++	struct ir_raw_event rawir = {};
++	u32 duration, status;
+ 
+ 	spin_lock(&ir->lock);
+ 
+-	ir_raw_event_store_edge(ir->rc,
+-		(readl(ir->reg + IR_DEC_STATUS) & STATUS_IR_DEC_IN)
+-		? true : false);
+-
+-	mod_timer(&ir->flush_timer,
+-		jiffies + usecs_to_jiffies(ir->rc->timeout));
+-
+-	ir_raw_event_handle(ir->rc);
++	/*
++	 * The decoder latches the length of the interval that this edge ends,
++	 * in MESON_TRATE steps. A timestamp taken here would include the
++	 * interrupt latency: other drivers keep interrupts off for longer than
++	 * the 0.56 ms of a NEC bit, which broke frames and made keys slow.
++	 */
++	duration = FIELD_GET(REG1_TIME_IV_MASK, readl_relaxed(ir->reg + IR_DEC_REG1));
++	status = readl_relaxed(ir->reg + IR_DEC_STATUS);
++	rawir.duration = duration * MESON_TRATE;
++	rawir.pulse = !(status & STATUS_IR_DEC_IN);
++	/* rc-core adds the trailing timeout itself */
++	ir_raw_event_store_with_timeout(ir->rc, &rawir);
+ 
+ 	spin_unlock(&ir->lock);
+ 
+ 	return IRQ_HANDLED;
+ }
+ 
+-static void flush_timer(struct timer_list *t)
+-{
+-	struct meson_ir *ir = from_timer(ir, t, flush_timer);
+-	struct ir_raw_event rawir = {};
+-
+-	rawir.timeout = true;
+-	rawir.duration = ir->rc->timeout;
+-	ir_raw_event_store(ir->rc, &rawir);
+-	ir_raw_event_handle(ir->rc);
+-}
+-
+ static void meson_ir_init(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -138,9 +132,12 @@ static void meson_ir_init(struct platform_device *pdev)
+ 	if (of_device_is_compatible(node, "amlogic,meson6-ir"))
+ 		meson_ir_set_mask(ir, IR_DEC_REG1, REG1_MODE_MASK,
+ 					FIELD_PREP(REG1_MODE_MASK, DECODE_MODE_RAW));
+-	else
+-		meson_ir_set_mask(ir, IR_DEC_REG2, REG2_MODE_MASK,
+-					FIELD_PREP(REG2_MODE_MASK, DECODE_MODE_RAW));
++	/*
++	 * The multi-format decoder of the newer SoCs measures the intervals
++	 * only in REG2 raw mode, also when the device tree says meson6-ir.
++	 */
++	meson_ir_set_mask(ir, IR_DEC_REG2, REG2_MODE_MASK,
++				FIELD_PREP(REG2_MODE_MASK, DECODE_MODE_RAW));
+ 
+ 	/* Set rate */
+ 	meson_ir_set_mask(ir, IR_DEC_REG0, REG0_RATE_MASK, MESON_TRATE - 1);
+@@ -210,8 +207,6 @@ static int meson_ir_probe(struct platform_device *pdev)
+ 		return ret;
+ 	}
+ 
+-	timer_setup(&ir->flush_timer, flush_timer, 0);
+-
+ 	ret = devm_request_irq(dev, ir->irq, meson_ir_irq, 0, NULL, ir);
+ 	if (ret) {
+ 		dev_err(dev, "failed to request irq\n");
+@@ -249,8 +244,6 @@ static int meson_ir_remove(struct platform_device *pdev)
+ 	meson_ir_set_mask(ir, IR_DEC_REG1, REG1_ENABLE, 0);
+ 	spin_unlock_irqrestore(&ir->lock, flags);
+ 
+-	del_timer_sync(&ir->flush_timer);
+-
+ 	return 0;
+ }
+ 
+-- 
+2.43.0

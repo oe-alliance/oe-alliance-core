@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 21 Dec 2026 17:13:13 +0000
+Subject: [PATCH] avcodec/v4l2_m2m_enc: give the CAPTURE buffer back at once
+
+A packet of the encoder held its CAPTURE buffer until the packet was
+freed. The muxer keeps the first video packets while it waits for the
+first audio packet, and the decoder of that audio waits behind the video
+pipeline: with the four CAPTURE buffers held by the muxer, the encoder
+polled forever and the whole transcode stood still ("All capture buffers
+returned to userspace").
+
+Copy the coded data out of the buffer, which goes back to the driver
+right away. At the bit rates of a stream that costs nothing.
+---
+ libavcodec/v4l2_m2m_enc.c | 28 +++++++++++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/libavcodec/v4l2_m2m_enc.c b/libavcodec/v4l2_m2m_enc.c
+index 93703ccc63..247cf59433 100644
+--- a/libavcodec/v4l2_m2m_enc.c
++++ b/libavcodec/v4l2_m2m_enc.c
+@@ -284,6 +284,22 @@ static int v4l2_send_frame(AVCodecContext *avctx, const AVFrame *frame)
+     return ff_v4l2_context_enqueue_frame(output, frame);
+ }
+ 
++static int v4l2_copy_packet_data(AVPacket *pkt)
++{
++    AVBufferRef *buf = av_buffer_alloc(pkt->size + AV_INPUT_BUFFER_PADDING_SIZE);
++
++    if (!buf) {
++        av_packet_unref(pkt);
++        return AVERROR(ENOMEM);
++    }
++    memcpy(buf->data, pkt->data, pkt->size);
++    memset(buf->data + pkt->size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
++    av_buffer_unref(&pkt->buf);
++    pkt->buf  = buf;
++    pkt->data = buf->data;
++    return 0;
++}
++
+ static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+@@ -328,7 +344,17 @@ static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
+     }
+ 
+ dequeue:
+-    return ff_v4l2_context_dequeue_packet(capture, avpkt);
++    ret = ff_v4l2_context_dequeue_packet(capture, avpkt);
++    if (ret < 0)
++        return ret;
++
++    /*
++     * The packet holds a CAPTURE buffer, which goes back to the driver only
++     * when the packet is freed. A muxer that keeps packets while it waits
++     * for another stream would starve the encoder of buffers: copy the
++     * data out and give the buffer back at once.
++     */
++    return v4l2_copy_packet_data(avpkt);
+ }
+ 
+ static av_cold int v4l2_encode_init(AVCodecContext *avctx)
+-- 
+2.43.0
+

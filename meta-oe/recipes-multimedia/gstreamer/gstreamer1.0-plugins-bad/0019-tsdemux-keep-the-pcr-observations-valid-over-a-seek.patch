@@ -1,0 +1,106 @@
+From: atvcaptain <openatv@gmail.com>
+Subject: [PATCH] tsdemux: keep the PCR observations valid over a seek
+
+0009-tsdemux-cc-recovery-hls.patch marks a PCR group as reset whenever it is
+closed. A seek in a local file and a byte seek over http close the group as
+well, but keep it: no new group is made for a range that was already seen.
+From then on every PTS is NONE, dvbvideosink never shows a picture again and
+the playback hangs after the first wind or jump in a .ts file.
+
+Set the flag only for a discontinuity of a pushed stream, as intended.
+
+Upstream-Status: Inappropriate [fixes 0009-tsdemux-cc-recovery-hls.patch]
+
+diff -ru a/gst/mpegtsdemux/mpegtsbase.c b/gst/mpegtsdemux/mpegtsbase.c
+--- a/gst/mpegtsdemux/mpegtsbase.c	2026-12-17 08:46:11.576335199 +0000
++++ b/gst/mpegtsdemux/mpegtsbase.c	2026-12-17 08:46:26.949332391 +0000
+@@ -2004,6 +2004,7 @@
+   switch (mode) {
+     case GST_PAD_MODE_PUSH:
+       base->mode = BASE_MODE_PUSHING;
++      base->packetizer->pull_mode = FALSE;
+       res = TRUE;
+       break;
+     case GST_PAD_MODE_PULL:
+@@ -2012,6 +2013,7 @@
+         /* When working pull-based, we always use offsets for estimation */
+         base->packetizer->calculate_offset = TRUE;
+         base->packetizer->calculate_skew = FALSE;
++        base->packetizer->pull_mode = TRUE;
+         gst_segment_init (&base->segment, GST_FORMAT_BYTES);
+         res =
+             gst_pad_start_task (pad, (GstTaskFunction) mpegts_base_loop, base,
+diff -ru a/gst/mpegtsdemux/mpegtspacketizer.c b/gst/mpegtsdemux/mpegtspacketizer.c
+--- a/gst/mpegtsdemux/mpegtspacketizer.c	2026-12-17 08:46:11.577335199 +0000
++++ b/gst/mpegtsdemux/mpegtspacketizer.c	2026-12-17 08:46:11.726335172 +0000
+@@ -57,7 +57,7 @@
+ static void mpegts_packetizer_finalize (GObject * object);
+ static GstClockTime calculate_skew (MpegTSPacketizer2 * packetizer,
+     MpegTSPCR * pcr, guint64 pcrtime, GstClockTime time);
+-static void _close_current_group (MpegTSPCR * pcrtable);
++static void _close_current_group (MpegTSPCR * pcrtable, gboolean reset);
+ static void record_pcr (MpegTSPacketizer2 * packetizer, MpegTSPCR * pcrtable,
+     guint64 pcr, guint64 offset);
+ 
+@@ -260,6 +260,7 @@
+   packetizer->packet_size = 0;
+   packetizer->calculate_skew = FALSE;
+   packetizer->calculate_offset = FALSE;
++  packetizer->pull_mode = FALSE;
+ 
+   packetizer->map_data = NULL;
+   packetizer->map_size = 0;
+@@ -621,7 +622,8 @@
+ 
+   for (i = 0; i < MAX_PCR_OBS_CHANNELS; i++) {
+     if (packetizer->observations[i])
+-      _close_current_group (packetizer->observations[i]);
++      _close_current_group (packetizer->observations[i],
++          !packetizer->pull_mode);
+     else
+       break;
+   }
+@@ -662,7 +664,7 @@
+   PACKETIZER_GROUP_LOCK (packetizer);
+   for (i = 0; i < MAX_PCR_OBS_CHANNELS; i++) {
+     if (packetizer->observations[i])
+-      _close_current_group (packetizer->observations[i]);
++      _close_current_group (packetizer->observations[i], hard);
+     else
+       break;
+   }
+@@ -1979,7 +1981,7 @@
+  * Note: This does not set the CLOSED flag (since we have no next
+  * contiguous group) */
+ static void
+-_close_current_group (MpegTSPCR * pcrtable)
++_close_current_group (MpegTSPCR * pcrtable, gboolean reset)
+ {
+   PCROffsetCurrent *current = pcrtable->current;
+   PCROffsetGroup *group = current->group;
+@@ -2013,8 +2015,11 @@
+   /* Store last values */
+   _append_group_values (group, current->pending[current->last]);
+   /* Mark old group RESET so pts_to_ts_internal's calculate_offset path
+-   * returns NONE (not stale 0) for pre-PCR buffers of the new segment. */
+-  group->flags |= PCR_GROUP_FLAG_RESET;
++   * returns NONE (not stale 0) for pre-PCR buffers of the new segment.
++   * Not for a seek: the observations are kept then and no new group is made
++   * for the known range, every timestamp would be NONE until the end. */
++  if (reset)
++    group->flags |= PCR_GROUP_FLAG_RESET;
+   memset (current, 0, sizeof (PCROffsetCurrent));
+   /* And re-evaluate all groups */
+ }
+diff -ru a/gst/mpegtsdemux/mpegtspacketizer.h b/gst/mpegtsdemux/mpegtspacketizer.h
+--- a/gst/mpegtsdemux/mpegtspacketizer.h	2026-12-17 08:46:11.576335199 +0000
++++ b/gst/mpegtsdemux/mpegtspacketizer.h	2026-12-17 08:46:11.610335193 +0000
+@@ -264,6 +264,8 @@
+ 
+   /* offset/bitrate calculator */
+   gboolean       calculate_offset;
++  /* pull_mode: random access, the observations stay valid over a seek */
++  gboolean       pull_mode;
+ 
+   /* Shortcuts for adapter usage */
+   guint8 *map_data;

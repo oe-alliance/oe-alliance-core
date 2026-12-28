@@ -8,7 +8,9 @@ LIC_FILES_CHKSUM = "file://COPYING;md5=6bc538ed5bd9a7fc9398086aedcd7e46"
 inherit kernel kernel-fixups
 
 COMPATIBLE_MACHINE = "^wetek-gxbb$"
-PR = "r0"
+# r4: the lock of a slow frontend (m88ds3103, DVBSky S960CI) reported when it comes, zaps
+#     about 2 s faster (0071)
+PR = "r8"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -75,6 +77,26 @@ SRC_URI += "file://patches/3-wetek/0001-arm64-dts-meson-gxbb-wetek-add-mmc-alias
            file://patches/3-wetek/0055-arm64-dts-meson-gxbb-wetek-run-the-Bluetooth-UART-at-2-Mbaud.patch \
            file://patches/3-wetek/0056-drm-meson-dreamvideo-bob-interlaced-pictures-on-a-progressive-mode.patch \
            file://patches/3-wetek/0057-drm-meson-e2osd-hand-out-the-scanout-buffer-as-a-dma-buf.patch \
+           file://patches/3-wetek/0058-media-rc-ir-nec-decoder-read-disturbed-frames.patch \
+           file://patches/3-wetek/0059-media-meson-di-GXBB-read-the-continuity-buffer-from-the-first-field.patch \
+           file://patches/3-wetek/0060-clk-meson-gxbb-keep-the-VPU-interrupt-clock-on.patch \
+           file://patches/3-wetek/0061-drm-meson-overlay_vd2-do-not-shift-the-VD2-formatter-writes.patch \
+           file://patches/3-wetek/0062-drm-meson-dreamvideo-take-packed-YUYV-pictures.patch \
+           file://patches/3-wetek/0063-media-meson-di-honour-the-data-offset-of-OUTPUT-planes.patch \
+           file://patches/3-wetek/0064-drm-meson-overlay_vd2-write-the-final-VD2-preblend-window-once.patch \
+           file://patches/3-wetek/0065-media-meson-di-GXBB-weave-the-previous-field.patch \
+           file://patches/3-wetek/0066-media-meson-di-GXBB-keep-NR2-off.patch \
+           file://patches/3-wetek/0067-media-dw2102-SU3000-with-an-M88DS3103B-Geniatech-HD-Star-v3.0.patch \
+           file://patches/3-wetek/0068-drm-meson-e2osd-copy-the-shadow-on-FBIO_BLIT-manual-blitting.patch \
+           file://patches/3-wetek/0069-media-dvb-core-dmxdev-let-DVR-writes-wait-for-a-paused-decoder.patch \
+           file://patches/3-wetek/0070-media-dvb-usb-v2-dvbsky-queue-more-and-larger-bulk-buffers.patch \
+           file://patches/3-wetek/0071-media-dvb_frontend-report-the-lock-of-a-slow-frontend-when-it-comes.patch \
+           file://patches/3-wetek/0072-ASoC-meson-aiu-avsync-set-the-clock-with-33-bits.patch \
+           file://patches/3-wetek/0073-arm64-dts-meson-gxbb-wetek-hub-demux-and-power-LED-for-Enigma2.patch \
+           file://patches/3-wetek/0074-media-meson-demux-descramble-the-input-of-the-vtuner-devices.patch \
+           file://patches/3-wetek/0075-media-rc-meson-ir-leave-the-decoder-in-NEC-mode-for-the-standby-firmware.patch \
+           file://patches/3-wetek/0076-media-meson-amvdec-hevc-skip-a-damaged-picture-and-g.patch \
+           file://patches/3-wetek/0077-usb-dwc2-Amlogic-serve-the-interrupt-on-the-last-CPU.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"

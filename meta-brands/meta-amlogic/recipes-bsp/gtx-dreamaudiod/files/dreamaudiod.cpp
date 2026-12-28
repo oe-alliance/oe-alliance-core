@@ -299,8 +299,9 @@ public:
 			return;
 		}
 		m_masterElem = element("Master");
-		/* a mute left by an earlier run */
+		/* a mute and a player's clock left by an earlier run */
 		muteSpdif(false);
+		releaseClock();
 	}
 
 	~Output()
@@ -492,8 +493,19 @@ public:
 				writeFile("/proc/stb/auto_pcr_offset", m_autoPcrOffset.c_str());
 		}
 
-		if (m_pcm && m_ptsElem)
-			setControlInt((m_prefix + "Audio Sync Clock").c_str(), on ? 1 : 0);
+		if (!on)
+			releaseClock();
+		else if (m_pcm && m_ptsElem)
+			setControlInt((m_prefix + "Audio Sync Clock").c_str(), 1);
+	}
+
+	/* the driver keeps the clock of a player until the HDMI output opens
+	 * again, which never happens with the audio on Bluetooth: live TV
+	 * would stop at its first picture */
+	void releaseClock()
+	{
+		setControlInt("SPDIF Audio Sync Clock", 0);
+		setControlInt("Audio Sync Clock", 0);
 	}
 
 	void close()
@@ -874,6 +886,13 @@ class Stream
 			readFile("/sys/class/amhdmitx/amhdmitx0/hdmitx_basic_config").find("audio config: off") == std::string::npos;
 	}
 
+	/* the AC-3 setting asks for stereo PCM */
+	static bool ac3Downmix()
+	{
+		std::string value = audioMode("ac3", "config.av.downmix_ac3", "True");
+		return value == "downmix" || value == "True";
+	}
+
 	/* AC-3 instead of AAC or E-AC-3 as the settings ask */
 	bool wantTranscode(AVCodecID codec)
 	{
@@ -882,6 +901,10 @@ class Stream
 			value = audioMode("aac_transcode", "config.av.transcodeaac", "off");
 		else if (codec == AV_CODEC_ID_EAC3)
 			value = audioMode("ac3plus", "config.av.transcodeac3plus", "force_ac3");
+		/* E-AC-3 as AC-3 follows the AC-3 setting: with the downmix it is
+		 * decoded, a bitstream would take no volume */
+		if (codec == AV_CODEC_ID_EAC3 && ac3Downmix())
+			return false;
 		if (value != "force_ac3" || Output::port() == 2)
 			return false;
 		return Output::port() == 1 || sinkDecodes(AV_CODEC_ID_AC3);

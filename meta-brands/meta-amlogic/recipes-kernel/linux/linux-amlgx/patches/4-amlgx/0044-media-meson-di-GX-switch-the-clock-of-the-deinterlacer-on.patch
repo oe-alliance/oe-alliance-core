@@ -1,0 +1,50 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 27 Dec 2026 13:45:00 +0000
+Subject: [PATCH] media: meson-di: GX: switch the clock of the deinterlacer on
+
+An ODROID-C2 (S905) stood still as soon as a channel with interlaced
+video was chosen, no log, no network, and the same when the driver was
+unbound, which resumes the device first. Reading one register of the DI
+with devmem was enough: HHI_VPU_CLKB_CNTL was 0.
+
+The DI of GXBB, GXL and GXM runs on clkb of the VPU. The U-Boot of
+Amlogic switches it on with half of the VPU clock (0x101, read back on a
+WeTek Play 2 and a Mutant Legend) and the driver relied on that. The card
+of the ODROID-C2 starts with a mainline U-Boot, which leaves it off.
+
+Set it before the first access to the DI. It stays on, as before: the
+registers are read elsewhere as well.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+--- a/drivers/media/platform/amlogic/meson-di/meson-di-hw.c
++++ b/drivers/media/platform/amlogic/meson-di/meson-di-hw.c
+@@ -1011,6 +1011,14 @@
+ {
+ 	const struct meson_di_layout *l = &meson_di_gxbb_layout;
+ 
++	/*
++	 * The DI runs on clkb, half of the 666 MHz of the VPU. The U-Boot of
++	 * Amlogic leaves it on, the mainline U-Boot does not: the first access
++	 * to a register of the DI then stalls the bus and all of the CPUs.
++	 */
++	regmap_update_bits(di->hhi, HHI_VPU_CLKB_CNTL,
++			   HHI_VPU_CLKB_EN | HHI_VPU_CLKB_DIV,
++			   HHI_VPU_CLKB_EN | FIELD_PREP(HHI_VPU_CLKB_DIV, 1));
+ 	regmap_update_bits(di->hhi, HHI_VPU_MEM_PD_REG0,
+ 			   HHI_VPU_MEM_PD_DI_PRE | HHI_VPU_MEM_PD_DI_POST, 0);
+ 	di_write(di, DI_GXBB_CLKG_CTRL, DI_GXBB_CLKG_ON);
+--- a/drivers/media/platform/amlogic/meson-di/meson-di-regs.h
++++ b/drivers/media/platform/amlogic/meson-di/meson-di-regs.h
+@@ -276,6 +276,9 @@
+ #define HHI_VPU_MEM_PD_VD1		GENMASK(5, 4)
+ #define HHI_VPU_MEM_PD_DI_PRE		GENMASK(27, 26)
+ #define HHI_VPU_MEM_PD_DI_POST		GENMASK(29, 28)
++#define HHI_VPU_CLKB_CNTL		(0x83 << 2)
++#define HHI_VPU_CLKB_EN			BIT(8)
++#define HHI_VPU_CLKB_DIV		GENMASK(7, 0)
+ 
+ /* VIU_MISC_CTRL0 on GXBB */
+ #define VIU_MISC_DI_MIF0_EN		BIT(16)

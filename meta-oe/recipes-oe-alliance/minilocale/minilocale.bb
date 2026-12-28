@@ -108,6 +108,10 @@ do_install() {
 	link_locale en_GB en_ZA
 	link_locale en_GB en_ZM
 	link_locale en_GB en_ZW
+	link_locale en_GB ku_KU
+	link_locale en_GB sq_AL
+	link_locale en_GB sq_KV
+	link_locale en_GB sq_MK
 	link_locale en_GB ta_IN
 	link_locale en_GB ta_LK
 
@@ -117,9 +121,6 @@ do_install() {
 
 	# sr_RS
 	link_locale sr_RS sr_YU
-	link_locale sr_RS sq_AL
-	link_locale sr_RS sq_KV
-	link_locale sr_RS sq_MK
 	link_locale sr_RS sr_ME
 
 	# ar_AE
@@ -228,7 +229,6 @@ do_install() {
 	link_locale it_IT it_CH
 
 	# tr_TR
-	link_locale tr_TR ku_KU
 	link_locale tr_TR tr_CY
 
 	# nl_NL

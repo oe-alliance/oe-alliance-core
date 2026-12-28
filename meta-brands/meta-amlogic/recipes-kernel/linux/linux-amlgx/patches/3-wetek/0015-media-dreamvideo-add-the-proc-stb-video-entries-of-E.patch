@@ -1,0 +1,570 @@
+From e4dcfd322cd85205f9a5d4119cd821ebdf5eea6c Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 06:24:05 +0000
+Subject: [PATCH 15/15] media: dreamvideo: add the /proc/stb video entries of
+ Enigma2
+
+Enigma2 sets the aspect of the screen, the fit of the picture and the
+window of the video in /proc/stb, and reads the attributes of the stream
+from /proc/stb/vmpeg/0. Add these entries to dreamvideo, in the /proc/stb
+directory the Enigma2 OSD of meson-drm creates:
+
+  video/aspect, aspect_choices      4:3, 16:9 or any
+  video/policy, policy_choices      fit of pictures narrower than the screen
+  video/policy2, policy2_choices    fit of pictures wider than the screen
+  vmpeg/0/xres, yres, aspect,
+          framerate, progressive    the stream, in the formats of Enigma2
+  vmpeg/0/dst_left, dst_top,
+          dst_width, dst_height     the video window in a 720x576 grid
+  vmpeg/0/dst_apply                 takes over the window
+
+policy and policy2 keep the names of the Broadcom drivers Enigma2 was
+written for: letterbox, panscan and bestfit. For pictures narrower than
+the screen "panscan" puts bars left and right and "letterbox" fills the
+screen by cropping; for wider ones "letterbox" puts bars top and bottom
+and "panscan" crops the sides. The display format of VIDEO_SET_DISPLAY_FORMAT
+now sets both fits.
+
+The window scales from the 720x576 grid to the output mode; the fit
+applies inside it, so the picture-in-graphics of Enigma2 keeps its aspect.
+
+The entries are created at load, or at the first service when meson-drm
+came later. Without the Enigma2 OSD there is no /proc/stb and the device
+works as before.
+---
+ drivers/gpu/drm/meson/meson_dreamvideo.c | 404 +++++++++++++++++++++--
+ 1 file changed, 379 insertions(+), 25 deletions(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_dreamvideo.c b/drivers/gpu/drm/meson/meson_dreamvideo.c
+index 9127587..65579c3 100644
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -27,7 +27,9 @@
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/poll.h>
++#include <linux/proc_fs.h>
+ #include <linux/scatterlist.h>
++#include <linux/seq_file.h>
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+ #include <linux/timer.h>
+@@ -73,10 +75,23 @@ MODULE_PARM_DESC(display_format, "initial video_displayformat_t: 0 pan&scan, 1 l
+ 
+ static int tv_format = VIDEO_FORMAT_16_9;
+ module_param(tv_format, int, 0644);
+-MODULE_PARM_DESC(tv_format, "initial video_format_t of the screen: 0 4:3, 1 16:9");
++MODULE_PARM_DESC(tv_format, "initial aspect of the screen: 0 4:3, 1 16:9, 2 any (fill it)");
+ 
+ /* not in video_displayformat_t: fill the screen, ignore the aspect */
+ #define DISPLAY_STRETCH	3
++/* not in video_format_t: the screen takes any aspect */
++#define TV_ANY		2
++
++/* how a picture of another aspect than the screen fits it */
++enum dv_fit {
++	DV_FIT_BARS,	/* all of it, black bars at two sides */
++	DV_FIT_CROP,	/* fill the screen, cut two sides off */
++	DV_FIT_STRETCH,	/* fill the screen, distorted */
++};
++
++/* the grid of /proc/stb/vmpeg/0/dst_*, whatever the output mode */
++#define WIN_W		720
++#define WIN_H		576
+ 
+ struct dv_frame {
+ 	struct list_head list;
+@@ -111,8 +126,18 @@ struct dreamvideo {
+ 	u32 mem_last_pts;
+ 	struct timer_list room_timer;
+ 	bool blank;
+-	int display_format;
++	/* the aspect of the screen and the fit for pictures wider than it
++	 * (Enigma2 policy2) and narrower (policy)
++	 */
+ 	int tv_format;
++	enum dv_fit fit_wide;
++	enum dv_fit fit_narrow;
++	/* the video window in the 720x576 grid; set by Enigma2 field by
++	 * field, taken over at dst_apply
++	 */
++	int win[4];
++	int win_set[4];
++	bool proc_done;
+ 
+ 	/* presentation, also used in the vsync interrupt */
+ 	struct meson_ext_video *ev;
+@@ -230,59 +255,96 @@ static void dv_clear(struct dreamvideo *dev)
+ 	dv_changed(dev);
+ }
+ 
++/* caller holds dev->lock: a video_displayformat_t for both cases */
++static void dv_set_display_format(struct dreamvideo *dev, int format)
++{
++	switch (format) {
++	case VIDEO_LETTER_BOX:
++		dev->fit_wide = DV_FIT_BARS;
++		dev->fit_narrow = DV_FIT_BARS;
++		break;
++	case DISPLAY_STRETCH:
++		dev->fit_wide = DV_FIT_STRETCH;
++		dev->fit_narrow = DV_FIT_STRETCH;
++		break;
++	default:
++		dev->fit_wide = DV_FIT_CROP;
++		dev->fit_narrow = DV_FIT_CROP;
++		break;
++	}
++}
++
+ /* caller holds dev->lock: work out where the picture goes on the screen */
+ static void dv_window(struct dreamvideo *dev, struct dv_frame *f,
+ 		      const struct meson_ext_mode *mode)
+ {
+ 	struct meson_ext_frame *e = &f->ext;
+ 	u64 pn = dev->info.aspect_num, pd = dev->info.aspect_den;
+-	u64 sn = dev->tv_format == VIDEO_FORMAT_4_3 ? 4 : 16;
+-	u64 sd = dev->tv_format == VIDEO_FORMAT_4_3 ? 3 : 9;
+ 	int w = mode->hdisplay, h = mode->vdisplay;
+ 	int sx = f->crop_x, sy = f->crop_y, sw = f->crop_w, sh = f->crop_h;
++	int wx, wy, ww, wh;
++	enum dv_fit fit;
++	u64 sn, sd;
++
++	/* the window, from the 720x576 grid to the mode */
++	wx = ALIGN_DOWN(dev->win[0] * w / WIN_W, 2);
++	wy = ALIGN_DOWN(dev->win[1] * h / WIN_H, 2);
++	ww = ALIGN_DOWN(dev->win[2] * w / WIN_W, 2);
++	wh = ALIGN_DOWN(dev->win[3] * h / WIN_H, 2);
++	if (ww < 16 || wh < 16 || wx + ww > w || wy + wh > h) {
++		wx = 0;
++		wy = 0;
++		ww = w;
++		wh = h;
++	}
+ 
+ 	e->src_x = sx;
+ 	e->src_y = sy;
+ 	e->src_w = sw;
+ 	e->src_h = sh;
+-	e->dst_x = 0;
+-	e->dst_y = 0;
+-	e->dst_w = w;
+-	e->dst_h = h;
++	e->dst_x = wx;
++	e->dst_y = wy;
++	e->dst_w = ww;
++	e->dst_h = wh;
+ 	if (!dev->info_valid || !pn || !pd) {
+ 		pn = sw;
+ 		pd = sh;
+ 	}
+-	if (dev->display_format == DISPLAY_STRETCH || pn * sd == sn * pd)
++	if (dev->tv_format == TV_ANY)
++		return;
++
++	/* the shape of the window on the screen */
++	sn = (dev->tv_format == VIDEO_FORMAT_4_3 ? 4 : 16) * (u64)ww * h;
++	sd = (dev->tv_format == VIDEO_FORMAT_4_3 ? 3 : 9) * (u64)wh * w;
++	if (pn * sd == sn * pd)
++		return;
++	fit = pn * sd > sn * pd ? dev->fit_wide : dev->fit_narrow;
++	if (fit == DV_FIT_STRETCH)
+ 		return;
+ 
+-	if (dev->display_format == VIDEO_LETTER_BOX) {
++	if (fit == DV_FIT_BARS) {
+ 		if (pn * sd > sn * pd) {
+-			/* wider than the screen: bars above and below */
+-			e->dst_h = ALIGN_DOWN(div64_u64(h * sn * pd, pn * sd), 2);
+-			e->dst_y = ALIGN_DOWN((h - e->dst_h) / 2, 2);
++			/* wider than the window: bars above and below */
++			e->dst_h = ALIGN_DOWN(div64_u64(wh * sn * pd, pn * sd), 2);
++			e->dst_y = wy + ALIGN_DOWN((wh - e->dst_h) / 2, 2);
+ 		} else {
+ 			/* narrower: bars left and right */
+-			e->dst_w = ALIGN_DOWN(div64_u64(w * pn * sd, sn * pd), 2);
+-			e->dst_x = ALIGN_DOWN((w - e->dst_w) / 2, 2);
++			e->dst_w = ALIGN_DOWN(div64_u64(ww * pn * sd, sn * pd), 2);
++			e->dst_x = wx + ALIGN_DOWN((ww - e->dst_w) / 2, 2);
+ 		}
+ 		return;
+ 	}
+ 
+-	/* pan&scan, center cut out: fill the screen, cut the sides off */
++	/* fill the window, cut the sides that stick out off */
+ 	if (pn * sd > sn * pd) {
+ 		int cw = ALIGN_DOWN(div64_u64(sw * sn * pd, pn * sd), 2);
+ 
+ 		e->src_x = sx + (sw - cw) / 2;
+-		e->src_y = sy;
+ 		e->src_w = cw;
+-		e->src_h = sh;
+ 	} else {
+ 		int ch = ALIGN_DOWN(div64_u64(sh * pn * sd, sn * pd), 2);
+ 
+-		e->src_x = sx;
+ 		e->src_y = sy + (sh - ch) / 2;
+-		e->src_w = sw;
+ 		e->src_h = ch;
+ 	}
+ }
+@@ -1030,6 +1092,8 @@ static __poll_t dreamvideo_poll(struct file *file, poll_table *wait)
+ 	return mask;
+ }
+ 
++static void dv_proc_create(struct dreamvideo *dev);
++
+ static int dreamvideo_service(struct file *file)
+ {
+ 	struct dreamvideo_file *f = file->private_data;
+@@ -1048,6 +1112,8 @@ static int dreamvideo_service(struct file *file)
+ 	if (READ_ONCE(dev->service))
+ 		return -EBUSY;
+ 
++	dv_proc_create(dev);
++
+ 	/* the video layer of the display: retried on the next call */
+ 	ev = meson_ext_video_claim(&dreamvideo_ext_ops, dev);
+ 	if (IS_ERR(ev))
+@@ -1190,8 +1256,12 @@ static long dreamvideo_ioctl(struct file *file, unsigned int cmd,
+ 		status.play_state = st->play_state;
+ 		status.stream_source = st->source;
+ 		status.video_format = dev->info_valid ? dev->info.aspect :
+-							dev->tv_format;
+-		status.display_format = dev->display_format;
++				dev->tv_format == VIDEO_FORMAT_4_3 ?
++				VIDEO_FORMAT_4_3 : VIDEO_FORMAT_16_9;
++		status.display_format =
++			dev->fit_wide == DV_FIT_BARS ? VIDEO_LETTER_BOX :
++			dev->fit_wide == DV_FIT_CROP ? VIDEO_PAN_SCAN :
++			DISPLAY_STRETCH;
+ 		spin_unlock_irqrestore(&dev->lock, flags);
+ 		return copy_to_user(uarg, &status, sizeof(status)) ? -EFAULT : 0;
+ 	case VIDEO_GET_CAPABILITIES:
+@@ -1289,7 +1359,7 @@ static long dreamvideo_ioctl(struct file *file, unsigned int cmd,
+ 			ret = -EINVAL;
+ 			break;
+ 		}
+-		dev->display_format = arg;
++		dv_set_display_format(dev, arg);
+ 		dev->window_dirty = true;
+ 		break;
+ 	case VIDEO_SET_FORMAT:
+@@ -1317,6 +1387,286 @@ static long dreamvideo_ioctl(struct file *file, unsigned int cmd,
+ 	return ret;
+ }
+ 
++/*
++ * /proc/stb: Enigma2 sets the aspect of the screen, the fit and the video
++ * window here and reads the attributes of the stream. The directory comes
++ * with the Enigma2 OSD of meson-drm.
++ */
++enum dv_proc_id {
++	DV_PROC_ASPECT,
++	DV_PROC_ASPECT_CHOICES,
++	DV_PROC_POLICY,
++	DV_PROC_POLICY_CHOICES,
++	DV_PROC_POLICY2,
++	DV_PROC_POLICY2_CHOICES,
++	DV_PROC_XRES,
++	DV_PROC_YRES,
++	DV_PROC_STREAM_ASPECT,
++	DV_PROC_FRAMERATE,
++	DV_PROC_PROGRESSIVE,
++	DV_PROC_DST_LEFT,
++	DV_PROC_DST_TOP,
++	DV_PROC_DST_WIDTH,
++	DV_PROC_DST_HEIGHT,
++	DV_PROC_DST_APPLY,
++};
++
++static const struct {
++	const char *path;
++	enum dv_proc_id id;
++	umode_t mode;
++} dv_proc_entries[] = {
++	{ "stb/video/aspect", DV_PROC_ASPECT, 0644 },
++	{ "stb/video/aspect_choices", DV_PROC_ASPECT_CHOICES, 0444 },
++	{ "stb/video/policy", DV_PROC_POLICY, 0644 },
++	{ "stb/video/policy_choices", DV_PROC_POLICY_CHOICES, 0444 },
++	{ "stb/video/policy2", DV_PROC_POLICY2, 0644 },
++	{ "stb/video/policy2_choices", DV_PROC_POLICY2_CHOICES, 0444 },
++	{ "stb/vmpeg/0/xres", DV_PROC_XRES, 0444 },
++	{ "stb/vmpeg/0/yres", DV_PROC_YRES, 0444 },
++	{ "stb/vmpeg/0/aspect", DV_PROC_STREAM_ASPECT, 0444 },
++	{ "stb/vmpeg/0/framerate", DV_PROC_FRAMERATE, 0444 },
++	{ "stb/vmpeg/0/progressive", DV_PROC_PROGRESSIVE, 0444 },
++	{ "stb/vmpeg/0/dst_left", DV_PROC_DST_LEFT, 0644 },
++	{ "stb/vmpeg/0/dst_top", DV_PROC_DST_TOP, 0644 },
++	{ "stb/vmpeg/0/dst_width", DV_PROC_DST_WIDTH, 0644 },
++	{ "stb/vmpeg/0/dst_height", DV_PROC_DST_HEIGHT, 0644 },
++	{ "stb/vmpeg/0/dst_apply", DV_PROC_DST_APPLY, 0644 },
++};
++
++static const char * const dv_tv_names[] = {
++	[VIDEO_FORMAT_4_3] = "4:3",
++	[VIDEO_FORMAT_16_9] = "16:9",
++	[TV_ANY] = "any",
++};
++
++/*
++ * The fit by the names of the Broadcom drivers Enigma2 was made for.
++ * policy2 is for pictures wider than the screen, policy for narrower ones,
++ * and there "panscan" means bars left and right, "letterbox" filling the
++ * screen; Enigma2 shows them as Pillarbox and Pan&scan.
++ */
++static const char * const dv_fit_wide_names[] = {
++	[DV_FIT_BARS] = "letterbox",
++	[DV_FIT_CROP] = "panscan",
++	[DV_FIT_STRETCH] = "bestfit",
++};
++
++static const char * const dv_fit_narrow_names[] = {
++	[DV_FIT_BARS] = "panscan",
++	[DV_FIT_CROP] = "letterbox",
++	[DV_FIT_STRETCH] = "bestfit",
++};
++
++static DEFINE_MUTEX(dv_proc_lock);
++
++static int dv_proc_show(struct seq_file *m, void *v)
++{
++	struct dreamvideo *dev = &dreamvideo;
++	enum dv_proc_id id = (uintptr_t)m->private;
++	struct dreamvideo_info info;
++	enum dv_fit wide, narrow;
++	unsigned long flags;
++	int tv, win[4];
++	bool valid;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	info = dev->info;
++	valid = dev->info_valid;
++	tv = dev->tv_format;
++	wide = dev->fit_wide;
++	narrow = dev->fit_narrow;
++	memcpy(win, dev->win_set, sizeof(win));
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	switch (id) {
++	case DV_PROC_ASPECT:
++		seq_printf(m, "%s\n", dv_tv_names[tv]);
++		break;
++	case DV_PROC_ASPECT_CHOICES:
++		seq_puts(m, "4:3 16:9 any\n");
++		break;
++	case DV_PROC_POLICY:
++		seq_printf(m, "%s\n", dv_fit_narrow_names[narrow]);
++		break;
++	case DV_PROC_POLICY2:
++		seq_printf(m, "%s\n", dv_fit_wide_names[wide]);
++		break;
++	case DV_PROC_POLICY_CHOICES:
++	case DV_PROC_POLICY2_CHOICES:
++		seq_puts(m, "letterbox panscan bestfit\n");
++		break;
++	case DV_PROC_XRES:
++		seq_printf(m, "%x\n", valid ? info.width : 0);
++		break;
++	case DV_PROC_YRES:
++		seq_printf(m, "%x\n", valid ? info.height : 0);
++		break;
++	case DV_PROC_STREAM_ASPECT:
++		/* the aspect_ratio_information codes of MPEG: 2 4:3, 3 16:9 */
++		seq_printf(m, "%x\n", !valid ? 0 :
++			   info.aspect == VIDEO_FORMAT_4_3 ? 2 : 3);
++		break;
++	case DV_PROC_FRAMERATE:
++		seq_printf(m, "%u\n", valid ? info.frame_rate : 0);
++		break;
++	case DV_PROC_PROGRESSIVE:
++		seq_printf(m, "%x\n", valid && info.progressive > 0);
++		break;
++	case DV_PROC_DST_LEFT:
++	case DV_PROC_DST_TOP:
++	case DV_PROC_DST_WIDTH:
++	case DV_PROC_DST_HEIGHT:
++		seq_printf(m, "%x\n", win[id - DV_PROC_DST_LEFT]);
++		break;
++	case DV_PROC_DST_APPLY:
++		seq_puts(m, "0\n");
++		break;
++	}
++
++	return 0;
++}
++
++static int dv_proc_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, dv_proc_show, pde_data(inode));
++}
++
++/* the index of @value in @names, -1 if it is not there */
++static int dv_proc_match(const char *value, const char * const *names,
++			 int n)
++{
++	int i;
++
++	for (i = 0; i < n; i++)
++		if (!strcmp(value, names[i]))
++			return i;
++	return -1;
++}
++
++static ssize_t dv_proc_write(struct file *file, const char __user *ubuf,
++			     size_t len, loff_t *ppos)
++{
++	struct dreamvideo *dev = &dreamvideo;
++	enum dv_proc_id id = (uintptr_t)pde_data(file_inode(file));
++	unsigned long flags;
++	char buf[16], *v;
++	int i = -1;
++	u32 num = 0;
++
++	if (!len || len >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++	buf[len] = '\0';
++	v = strim(buf);
++
++	switch (id) {
++	case DV_PROC_ASPECT:
++		i = dv_proc_match(v, dv_tv_names, ARRAY_SIZE(dv_tv_names));
++		break;
++	case DV_PROC_POLICY:
++		i = dv_proc_match(v, dv_fit_narrow_names,
++				  ARRAY_SIZE(dv_fit_narrow_names));
++		break;
++	case DV_PROC_POLICY2:
++		i = dv_proc_match(v, dv_fit_wide_names,
++				  ARRAY_SIZE(dv_fit_wide_names));
++		break;
++	case DV_PROC_DST_LEFT:
++	case DV_PROC_DST_TOP:
++	case DV_PROC_DST_WIDTH:
++	case DV_PROC_DST_HEIGHT:
++		if (kstrtou32(v, 16, &num) || num > 4 * WIN_W)
++			return -EINVAL;
++		i = 0;
++		break;
++	case DV_PROC_DST_APPLY:
++		i = 0;
++		break;
++	default:
++		return -EPERM;
++	}
++	/* the other stretch modes of the Broadcom drivers */
++	if (i < 0 && (id == DV_PROC_POLICY || id == DV_PROC_POLICY2) &&
++	    (!strcmp(v, "nonlinear") || !strcmp(v, "scale") ||
++	     !strcmp(v, "auto") || !strcmp(v, "full")))
++		i = DV_FIT_STRETCH;
++	if (i < 0)
++		return -EINVAL;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	switch (id) {
++	case DV_PROC_ASPECT:
++		dev->tv_format = i;
++		break;
++	case DV_PROC_POLICY:
++		dev->fit_narrow = i;
++		break;
++	case DV_PROC_POLICY2:
++		dev->fit_wide = i;
++		break;
++	case DV_PROC_DST_APPLY:
++		memcpy(dev->win, dev->win_set, sizeof(dev->win));
++		break;
++	default:
++		dev->win_set[id - DV_PROC_DST_LEFT] = num;
++		break;
++	}
++	dev->window_dirty = true;
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	return len;
++}
++
++static const struct proc_ops dv_proc_ops = {
++	.proc_open = dv_proc_open,
++	.proc_read = seq_read,
++	.proc_write = dv_proc_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++/* at load and again at the first service, meson-drm may come later */
++static void dv_proc_create(struct dreamvideo *dev)
++{
++	struct proc_dir_entry *vmpeg;
++	int i;
++
++	mutex_lock(&dv_proc_lock);
++	if (dev->proc_done)
++		goto out;
++	vmpeg = proc_mkdir("stb/vmpeg", NULL);
++	if (!vmpeg)
++		goto out;
++	if (!proc_mkdir("0", vmpeg)) {
++		proc_remove(vmpeg);
++		goto out;
++	}
++	for (i = 0; i < ARRAY_SIZE(dv_proc_entries); i++)
++		if (!proc_create_data(dv_proc_entries[i].path,
++				      dv_proc_entries[i].mode, NULL,
++				      &dv_proc_ops,
++				      (void *)(uintptr_t)dv_proc_entries[i].id))
++			pr_warn("dreamvideo: no /proc/%s\n",
++				dv_proc_entries[i].path);
++	dev->proc_done = true;
++out:
++	mutex_unlock(&dv_proc_lock);
++}
++
++static void dv_proc_remove(struct dreamvideo *dev)
++{
++	int i;
++
++	if (!dev->proc_done)
++		return;
++	for (i = 0; i < ARRAY_SIZE(dv_proc_entries); i++)
++		if (strncmp(dv_proc_entries[i].path, "stb/vmpeg/", 10))
++			remove_proc_entry(dv_proc_entries[i].path, NULL);
++	remove_proc_subtree("stb/vmpeg", NULL);
++}
++
+ static const struct file_operations dreamvideo_fops = {
+ 	.owner = THIS_MODULE,
+ 	.open = dreamvideo_open,
+@@ -1342,9 +1692,11 @@ static int __init dreamvideo_init(void)
+ 	INIT_LIST_HEAD(&dev->done);
+ 	dev->state.play_state = VIDEO_STOPPED;
+ 	dev->state.source = VIDEO_SOURCE_DEMUX;
+-	dev->display_format = clamp(display_format, 0, DISPLAY_STRETCH);
++	dv_set_display_format(dev, clamp(display_format, 0, DISPLAY_STRETCH));
+ 	dev->tv_format = tv_format == VIDEO_FORMAT_4_3 ? VIDEO_FORMAT_4_3 :
+-							 VIDEO_FORMAT_16_9;
++			 tv_format == TV_ANY ? TV_ANY : VIDEO_FORMAT_16_9;
++	dev->win[2] = dev->win_set[2] = WIN_W;
++	dev->win[3] = dev->win_set[3] = WIN_H;
+ 
+ 	buf = vmalloc(FIFO_SIZE);
+ 	if (!buf)
+@@ -1365,6 +1717,7 @@ static int __init dreamvideo_init(void)
+ 	ret = dmxdev_av_sink_register(DMXDEV_AV_VIDEO, &dreamvideo_sink);
+ 	if (ret)
+ 		goto err_misc;
++	dv_proc_create(dev);
+ 
+ 	return 0;
+ 
+@@ -1381,6 +1734,7 @@ static void __exit dreamvideo_exit(void)
+ {
+ 	struct dreamvideo *dev = &dreamvideo;
+ 
++	dv_proc_remove(dev);
+ 	dmxdev_av_sink_unregister(DMXDEV_AV_VIDEO, &dreamvideo_sink);
+ 	misc_deregister(&dev->misc);
+ 	timer_shutdown_sync(&dev->room_timer);

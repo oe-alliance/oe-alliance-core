@@ -6,7 +6,7 @@ HOMEPAGE = "https://github.com/chewitt/ffmpeg"
 LICENSE = "GPL-3.0-or-later"
 LIC_FILES_CHKSUM = "file://COPYING.GPLv3;md5=d32239bcb673463ab874e80d47fae504"
 
-COMPATIBLE_MACHINE = "^wetekplay2$"
+COMPATIBLE_MACHINE = "^wetek-gxbb$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 # Same branch and revision as the private ffmpeg of wetek-dreamvideod

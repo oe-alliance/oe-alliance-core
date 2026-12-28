@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Mon, 14 Dec 2026 20:00:00 +0000
+Subject: [PATCH] media: dvbdev: treat the SC2 demux as the adapter 0 demux
+
+On the GT Combo kernels adapter 0 is kept for the hardware demux and its
+frontends are listed in /proc/bus/nim_sockets, both matched by the SM1
+compatible. The SC2 demux has its own compatible: it became adapter 1 and
+its frontends were not listed, so gtx_vtuner never added the USB and
+network tuners on S905X4 boxes (amlx4sd), and Enigma2 found no socket for
+them.
+---
+--- a/drivers/media/dvb-core/dvbdev.c
++++ b/drivers/media/dvb-core/dvbdev.c
+@@ -102,12 +102,18 @@
+ static struct proc_dir_entry *gtx_nim_proc;
+ static struct dvb_device *gtx_nims[DVB_MAX_IDS]; /* protected by minor_rwsem */
+ 
++/* The hardware demux owns adapter 0: the SM1 one or the SC2 one. */
++static bool gtx_is_hw_demux(struct device *dev)
++{
++	return dev && (of_device_is_compatible(dev->of_node, "amlogic, dvb-demux") ||
++		       of_device_is_compatible(dev->of_node, "amlogic sc2, dvb-demux"));
++}
++
+ static void gtx_nim_register(struct dvb_device *dev)
+ {
+ 	struct device *parent = dev->adapter->device;
+ 
+-	if (!gtx_nim_proc || dev->type != DVB_DEVICE_FRONTEND || !parent ||
+-	    !of_device_is_compatible(parent->of_node, "amlogic, dvb-demux"))
++	if (!gtx_nim_proc || dev->type != DVB_DEVICE_FRONTEND || !gtx_is_hw_demux(parent))
+ 		return;
+ 	if (dev->adapter->num != 0) {
+ 		dev_warn_once(parent, "Enigma2 expects onboard DVB adapter 0, got %d\n",
+@@ -993,8 +999,7 @@
+ 			 short *adapter_nums)
+ {
+ 	int i, num;
+-	int first = gtmedia_is_combo() &&
+-		(!device || !of_device_is_compatible(device->of_node, "amlogic, dvb-demux"));
++	int first = gtmedia_is_combo() && !gtx_is_hw_demux(device);
+ 
+ 	mutex_lock(&dvbdev_register_lock);
+ 

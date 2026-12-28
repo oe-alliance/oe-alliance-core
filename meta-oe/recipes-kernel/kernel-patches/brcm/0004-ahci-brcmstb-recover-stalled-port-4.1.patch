@@ -1,0 +1,152 @@
+Subject: [PATCH] ata: ahci_brcmstb: restart a stalled PHY on the first EH retry
+
+A running BCM7252S can lose its internal disk and keep failing to reset
+the link until the receiver is power cycled. Give the affected PHY one
+restart when libata needs another hard reset of an existing SATA disk.
+
+Keep the port frozen and stop its command engine before touching the PHY.
+Leave the shared clock, MDIO settings, other ports and drive power alone.
+Use the normal AHCI reset and libata device revalidation afterwards.
+
+Skip initial discovery, resume, port multipliers and device removal.
+The kernel parameter ahci_brcmstb.recover_phy=0 disables the workaround.
+
+Upstream-Status: Inappropriate [BCM7252S vendor 4.1 port recovery]
+---
+
+diff --git a/drivers/ata/ahci_brcmstb.c b/drivers/ata/ahci_brcmstb.c
+--- a/drivers/ata/ahci_brcmstb.c
++++ b/drivers/ata/ahci_brcmstb.c
+@@ -80,12 +80,27 @@
+ 	BRCM_AHCI_QUIRK_SKIP_PHY_ENABLE	= BIT(1),
+ };
+ 
++static bool recover_phy = true;
++module_param(recover_phy, bool, 0644);
++MODULE_PARM_DESC(recover_phy, "Restart a stalled SATA PHY on a libata retry");
++
+ struct brcm_ahci_priv {
+ 	struct device *dev;
+ 	void __iomem *top_ctrl;
+ 	u32 port_mask;
+ 	struct clk *clk;
+ 	u32 quirks;
++	unsigned int hardresets[SATA_TOP_MAX_PHYS];
++};
++
++static int brcm_ahci_hardreset(struct ata_link *link, unsigned int *class,
++			       unsigned long deadline);
++static void brcm_ahci_error_handler(struct ata_port *ap);
++
++static struct ata_port_operations brcm_ahci_ops = {
++	.inherits	= &ahci_platform_ops,
++	.hardreset	= brcm_ahci_hardreset,
++	.error_handler	= brcm_ahci_error_handler,
+ };
+ 
+ static const struct ata_port_info ahci_brcm_port_info = {
+@@ -94,7 +109,7 @@
+ 	.link_flags	= ATA_LFLAG_NO_DB_DELAY,
+ 	.pio_mask	= ATA_PIO4,
+ 	.udma_mask	= ATA_UDMA6,
+-	.port_ops	= &ahci_platform_ops,
++	.port_ops	= &brcm_ahci_ops,
+ };
+ 
+ static inline u32 brcm_sata_readreg(void __iomem *addr)
+@@ -181,7 +196,8 @@
+ 	udelay(20);
+ }
+ 
+-static void brcm_sata_phy_disable(struct brcm_ahci_priv *priv, int port)
++static void brcm_sata_phy_disable(struct brcm_ahci_priv *priv, int port,
++				  bool reset_mdio)
+ {
+ 	void __iomem *phyctrl = priv->top_ctrl + SATA_TOP_CTRL_PHY_CTRL +
+ 				(port * SATA_TOP_CTRL_PHY_OFFS);
+@@ -194,9 +210,11 @@
+ 	/* power-off the PHY digital logic */
+ 	p = phyctrl + SATA_TOP_CTRL_PHY_CTRL_2;
+ 	reg = brcm_sata_readreg(p);
+-	reg |= (SATA_TOP_CTRL_2_SW_RST_MDIOREG | SATA_TOP_CTRL_2_SW_RST_OOB |
+-		SATA_TOP_CTRL_2_SW_RST_RX | SATA_TOP_CTRL_2_SW_RST_TX |
+-		SATA_TOP_CTRL_2_PHY_GLOBAL_RESET);
++	/* Preserve the PHY driver's MDIO settings during live recovery. */
++	if (reset_mdio)
++		reg |= SATA_TOP_CTRL_2_SW_RST_MDIOREG;
++	reg |= SATA_TOP_CTRL_2_SW_RST_OOB | SATA_TOP_CTRL_2_SW_RST_RX |
++	       SATA_TOP_CTRL_2_SW_RST_TX | SATA_TOP_CTRL_2_PHY_GLOBAL_RESET;
+ 	brcm_sata_writereg(reg, p);
+ 
+ 	/* set PHY_DEFAULT_POWER_STATE */
+@@ -204,6 +222,61 @@
+ 	reg = brcm_sata_readreg(p);
+ 	reg |= SATA_TOP_CTRL_1_PHY_DEFAULT_POWER_STATE;
+ 	brcm_sata_writereg(reg, p);
++	(void)brcm_sata_readreg(p);
++}
++
++static void brcm_ahci_error_handler(struct ata_port *ap)
++{
++	struct ahci_host_priv *hpriv = ap->host->private_data;
++	struct brcm_ahci_priv *priv = hpriv->plat_data;
++
++	/* Repeated EH passes for one SCSI error share the same budget. */
++	if (ap->port_no < SATA_TOP_MAX_PHYS && ap->eh_tries == ATA_EH_MAX_TRIES)
++		priv->hardresets[ap->port_no] = 0;
++	ahci_error_handler(ap);
++}
++
++static int brcm_ahci_hardreset(struct ata_link *link, unsigned int *class,
++			       unsigned long deadline)
++{
++	struct ata_port *ap = link->ap;
++	struct ahci_host_priv *hpriv = ap->host->private_data;
++	struct brcm_ahci_priv *priv = hpriv->plat_data;
++	unsigned int port = ap->port_no;
++	unsigned int flags = READ_ONCE(ap->pflags);
++
++	/* Only a previously configured, directly attached disk in live EH. */
++	if (!READ_ONCE(recover_phy) || port >= SATA_TOP_MAX_PHYS ||
++	    !(priv->port_mask & BIT(port)) ||
++	    (priv->quirks & BRCM_AHCI_QUIRK_SKIP_PHY_ENABLE) ||
++	    link != &ap->link || sata_pmp_attached(ap) ||
++	    link->device->class != ATA_DEV_ATA ||
++	    (link->device->flags & (ATA_DFLAG_DETACH | ATA_DFLAG_DETACHED)) ||
++	    (link->eh_context.i.flags & ATA_EHI_NO_AUTOPSY) ||
++	    !(flags & ATA_PFLAG_FROZEN) || !(flags & ATA_PFLAG_RESETTING) ||
++	    (flags & (ATA_PFLAG_INITIALIZING | ATA_PFLAG_LOADING |
++		      ATA_PFLAG_UNLOADING | ATA_PFLAG_SUSPENDED |
++		      ATA_PFLAG_PM_PENDING)))
++		goto reset;
++
++	/* Let libata try COMRESET first. Escalate only on its first retry. */
++	if (++priv->hardresets[port] != 2)
++		goto reset;
++
++	if (ahci_stop_engine(ap)) {
++		ata_link_warn(link, "DMA engine busy, skipping PHY restart\n");
++		goto reset;
++	}
++
++	/* Only cycle this PHY. Leave the host clock and disk power alone. */
++	ata_link_warn(link, "restarting SATA PHY before hardreset retry\n");
++	brcm_sata_phy_disable(priv, port, false);
++	ata_msleep(ap, 100);
++	brcm_sata_phy_enable(priv, port);
++
++reset:
++	/* AHCI restarts DMA. libata owns the deadline and revalidation. */
++	return ahci_ops.hardreset(link, class, deadline);
+ }
+ 
+ static void brcm_sata_phys_enable(struct brcm_ahci_priv *priv)
+@@ -221,7 +294,7 @@
+ 
+ 	for (i = 0; i < SATA_TOP_MAX_PHYS; i++)
+ 		if (priv->port_mask & BIT(i))
+-			brcm_sata_phy_disable(priv, i);
++			brcm_sata_phy_disable(priv, i, true);
+ }
+ 
+ static u32 brcm_ahci_get_portmask(struct platform_device *pdev,

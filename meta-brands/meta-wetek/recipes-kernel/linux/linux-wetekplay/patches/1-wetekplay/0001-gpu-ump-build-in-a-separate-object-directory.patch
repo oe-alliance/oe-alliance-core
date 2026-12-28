@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 21:21:56 +0000
+Subject: [PATCH 09/48] gpu: ump: build in a separate object directory
+
+---
+ drivers/amlogic/gpu/ump/Kbuild | 15 +++++----------
+ 1 file changed, 5 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/amlogic/gpu/ump/Kbuild b/drivers/amlogic/gpu/ump/Kbuild
+index d58ede2c..b52285cb 100644
+--- a/drivers/amlogic/gpu/ump/Kbuild
++++ b/drivers/amlogic/gpu/ump/Kbuild
+@@ -15,14 +15,9 @@ CONFIG ?= aml-meson-m400-1
+ 
+ 
+ # Validate selected config
+-ifneq ($(shell [ -d $(src)/arch-$(CONFIG) ] && [ -f  $(src)/arch-$(CONFIG)/config.h ] && echo "OK"), OK)
++ifneq ($(shell [ -f $(srctree)/$(src)/arch-$(CONFIG)/config.h ] && echo "OK"), OK)
+ $(warning Current directory is $(src))
+ $(error No configuration found for config $(CONFIG). Check that arch-$(CONFIG)/config.h exists)
+-else
+-# Link arch to the selected arch-config directory
+-$(shell [ -L $(src)/arch ] && rm $(src)/arch)
+-$(shell ln -sf arch-$(CONFIG) $(src)/arch)
+-$(shell touch $(src)/arch/config.h)
+ endif
+ 
+ UDD_FILE_PREFIX = ../mali/
+@@ -55,7 +50,7 @@ endif
+ ccflags-y += -DSVN_REV=$(SVN_REV)
+ ccflags-y += -DSVN_REV_STRING=\"$(DRIVER_REV)\"
+ 
+-ccflags-y += -I$(src) -I$(src)/common -I$(src)/linux -I$(src)/../mali/common -I$(src)/../mali/linux -I$(src)/../ump/include/ump
++ccflags-y += -I$(srctree)/$(src) -I$(srctree)/$(src)/common -I$(srctree)/$(src)/linux -I$(srctree)/$(src)/../mali/common -I$(srctree)/$(src)/../mali/linux -I$(srctree)/$(src)/../ump/include/ump
+ ccflags-y += -DMALI_STATE_TRACKING=0
+ ccflags-y += -DMALI_ENABLE_CPU_CYCLES=0
+ ccflags-$(CONFIG_UMP_DEBUG) += -DDEBUG
+@@ -64,10 +59,10 @@ ccflags-$(CONFIG_UMP_DEBUG) += -DDEBUG
+ # The ARM proprietary product will only include the license/proprietary directory
+ # The GPL product will only include the license/gpl directory
+ 
+-ifeq ($(wildcard $(src)/linux/license/gpl/*),)
+-ccflags-y += -I$(src)/linux/license/proprietary -I$(src)/../mali/linux/license/proprietary
++ifeq ($(wildcard $(srctree)/$(src)/linux/license/gpl/*),)
++ccflags-y += -I$(srctree)/$(src)/linux/license/proprietary -I$(srctree)/$(src)/../mali/linux/license/proprietary
+ else
+-ccflags-y += -I$(src)/linux/license/gpl -I$(src)/../mali/linux/license/gpl
++ccflags-y += -I$(srctree)/$(src)/linux/license/gpl -I$(srctree)/$(src)/../mali/linux/license/gpl
+ endif
+ 
+ 

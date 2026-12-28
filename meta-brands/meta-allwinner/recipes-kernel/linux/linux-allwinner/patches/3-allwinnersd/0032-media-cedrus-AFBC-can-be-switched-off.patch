@@ -1,0 +1,47 @@
+From 2c944348e0499f9b540dc63d533269d50916caeb Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 13:29:34 +0000
+Subject: [PATCH] media: cedrus: AFBC can be switched off
+
+AFBC output of H.265 and VP9 is what readers that know it take first.
+The parameter afbc (default on) takes it out of the formats, for a reader
+whose display path has no AFBC decoder, or to compare with the linear
+output. Applies to the next stream.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus_video.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+index 2edbea088..ace0fff20 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+@@ -145,6 +145,15 @@ static bool cedrus_p010;
+ module_param_named(p010, cedrus_p010, bool, 0644);
+ MODULE_PARM_DESC(p010, "offer P010 for 10-bit pictures (default: off, NV12)");
+ 
++/*
++ * AFBC output of H.265 and VP9, which readers that know it take first.
++ * Off, they get the linear formats: for a reader whose display path has
++ * no AFBC decoder, or to compare. Applies to the next stream.
++ */
++static bool cedrus_afbc = true;
++module_param_named(afbc, cedrus_afbc, bool, 0644);
++MODULE_PARM_DESC(afbc, "offer AFBC for H.265 and VP9 (default: on)");
++
+ static bool cedrus_format_is_valid(struct cedrus_ctx *ctx,
+ 				   const struct cedrus_format *fmt,
+ 				   u32 directions)
+@@ -155,6 +164,8 @@ static bool cedrus_format_is_valid(struct cedrus_ctx *ctx,
+ 
+ 	if (fmt->pixelformat == V4L2_PIX_FMT_P010 && !cedrus_p010)
+ 		return false;
++	if (cedrus_is_afbc_format(fmt->pixelformat) && !READ_ONCE(cedrus_afbc))
++		return false;
+ 
+ 	if (fmt->depth && fmt->depth != ctx->bit_depth)
+ 		return false;
+-- 
+2.43.0
+

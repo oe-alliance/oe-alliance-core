@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 18:31:28 +0000
+Subject: [PATCH] stb: volume through the ALSA Master control on more boxes
+
+The first WeTek Play has the software audio service of the Amlogic boxes: the
+volume is the Master control of ALSA. Its DVB audio device takes AUDIO_SET_MIXER
+and does nothing, so the volume keys had no effect.
+---
+ cmake/platform/linux/stb.cmake                 | 2 +-
+ xbmc/application/ApplicationVolumeHandling.cpp | 8 ++++----
+ xbmc/cores/AudioEngine/Sinks/AESinkSTB.cpp     | 4 ++--
+ xbmc/cores/AudioEngine/Sinks/AESinkSTB.h       | 2 +-
+ 4 files changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/cmake/platform/linux/stb.cmake b/cmake/platform/linux/stb.cmake
+index 814bb4dcf11..4ceb80361a3 100644
+--- a/cmake/platform/linux/stb.cmake
++++ b/cmake/platform/linux/stb.cmake
+@@ -56,7 +56,7 @@ elseif(WITH_PLATFORM STREQUAL "mali-cortexa15")
+   list(APPEND DEPLIBS EGL GLESv2 mali)
+ elseif(WITH_PLATFORM STREQUAL "mali-cortexa9")
+   set(CPU cortexa9)
+-  list(APPEND PLATFORM_DEFINES "-DTARGET_POSIX -DTARGET_LINUX -D_LINUX -DTARGET_STB -DTARGET_STB_EXTEND -DTARGET_MALI")
++  list(APPEND PLATFORM_DEFINES "-DTARGET_POSIX -DTARGET_LINUX -D_LINUX -DTARGET_STB -DTARGET_STB_EXTEND -DTARGET_MALI -DTARGET_STB_ALSA_VOLUME")
+   list(APPEND DEPLIBS EGL GLESv2)
+ elseif(WITH_PLATFORM STREQUAL "edision-cortexa15")
+   list(APPEND PLATFORM_DEFINES "-DTARGET_POSIX -DTARGET_LINUX -D_LINUX -DTARGET_STB -DTARGET_STB_EXTEND -DTARGET_V3D -DTARGET_EDISION")
+diff --git a/xbmc/application/ApplicationVolumeHandling.cpp b/xbmc/application/ApplicationVolumeHandling.cpp
+index 771cccc4cb8..15375210d37 100644
+--- a/xbmc/application/ApplicationVolumeHandling.cpp
++++ b/xbmc/application/ApplicationVolumeHandling.cpp
+@@ -30,7 +30,7 @@
+ 
+ #include <cmath>
+ #include <cstdlib>
+-#if defined(TARGET_AMLOGIC)
++#if defined(TARGET_AMLOGIC) || defined(TARGET_STB_ALSA_VOLUME)
+ #include <alsa/asoundlib.h>
+ #else
+ #include <fcntl.h>
+@@ -58,7 +58,7 @@ bool ReadInitialPercentage(const char* name, float& result)
+   return true;
+ }
+ 
+-#if defined(TARGET_AMLOGIC)
++#if defined(TARGET_AMLOGIC) || defined(TARGET_STB_ALSA_VOLUME)
+ bool SetStbAlsaVolume(float volume)
+ {
+   constexpr const char* cards[] = {"default", "hw:0"};
+@@ -131,7 +131,7 @@ bool SetStbDvbVolume(float volume)
+ 
+ bool SetStbPlatformVolume(float volume)
+ {
+-#if defined(HAVE_STBPLAYER) && !defined(TARGET_AMLOGIC)
++#if defined(HAVE_STBPLAYER) && !(defined(TARGET_AMLOGIC) || defined(TARGET_STB_ALSA_VOLUME))
+   // The DVB sink applies volume through its exclusive audio0 handle.
+   if (CAESinkSTB::IsSelected())
+     return false;
+@@ -143,7 +143,7 @@ bool SetStbPlatformVolume(float volume)
+   if (std::getenv("KODI_STB_SOFTWARE_VOLUME") != nullptr)
+     return false;
+ 
+-#if defined(TARGET_AMLOGIC)
++#if defined(TARGET_AMLOGIC) || defined(TARGET_STB_ALSA_VOLUME)
+   return SetStbAlsaVolume(volume);
+ #else
+   return SetStbDvbVolume(volume);
+diff --git a/xbmc/cores/AudioEngine/Sinks/AESinkSTB.cpp b/xbmc/cores/AudioEngine/Sinks/AESinkSTB.cpp
+index 8c8adcecb32..111ca862c52 100644
+--- a/xbmc/cores/AudioEngine/Sinks/AESinkSTB.cpp
++++ b/xbmc/cores/AudioEngine/Sinks/AESinkSTB.cpp
+@@ -394,7 +394,7 @@ void CAESinkSTB::Flush()
+       stbp_audio_close(m_device);
+       if (stbp_audio_open(m_device, &config) != STBP_OK)
+         CLog::LogF(LOGERROR, "failed to reset PCM sample clock");
+-#if !defined(TARGET_AMLOGIC)
++#if !(defined(TARGET_AMLOGIC) || defined(TARGET_STB_ALSA_VOLUME))
+       SetVolume(m_volume);
+ #endif
+     }
+@@ -408,7 +408,7 @@ void CAESinkSTB::Flush()
+   m_pcmFrames = 0;
+ }
+ 
+-#if !defined(TARGET_AMLOGIC)
++#if !(defined(TARGET_AMLOGIC) || defined(TARGET_STB_ALSA_VOLUME))
+ void CAESinkSTB::SetVolume(float volume)
+ {
+   m_volume = volume;
+diff --git a/xbmc/cores/AudioEngine/Sinks/AESinkSTB.h b/xbmc/cores/AudioEngine/Sinks/AESinkSTB.h
+index 1709725eb89..48b30dd7dc6 100644
+--- a/xbmc/cores/AudioEngine/Sinks/AESinkSTB.h
++++ b/xbmc/cores/AudioEngine/Sinks/AESinkSTB.h
+@@ -42,7 +42,7 @@ public:
+   void GetDelay(AEDelayStatus& status) override;
+   void Drain() override;
+   void Flush() override;
+-#if !defined(TARGET_AMLOGIC)
++#if !(defined(TARGET_AMLOGIC) || defined(TARGET_STB_ALSA_VOLUME))
+   bool HasVolume() override { return true; }
+   void SetVolume(float volume) override;
+ #endif

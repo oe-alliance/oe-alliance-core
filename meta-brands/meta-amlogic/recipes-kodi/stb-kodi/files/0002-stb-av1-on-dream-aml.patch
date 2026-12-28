@@ -1,0 +1,19 @@
+From: atvcaptain <openatv@gmail.com>
+Subject: [PATCH] Hand AV1 to the STB backend
+
+The dream-aml backend decodes AV1 on S905X4 receivers (amlx4sd). Backends
+without it leave the codec out of their capabilities and Kodi keeps decoding
+AV1 with FFmpeg.
+
+Upstream-Status: Pending
+
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecSTB.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecSTB.cpp
+@@ -146,6 +146,8 @@
+     case AV_CODEC_ID_VP9:
+       return STBP_CODEC_VP9;
++    case AV_CODEC_ID_AV1:
++      return STBP_CODEC_AV1;
+     case AV_CODEC_ID_VP6:
+     case AV_CODEC_ID_VP6F:
+     case AV_CODEC_ID_VP6A:

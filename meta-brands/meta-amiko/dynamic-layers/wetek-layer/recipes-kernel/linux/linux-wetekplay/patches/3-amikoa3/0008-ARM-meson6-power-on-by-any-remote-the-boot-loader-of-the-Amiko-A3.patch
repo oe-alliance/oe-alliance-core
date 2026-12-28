@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 13:41:01 +0000
+Subject: [PATCH 08/17] ARM: meson6: power on by any remote: the boot loader of
+ the Amiko A3
+
+Its program for the ARC core comes from another compiler: the wait loop reads
+the frame in a function. Also keys from the device tree, for a receiver with
+codes of its own.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/mach-meson6/ir_wake.c | 105 +++++++++++++++++++++++++--------
+ 1 file changed, 82 insertions(+), 23 deletions(-)
+
+diff --git a/arch/arm/mach-meson6/ir_wake.c b/arch/arm/mach-meson6/ir_wake.c
+index 71524692..13ec0d3a 100644
+--- a/arch/arm/mach-meson6/ir_wake.c
++++ b/arch/arm/mach-meson6/ir_wake.c
+@@ -24,6 +24,7 @@
+ 
+ #include <linux/bug.h>
+ #include <linux/kernel.h>
++#include <linux/of.h>
+ #include <linux/string.h>
+ #include <linux/types.h>
+ #include <asm/barrier.h>
+@@ -52,17 +53,27 @@
+ /* the first instructions of the image: j 0x228 */
+ static const u16 vector[] = { 0x2020, 0x0f80, 0x0000, 0x0228 };
+ 
+-/* the wait loop, from where it reads the frame */
+-static const u16 loop_read[] = {
++/*
++ * The wait loop, from where the jump to the comparison replaces eight bytes to
++ * where the vendor compares the key. The boot loaders come from different
++ * compilers.
++ */
++#define JUMP_SIZE		8
++
++/* of the WeTek Play: the frame is read here */
++static const u16 play_loop[] = {
+ 	0x1600, 0x7802, 0xc810, 0x0494,		/* ld.di r2,[0xc8100494] */
+-};
+-static const u16 loop_compare[] = {
+ 	0xba30,					/* lsr_s r2,r2,16 */
+ 	0xbac7,					/* bmsk_s r2,r2,7 */
+ 	0x228c,					/* cmp r2,<key> */
+ };
+-/* cmp r2,<key>; bne.d <loop>; cmp r2,<key> */
+-#define LOOP_WAKE		(sizeof(loop_read) + 16)
++
++/* of the Amiko A3: a function has read it to r0 */
++static const u16 a3_loop[] = {
++	0x2841, 0x0400,				/* lsr r0,r0,16 */
++	0x2084, 0x0fc3,				/* and r0,r0,255 */
++	0x0817, 0x0690,				/* breq r0,26,<wake> */
++};
+ 
+ static const u16 loop_jump[] = {
+ 	0x2020, 0x0f80, 0x0000, COMPARE,	/* j COMPARE */
+@@ -71,7 +82,7 @@ static const u16 loop_jump[] = {
+ /* custom and key code of the frame, looked up in the list that a 0 ends */
+ #define COMPARE_ELSE		17
+ #define COMPARE_WAKE		21
+-static const u16 compare[] = {
++static const u16 play_compare[] = {
+ 	0x1600, 0x7802, 0xc810, 0x0494,		/*	ld.di r2,[0xc8100494] */
+ 	0x2253, 0x05c3,				/*	bmsk r3,r2,23 */
+ 	0x208a, 0x0f07,				/*	mov r0,LIST */
+@@ -81,6 +92,28 @@ static const u16 compare[] = {
+ 	0x2020, 0x0f80, 0x0000, 0,		/*	j <the vendor's> */
+ 	0x2020, 0x0f80, 0x0000, 0,		/* 2:	j <wake> */
+ };
++static const u16 a3_compare[] = {
++	0x2053, 0x05c3,				/*	bmsk r3,r0,23 */
++	0x248a, 0x1f07,				/*	mov r12,LIST */
++	0x1404, 0x1401,				/* 1:	ld.ab r1,[r12,4] */
++	0x0919, 0x00c0,				/*	breq r1,r3,2f */
++	0x09f9, 0x8011,				/*	brne r1,0,1b */
++	0x2841, 0x0400,				/*	lsr r0,r0,16 */
++	0x2084, 0x0fc3,				/*	and r0,r0,255 */
++	0x2020, 0x0f80, 0x0000, 0,		/*	j <the vendor's> */
++	0x2020, 0x0f80, 0x0000, 0,		/* 2:	j <wake> */
++};
++
++static const struct firmware_loop {
++	const u16 *loop;
++	size_t size;
++	const u16 *compare;
++	/* where it goes on for a key of the list, from the start of the loop */
++	unsigned int wake;
++} loops[] = {
++	{ play_loop, sizeof(play_loop), play_compare, 24 },
++	{ a3_loop, sizeof(a3_loop), a3_compare, 28 },
++};
+ 
+ static bool is_empty(const u16 *p, size_t size)
+ {
+@@ -90,26 +123,50 @@ static bool is_empty(const u16 *p, size_t size)
+ 	return true;
+ }
+ 
+-/* the place in the image where the wait loop reads the frame, 0 if not found */
+-static unsigned int find_loop(const u8 *image)
++/* the place of the wait loop in the image, 0 if not found */
++static unsigned int find_loop(const u8 *image, const struct firmware_loop **fl)
+ {
+-	unsigned int at;
++	unsigned int at, i;
+ 
+-	for (at = COMPARE_END; at < IMAGE_SIZE - LOOP_WAKE; at += 2) {
++	for (at = COMPARE_END; at < IMAGE_SIZE - 32; at += 2) {
+ 		const u8 *p = image + at;
+ 
+-		if (memcmp(p + sizeof(loop_read), loop_compare,
+-			   sizeof(loop_compare)))
+-			continue;
+-		if (!memcmp(p, loop_read, sizeof(loop_read)) ||
+-		    !memcmp(p, loop_jump, sizeof(loop_jump)))
+-			return at;
++		for (i = 0; i < ARRAY_SIZE(loops); i++) {
++			const u8 *loop = (const u8 *)loops[i].loop;
++
++			*fl = &loops[i];
++			if (memcmp(p + JUMP_SIZE, loop + JUMP_SIZE,
++				   loops[i].size - JUMP_SIZE))
++				continue;
++			if (!memcmp(p, loop, JUMP_SIZE) ||
++			    !memcmp(p, loop_jump, JUMP_SIZE))
++				return at;
++		}
+ 	}
+ 	return 0;
+ }
+ 
++/*
++ * More keys, for a receiver that has codes of its own while the box is off:
++ * "wake-codes", key code << 16 | custom code
++ */
++static int board_codes(u32 *codes, int max)
++{
++	struct device_node *np = of_find_compatible_node(NULL, NULL,
++							 "amlogic,aml_remote");
++	int count = 0;
++
++	while (count < max &&
++	       !of_property_read_u32_index(np, "wake-codes", count,
++					   &codes[count]))
++		count++;
++	of_node_put(np);
++	return count;
++}
++
+ void meson6_ir_wake_prepare(void)
+ {
++	const struct firmware_loop *fl;
+ 	u32 codes[MAX_CODES];
+ 	unsigned int offset, loop = 0, i;
+ 	int count;
+@@ -117,9 +174,11 @@ void meson6_ir_wake_prepare(void)
+ 	u16 *code;
+ 	u32 *list;
+ 
+-	BUILD_BUG_ON(sizeof(compare) != LIST - COMPARE);
++	BUILD_BUG_ON(sizeof(play_compare) != LIST - COMPARE);
++	BUILD_BUG_ON(sizeof(a3_compare) != LIST - COMPARE);
+ 
+-	count = am_remote_power_codes(codes, MAX_CODES);
++	count = board_codes(codes, MAX_CODES);
++	count += am_remote_power_codes(codes + count, MAX_CODES - count);
+ 	if (count <= 0)
+ 		return;
+ 
+@@ -127,7 +186,7 @@ void meson6_ir_wake_prepare(void)
+ 		image = __va(FIRMWARE_START + offset);
+ 		if (memcmp(image, vector, sizeof(vector)))
+ 			continue;
+-		loop = find_loop(image);
++		loop = find_loop(image, &fl);
+ 		if (loop)
+ 			break;
+ 	}
+@@ -143,9 +202,9 @@ void meson6_ir_wake_prepare(void)
+ 	}
+ 
+ 	code = (u16 *)(image + COMPARE);
+-	memcpy(code, compare, sizeof(compare));
+-	code[COMPARE_ELSE] = loop + sizeof(loop_read);
+-	code[COMPARE_WAKE] = loop + LOOP_WAKE;
++	memcpy(code, fl->compare, LIST - COMPARE);
++	code[COMPARE_ELSE] = loop + JUMP_SIZE;
++	code[COMPARE_WAKE] = loop + fl->wake;
+ 	list = (u32 *)(image + LIST);
+ 	for (i = 0; i < count; i++)
+ 		*list++ = codes[i];

@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Mon, 7 Dec 2026 11:00:00 +0000
+Subject: [PATCH] media: dvb-core: dvb_stc: present behind the PCR
+
+The clock followed the PCR without a margin. A broadcast sends an audio
+frame at the audio bitrate, so its last TS packet arrives just before
+its PTS: on the WeTek Play 2 the PES header of RTL HD's AC3 came 28 to
+35 ms ahead of the clock, the complete frame reached dreamaudiod about
+4 ms late. With the TS taps, the decoder and a 21 ms DMA period on top,
+each frame was due on arrival and the PCM output ran in a loop of
+underruns, on free and scrambled services alike. Whether a service got
+there depended on a few ms of the loop's phase, which is why a demux
+reset sometimes cured it.
+
+Run the clock pcr_latency_ms (default 100) behind the PCR in PCR mode.
+Audio and video are presented later together, video arrives 0.7 to 1 s
+ahead and only waits longer. The parameter can be changed at runtime,
+the loop steps to the new offset.
+
+Tested on the WeTek Play 2: before, 23 PCM restarts in 8 s on RTL HD,
+0 with 100 ms of audio delay as the margin. With this patch the clock
+runs 93 to 99 ms behind the PCR, AC3 arrives 125 to 135 ms ahead of it,
+no PCM restart in 20 s on RTL HD and none after nine zaps between
+scrambled and free services; picture runs.
+---
+diff -ru a/drivers/media/dvb-core/dvb_stc.c b/drivers/media/dvb-core/dvb_stc.c
+--- a/drivers/media/dvb-core/dvb_stc.c
++++ b/drivers/media/dvb-core/dvb_stc.c
+@@ -12,6 +12,13 @@
+  * the error drives a critically damped PI loop on the rate. Large errors
+  * and signalled discontinuities make the clock jump and bump the epoch.
+  *
++ * In PCR mode the clock runs pcr_latency_ms behind the PCR. A broadcast
++ * sends an audio frame at the audio bitrate, so its last packet arrives
++ * just before its PTS (the T-STD buffer is small); the decoder, the TS
++ * taps and a DMA period of the PCM output need time on top. Without a
++ * margin each audio frame was due on arrival and the output ran in a
++ * loop of underruns. Video arrives far ahead and only waits longer.
++ *
+  * Internally the clock runs on CLOCK_MONOTONIC_RAW. CLOCK_MONOTONIC follows
+  * the NTP slew, which chrony applies at up to 8 % (83333 ppm by default):
+  * far beyond the +-500 ppm the loop follows, so each slew stepped the clock
+@@ -65,6 +72,11 @@
+ module_param(stc_debug, bool, 0644);
+ MODULE_PARM_DESC(stc_debug, "log every PCR update of the system time clock");
+ 
++static unsigned int pcr_latency_ms = 100;
++module_param(pcr_latency_ms, uint, 0644);
++MODULE_PARM_DESC(pcr_latency_ms,
++		 "presentation delay behind the PCR in ms (default 100)");
++
+ static u64 stc_90k_to_ns(u64 ticks)
+ {
+ 	return div_u64(ticks * 100000, 9);
+@@ -181,7 +193,8 @@
+ 	bool step = false;
+ 	bool jump;
+ 
+-	pcr &= DVB_STC_MASK;
++	pcr = (pcr - (u64)min(READ_ONCE(pcr_latency_ms), 1000U) * 90) &
++	      DVB_STC_MASK;
+ 	time = stc_raw(time);
+ 
+ 	write_seqlock_irqsave(&stc.lock, flags);

@@ -1,0 +1,275 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 23:22:08 +0000
+Subject: [PATCH] drm/sun4i: e2osd: switch the HDMI output off in Enigma2
+ standby
+
+Enigma2 writes "aux" to /proc/stb/avs/0/input when it goes to standby
+and "encoder" when it wakes up or starts. The file was missing, so the
+HDMI output stayed on in standby and the TV kept its picture.
+
+Switch only the HDMI transmitter off, as Enigma2 does on the Amlogic
+boxes: the CRTC keeps its vblanks, which pace the video decoder of the
+mixer (a recording or an EPG refresh in standby).
+
+dw-hdmi gets dw_hdmi_set_output(): it sets the force state the bridge
+already powers by (dw_hdmi_update_power), so the transmitter stays off
+across mode sets and comes back with the last mode. rxsense is not
+followed while forced off; the sink is looked at again when it comes
+back on. sun8i-dw-hdmi passes it on for its encoder.
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi.c | 26 ++++++
+ drivers/gpu/drm/sun4i/sun4i_e2osd.c       | 99 ++++++++++++++++++++++-
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c     | 18 +++++
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h     |  2 +
+ include/drm/bridge/dw_hdmi.h              |  1 +
+ 5 files changed, 144 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+index 8bbf7d2..be41a59 100644
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -3293,6 +3293,32 @@ void dw_hdmi_setup_rx_sense(struct dw_hdmi *hdmi, bool hpd, bool rx_sense)
+ }
+ EXPORT_SYMBOL_GPL(dw_hdmi_setup_rx_sense);
+ 
++/**
++ * dw_hdmi_set_output() - switch the transmitter off, or let it follow the sink
++ * @hdmi: the controller
++ * @enable: false: off; true: on again while a sink is there
++ *
++ * For the standby of a set-top box: the TV loses the signal and goes to
++ * standby itself, while the encoder, the CRTC and their vblanks keep running
++ * for the video decoders. Off outlasts mode sets; on brings back the last
++ * mode. While off, rxsense is not followed: the sink is looked at again here.
++ */
++void dw_hdmi_set_output(struct dw_hdmi *hdmi, bool enable)
++{
++	mutex_lock(&hdmi->mutex);
++	if (enable) {
++		hdmi->force = DRM_FORCE_UNSPECIFIED;
++		hdmi->rxsense = hdmi->phy.ops->read_hpd(hdmi, hdmi->phy.data) ==
++				connector_status_connected;
++	} else {
++		hdmi->force = DRM_FORCE_OFF;
++	}
++	dw_hdmi_update_power(hdmi);
++	dw_hdmi_update_phy_mask(hdmi);
++	mutex_unlock(&hdmi->mutex);
++}
++EXPORT_SYMBOL_GPL(dw_hdmi_set_output);
++
+ static irqreturn_t dw_hdmi_irq(int irq, void *dev_id)
+ {
+ 	struct dw_hdmi *hdmi = dev_id;
+diff --git a/drivers/gpu/drm/sun4i/sun4i_e2osd.c b/drivers/gpu/drm/sun4i/sun4i_e2osd.c
+index 216c188..37c8c1f 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_e2osd.c
++++ b/drivers/gpu/drm/sun4i/sun4i_e2osd.c
+@@ -76,6 +76,7 @@
+ #include <drm/drm_vblank.h>
+ 
+ #include "sun4i_e2osd.h"
++#include "sun8i_dw_hdmi.h"
+ 
+ /* exported by DRM, declared in drm_internal.h only */
+ bool drm_master_internal_acquire(struct drm_device *dev);
+@@ -252,6 +253,8 @@ struct sun4i_e2osd {
+ 	 */
+ 	bool rate_written;
+ 	bool rate_switch;
++	/* avs/0/input "aux": Enigma2 standby, the HDMI transmitter is off */
++	bool output_off;
+ 	struct proc_dir_entry *stb;
+ };
+ 
+@@ -342,6 +345,26 @@ static void e2osd_probe(struct sun4i_e2osd *osd)
+ 	mutex_unlock(&dev->mode_config.mutex);
+ }
+ 
++/*
++ * caller holds osd->lock: the HDMI transmitter off for Enigma2 standby, or on
++ * again. Only the transmitter: the CRTC keeps its vblanks, which pace the
++ * video decoder (a recording or an EPG refresh in standby, the picture at
++ * once after standby).
++ */
++static int e2osd_apply_output(struct sun4i_e2osd *osd)
++{
++#if IS_REACHABLE(CONFIG_DRM_SUN8I_DW_HDMI)
++	struct drm_encoder *encoder;
++
++	if (!osd->connector)
++		return -ENODEV;
++	drm_connector_for_each_possible_encoder(osd->connector, encoder)
++		if (!sun8i_dw_hdmi_set_output(encoder, !osd->output_off))
++			return 0;
++#endif
++	return -ENODEV;
++}
++
+ static int e2osd_mode_index(const char *name)
+ {
+ 	int i;
+@@ -1469,9 +1492,71 @@ static const char *e2osd_chipset(void)
+ 	return "sunxi";
+ }
+ 
++/*
++ * avs/0/input: Enigma2 writes "aux" (or "scart") for standby and "encoder"
++ * when it wakes up or starts.
++ */
++static int e2osd_input_show(struct seq_file *m, void *v)
++{
++	struct sun4i_e2osd *osd = m->private;
++	bool off;
++
++	mutex_lock(&osd->lock);
++	off = osd->output_off;
++	mutex_unlock(&osd->lock);
++	seq_puts(m, off ? "aux\n" : "encoder\n");
++	return 0;
++}
++
++static int e2osd_input_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, e2osd_input_show, pde_data(inode));
++}
++
++static ssize_t e2osd_input_write(struct file *file, const char __user *ubuf,
++				 size_t len, loff_t *ppos)
++{
++	struct sun4i_e2osd *osd = pde_data(file_inode(file));
++	char buf[16], *value;
++	bool off;
++	int ret;
++
++	if (!len || len >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++	buf[len] = '\0';
++	value = strim(buf);
++	if (!strcmp(value, "encoder"))
++		off = false;
++	else if (!strcmp(value, "aux") || !strcmp(value, "scart") ||
++		 !strcmp(value, "off"))
++		off = true;
++	else
++		return -EINVAL;
++
++	mutex_lock(&osd->lock);
++	osd->output_off = off;
++	ret = e2osd_apply_output(osd);
++	/* no connector yet: e2osd_client_hotplug() applies it */
++	if (ret == -ENODEV && !osd->connector)
++		ret = 0;
++	mutex_unlock(&osd->lock);
++
++	return ret ? ret : len;
++}
++
++static const struct proc_ops e2osd_input_ops = {
++	.proc_open = e2osd_input_open,
++	.proc_read = seq_read,
++	.proc_write = e2osd_input_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
+ static int e2osd_proc_create(struct sun4i_e2osd *osd)
+ {
+-	struct proc_dir_entry *info, *video, *audio, *hdmi, *fb;
++	struct proc_dir_entry *info, *video, *audio, *hdmi, *fb, *avs, *avs0;
+ 	char name[32];
+ 	int i;
+ 
+@@ -1483,7 +1568,9 @@ static int e2osd_proc_create(struct sun4i_e2osd *osd)
+ 	audio = proc_mkdir("audio", osd->stb);
+ 	hdmi = proc_mkdir("hdmi", osd->stb);
+ 	fb = proc_mkdir("fb", osd->stb);
+-	if (!info || !video || !audio || !hdmi || !fb)
++	avs = proc_mkdir("avs", osd->stb);
++	avs0 = avs ? proc_mkdir("0", avs) : NULL;
++	if (!info || !video || !audio || !hdmi || !fb || !avs0)
+ 		goto err;
+ 
+ 	if (!proc_create_single_data("model", 0444, info, e2osd_show_str,
+@@ -1531,6 +1618,11 @@ static int e2osd_proc_create(struct sun4i_e2osd *osd)
+ 				      &e2osd_win_ops, osd))
+ 			goto err;
+ 
++	if (!proc_create_data("input", 0644, avs0, &e2osd_input_ops, osd) ||
++	    !proc_create_single_data("input_choices", 0444, avs0,
++				     e2osd_show_str, (void *)"encoder aux"))
++		goto err;
++
+ 	return 0;
+ 
+ err:
+@@ -1593,6 +1685,9 @@ static int e2osd_client_hotplug(struct drm_client_dev *client)
+ 	if (!osd->mode_valid)
+ 		e2osd_initial_mode(osd);
+ 	ret = e2osd_commit(osd);
++	/* standby set before the connector was known */
++	if (osd->output_off)
++		e2osd_apply_output(osd);
+ 	mutex_unlock(&osd->lock);
+ 
+ 	return ret == -EBUSY ? 0 : ret;
+diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+index 70ef9d0..ca5e3f8 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+@@ -223,6 +223,24 @@ static const struct drm_encoder_funcs sun8i_dw_hdmi_encoder_funcs = {
+ 	.destroy = drm_encoder_cleanup,
+ };
+ 
++/*
++ * The HDMI transmitter off or on again for the Enigma2 OSD (standby), the
++ * CRTC keeps running. -ENODEV: @encoder is not one of this driver.
++ */
++int sun8i_dw_hdmi_set_output(struct drm_encoder *encoder, bool enable)
++{
++	struct sun8i_dw_hdmi *hdmi;
++
++	if (encoder->funcs != &sun8i_dw_hdmi_encoder_funcs)
++		return -ENODEV;
++	hdmi = container_of(encoder, struct sun8i_dw_hdmi, encoder);
++	if (!hdmi->hdmi)
++		return -ENODEV;
++	dw_hdmi_set_output(hdmi->hdmi, enable);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(sun8i_dw_hdmi_set_output);
++
+ static const struct drm_encoder_helper_funcs
+ sun8i_dw_hdmi_encoder_helper_funcs = {
+ 	.atomic_mode_set = sun8i_dw_hdmi_encoder_atomic_mode_set,
+diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
+index 3050363..c5fd1b7 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
+@@ -211,6 +211,8 @@ struct sun8i_dw_hdmi {
+ 
+ extern struct platform_driver sun8i_hdmi_phy_driver;
+ 
++int sun8i_dw_hdmi_set_output(struct drm_encoder *encoder, bool enable);
++
+ static inline struct sun8i_dw_hdmi *
+ encoder_to_sun8i_dw_hdmi(struct drm_encoder *encoder)
+ {
+diff --git a/include/drm/bridge/dw_hdmi.h b/include/drm/bridge/dw_hdmi.h
+index aca0616..3fb48f6 100644
+--- a/include/drm/bridge/dw_hdmi.h
++++ b/include/drm/bridge/dw_hdmi.h
+@@ -215,6 +215,7 @@ struct dw_hdmi *dw_hdmi_bind(struct platform_device *pdev,
+ void dw_hdmi_resume(struct dw_hdmi *hdmi);
+ 
+ void dw_hdmi_setup_rx_sense(struct dw_hdmi *hdmi, bool hpd, bool rx_sense);
++void dw_hdmi_set_output(struct dw_hdmi *hdmi, bool enable);
+ 
+ int dw_hdmi_set_plugged_cb(struct dw_hdmi *hdmi, hdmi_codec_plugged_cb fn,
+ 			   struct device *codec_dev);
+-- 
+2.43.0
+

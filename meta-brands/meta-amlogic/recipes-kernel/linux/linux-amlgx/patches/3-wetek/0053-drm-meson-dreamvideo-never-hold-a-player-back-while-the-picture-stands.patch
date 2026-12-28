@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Tue, 8 Dec 2026 22:10:00 +0000
+Subject: [PATCH] drm/meson: dreamvideo: never hold a player back while the
+ picture stands
+
+A player write that starts a PES waits while the player is more than
+PLAYER_LEAD (4 s) ahead of the picture on the screen. The lead counts
+from the first PES since a clear when the screen is more than
+PLAYER_JUMP (10 s) away, as after a seek. A DVD starts its cells and
+VOBs on a new time base without a clear: from then on the lead was the
+distance to the start of playback, and once that fell between 4 and
+10 s the write slept for good. Enigma2 writes from its main thread and
+hung with the busy indicator (NCIS DVD, after a few minutes).
+
+Start the count anew at a jump of the player's own PTS, and hold no
+player back once the picture has stood for PLAYER_STILL_MS (1 s): the
+screen then waits for the data, whatever the lead says.
+---
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -62,6 +62,10 @@
+ #define PLAYER_LEAD	(4 * 90000)
+ #define PLAYER_JUMP	(10 * 90000)
+ #define PLAYER_POLL_MS	20
++/* a picture on the screen this long holds no player back: a still, a
++ * stopped clock or a jump the lead cannot judge
++ */
++#define PLAYER_STILL_MS	1000
+ /* without a new picture for this long a drained player has played out */
+ #define PLAYER_DRAIN_MS	200
+ 
+@@ -179,6 +183,8 @@
+ 	struct list_head done;
+ 	bool screen_pts_valid;
+ 	u64 screen_pts;
++	/* jiffies of the last new PTS on the screen */
++	unsigned long screen_moved;
+ 	struct dreamvideo_status status;
+ 
+ 	/* the stream as the player sees it */
+@@ -541,6 +547,8 @@
+ 		dev->window_dirty = false;
+ 		dev->status.shown++;
+ 		if (f->pts != DREAMVIDEO_NO_PTS) {
++			if (!dev->screen_pts_valid || f->pts != dev->screen_pts)
++				dev->screen_moved = jiffies;
+ 			dev->screen_pts = f->pts;
+ 			dev->screen_pts_valid = true;
+ 		}
+@@ -1019,7 +1027,7 @@
+  */
+ static bool dreamvideo_ahead(struct dreamvideo *dev)
+ {
+-	unsigned long flags;
++	unsigned long flags, moved;
+ 	u32 first, last, ref;
+ 	bool valid;
+ 	s32 lead;
+@@ -1031,9 +1039,13 @@
+ 	first = dev->mem_first_pts;
+ 	last = dev->mem_last_pts;
+ 	ref = (u32)dev->screen_pts;
++	moved = dev->screen_moved;
+ 	spin_unlock_irqrestore(&dev->lock, flags);
+ 	if (!valid)
+ 		return false;
++	/* the screen waits for this data: holding it back would never end */
++	if (time_after(jiffies, moved + msecs_to_jiffies(PLAYER_STILL_MS)))
++		return false;
+ 	/* still at the position before a flush */
+ 	if (abs((s32)(last - ref)) >= PLAYER_JUMP)
+ 		ref = first;
+@@ -1051,7 +1063,11 @@
+ 		return;
+ 	pts = ((u32)(pes[9] & 0x06) << 29) | (pes[10] << 22) |
+ 	      ((pes[11] & 0xfe) << 14) | (pes[12] << 7) | (pes[13] >> 1);
+-	if (!dev->mem_valid)
++	/* a DVD starts its cells and VOBs on a new time base without a
++	 * clear: the lead counts from there
++	 */
++	if (!dev->mem_valid ||
++	    abs((s32)(pts - dev->mem_last_pts)) >= PLAYER_JUMP)
+ 		dev->mem_first_pts = pts;
+ 	dev->mem_last_pts = pts;
+ 	dev->mem_valid = true;

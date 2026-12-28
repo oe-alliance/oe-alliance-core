@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 13:24:23 +0000
+Subject: [PATCH 47/48] ASoC: aml: m6: drop the volume of the driver
+
+It scaled the samples of a bitstream too, a receiver found no AC-3 or DTS in
+that. Enigma2 moved it together with the "Master" of the softvol plugin.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/aml/m6/aml_alsa_common.h |  2 -
+ sound/soc/aml/m6/aml_mixer.c       | 59 ++++--------------------------
+ sound/soc/aml/m6/aml_pcm.c         | 16 +-------
+ sound/soc/aml/m6/aml_pcm.h         |  1 -
+ 4 files changed, 8 insertions(+), 70 deletions(-)
+
+diff --git a/sound/soc/aml/m6/aml_alsa_common.h b/sound/soc/aml/m6/aml_alsa_common.h
+index 31d8a768..b18d7da4 100644
+--- a/sound/soc/aml/m6/aml_alsa_common.h
++++ b/sound/soc/aml/m6/aml_alsa_common.h
+@@ -6,7 +6,5 @@
+ 
+ extern int aml_alsa_create_ctrl(struct snd_card *card, void *p_value);
+ 
+-extern int get_mixer_output_volume(void);
+ 
+-extern int set_mixer_output_volume(int volume);
+ #endif
+diff --git a/sound/soc/aml/m6/aml_mixer.c b/sound/soc/aml/m6/aml_mixer.c
+index 1b74cbee..a5023552 100644
+--- a/sound/soc/aml/m6/aml_mixer.c
++++ b/sound/soc/aml/m6/aml_mixer.c
+@@ -8,60 +8,15 @@
+ #include "aml_alsa_common.h"
+ #include "aml_audio_hw.h"
+ 
+-extern audio_tone_control_t audio_tone_control;
+-
+-static int pcm_pb_volume_info(struct snd_kcontrol *kcontrol,
+-                              struct snd_ctl_elem_info *uinfo)
+-{
+-    uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+-    uinfo->count = 1;
+-    uinfo->value.integer.min = 0;
+-    uinfo->value.integer.max = 100;
+-    uinfo->value.integer.step = 1;
+-
+-    return 0;
+-}
+-
+-static int pcm_pb_volume_get(struct snd_kcontrol *kcontrol,
+-                             struct snd_ctl_elem_value *uvalue)
+-{
+-    int val;
+-
+-    val = get_mixer_output_volume();
+-    val = val & 0xff;
+-    uvalue->value.integer.value[0] = val;
+-
+-    return 0;
+-}
+-
+-static int pcm_pb_volume_put(struct snd_kcontrol *kcontrol,
+-                             struct snd_ctl_elem_value *uvalue)
+-{
+-    int volume;
+-
+-    volume = uvalue->value.integer.value[0];
+-  //  volume = volume | (volume << 8);
+-    set_mixer_output_volume(volume);
+-    return 0;
+-}
+-
+-struct snd_kcontrol_new pcm_control_pb_vol = {
+-    .iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+-    .name = "Master Playback Volume",
+-    .index = 0x00,
+-    .info = pcm_pb_volume_info,
+-    .get = pcm_pb_volume_get,
+-    .put = pcm_pb_volume_put,
+-    .private_value = 0x0,
+-};
+-
+ /*
+- * The driver had switches to mute, swap and mix the channels as well. None of
+- * them told its state, "switch playback mute" always read off, which is
+- * muted: alsactl stored that at the shutdown and the box was silent from the
+- * next start on.
++ * The driver had a volume and switches to mute, swap and mix the channels.
++ * The volume scaled the samples of a bitstream too, which made it unreadable
++ * for a receiver, and came on top of the "Master" of the softvol plugin that
++ * Enigma2 moves: for both the same name. None of the switches told its state,
++ * "switch playback mute" always read off, which is muted: alsactl stored that
++ * at the shutdown and the box was silent from the next start on.
+  */
+ int aml_alsa_create_ctrl(struct snd_card *card, void *p_value)
+ {
+-    return snd_ctl_add(card, snd_ctl_new1(&pcm_control_pb_vol, p_value));
++    return 0;
+ }
+diff --git a/sound/soc/aml/m6/aml_pcm.c b/sound/soc/aml/m6/aml_pcm.c
+index 9976e37f..9f302cd9 100755
+--- a/sound/soc/aml/m6/aml_pcm.c
++++ b/sound/soc/aml/m6/aml_pcm.c
+@@ -104,11 +104,8 @@ int codec_power=1;
+ unsigned int flag=0;
+ //static int num=0;
+ 
+-int output_volume = 100;  // volume control
+ audio_tone_control_t audio_tone_control;
+ 
+-#define VOL_CTL(s) ((unsigned int)(((signed short)(s))*(vol)) >> 15) // volume scaling from 0~100
+-
+ //static int codec_power_switch(struct snd_pcm_substream *substream, unsigned int status);
+ 
+ EXPORT_SYMBOL(aml_i2s_playback_start_addr);
+@@ -150,7 +147,6 @@ static void aml_i2s_put(struct snd_pcm_runtime *runtime, snd_pcm_uframes_t pos,
+ 			const void *from, snd_pcm_uframes_t count)
+ {
+ 	unsigned int channels = runtime->channels, ch;
+-	unsigned int vol = (output_volume * 0x8000) / 100;
+ 	snd_pcm_uframes_t i;
+ 
+ 	if (runtime->format == SNDRV_PCM_FORMAT_S16_LE) {
+@@ -161,7 +157,7 @@ static void aml_i2s_put(struct snd_pcm_runtime *runtime, snd_pcm_uframes_t pos,
+ 			int16_t *t = to + (pos & ~15UL) * channels + (pos & 15);
+ 
+ 			for (ch = 0; ch < channels; ch++, t += 16, f++)
+-				*t = (int16_t)VOL_CTL(*f);
++				*t = *f;
+ 		}
+ 	} else {
+ 		unsigned int shift = runtime->format == SNDRV_PCM_FORMAT_S32_LE ? 8 : 0;
+@@ -1824,16 +1820,6 @@ static void aml_pcm_cleanup_debugfs(void)
+ #endif
+ 
+ 
+-int get_mixer_output_volume(void)
+-{
+-	return output_volume;
+-}
+-
+-int set_mixer_output_volume(int volume)
+-{
+-	output_volume = volume;
+-}
+-
+ struct aml_audio_interface aml_i2s_interface = {
+     .id = AML_AUDIO_I2S,
+     .name = "I2S",
+diff --git a/sound/soc/aml/m6/aml_pcm.h b/sound/soc/aml/m6/aml_pcm.h
+index 4a54379a..7085fbf4 100755
+--- a/sound/soc/aml/m6/aml_pcm.h
++++ b/sound/soc/aml/m6/aml_pcm.h
+@@ -32,7 +32,6 @@ typedef struct audio_mixer_control {
+     int input_device;
+     int direction;
+     int input_volume;
+-    int output_volume;
+ } audio_mixer_control_t;
+ 
+ typedef struct audio_tone_control {

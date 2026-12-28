@@ -1,0 +1,28 @@
+From 03f3f67f1082918f761b6ac1f2e919006b4832eb Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 21:10:28 +0000
+Subject: [PATCH 2/2] debug: keep the NUL of the digit table
+
+GCC 15 warns that the 16 hexadecimal digits fill chars[16] without
+room for the NUL of the string (-Wunterminated-string-initialization).
+Let the array take its size from the string; print_number() indexes
+only the digits.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ common/debug.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/common/debug.c b/common/debug.c
+index a953f4b..5691277 100644
+--- a/common/debug.c
++++ b/common/debug.c
+@@ -124,7 +124,7 @@ conversion:
+ static void
+ print_number(uint32_t num, int base, int width, bool zero)
+ {
+-	static const char chars[16] = "0123456789abcdef";
++	static const char chars[] = "0123456789abcdef";
+ 	char digits[3 * sizeof(num)];
+ 	int  i = 0;
+ 

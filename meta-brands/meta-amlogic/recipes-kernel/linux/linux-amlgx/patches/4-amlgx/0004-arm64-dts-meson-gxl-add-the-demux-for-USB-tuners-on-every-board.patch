@@ -1,0 +1,68 @@
+From: OE-Alliance <oe-alliance@localhost>
+Subject: [PATCH] arm64: dts: meson-gxl: add the demux for USB tuners on every board
+
+meson-demux registers adapter 0 with its demuxes only for a dvb-demux
+node in the device tree, and only boards with a built-in tuner have one.
+On all other GXL/GXM boxes (Mutant Legend with the p212 tree, 17.12.2026)
+a USB tuner (DVBSky S960CI) became adapter 0 itself: Enigma2 tuned and
+scanned with it, but meson-vtuner had no demux to feed, and the decoder
+got no stream.
+
+Add the demux to meson-gxl.dtsi, without a TS input or frontend. Boards
+with a built-in tuner (gtmedia-gtt2, sml5442tw) use the same node paths
+(/soc/demux, /dvb-demux) and add their TS input and frontend to it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/arch/arm64/boot/dts/amlogic/meson-gxl.dtsi
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl.dtsi
+@@ -74,6 +74,49 @@
+ 			clock-names = "blkmv";
+ 			status = "okay";
+ 		};
++
++		/* interrupts of the demux below (meson-demux) */
++		demux: demux {
++			compatible = "amlogic, dmx";
++			interrupts = <GIC_SPI 23 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 5  IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 53 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 19 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 25 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "demux0_irq", "demux1_irq",
++					  "demux2_irq", "dvr0_irq",
++					  "dvr1_irq";
++		};
++	};
++
++	/*
++	 * The demux of every GXL/GXM, without a TS input: Enigma2 feeds USB
++	 * tuners and SAT>IP clients into it through meson-vtuner. Boards with
++	 * a built-in tuner add their TS input and frontend to this node.
++	 */
++	dvb-demux {
++		compatible = "amlogic,dvb-demux";
++		reg = <0x0 0xc1105800 0x0 0x2000 0x0 0xc1108c40 0x0 0x100>;
++		dmx = <&demux>;
++
++		clocks = <&clkc CLKID_DEMUX
++			  &clkc CLKID_ASYNC_FIFO
++			  &clkc CLKID_AHB_ARB0
++			  &clkc CLKID_HIU_IFACE>;
++		clock-names = "demux", "asyncfifo",
++			      "ahbarb0", "uparsertop";
++
++		resets = <&reset RESET_DEMUX>,
++			 <&reset RESET_DEMUX_DES>,
++			 <&reset RESET_DEMUX_RESET_0>,
++			 <&reset RESET_DEMUX_RESET_1>,
++			 <&reset RESET_DEMUX_RESET_2>,
++			 <&reset RESET_PERIPHS_ASYNC_0>,
++			 <&reset RESET_PERIPHS_ASYNC_1>;
++		reset-names = "demux_rst", "des_rst", "demux0_rst",
++			      "demux1_rst", "demux2_rst",
++			      "async0_rst", "async1_rst";
++		status = "okay";
+ 	};
+ };
+ 

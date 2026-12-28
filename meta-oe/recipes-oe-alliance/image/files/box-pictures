@@ -1,0 +1,49 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Pictures of the box and of its remote control in a universal image (one image for the boxes of
+# many makers: amlx3sd, amlx4sd, amlgxlsd, allwinnerh6, allwinnerh616).
+#
+# Enigma2 and OpenWebif show hardware/<machine>_front.png and the remote control "rcname" of
+# enigma.info. At every start, after the box got its name in enigma.info (S41, amlx3sd-multiboot
+# and allwinnersd-boxinfo), this puts the ones of the box there: the entry of remotes.xml with
+# image="<machine>" whose model is the name of the box in small letters and digits ("+" is
+# "plus"), with or without the brand: "Hardkernel ODROID-C2" is odroidc2. Its codeName is the
+# remote control, boxes/<model>.png the picture. Other boxes get those of the image.
+[ "${1:-start}" = start ] || exit 0
+
+info=/usr/lib/enigma.info
+data=/usr/share/enigma2
+value() { sed -n "s/^$1='\(.*\)'\$/\1/p" "$info" | head -n 1; }
+id() { printf %s "$1" | sed 's/+/plus/g' | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9'; }
+
+[ -f "$info" ] || exit 0
+machine=$(value machinebuild)
+[ -f "$data/hardware/boxes/$machine.png" ] || exit 0
+picture=$machine
+remote=@RCNAME@
+
+brand=$(value displaybrand)
+model=$(value displaymodel)
+tree=$(tr -d '\000' < /proc/device-tree/model 2>/dev/null)
+for name in "$brand $model" "$model" "$tree" "${tree#* }"; do
+    name=$(id "$name")
+    [ -n "$name" ] || continue
+    entry=$(grep " model=\"$name\" .* image=\"$machine\"" "$data/remotes.xml" 2>/dev/null | head -n 1)
+    [ -n "$entry" ] || continue
+    code=$(printf %s "$entry" | sed -n 's/.* codeName="\([^"]*\)".*/\1/p')
+    [ -f "$data/hardware/$code.png" ] && [ -f "$data/hardware/$code.xml" ] && remote=$code
+    [ -f "$data/hardware/boxes/$name.png" ] && picture=$name
+    break
+done
+
+front=$data/hardware/${machine}_front.png
+if ! cmp -s "$data/hardware/boxes/$picture.png" "$front"; then
+    cp "$data/hardware/boxes/$picture.png" "$front.new" && mv "$front.new" "$front"
+fi
+if [ "$(value rcname)" != "$remote" ]; then
+    { sed -e "s/^rcname=.*/rcname='$remote'/" -e '/^checksum=/d' "$info"; } > "$info.new"
+    printf 'checksum=%s\n' "$(md5sum "$info.new" | cut -d ' ' -f 1)" >> "$info.new"
+    chmod 644 "$info.new"
+    mv "$info.new" "$info"
+fi
+exit 0

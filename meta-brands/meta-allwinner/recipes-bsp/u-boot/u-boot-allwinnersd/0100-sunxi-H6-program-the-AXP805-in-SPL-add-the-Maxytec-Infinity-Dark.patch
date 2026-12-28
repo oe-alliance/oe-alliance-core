@@ -1,0 +1,128 @@
+From fa665d961a93aada2cb99b1d5dc0496dffd0415b Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 10:08:30 +0000
+Subject: [PATCH] sunxi: H6: program the AXP805 in SPL, add the Maxytec
+ Infinity Dark
+
+H6 TV boxes with an AXP805 on R_I2C need the DRAM and system rails
+set before the DRAM init, as their boot0 does. The AXP805 has the
+registers of the AXP305 of the H616 boards, so allow AXP305_POWER
+and AXP_DCDC5_VOLT (DCDCE, VCC-DRAM) on the H6 as well. The H6 has
+R_TWI on PL0/PL1 in function 3 like the H616.
+
+Add allwinnersd_infinity_dark_defconfig for the Maxytec Infinity
+Dark (H6, 2 GiB DDR3, AXP805, AC200): DDR3 timing of the H6 boxes,
+DCDCD 0.98 V (VDD-SYS), DCDCE 1.5 V (DDR3), blue front LED on PL7
+in SPL. It boots from the SD card only: the U-Boot environment is
+never stored, so the Android eMMC is left untouched. LTO keeps the
+SPL with the PMIC code within the 32 KiB SRAM.
+
+The SD boot script of the allwinnersd image takes the profile and
+the device tree of the box from allwinnersd_profile and
+allwinnersd_dtb, which preboot sets.
+---
+ board/sunxi/board.c                         |  3 +-
+ configs/allwinnersd_infinity_dark_defconfig | 38 +++++++++++++++++++++
+ drivers/power/Kconfig                       | 10 ++++--
+ 3 files changed, 47 insertions(+), 4 deletions(-)
+ create mode 100644 configs/allwinnersd_infinity_dark_defconfig
+
+diff --git a/board/sunxi/board.c b/board/sunxi/board.c
+index fbf0889e..6377e956 100644
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -113,7 +113,8 @@ void i2c_init_board(void)
+ 	clock_twi_onoff(5, 1);
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPL(8), SUN50I_GPL_R_TWI);
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPL(9), SUN50I_GPL_R_TWI);
+-#elif defined(CONFIG_MACH_SUN50I_H616)
++#elif defined(CONFIG_MACH_SUN50I_H616) || defined(CONFIG_MACH_SUN50I_H6)
++	/* the H6 has R_TWI on PL0/PL1 in function 3 as the H616 */
+ 	clock_twi_onoff(5, 1);
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPL(0), SUN50I_H616_GPL_R_TWI);
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPL(1), SUN50I_H616_GPL_R_TWI);
+diff --git a/configs/allwinnersd_infinity_dark_defconfig b/configs/allwinnersd_infinity_dark_defconfig
+new file mode 100644
+index 00000000..86a40b6d
+--- /dev/null
++++ b/configs/allwinnersd_infinity_dark_defconfig
+@@ -0,0 +1,38 @@
++CONFIG_ARM=y
++CONFIG_ARCH_SUNXI=y
++CONFIG_DEFAULT_DEVICE_TREE="sun50i-h6-tanix-tx6"
++CONFIG_DRAM_CLK=720
++CONFIG_SPL=y
++CONFIG_MACH_SUN50I_H6=y
++CONFIG_SUNXI_DRAM_H6_DDR3_1333=y
++CONFIG_MMC_SUNXI_SLOT_EXTRA=2
++CONFIG_SPL_SUNXI_LED_STATUS=y
++CONFIG_SPL_SUNXI_LED_STATUS_GPIO=359
++CONFIG_R_I2C_ENABLE=y
++# CONFIG_SYS_MALLOC_CLEAR_ON_INIT is not set
++CONFIG_SPL_I2C=y
++CONFIG_SPL_SYS_I2C_LEGACY=y
++CONFIG_SYS_I2C_MVTWSI=y
++CONFIG_SYS_I2C_SLAVE=0x7f
++CONFIG_SYS_I2C_SPEED=400000
++CONFIG_AXP305_POWER=y
++CONFIG_AXP_DCDC4_VOLT=980
++CONFIG_AXP_DCDC5_VOLT=1500
++CONFIG_LTO=y
++# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set
++CONFIG_SPL_LOAD_FIT=y
++CONFIG_SPL_FIT_IMAGE_TINY=y
++CONFIG_BOOTDELAY=0
++CONFIG_USE_PREBOOT=y
++CONFIG_PREBOOT="setenv allwinnersd_profile infinity-dark; setenv allwinnersd_dtb sun50i-h6-maxytec-infinity-dark.dtb"
++CONFIG_ENV_IS_NOWHERE=y
++# CONFIG_ENV_IS_IN_FAT is not set
++# CONFIG_ENV_IS_IN_EXT4 is not set
++# CONFIG_ENV_IS_IN_MMC is not set
++# CONFIG_CMD_SAVEENV is not set
++# CONFIG_EFI_LOADER is not set
++# CONFIG_VIDEO_DE2 is not set
++# CONFIG_USB_EHCI_HCD is not set
++# CONFIG_USB_OHCI_HCD is not set
++# CONFIG_SUN8I_EMAC is not set
++CONFIG_MACPWR=""
+diff --git a/drivers/power/Kconfig b/drivers/power/Kconfig
+index 66c389d0..092e55df 100644
+--- a/drivers/power/Kconfig
++++ b/drivers/power/Kconfig
+@@ -95,12 +95,13 @@ config AXP221_POWER
+ 
+ config AXP305_POWER
+ 	bool "axp305 pmic support"
+-	depends on MACH_SUN50I_H616
++	depends on MACH_SUN50I_H616 || MACH_SUN50I_H6
+ 	select AXP_PMIC_BUS
+ 	select CMD_POWEROFF
+ 	help
+ 	  Select this to enable support for the axp305 pmic found on most
+-	  H616 boards.
++	  H616 boards. The AXP805 of H6 boards on the R_I2C bus has the
++	  same registers.
+ 
+ config AXP313_POWER
+ 	bool "axp313 pmic support"
+@@ -247,13 +248,16 @@ config AXP_DCDC4_VOLT
+ 
+ config AXP_DCDC5_VOLT
+ 	int "axp pmic dcdc5 voltage"
+-	depends on AXP221_POWER || AXP809_POWER || AXP818_POWER || AXP803_POWER
++	depends on AXP221_POWER || AXP809_POWER || AXP818_POWER || AXP803_POWER || \
++		(AXP305_POWER && MACH_SUN50I_H6)
+ 	default 1500 if MACH_SUN6I || MACH_SUN8I || MACH_SUN9I
+ 	help
+ 	  Set the voltage (mV) to program the axp pmic dcdc5 at, set to 0 to
+ 	  disable dcdc5.
+ 	  On A23 / A31 / A33 / A80 / A83T / R40 boards dcdc5 is VCC-DRAM and
+ 	  should be 1.5V, 1.35V if DDR3L is used.
++	  On H6 boards with an AXP805 dcdc5 is DCDCE, VCC-DRAM: 1.5V for DDR3,
++	  1.2V for LPDDR3. There is no default: the board must set it.
+ 
+ config AXP_ALDO1_VOLT
+ 	int "axp pmic (a)ldo1 voltage"
+-- 
+2.43.0
+

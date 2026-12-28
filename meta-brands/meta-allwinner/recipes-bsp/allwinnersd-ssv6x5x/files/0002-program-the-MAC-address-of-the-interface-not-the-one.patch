@@ -1,0 +1,33 @@
+From 6e638ff3f730bad4648232a6ff0f5ebc383e0c66 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 17:27:38 +0000
+Subject: [PATCH] program the MAC address of the interface, not the one of the
+ eFuse
+
+ssv6200_add_interface() wrote the address read at probe time to the
+chip. Once user space gives the interface another one, the chip still
+answers to the old address only: scans work, but no access point's
+reply to the authentication ever arrives ("authentication timed out").
+
+Take the address of the interface, which mac80211 passes when it comes
+up.
+---
+ smac/dev.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/smac/dev.c b/smac/dev.c
+index b6814c7..d43cddc 100644
+--- a/smac/dev.c
++++ b/smac/dev.c
+@@ -3496,6 +3496,8 @@ tx_mpdu:
+         HCI_WRITE_HW_CONFIG_ON(sc->sh);
+         mutex_lock(&sc->mutex);
+         vif_priv = ssv6xxx_config_vif_res(sc, vif);
++        /* the address of the interface may have been changed since the probe */
++        memcpy(sc->sh->cfg.maddr[vif_priv->vif_idx], vif->addr, ETH_ALEN);
+         SSV_SET_MACADDR(sc->sh, vif_priv->vif_idx);
+         if ((vif->type == NL80211_IFTYPE_AP) || (vif->type == NL80211_IFTYPE_P2P_GO))
+             _if_set_apmode(hw, vif);
+-- 
+2.43.0
+

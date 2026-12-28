@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Mon, 7 Dec 2026 13:00:00 +0000
+Subject: [PATCH] media: dvb-core: dmxdev: hold DVR writes back while the
+ decoders are full
+
+Enigma2 plays recordings and timeshift by writing the file to dvr0 and
+expects the write to block while the decoders are full, as on the
+receivers with a hardware demux. Here dvb_demux filtered everything at
+once and the decoder FIFOs dropped what did not fit: on the WeTek Play 2
+Enigma2 wrote a 54 MB recording within 2 s, the 8 MB FIFO of dreamvideo
+overflowed, after about 10 s the H.264 decoder got broken data, aborted
+its session and the picture stopped while the sound went on.
+
+Add an optional room callback to the decoder sinks. A DVR write goes to
+the demux in chunks of 256 packets, each once every decoder fed by a
+running filter of this demux takes it. The wait polls every 5 ms and
+ends with a signal (Enigma2 stops and pauses its writer by SIGUSR1) or
+EAGAIN with O_NONBLOCK; a decoder that takes nothing for 1 s loses data
+as before. dreamvideo and dreamaudio report the free space of their
+FIFO while a service runs.
+
+Only PES filters set av_sink; the filter array is not zeroed, so the
+check skips all other filters.
+
+Tested on the WeTek Play 2: Enigma2 reads a recording at its bitrate
+(about 0.5 MB/s) instead of 38 MB in the first second, playback of two
+RTL HD recordings for 72 s with the picture changing in every grab, to
+the end of the file and with a seek; live TV unchanged.
+---
+diff -ru a/drivers/gpu/drm/meson/meson_dreamvideo.c b/drivers/gpu/drm/meson/meson_dreamvideo.c
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -808,10 +808,27 @@
+ {
+ }
+ 
++static size_t dreamvideo_sink_room(void *priv, int index)
++{
++	struct dreamvideo *dev = &dreamvideo;
++	unsigned long flags;
++	size_t room = SIZE_MAX;
++
++	if (index)
++		return room;
++	spin_lock_irqsave(&dev->lock, flags);
++	if (dev->service && dev->state.source == VIDEO_SOURCE_DEMUX)
++		room = kfifo_avail(&dev->fifo);
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	return room;
++}
++
+ static const struct dmxdev_av_sink dreamvideo_sink = {
+ 	.start = dreamvideo_sink_start,
+ 	.write = dreamvideo_sink_write,
+ 	.stop = dreamvideo_sink_stop,
++	.room = dreamvideo_sink_room,
+ };
+ 
+ static int dreamvideo_open(struct inode *inode, struct file *file)
+diff -ru a/drivers/media/dvb-core/dmxdev.c b/drivers/media/dvb-core/dmxdev.c
+--- a/drivers/media/dvb-core/dmxdev.c
++++ b/drivers/media/dvb-core/dmxdev.c
+@@ -415,27 +415,97 @@
+ 	return 0;
+ }
+ 
++/* DVR writes go to the demux in chunks, each once the decoders have room */
++#define DVR_WRITE_CHUNK		(188 * 256)
++#define DVR_ROOM_POLL_MS	5
++/* a decoder that takes nothing for this long loses data as before */
++#define DVR_ROOM_MAX_MS		1000
++
++/* caller holds dmxdev->mutex: the decoders fed by this demux take @len */
++static bool dvb_dvr_av_room(struct dmxdev *dmxdev, size_t len)
++{
++	const struct dmxdev_av_sink *sink;
++	bool room = true;
++	int i;
++
++	rcu_read_lock();
++	for (i = 0; i < dmxdev->filternum && room; i++) {
++		struct dmxdev_filter *filter = &dmxdev->filter[i];
++
++		/* av_sink is only set for PES filters */
++		if (filter->state != DMXDEV_STATE_GO ||
++		    filter->type != DMXDEV_TYPE_PES || !filter->av_sink ||
++		    filter->av_type >= DMXDEV_AV_TYPES)
++			continue;
++		sink = rcu_dereference(dmxdev_av_sinks[filter->av_type]);
++		if (sink && sink->room &&
++		    sink->room(sink->priv, filter->av_index) < len)
++			room = false;
++	}
++	rcu_read_unlock();
++
++	return room;
++}
++
+ static ssize_t dvb_dvr_write(struct file *file, const char __user *buf,
+ 			     size_t count, loff_t *ppos)
+ {
+ 	struct dvb_device *dvbdev = file->private_data;
+ 	struct dmxdev *dmxdev = dvbdev->priv;
+-	int ret;
++	unsigned int waited = 0;
++	size_t done = 0;
++	int ret = 0;
+ 
+ 	if (!dmxdev->demux->write)
+ 		return -EOPNOTSUPP;
+ 	if ((file->f_flags & O_ACCMODE) != O_WRONLY)
+ 		return -EINVAL;
+-	if (mutex_lock_interruptible(&dmxdev->mutex))
+-		return -ERESTARTSYS;
+ 
+-	if (dmxdev->exit) {
++	while (done < count) {
++		size_t len = min_t(size_t, count - done, DVR_WRITE_CHUNK);
++
++		if (mutex_lock_interruptible(&dmxdev->mutex)) {
++			ret = -ERESTARTSYS;
++			break;
++		}
++		if (dmxdev->exit) {
++			mutex_unlock(&dmxdev->mutex);
++			ret = -ENODEV;
++			break;
++		}
++		if (waited < DVR_ROOM_MAX_MS && !dvb_dvr_av_room(dmxdev, len)) {
++			mutex_unlock(&dmxdev->mutex);
++			if (file->f_flags & O_NONBLOCK) {
++				ret = -EAGAIN;
++				break;
++			}
++			/* the player stops and pauses its writer by a signal */
++			if (schedule_timeout_interruptible(
++				msecs_to_jiffies(DVR_ROOM_POLL_MS))) {
++				ret = -EINTR;
++				break;
++			}
++			waited += DVR_ROOM_POLL_MS;
++			if (waited >= DVR_ROOM_MAX_MS)
++				pr_warn_ratelimited("dvb_dvr: a decoder takes no data, DVR data is lost\n");
++			continue;
++		}
++		ret = dmxdev->demux->write(dmxdev->demux, buf + done, len);
+ 		mutex_unlock(&dmxdev->mutex);
+-		return -ENODEV;
++		/* dvb_demux took the chunk before it saw the signal */
++		if (ret == -EINTR) {
++			done += len;
++			break;
++		}
++		if (ret < 0)
++			break;
++		done += ret;
++		waited = 0;
++		if (ret < len)
++			break;
+ 	}
+-	ret = dmxdev->demux->write(dmxdev->demux, buf, count);
+-	mutex_unlock(&dmxdev->mutex);
+-	return ret;
++
++	return done ? done : ret;
+ }
+ 
+ static ssize_t dvb_dvr_read(struct file *file, char __user *buf, size_t count,
+diff -ru a/include/media/dmxdev_av.h b/include/media/dmxdev_av.h
+--- a/include/media/dmxdev_av.h
++++ b/include/media/dmxdev_av.h
+@@ -27,17 +27,23 @@
+  * @start: a filter for decoder @index was started
+  * @write: transport stream packets for decoder @index
+  * @stop: the filter for decoder @index was stopped
++ * @room: optional, bytes decoder @index takes now; SIZE_MAX when it does
++ *	not take transport stream data at the moment
+  * @priv: passed to the callbacks
+  *
+  * @index is the decoder number, 0..3 as in DMX_PES_AUDIO0..3 and
+  * DMX_PES_VIDEO0..3. All callbacks run in atomic context and must not
+  * sleep. @write may be called with two buffers when the data wraps.
++ *
++ * Writes to the DVR device wait for @room: a player writes a file faster
++ * than it plays, the decoders hold it back instead of losing data.
+  */
+ struct dmxdev_av_sink {
+ 	void (*start)(void *priv, int index);
+ 	void (*write)(void *priv, int index, const u8 *buf1, size_t len1,
+ 		      const u8 *buf2, size_t len2);
+ 	void (*stop)(void *priv, int index);
++	size_t (*room)(void *priv, int index);
+ 	void *priv;
+ };
+ 
+diff -ru a/sound/soc/meson/dreamaudio.c b/sound/soc/meson/dreamaudio.c
+--- a/sound/soc/meson/dreamaudio.c
++++ b/sound/soc/meson/dreamaudio.c
+@@ -208,10 +208,25 @@
+ {
+ }
+ 
++static size_t dreamaudio_sink_room(void *priv, int index)
++{
++	struct dreamaudio *dev = dreamaudio_index(index);
++	unsigned long flags;
++	size_t room = SIZE_MAX;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	if (dev->service)
++		room = kfifo_avail(&dev->fifo);
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	return room;
++}
++
+ static const struct dmxdev_av_sink dreamaudio_sink = {
+ 	.start = dreamaudio_sink_start,
+ 	.write = dreamaudio_sink_write,
+ 	.stop = dreamaudio_sink_stop,
++	.room = dreamaudio_sink_room,
+ };
+ 
+ /* the same operations, told apart to open the first device */

@@ -1,0 +1,614 @@
+From: OE-Alliance <oe-alliance@localhost>
+Date: Sat, 12 Dec 2026 21:47:07 +0000
+Subject: [PATCH] Add a ca device with software CSA to each virtual input
+
+The stream of a USB or network tuner reaches its demux in software and never
+passes the descrambler of the hardware demux. A softcam takes the ca node of
+the demux number enigma2 names (ca3 beside demux3) and found none, so
+scrambled services stayed dark.
+
+Each virtual input now registers caN beside its demuxN. It takes CA_SET_PID
+and CA_SET_DESCR as the hardware ca nodes do and descrambles plain CSA in the
+write path with the bitslice CSA of dmxcsa (csa_kernel.c with libdvbcsa, NEON
+on arm64), built as the module gtx_vtuner_csa. Scrambled packets are held
+until a batch of the bitslice word is full, at most 50 ms, as one packet costs
+as much as a full batch. Free services pass without delay.
+
+/sys/class/misc/vtunerN/csa counts the bytes written, the packets descrambled
+and the time spent on them.
+---
+ Makefile     |  32 ++++-
+ gtx_vtuner.c | 374 +++++++++++++++++++++++++++++++++++++++++++++++++--
+ vtuner_csa.c |  19 +++
+ vtuner_csa.h |  30 +++++
+ 4 files changed, 444 insertions(+), 11 deletions(-)
+ create mode 100644 vtuner_csa.c
+ create mode 100644 vtuner_csa.h
+
+diff --git a/Makefile b/Makefile
+index 4d5a699..1ecb251 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,4 +1,34 @@
+-obj-m := gtx_vtuner.o
++obj-m := gtx_vtuner.o gtx_vtuner_csa.o
++
++# The CSA descrambler of dmxcsa (https://github.com/oe-alliance-kernels/dmxcsa-modules):
++# its csa_kernel.c with the bitslice part of libdvbcsa, flags as in its Makefile.
++CSA := dmxcsa/src
++CSA_LIB := $(CSA)/libdvbcsa/src
++csa-objs := $(CSA)/csa_kernel.o \
++	$(CSA_LIB)/dvbcsa_block.o \
++	$(CSA_LIB)/dvbcsa_key.o \
++	$(CSA_LIB)/dvbcsa_bs_key.o \
++	$(CSA_LIB)/dvbcsa_bs_transpose_block.o \
++	$(CSA_LIB)/dvbcsa_bs_transpose_stream.o
++gtx_vtuner_csa-objs := vtuner_csa.o $(csa-objs)
++
++csa-flags := -I$(src)/$(CSA) -I$(src)/$(CSA_LIB) -include $(src)/$(CSA)/kcompat.h \
++	-Wno-declaration-after-statement -fno-ident
++ifeq ($(CONFIG_KERNEL_MODE_NEON),y)
++csa-flags += -DDVBCSA_USE_NEON
++else
++csa-flags += -DDVBCSA_USE_UINT32
++endif
++csa-var = $(sort $(notdir $(o)) $(o))
++$(foreach o,$(csa-objs),$(foreach v,$(csa-var),$(eval CFLAGS_$(v) += $(csa-flags))))
++# only the objects that run between kernel_neon_begin() and _end() may use NEON
++neon-objs := $(CSA)/csa_kernel.o \
++	$(CSA_LIB)/dvbcsa_bs_key.o \
++	$(CSA_LIB)/dvbcsa_bs_transpose_block.o \
++	$(CSA_LIB)/dvbcsa_bs_transpose_stream.o
++ifeq ($(CONFIG_KERNEL_MODE_NEON),y)
++$(foreach o,$(neon-objs),$(foreach v,$(csa-var),$(eval CFLAGS_REMOVE_$(v) += -mgeneral-regs-only)))
++endif
+ 
+ all:
+ 	$(MAKE) -C $(KERNEL_SRC) M=$(CURDIR) KBUILD_EXTRA_SYMBOLS="$(GTX_MEDIA_SYMBOLS)" modules
+diff --git a/gtx_vtuner.c b/gtx_vtuner.c
+index 218adfe..dd4a48e 100644
+--- a/gtx_vtuner.c
++++ b/gtx_vtuner.c
+@@ -5,16 +5,20 @@
+  * 536c68a690d027fcb75aa383c77d2f265b5abd31).
+  */
+ #include <linux/fs.h>
++#include <linux/ktime.h>
+ #include <linux/miscdevice.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/poll.h>
+ #include <linux/slab.h>
+ #include <linux/uaccess.h>
++#include <linux/workqueue.h>
++#include <linux/dvb/ca.h>
+ #include <media/dmxdev.h>
+ #include <media/dvb_demux.h>
+ #include <media/dvb_frontend.h>
+ #include "vtuner.h"
++#include "vtuner_csa.h"
+ 
+ extern struct dvb_adapter *aml_get_dvb_adapter(void);
+ extern int aml_dvb_put_adapter(struct dvb_adapter *adapter);
+@@ -26,7 +30,23 @@ extern void gtx_pcr_file_update(int demux, u32 pcr, bool discontinuity);
+ #define MSG_GET_TUNE_SETTINGS 18 /* OE satipclient extension */
+ #define SLOT_COUNT 4
+ #define PID_COUNT 30
+-#define WRITE_CHUNK (188 * 128)
++#define TS_SIZE 188
++#define CA_INDEXES 16
++#define CA_NO_INDEX 0xff
++#define CA_OPENERS 16
++/*
++ * The bitslice cipher costs the same for one packet as for a full batch, so
++ * scrambled packets are held until a batch is full, at most HOLD_MS.
++ */
++#define HOLD_PACKETS 512
++#define HOLD_SIZE (HOLD_PACKETS * TS_SIZE)
++#define HOLD_MS 50
++
++/* The CA ioctls of the softcams beyond what include/uapi/linux/dvb/ca.h keeps. */
++struct ca_pid_k { u32 pid; s32 index; };
++struct ca_mode_k { u32 index; int algo; int cipher_mode; };
++#define CA_SET_PID_K _IOW('o', 135, struct ca_pid_k)
++#define CA_SET_DESCR_MODE_K _IOW('o', 136, struct ca_mode_k)
+ 
+ /* OE-Alliance AArch64 control ABI. USB uses only the 64-byte PID message. */
+ enum {
+@@ -47,7 +67,25 @@ struct virtual_slot {
+ 	int frontend_id;
+ 	struct vtuner_message request, answer;
+ 	u16 pids[PID_COUNT], users[PID_COUNT];
+-	u8 *buffer;
++	u8 *buffer;		/* HOLD_SIZE: written data not yet given to the demux */
++	size_t fill;		/* bytes in buffer */
++	size_t scan;		/* bytes of buffer already looked at */
++	unsigned long held_since;	/* jiffies of the first held scrambled packet */
++	unsigned int held;	/* scrambled packets waiting for their batch */
++	struct delayed_work release_work;
++
++	/* caN beside demuxN: control words of a softcam, descrambled in software */
++	struct dvb_device *ca;
++	struct mutex ca_lock;
++	u8 ca_index[8192];	/* descrambler index of each pid, CA_NO_INDEX for none */
++	unsigned int ca_pids;	/* pids with an index */
++	struct dvbcsa_bs_key_s *key[CA_INDEXES][2];
++	bool have_key[CA_INDEXES][2];
++	struct dvbcsa_bs_pkt_buf *pkt_buf;
++	struct dvbcsa_bs_batch_s *batch;	/* CA_INDEXES * 2 lists of batch_size + 1 */
++	unsigned int batch_len[CA_INDEXES * 2];
++	unsigned int batch_size;
++	u64 stat_bytes, stat_descrambled, stat_ns;
+ };
+ 
+ static struct virtual_slot slots[SLOT_COUNT];
+@@ -68,7 +106,18 @@ static ssize_t route_show(struct device *dev, struct device_attribute *attr, cha
+ 	return sysfs_emit(buf, "%d %d\n", dmx, fe);
+ }
+ static DEVICE_ATTR_RO(route);
+-static struct attribute *vtuner_attrs[] = { &dev_attr_route.attr, NULL };
++
++static ssize_t csa_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct miscdevice *misc = dev_get_drvdata(dev);
++	struct virtual_slot *s = container_of(misc, struct virtual_slot, control);
++
++	return sysfs_emit(buf, "bytes %llu descrambled %llu ns %llu pids %u\n",
++			  READ_ONCE(s->stat_bytes), READ_ONCE(s->stat_descrambled),
++			  READ_ONCE(s->stat_ns), READ_ONCE(s->ca_pids));
++}
++static DEVICE_ATTR_RO(csa);
++static struct attribute *vtuner_attrs[] = { &dev_attr_route.attr, &dev_attr_csa.attr, NULL };
+ ATTRIBUTE_GROUPS(vtuner);
+ 
+ /* Coalesce PID changes. Multiple filters may subscribe to the same PID. */
+@@ -155,6 +204,287 @@ static int select_source(struct dmxdev *dmx, unsigned int source)
+ 	return READ_ONCE(s->frontend_id) == (int)source ? 0 : -EINVAL;
+ }
+ 
++static void ca_flush(struct virtual_slot *s, unsigned int list)
++{
++	struct dvbcsa_bs_batch_s *batch = s->batch + list * (s->batch_size + 1);
++	unsigned int n = s->batch_len[list];
++
++	if (!n)
++		return;
++	batch[n].data = NULL;
++	batch[n].len = 0;
++	dmxcsa_decrypt(s->key[list / 2][list % 2], batch, TS_SIZE - 4, s->pkt_buf);
++	s->stat_descrambled += n;
++	s->batch_len[list] = 0;
++	s->held -= n;
++}
++
++/* Called with ca_lock held. */
++static void ca_clear(struct virtual_slot *s)
++{
++	unsigned int list;
++
++	/* what waits was scrambled with the words in force: finish it first */
++	for (list = 0; list < CA_INDEXES * 2; list++)
++		ca_flush(s, list);
++	memset(s->ca_index, CA_NO_INDEX, sizeof(s->ca_index));
++	s->ca_pids = 0;
++	memset(s->have_key, 0, sizeof(s->have_key));
++}
++
++/*
++ * Look at the whole packets written since the last call. Scrambled packets of
++ * a pid with a word join the batch of their index and parity, a full batch is
++ * descrambled. Returns true when all of the buffer may go to the demux now.
++ * Called with the writer lock held.
++ */
++static bool ca_scan(struct virtual_slot *s)
++{
++	u8 *buf = s->buffer;
++	size_t i = s->scan;
++	bool full = false;
++	u64 start = ktime_get_ns();
++
++	mutex_lock(&s->ca_lock);
++	while (i + TS_SIZE <= s->fill) {
++		u8 *ts = buf + i;
++		unsigned int pid, index, parity, offset, list, n;
++
++		if (ts[0] != 0x47) {
++			i++;
++			continue;
++		}
++		i += TS_SIZE;
++		if (!s->ca_pids || ts[3] < 0x80)
++			continue;
++		pid = ((ts[1] & 0x1f) << 8) | ts[2];
++		index = s->ca_index[pid];
++		parity = (ts[3] >> 6) & 1;
++		if (index == CA_NO_INDEX || !s->have_key[index][parity])
++			continue;
++		offset = ts[3] & 0x20 ? 5 + ts[4] : 4;
++		ts[3] &= 0x3f;
++		if (!(ts[3] & 0x10) || offset >= TS_SIZE)
++			continue;
++		if (!s->held)
++			s->held_since = jiffies;
++		list = index * 2 + parity;
++		n = s->batch_len[list]++;
++		s->batch[list * (s->batch_size + 1) + n].data = ts + offset;
++		s->batch[list * (s->batch_size + 1) + n].len = TS_SIZE - offset;
++		s->held++;
++		if (n + 1 == s->batch_size) {
++			ca_flush(s, list);
++			full = true;
++		}
++	}
++	s->scan = i;
++	s->stat_ns += ktime_get_ns() - start;
++	mutex_unlock(&s->ca_lock);
++	return full || !s->held || s->fill + TS_SIZE > HOLD_SIZE ||
++	       time_after_eq(jiffies, s->held_since + msecs_to_jiffies(HOLD_MS));
++}
++
++/*
++ * Descramble what waits and give every scanned packet to the demux. The start
++ * of a packet that the next write completes stays. Called with the writer lock.
++ */
++static void release_held(struct virtual_slot *s)
++{
++	unsigned int list;
++	size_t ready = s->scan;
++
++	if (s->held) {
++		u64 start = ktime_get_ns();
++
++		mutex_lock(&s->ca_lock);
++		for (list = 0; list < CA_INDEXES * 2; list++)
++			ca_flush(s, list);
++		s->stat_ns += ktime_get_ns() - start;
++		mutex_unlock(&s->ca_lock);
++	}
++	if (!ready)
++		return;
++	dvb_dmx_swfilter(&s->demux, s->buffer, ready);
++	s->fill -= ready;
++	memmove(s->buffer, s->buffer + ready, s->fill);
++	s->scan = 0;
++}
++
++static void release_work_fn(struct work_struct *work)
++{
++	struct virtual_slot *s = container_of(to_delayed_work(work), struct virtual_slot,
++					      release_work);
++
++	mutex_lock(&s->writer);
++	if (READ_ONCE(s->frontend_id) >= 0)
++		release_held(s);
++	mutex_unlock(&s->writer);
++}
++
++static int ca_set_descr(struct virtual_slot *s, const struct ca_descr *d)
++{
++	static const u8 zero[8];
++
++	if (d->index >= CA_INDEXES || d->parity > 1)
++		return -EINVAL;
++	/* the half a softcam did not renew comes as zeroes: no word for it */
++	if (!memcmp(d->cw, zero, sizeof(zero)))
++		return 0;
++	if (!s->key[d->index][d->parity]) {
++		s->key[d->index][d->parity] = dvbcsa_bs_key_alloc();
++		if (!s->key[d->index][d->parity])
++			return -ENOMEM;
++	}
++	/* packets waiting for this word's batch were scrambled with the old one */
++	ca_flush(s, d->index * 2 + d->parity);
++	dmxcsa_key_set_ecm(0, d->cw, s->key[d->index][d->parity]);
++	s->have_key[d->index][d->parity] = true;
++	return 0;
++}
++
++static int ca_ioctl(struct file *file, unsigned int cmd, void *arg)
++{
++	struct dvb_device *dvbdev = file->private_data;
++	struct virtual_slot *s = dvbdev->priv;
++	int ret = 0;
++
++	switch (cmd) {
++	case CA_GET_CAP: {
++		struct ca_caps *caps = arg;
++
++		memset(caps, 0, sizeof(*caps));
++		caps->descr_num = CA_INDEXES;
++		caps->descr_type = CA_ECD;
++		return 0;
++	}
++	case CA_GET_DESCR_INFO: {
++		struct ca_descr_info *info = arg;
++
++		info->num = CA_INDEXES;
++		info->type = CA_ECD;
++		return 0;
++	}
++	case CA_SET_DESCR_MODE_K: {
++		const struct ca_mode_k *mode = arg;
++
++		/* plain CSA only */
++		return mode->algo ? -EOPNOTSUPP : 0;
++	}
++	}
++
++	mutex_lock(&s->ca_lock);
++	switch (cmd) {
++	case CA_RESET:
++		ca_clear(s);
++		break;
++	case CA_SET_DESCR:
++		ret = ca_set_descr(s, arg);
++		break;
++	case CA_SET_PID_K: {
++		const struct ca_pid_k *pid = arg;
++		u8 *index;
++
++		if (pid->pid >= ARRAY_SIZE(s->ca_index)) {
++			ret = -EINVAL;
++			break;
++		}
++		index = &s->ca_index[pid->pid];
++		if (pid->index < 0) {
++			if (*index != CA_NO_INDEX)
++				s->ca_pids--;
++			*index = CA_NO_INDEX;
++		} else if (pid->index < CA_INDEXES) {
++			if (*index == CA_NO_INDEX)
++				s->ca_pids++;
++			*index = pid->index;
++		} else {
++			ret = -EINVAL;
++		}
++		break;
++	}
++	default:
++		ret = -EOPNOTSUPP;
++	}
++	mutex_unlock(&s->ca_lock);
++	return ret;
++}
++
++static int ca_release(struct inode *inode, struct file *file)
++{
++	struct dvb_device *dvbdev = file->private_data;
++	struct virtual_slot *s = dvbdev->priv;
++	int ret = dvb_generic_release(inode, file);
++
++	/* the softcam is gone: forget its pids and words */
++	if (dvbdev->users == CA_OPENERS) {
++		mutex_lock(&s->ca_lock);
++		ca_clear(s);
++		mutex_unlock(&s->ca_lock);
++	}
++	return ret;
++}
++
++static const struct file_operations ca_fops = {
++	.owner = THIS_MODULE,
++	.open = dvb_generic_open,
++	.release = ca_release,
++	.unlocked_ioctl = dvb_generic_ioctl,
++	.compat_ioctl = dvb_generic_ioctl,
++	.llseek = noop_llseek,
++};
++
++static const struct dvb_device ca_template = {
++	.users = CA_OPENERS,
++	.readers = CA_OPENERS,
++	.writers = CA_OPENERS,
++	.fops = &ca_fops,
++	.kernel_ioctl = ca_ioctl,
++};
++
++static int init_ca(struct virtual_slot *s, struct dvb_adapter *adapter)
++{
++	int ret;
++
++	s->batch_size = dvbcsa_bs_batch_size();
++	s->batch = kcalloc(CA_INDEXES * 2 * (s->batch_size + 1), sizeof(*s->batch), GFP_KERNEL);
++	s->pkt_buf = dmxcsa_buf_alloc();
++	if (!s->batch || !s->pkt_buf) {
++		ret = -ENOMEM;
++		goto fail;
++	}
++	ret = dvb_register_device(adapter, &s->ca, &ca_template, s, DVB_DEVICE_CA, 0);
++	if (ret)
++		goto fail;
++	/* softcams take the ca node of the demux number enigma2 names */
++	if (s->ca->id != s->dmxdev.dvbdev->id)
++		pr_warn("gtx_vtuner: ca%d serves demux%d\n", s->ca->id, s->dmxdev.dvbdev->id);
++	return 0;
++fail:
++	dmxcsa_buf_free(s->pkt_buf);
++	s->pkt_buf = NULL;
++	kfree(s->batch);
++	s->batch = NULL;
++	return ret;
++}
++
++static void release_ca(struct virtual_slot *s)
++{
++	unsigned int i;
++
++	if (s->ca)
++		dvb_unregister_device(s->ca);
++	s->ca = NULL;
++	for (i = 0; i < CA_INDEXES * 2; i++)
++		if (s->key[i / 2][i % 2])
++			dvbcsa_bs_key_free(s->key[i / 2][i % 2]);
++	memset(s->key, 0, sizeof(s->key));
++	dmxcsa_buf_free(s->pkt_buf);
++	s->pkt_buf = NULL;
++	kfree(s->batch);
++	s->batch = NULL;
++}
++
+ static int init_demux(struct virtual_slot *s, struct dvb_adapter *adapter)
+ {
+ 	struct dmx_demux *dmx = &s->demux.dmx;
+@@ -182,8 +512,13 @@ static int init_demux(struct virtual_slot *s, struct dvb_adapter *adapter)
+ 	if (ret)
+ 		goto disconnect;
+ 	s->dmxdev.set_legacy_source = select_source;
++	ret = init_ca(s, adapter);
++	if (ret)
++		goto release_dmxdev;
+ 	s->registered = true;
+ 	return 0;
++release_dmxdev:
++	dvb_dmxdev_release(&s->dmxdev);
+ disconnect:
+ 	dmx->disconnect_frontend(dmx);
+ remove_input:
+@@ -592,15 +927,23 @@ static ssize_t control_write(struct file *file, const char __user *data,
+ 	if (mutex_lock_interruptible(&s->writer))
+ 		return -ERESTARTSYS;
+ 	while (done < count) {
+-		len = min_t(size_t, WRITE_CHUNK, count - done);
+-		if (copy_from_user(s->buffer, data + done, len)) {
++		if (s->fill + TS_SIZE > HOLD_SIZE)
++			release_held(s);
++		len = min_t(size_t, HOLD_SIZE - s->fill, count - done);
++		if (copy_from_user(s->buffer + s->fill, data + done, len)) {
+ 			ret = -EFAULT;
+ 			goto out;
+ 		}
+-		dvb_dmx_swfilter(&s->demux, s->buffer, len);
++		s->fill += len;
++		s->stat_bytes += len;
++		if (ca_scan(s))
++			release_held(s);
+ 		done += len;
+ 		cond_resched();
+ 	}
++	/* the stream may stop here: what is held goes out a little later */
++	if (s->fill)
++		mod_delayed_work(system_wq, &s->release_work, msecs_to_jiffies(HOLD_MS));
+ 	ret = 0;
+ out:
+ 	mutex_unlock(&s->writer);
+@@ -648,8 +991,14 @@ static int control_close(struct inode *inode, struct file *file)
+ 	} else {
+ 		kfree(fe);
+ 	}
+-	if (s->registered)
++	cancel_delayed_work_sync(&s->release_work);
++	if (s->registered) {
++		mutex_lock(&s->ca_lock);
++		ca_clear(s);
++		mutex_unlock(&s->ca_lock);
+ 		s->demux.tsbufp = 0;
++	}
++	s->fill = s->scan = s->held = 0;
+ 	s->owned = false;
+ 	mutex_unlock(&s->setup);
+ 	return 0;
+@@ -666,16 +1015,18 @@ static void cleanup_slot(struct virtual_slot *s)
+ 	struct dmx_demux *dmx = &s->demux.dmx;
+ 
+ 	misc_deregister(&s->control);
++	cancel_delayed_work_sync(&s->release_work);
+ 	if (s->registered) {
+ 		struct dvb_adapter *adapter = s->dmxdev.dvbdev->adapter;
+ 
++		release_ca(s);
+ 		dvb_dmxdev_release(&s->dmxdev);
+ 		dmx->disconnect_frontend(dmx);
+ 		dmx->remove_frontend(dmx, &s->input);
+ 		dvb_dmx_release(&s->demux);
+ 		aml_dvb_put_adapter(adapter);
+ 	}
+-	kfree(s->buffer);
++	kvfree(s->buffer);
+ }
+ 
+ static int __init vtuner_init(void)
+@@ -693,10 +1044,13 @@ static int __init vtuner_init(void)
+ 		mutex_init(&s->queue);
+ 		mutex_init(&s->exchange);
+ 		mutex_init(&s->writer);
++		mutex_init(&s->ca_lock);
++		INIT_DELAYED_WORK(&s->release_work, release_work_fn);
++		memset(s->ca_index, CA_NO_INDEX, sizeof(s->ca_index));
+ 		init_waitqueue_head(&s->wait);
+ 		memset(s->pids, 0xff, sizeof(s->pids));
+ 		s->frontend_id = -1;
+-		s->buffer = kmalloc(WRITE_CHUNK, GFP_KERNEL);
++		s->buffer = kvmalloc(HOLD_SIZE, GFP_KERNEL);
+ 		if (!s->buffer) {
+ 			ret = -ENOMEM;
+ 			goto unwind;
+@@ -708,7 +1062,7 @@ static int __init vtuner_init(void)
+ 		s->control.groups = vtuner_groups;
+ 		ret = misc_register(&s->control);
+ 		if (ret) {
+-			kfree(s->buffer);
++			kvfree(s->buffer);
+ 			goto unwind;
+ 		}
+ 	}
+diff --git a/vtuner_csa.c b/vtuner_csa.c
+new file mode 100644
+index 0000000..280e7d4
+--- /dev/null
++++ b/vtuner_csa.c
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * gtx_vtuner_csa: the CSA descrambler of dmxcsa (dmxcsa/src/csa_kernel.c with
++ * libdvbcsa) for gtx_vtuner. The bitslice code needs its own compiler flags
++ * (NEON, the libdvbcsa shim), so it is a module of its own.
++ */
++#include <linux/module.h>
++#include "vtuner_csa.h"
++
++EXPORT_SYMBOL_GPL(dvbcsa_bs_key_alloc);
++EXPORT_SYMBOL_GPL(dvbcsa_bs_key_free);
++EXPORT_SYMBOL_GPL(dvbcsa_bs_batch_size);
++EXPORT_SYMBOL_GPL(dmxcsa_key_set_ecm);
++EXPORT_SYMBOL_GPL(dmxcsa_buf_alloc);
++EXPORT_SYMBOL_GPL(dmxcsa_buf_free);
++EXPORT_SYMBOL_GPL(dmxcsa_decrypt);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("CSA software descrambler for gtx_vtuner (from dmxcsa and libdvbcsa)");
+diff --git a/vtuner_csa.h b/vtuner_csa.h
+new file mode 100644
+index 0000000..207b646
+--- /dev/null
++++ b/vtuner_csa.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Software CSA for the virtual inputs: the bitslice descrambler of dmxcsa
++ * (libdvbcsa in kernel mode), built as the module gtx_vtuner_csa.
++ */
++#ifndef VTUNER_CSA_H
++#define VTUNER_CSA_H
++
++struct dvbcsa_bs_key_s;
++struct dvbcsa_bs_pkt_buf;
++
++/* as in libdvbcsa's dvbcsa.h */
++struct dvbcsa_bs_batch_s {
++	unsigned char *data;
++	unsigned int len;
++};
++
++struct dvbcsa_bs_key_s *dvbcsa_bs_key_alloc(void);
++void dvbcsa_bs_key_free(struct dvbcsa_bs_key_s *key);
++unsigned int dvbcsa_bs_batch_size(void);
++void dmxcsa_key_set_ecm(unsigned char ecm, const unsigned char *cw,
++			struct dvbcsa_bs_key_s *key);
++struct dvbcsa_bs_pkt_buf *dmxcsa_buf_alloc(void);
++void dmxcsa_buf_free(struct dvbcsa_bs_pkt_buf *pkt);
++/* NEON inside: process context only */
++void dmxcsa_decrypt(const struct dvbcsa_bs_key_s *key,
++		    const struct dvbcsa_bs_batch_s *pcks,
++		    unsigned int maxlen, struct dvbcsa_bs_pkt_buf *pbuf);
++
++#endif

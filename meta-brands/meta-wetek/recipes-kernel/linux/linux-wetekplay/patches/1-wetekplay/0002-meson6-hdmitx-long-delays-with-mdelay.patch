@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 21:21:56 +0000
+Subject: [PATCH 10/48] meson6: hdmitx: long delays with mdelay
+
+---
+ arch/arm/mach-meson6/hdmi_tx_hw/hdmi_tx_hw.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm/mach-meson6/hdmi_tx_hw/hdmi_tx_hw.c b/arch/arm/mach-meson6/hdmi_tx_hw/hdmi_tx_hw.c
+index 152cb1d8..bc1e2aae 100755
+--- a/arch/arm/mach-meson6/hdmi_tx_hw/hdmi_tx_hw.c
++++ b/arch/arm/mach-meson6/hdmi_tx_hw/hdmi_tx_hw.c
+@@ -127,11 +127,11 @@ static signed int to_signed(unsigned int a)
+ 
+ static void delay_us (int us)
+ {
+-    //udelay(us);
+-    if(delay_flag&0x1)
++    /* udelay() takes 2000 us at most, a constant above does not link */
++    if((delay_flag&0x1) || us > 1000)
+         mdelay((us+999)/1000);
+     else
+-    udelay(us);
++        udelay(us);
+ } /* delay_us */
+ 
+ static irqreturn_t intr_handler(int irq, void *dev_instance)

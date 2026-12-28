@@ -1,0 +1,581 @@
+From fb51b33ec066e1454ca483154453edef2fe1eadf Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 14:49:15 +0000
+Subject: [PATCH 34/35] drm/sun4i: HLG and HDR10 signalling for the Enigma2
+ output
+
+The video went out as BT.709 SDR whatever it was; UHD1 is HLG, BT.2020.
+
+e2osd creates video/hdmi_hdrtype (auto none hdr10 hlg), hdmi_colorimetry
+(auto bt2020ncl bt2020cl bt709) and hdmi_colordepth (auto 8bit 10bit
+12bit) with their _choices, as Enigma2 offers them. Each commit of the
+OSD client puts them into the HDMI connector state: the HDR output
+metadata (static type 1, the EOTF, no mastering data), the colorimetry
+and max_requested_bpc. A change sets mode_changed, since dw-hdmi sends
+the infoframes and negotiates the bus format when the output is enabled;
+the colorimetry also picks the matrix of YUV output (BT.2020).
+
+With hdmi_hdrtype "auto" the output follows the transfer the video
+decoder reports, sun4i_e2osd_video_gamma() from dreamvideo with the
+gamma of DREAMVIDEO_SET_INFO, where the EDID of the TV lists the EOTF;
+colorimetry "auto" is BT.2020 for HDR. Without video it goes back to SDR
+after 10 s, longer than a zap takes.
+
+The pictures carry their YCbCr matrix and range in new dreamvideo frame
+flags (DREAMVIDEO_FRAME_MATRIX_*, _FULL_RANGE); the video layer converts
+from them instead of BT.601 for SD and BT.709 for the rest, which stays
+the default without flags.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_dreamvideo.c |  24 ++-
+ drivers/gpu/drm/sun4i/sun4i_e2osd.c      | 243 +++++++++++++++++++++++
+ drivers/gpu/drm/sun4i/sun4i_e2osd.h      |   2 +
+ drivers/gpu/drm/sun4i/sun8i_ext_video.c  |  16 +-
+ drivers/gpu/drm/sun4i/sun8i_ext_video.h  |   3 +
+ include/uapi/linux/dvb/dreamvideo.h      |  16 +-
+ 6 files changed, 297 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+index 3f639ace8..9f2296db0 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
++++ b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+@@ -40,6 +40,7 @@
+ #include <linux/dvb/dreamvideo.h>
+ #include <linux/dvb/video.h>
+ 
++#include <drm/drm_color_mgmt.h>
+ #include <drm/drm_fourcc.h>
+ #include <media/dmxdev_av.h>
+ #include <media/dvb_stc.h>
+@@ -254,8 +255,9 @@ static void dv_invalidate(struct dreamvideo *dev)
+ {
+ 	dev->info_valid = false;
+ 	dev->event_count = 0;
+-	/* the output back to the mode of Enigma2 */
++	/* the output back to the mode of Enigma2, and to SDR */
+ 	sun4i_e2osd_video_rate(0);
++	sun4i_e2osd_video_gamma(-1);
+ }
+ 
+ /* caller holds dev->lock: drop the queued pictures */
+@@ -767,6 +769,23 @@ static int dreamvideo_queue(struct dreamvideo *dev,
+ 	f->duration = q.duration;
+ 	f->flags = q.flags;
+ 	f->ext.format = q.fourcc;
++	switch (q.flags & DREAMVIDEO_FRAME_MATRIX_MASK) {
++	case DREAMVIDEO_FRAME_MATRIX_BT601:
++		f->ext.encoding = DRM_COLOR_YCBCR_BT601;
++		break;
++	case DREAMVIDEO_FRAME_MATRIX_BT709:
++		f->ext.encoding = DRM_COLOR_YCBCR_BT709;
++		break;
++	case DREAMVIDEO_FRAME_MATRIX_BT2020:
++		f->ext.encoding = DRM_COLOR_YCBCR_BT2020;
++		break;
++	default:
++		/* none signalled: SD pictures are BT.601, all others BT.709 */
++		f->ext.encoding = q.height <= 576 ? DRM_COLOR_YCBCR_BT601 :
++						    DRM_COLOR_YCBCR_BT709;
++	}
++	f->ext.range = q.flags & DREAMVIDEO_FRAME_FULL_RANGE ?
++		       DRM_COLOR_YCBCR_FULL_RANGE : DRM_COLOR_YCBCR_LIMITED_RANGE;
+ 	f->ext.width = q.width;
+ 	f->ext.height = q.height;
+ 	f->ext.pitch[0] = q.pitch[0];
+@@ -878,8 +897,11 @@ static int dreamvideo_set_info(struct dreamvideo *dev,
+ 			ev.u.frame_rate = info.gamma;
+ 			dv_event(dev, &ev);
+ 		}
++		/* the HDMI output to the transfer of the video (HLG, PQ) */
++		sun4i_e2osd_video_gamma(info.gamma);
+ 	} else {
+ 		sun4i_e2osd_video_rate(0);
++		sun4i_e2osd_video_gamma(-1);
+ 	}
+ 	spin_unlock_irqrestore(&dev->lock, flags);
+ 
+diff --git a/drivers/gpu/drm/sun4i/sun4i_e2osd.c b/drivers/gpu/drm/sun4i/sun4i_e2osd.c
+index 37c8c1f5e..ba5bb367e 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_e2osd.c
++++ b/drivers/gpu/drm/sun4i/sun4i_e2osd.c
+@@ -35,6 +35,11 @@
+  * rather than to a decoder: info, video/videomode*, the OSD window
+  * fb/dst_* and the audio settings the audio service reads. The decoder
+  * drivers add their entries to it.
++ *
++ * video/hdmi_hdrtype, hdmi_colorimetry and hdmi_colordepth set the HDR
++ * signalling of the HDMI output. With "auto" it follows the transfer of the
++ * video (HLG, PQ) where the TV takes it: the DRM infoframe, BT.2020 in the
++ * AVI infoframe and as the matrix of YUV output. A change takes a mode set.
+  */
+ 
+ #include <linux/atomic.h>
+@@ -43,6 +48,7 @@
+ #include <linux/dma-buf.h>
+ #include <linux/fb.h>
+ #include <linux/file.h>
++#include <linux/hdmi.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+@@ -72,6 +78,7 @@
+ #include <drm/drm_plane.h>
+ #include <drm/drm_prime.h>
+ #include <drm/drm_print.h>
++#include <drm/drm_property.h>
+ #include <drm/drm_rect.h>
+ #include <drm/drm_vblank.h>
+ 
+@@ -207,8 +214,25 @@ static struct e2osd_setting e2osd_audio[] = {
+ static struct e2osd_setting e2osd_hdmi[] = {
+ 	{ "audio_source", "pcm spdif bluetooth", "pcm" },
+ };
++
++/* video/: the HDR signalling of the HDMI output, "auto" by the video */
++enum { HDR_TYPE, HDR_COLORIMETRY, HDR_COLORDEPTH, HDR_N };
++static struct e2osd_setting e2osd_hdr[HDR_N] = {
++	[HDR_TYPE] = { "hdmi_hdrtype", "auto none hdr10 hlg", "auto" },
++	[HDR_COLORIMETRY] = { "hdmi_colorimetry",
++			      "auto bt2020ncl bt2020cl bt709", "auto" },
++	[HDR_COLORDEPTH] = { "hdmi_colordepth", "auto 8bit 10bit 12bit",
++			     "auto" },
++};
+ static DEFINE_MUTEX(e2osd_setting_lock);
+ 
++/* the HDR state of the HDMI output */
++struct e2osd_hdr {
++	u8 eotf;	/* HDMI_EOTF_*; TRADITIONAL_GAMMA_SDR: no DRM infoframe */
++	u8 bpc;		/* max_requested_bpc */
++	u32 colorspace;	/* DRM_MODE_COLORIMETRY_* */
++};
++
+ struct sun4i_e2osd {
+ 	struct drm_client_dev client;
+ 	struct drm_device *drm;
+@@ -255,6 +279,10 @@ struct sun4i_e2osd {
+ 	bool rate_switch;
+ 	/* avs/0/input "aux": Enigma2 standby, the HDMI transmitter is off */
+ 	bool output_off;
++	/* the HDR state last committed */
++	struct e2osd_hdr hdr;
++	/* the gamma of the video (Enigma2 values) the HDR state goes by */
++	int hdr_gamma;
+ 	struct proc_dir_entry *stb;
+ };
+ 
+@@ -543,6 +571,97 @@ static void e2osd_note(struct sun4i_e2osd *osd)
+ 		schedule_work(&osd->empty_work);
+ }
+ 
++static bool e2osd_hdr_equal(const struct e2osd_hdr *a,
++			    const struct e2osd_hdr *b)
++{
++	return a->eotf == b->eotf && a->bpc == b->bpc &&
++	       a->colorspace == b->colorspace;
++}
++
++/* caller holds osd->lock: the HDR state the settings and the video ask for */
++static void e2osd_hdr_target(struct sun4i_e2osd *osd, struct e2osd_hdr *t)
++{
++	char type[SETTING_LEN], cm[SETTING_LEN], depth[SETTING_LEN];
++	u8 sink = 0, eotf;
++
++	mutex_lock(&e2osd_setting_lock);
++	strscpy(type, e2osd_hdr[HDR_TYPE].value, sizeof(type));
++	strscpy(cm, e2osd_hdr[HDR_COLORIMETRY].value, sizeof(cm));
++	strscpy(depth, e2osd_hdr[HDR_COLORDEPTH].value, sizeof(depth));
++	mutex_unlock(&e2osd_setting_lock);
++	if (osd->connector)
++		sink = READ_ONCE(osd->connector->display_info.hdr_sink_metadata.hdmi_type1.eotf);
++
++	t->eotf = HDMI_EOTF_TRADITIONAL_GAMMA_SDR;
++	if (!strcmp(type, "hlg")) {
++		t->eotf = HDMI_EOTF_BT_2100_HLG;
++	} else if (!strcmp(type, "hdr10")) {
++		t->eotf = HDMI_EOTF_SMPTE_ST2084;
++	} else if (!strcmp(type, "auto")) {
++		/* Enigma2 gamma: 2 SMPTE ST 2084, 3 HLG; where the TV takes it */
++		eotf = osd->hdr_gamma == 3 ? HDMI_EOTF_BT_2100_HLG :
++		       osd->hdr_gamma == 2 ? HDMI_EOTF_SMPTE_ST2084 :
++					     HDMI_EOTF_TRADITIONAL_GAMMA_SDR;
++		if (sink & BIT(eotf))
++			t->eotf = eotf;
++	}
++
++	if (!strcmp(cm, "bt709"))
++		t->colorspace = DRM_MODE_COLORIMETRY_BT709_YCC;
++	else if (!strcmp(cm, "bt2020ncl"))
++		t->colorspace = DRM_MODE_COLORIMETRY_BT2020_YCC;
++	else if (!strcmp(cm, "bt2020cl"))
++		t->colorspace = DRM_MODE_COLORIMETRY_BT2020_CYCC;
++	else
++		t->colorspace = t->eotf != HDMI_EOTF_TRADITIONAL_GAMMA_SDR ?
++				DRM_MODE_COLORIMETRY_BT2020_YCC :
++				DRM_MODE_COLORIMETRY_DEFAULT;
++
++	/* "auto": as the connector starts, the most the TV and clock allow */
++	t->bpc = !strcmp(depth, "8bit") ? 8 : !strcmp(depth, "10bit") ? 10 :
++		 !strcmp(depth, "12bit") ? 12 : 16;
++}
++
++/*
++ * The HDR state into the state of the HDMI connector. dw-hdmi sends the
++ * infoframes and picks the bus format when the output is enabled, so a
++ * change takes a mode set.
++ */
++static int e2osd_hdr_apply(struct drm_device *dev,
++			   struct drm_connector_state *conn_state,
++			   struct drm_crtc_state *crtc_state,
++			   const struct e2osd_hdr *t)
++{
++	struct drm_connector_state *old = conn_state->connector->state;
++	struct drm_property_blob *blob = NULL;
++
++	if (t->eotf != HDMI_EOTF_TRADITIONAL_GAMMA_SDR) {
++		/* no mastering data: the TV takes its defaults */
++		struct hdr_output_metadata meta = {
++			.metadata_type = HDMI_STATIC_METADATA_TYPE1,
++			.hdmi_metadata_type1 = {
++				.eotf = t->eotf,
++				.metadata_type = HDMI_STATIC_METADATA_TYPE1,
++			},
++		};
++
++		blob = drm_property_create_blob(dev, sizeof(meta), &meta);
++		if (IS_ERR(blob))
++			return PTR_ERR(blob);
++	}
++	drm_property_replace_blob(&conn_state->hdr_output_metadata, blob);
++	drm_property_blob_put(blob);
++	conn_state->colorspace = t->colorspace;
++	conn_state->max_requested_bpc = t->bpc;
++
++	if (!drm_connector_atomic_hdr_metadata_equal(old, conn_state) ||
++	    old->colorspace != conn_state->colorspace ||
++	    old->max_requested_bpc != conn_state->max_requested_bpc)
++		crtc_state->mode_changed = true;
++
++	return 0;
++}
++
+ static int e2osd_commit(struct sun4i_e2osd *osd)
+ {
+ 	struct drm_device *dev = osd->drm;
+@@ -554,6 +673,7 @@ static int e2osd_commit(struct sun4i_e2osd *osd)
+ 	struct drm_crtc_state *crtc_state;
+ 	struct drm_atomic_commit *state;
+ 	struct drm_connector *connector;
++	struct e2osd_hdr hdr;
+ 	struct drm_rect win;
+ 	int ret;
+ 
+@@ -561,6 +681,7 @@ static int e2osd_commit(struct sun4i_e2osd *osd)
+ 		return 0;
+ 	if (!drm_master_internal_acquire(dev))
+ 		return -EBUSY;
++	e2osd_hdr_target(osd, &hdr);
+ 
+ 	drm_modeset_acquire_init(&ctx, 0);
+ 	state = drm_atomic_commit_alloc(dev);
+@@ -591,6 +712,9 @@ static int e2osd_commit(struct sun4i_e2osd *osd)
+ 		}
+ 		ret = drm_atomic_set_crtc_for_connector(conn_state,
+ 				connector == osd->connector ? crtc : NULL);
++		if (!ret && connector == osd->connector)
++			ret = e2osd_hdr_apply(dev, conn_state, crtc_state,
++					      &hdr);
+ 		if (ret)
+ 			break;
+ 	}
+@@ -629,6 +753,8 @@ static int e2osd_commit(struct sun4i_e2osd *osd)
+ 	}
+ 
+ 	ret = drm_atomic_commit(state);
++	if (!ret)
++		osd->hdr = hdr;
+ 
+ backoff:
+ 	if (ret == -EDEADLK) {
+@@ -759,6 +885,62 @@ void sun4i_e2osd_video_rate(unsigned int frame_rate)
+ }
+ EXPORT_SYMBOL_GPL(sun4i_e2osd_video_rate);
+ 
++/*
++ * HDR switching: with hdmi_hdrtype "auto" the output follows the transfer
++ * the video decoder reports. Back to SDR only after a while without video,
++ * longer than a zap takes, so that zapping between HLG channels does not
++ * switch twice.
++ */
++#define E2OSD_HDR_RESTORE	(10 * HZ)
++
++static void e2osd_hdr_work_fn(struct work_struct *work);
++static DECLARE_DELAYED_WORK(e2osd_hdr_work, e2osd_hdr_work_fn);
++/* Enigma2 gamma of the video, -1 without */
++static atomic_t e2osd_video_gamma = ATOMIC_INIT(-1);
++
++static void e2osd_hdr_work_fn(struct work_struct *work)
++{
++	struct sun4i_e2osd *osd;
++	struct e2osd_hdr t;
++	int ret;
++
++	mutex_lock(&e2osd_dev_lock);
++	osd = e2osd_dev;
++	if (osd) {
++		mutex_lock(&osd->lock);
++		osd->hdr_gamma = atomic_read(&e2osd_video_gamma);
++		e2osd_hdr_target(osd, &t);
++		if (!e2osd_hdr_equal(&t, &osd->hdr)) {
++			drm_dbg_kms(osd->client.dev,
++				    "e2osd: eotf %u colorimetry %u bpc %u\n",
++				    t.eotf, t.colorspace, t.bpc);
++			ret = e2osd_commit(osd);
++			if (ret && ret != -EBUSY)
++				drm_warn(osd->client.dev,
++					 "e2osd: no HDR state: %d\n", ret);
++		}
++		mutex_unlock(&osd->lock);
++	}
++	mutex_unlock(&e2osd_dev_lock);
++}
++
++/**
++ * sun4i_e2osd_video_gamma - the transfer of the video has changed
++ * @gamma: Enigma2 gamma value (0 SDR, 2 PQ, 3 HLG), -1 without video
++ *
++ * Callable in atomic context.
++ */
++void sun4i_e2osd_video_gamma(int gamma)
++{
++	if (gamma < 0)
++		gamma = -1;
++	if (atomic_xchg(&e2osd_video_gamma, gamma) == gamma)
++		return;
++	mod_delayed_work(system_dfl_wq, &e2osd_hdr_work,
++			 gamma < 0 ? E2OSD_HDR_RESTORE : 0);
++}
++EXPORT_SYMBOL_GPL(sun4i_e2osd_video_gamma);
++
+ /* fbdev */
+ 
+ static void e2osd_fill_var(struct fb_var_screeninfo *var)
+@@ -1401,6 +1583,53 @@ static const struct proc_ops e2osd_setting_ops = {
+ 	.proc_release = single_release,
+ };
+ 
++/* @v is one of the words of @choices */
++static bool e2osd_choice(const char *choices, const char *v)
++{
++	size_t n = strlen(v);
++	const char *p = choices;
++
++	while (n && (p = strstr(p, v))) {
++		if ((p == choices || p[-1] == ' ') && (!p[n] || p[n] == ' '))
++			return true;
++		p += n;
++	}
++	return false;
++}
++
++/* the HDR settings: one of the choices, the output follows at once */
++static ssize_t e2osd_hdr_write(struct file *file, const char __user *ubuf,
++			       size_t len, loff_t *ppos)
++{
++	struct e2osd_setting *s = pde_data(file_inode(file));
++	char value[SETTING_LEN];
++	char *v;
++
++	if (!len || len >= sizeof(value))
++		return -EINVAL;
++	if (copy_from_user(value, ubuf, len))
++		return -EFAULT;
++	value[len] = '\0';
++	v = strim(value);
++	if (!e2osd_choice(s->choices, v))
++		return -EINVAL;
++
++	mutex_lock(&e2osd_setting_lock);
++	strscpy(s->value, v, sizeof(s->value));
++	mutex_unlock(&e2osd_setting_lock);
++	mod_delayed_work(system_dfl_wq, &e2osd_hdr_work, 0);
++
++	return len;
++}
++
++static const struct proc_ops e2osd_hdr_ops = {
++	.proc_open = e2osd_setting_open,
++	.proc_read = seq_read,
++	.proc_write = e2osd_hdr_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
+ static int e2osd_win_show(struct seq_file *m, void *v)
+ {
+ 	struct sun4i_e2osd *osd = m->private;
+@@ -1594,6 +1823,14 @@ static int e2osd_proc_create(struct sun4i_e2osd *osd)
+ 		if (!proc_create_data(e2osd_rate_names[i], 0644, video,
+ 				      &e2osd_rate_ops, osd))
+ 			goto err;
++	for (i = 0; i < HDR_N; i++) {
++		snprintf(name, sizeof(name), "%s_choices", e2osd_hdr[i].name);
++		if (!proc_create_data(e2osd_hdr[i].name, 0644, video,
++				      &e2osd_hdr_ops, &e2osd_hdr[i]) ||
++		    !proc_create_single_data(name, 0444, video, e2osd_show_str,
++					     (void *)e2osd_hdr[i].choices))
++			goto err;
++	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(e2osd_audio); i++) {
+ 		snprintf(name, sizeof(name), "%s_choices", e2osd_audio[i].name);
+@@ -1642,6 +1879,7 @@ static void e2osd_client_unregister(struct drm_client_dev *client)
+ 	e2osd_dev = NULL;
+ 	mutex_unlock(&e2osd_dev_lock);
+ 	cancel_delayed_work_sync(&e2osd_rate_work);
++	cancel_delayed_work_sync(&e2osd_hdr_work);
+ 
+ 	proc_remove(osd->stb);
+ 	if (osd->info) {
+@@ -1745,6 +1983,11 @@ int sun4i_e2osd_init(struct drm_device *dev)
+ 	INIT_WORK(&osd->empty_work, e2osd_empty_work_fn);
+ 	osd->win[WIN_WIDTH] = WIN_W;
+ 	osd->win[WIN_HEIGHT] = WIN_H;
++	/* as the connector starts: SDR, no colorimetry, max bpc 16 */
++	osd->hdr.eotf = HDMI_EOTF_TRADITIONAL_GAMMA_SDR;
++	osd->hdr.bpc = 16;
++	osd->hdr.colorspace = DRM_MODE_COLORIMETRY_DEFAULT;
++	osd->hdr_gamma = -1;
+ 
+ 	ret = drm_client_init(dev, &osd->client, "sun4i-e2osd",
+ 			      &e2osd_client_funcs);
+diff --git a/drivers/gpu/drm/sun4i/sun4i_e2osd.h b/drivers/gpu/drm/sun4i/sun4i_e2osd.h
+index e82aff33c..f106d23df 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_e2osd.h
++++ b/drivers/gpu/drm/sun4i/sun4i_e2osd.h
+@@ -16,6 +16,7 @@ bool sun4i_e2osd_enabled(void);
+ /* after drm_dev_register(), in place of drm_client_setup() */
+ int sun4i_e2osd_init(struct drm_device *dev);
+ void sun4i_e2osd_video_rate(unsigned int frame_rate);
++void sun4i_e2osd_video_gamma(int gamma);
+ #else
+ static inline bool sun4i_e2osd_enabled(void)
+ {
+@@ -28,6 +29,7 @@ static inline int sun4i_e2osd_init(struct drm_device *dev)
+ }
+ 
+ static inline void sun4i_e2osd_video_rate(unsigned int frame_rate) {}
++static inline void sun4i_e2osd_video_gamma(int gamma) {}
+ #endif
+ 
+ #endif /* __SUN4I_E2OSD_H */
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ext_video.c b/drivers/gpu/drm/sun4i/sun8i_ext_video.c
+index bb89e62c6..670c34d46 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ext_video.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ext_video.c
+@@ -71,6 +71,7 @@ struct sun8i_ext_geom {
+ 	u32 pitch[2];
+ 	u32 height;
+ 	u32 mode_seq;
++	u32 encoding, range;
+ };
+ 
+ struct sun8i_ext_video {
+@@ -306,15 +307,13 @@ static void sun8i_ext_video_setup(struct sun8i_ext_video *ev,
+ 			 SUN8I_MIXER_CHAN_VI_DS_N(vn) |
+ 			 SUN8I_MIXER_CHAN_VI_DS_M(vm));
+ 
+-	/* SD pictures are BT.601, all others BT.709; limited range */
++	/* the matrix and range of the picture, to the output format */
+ 	if (!sun8i_ext_adjust_neutral(&ev->adjust)) {
+ 		sun8i_ext_adjust_matrix(&ev->adjust, &adj);
+ 		padj = &adj;
+ 	}
+-	sun8i_csc_config_yuv(layer, &mixer->engine,
+-			     g->height <= 576 ? DRM_COLOR_YCBCR_BT601 :
+-						DRM_COLOR_YCBCR_BT709,
+-			     DRM_COLOR_YCBCR_LIMITED_RANGE, padj);
++	sun8i_csc_config_yuv(layer, &mixer->engine, g->encoding, g->range,
++			     padj);
+ }
+ 
+ /* ev->lock held, ev->mixer set and the mode valid */
+@@ -388,6 +387,8 @@ static void sun8i_ext_video_program(struct sun8i_ext_video *ev)
+ 		g.dst_h = dh;
+ 		g.height = fr->height;
+ 		g.mode_seq = ev->mode.seq;
++		g.encoding = fr->encoding;
++		g.range = fr->range;
+ 
+ 		spin_lock_irqsave(&mixer->ext_lock, flags);
+ 		all = !ev->geom_valid || ev->adjust_dirty ||
+@@ -453,6 +454,8 @@ static void sun8i_ext_video_program(struct sun8i_ext_video *ev)
+ 	g.pitch[1] = info->num_planes > 1 ? pitch[1] : 0;
+ 	g.height = fr->height;
+ 	g.mode_seq = ev->mode.seq;
++	g.encoding = fr->encoding;
++	g.range = fr->range;
+ 
+ 	spin_lock_irqsave(&mixer->ext_lock, flags);
+ 	all = !ev->geom_valid || ev->adjust_dirty ||
+@@ -674,6 +677,9 @@ static bool sun8i_ext_frame_valid(const struct sun8i_ext_frame *f)
+ 		return false;
+ 	if (f->field > SUN8I_EXT_FIELD_BOTTOM)
+ 		return false;
++	if (f->encoding >= DRM_COLOR_ENCODING_MAX ||
++	    f->range >= DRM_COLOR_RANGE_MAX)
++		return false;
+ 
+ 	return true;
+ }
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ext_video.h b/drivers/gpu/drm/sun4i/sun8i_ext_video.h
+index 1a56e9660..b5f749a0b 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ext_video.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ext_video.h
+@@ -64,6 +64,9 @@ struct sun8i_ext_frame {
+ 	int src_x, src_y, src_w, src_h;
+ 	int dst_x, dst_y, dst_w, dst_h;
+ 	u32 field;
++	/* DRM_COLOR_YCBCR_*: the matrix and range of the samples */
++	u32 encoding;
++	u32 range;
+ };
+ 
+ #define SUN8I_EXT_FIELD_NONE	0
+diff --git a/include/uapi/linux/dvb/dreamvideo.h b/include/uapi/linux/dvb/dreamvideo.h
+index fbc6931a6..7faa974a5 100644
+--- a/include/uapi/linux/dvb/dreamvideo.h
++++ b/include/uapi/linux/dvb/dreamvideo.h
+@@ -39,6 +39,16 @@ struct dreamvideo_state {
+  * an AFBC decoder (H616); EINVAL elsewhere. Shown whole, never by field.
+  */
+ #define DREAMVIDEO_FRAME_AFBC		(1 << 2)
++/*
++ * The YCbCr matrix of the picture, as the stream signals it; without one
++ * BT.601 up to 576 lines and BT.709 above. Limited range (16-235 at 8 bit)
++ * unless DREAMVIDEO_FRAME_FULL_RANGE.
++ */
++#define DREAMVIDEO_FRAME_MATRIX_MASK	(3 << 3)
++#define DREAMVIDEO_FRAME_MATRIX_BT601	(1 << 3)
++#define DREAMVIDEO_FRAME_MATRIX_BT709	(2 << 3)
++#define DREAMVIDEO_FRAME_MATRIX_BT2020	(3 << 3)
++#define DREAMVIDEO_FRAME_FULL_RANGE	(1 << 5)
+ 
+ /*
+  * A decoded picture. Each plane is a dma-buf in contiguous memory; with
+@@ -81,7 +91,11 @@ struct dreamvideo_info {
+ 	__u32 aspect_den;
+ 	__u32 frame_rate;	/* frames per 1000 s */
+ 	__s32 progressive;	/* 1, 0, or -1 if unknown */
+-	__s32 gamma;		/* Enigma2 gamma event value, -1 if unknown */
++	/*
++	 * Enigma2 gamma event value, -1 if unknown: 0 SDR, 2 PQ (HDR10),
++	 * 3 HLG; with hdmi_hdrtype "auto" the HDMI output follows it
++	 */
++	__s32 gamma;
+ 	__u32 reserved[4];
+ };
+ 
+-- 
+2.43.0
+

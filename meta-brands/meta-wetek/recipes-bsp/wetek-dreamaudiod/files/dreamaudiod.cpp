@@ -381,6 +381,20 @@ public:
 			return;
 		}
 		m_masterElem = element("Master");
+		/* Enigma2 looks for the softvol Master of asound.conf once, when it
+		 * starts, and has no volume without it. softvol adds the control on
+		 * the first open of its PCM, which no player may have done since
+		 * boot, and only a saved asound.state of the same card brings it
+		 * back: open it once here, before Enigma2 starts. */
+		if (snd_ctl_elem_read(m_ctl, m_masterElem) < 0) {
+			snd_pcm_t *pcm;
+			if (snd_pcm_open(&pcm, "dreamhdmi", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0) {
+				snd_pcm_close(pcm);
+				LOG("volume control Master added");
+			} else {
+				LOG("no volume control Master");
+			}
+		}
 		m_iecElem = element("IEC958 Playback Default");
 		snd_ctl_elem_value_set_interface(m_iecElem, SND_CTL_ELEM_IFACE_PCM);
 		if (snd_ctl_elem_read(m_ctl, m_iecElem) < 0) {
@@ -1057,6 +1071,13 @@ class Stream
 		return readFile("/proc/stb/audio/multichannel_pcm").compare(0, 6, "enable") == 0;
 	}
 
+	/* the AC-3 setting asks for stereo PCM */
+	static bool ac3Downmix()
+	{
+		std::string value = audioMode("ac3", "config.av.downmix_ac3", "True");
+		return value == "downmix" || value == "True";
+	}
+
 	/* AC-3 instead of AAC or E-AC-3 as the settings ask */
 	bool wantTranscode(AVCodecID codec)
 	{
@@ -1065,6 +1086,10 @@ class Stream
 			value = audioMode("aac_transcode", "config.av.transcodeaac", "off");
 		else if (codec == AV_CODEC_ID_EAC3)
 			value = audioMode("ac3plus", "config.av.transcodeac3plus", "force_ac3");
+		/* E-AC-3 as AC-3 follows the AC-3 setting: with the downmix it is
+		 * decoded, a bitstream would take no volume */
+		if (codec == AV_CODEC_ID_EAC3 && ac3Downmix())
+			return false;
 		/* use_hdmi_caps: E-AC-3 the sink does not take goes as AC-3 */
 		if (value != "force_ac3" &&
 		    !(codec == AV_CODEC_ID_EAC3 && value == "use_hdmi_caps"))
@@ -1118,7 +1143,11 @@ class Stream
 			return false;
 		if (m_hbr)
 			return m_out.open(192000, spdifCodec(codecId, true), 8) == 0;
-		return m_out.open(48000, spdifCodec(codecId, false)) == 0;
+		/* E-AC-3 goes at four times the rate of its audio: a burst takes
+		 * 6144 frames for 1536 samples, and the AIU plays the rate of the
+		 * PCM as it is */
+		return m_out.open(codecId == AV_CODEC_ID_EAC3 ? 192000 : 48000,
+				  spdifCodec(codecId, false)) == 0;
 	}
 
 	/* a frame as IEC 61937 bursts; one burst may take several frames */

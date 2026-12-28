@@ -9,7 +9,7 @@ COMPATIBLE_MACHINE = "^(vuduo4klite)$"
 
 inherit kernel machine_kernel_pr kernel-fixups
 
-MACHINE_KERNEL_PR = "r22"
+MACHINE_KERNEL_PR = "r23"
 
 SRC_DATE = "20250410"
 
@@ -34,6 +34,7 @@ SRC_URI += "https://source.mynonpublic.com/vuplus.de/linux/vuplus-linux-${PV}-${
     ${KERNEL_PATCH_BRCM_AHCI_BUS_CTRL_41} \
     ${KERNEL_PATCH_BRCM_AHCI_PHY_RESET_41} \
     ${KERNEL_PATCH_ATA_CRUCIAL_BX_LPM_41} \
+    ${KERNEL_PATCH_BRCM_AHCI_RECOVER_PHY_41} \
     ${KERNEL_PATCH_DVB_DIB8000} \
     ${KERNEL_PATCH_DVB_DIB0700} \
     ${KERNEL_PATCH_DVB_HAMA} \

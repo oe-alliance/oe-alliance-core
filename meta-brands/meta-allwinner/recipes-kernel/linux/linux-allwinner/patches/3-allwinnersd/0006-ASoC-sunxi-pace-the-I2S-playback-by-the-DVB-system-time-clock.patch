@@ -1,0 +1,1549 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 12:52:21 +0000
+Subject: [PATCH 6/7] ASoC: sunxi: pace the I2S playback by the DVB system time
+ clock
+
+Enigma2 plays audio through a userspace decoding service that writes
+PCM with the PTS of each write. For lip sync with the DVB video decoder
+the output has to follow the DVB system time clock the pictures are
+shown by, as on the Amlogic AIU.
+
+Copy the avsync of the AIU (sound/soc/meson/aiu-avsync.c) and give the
+I2S controllers a PCM built on the dmaengine helpers that uses it for
+playback: the start of the DMA waits on a timer until the first frame
+is due, writes go through the avsync copy, which drops late data and
+inserts silence before early data, and the position counts dropped
+frames as played. The controls "I2S Audio Sync PTS/Offset/Clock/Status"
+take the PTS of the next write, the lip sync offset and the clock mode.
+Writers that pass no PTS play as with the generic dmaengine PCM.
+
+The audio PLL and the system clock run on the same crystal, so there is
+no clock trim; the PCR of live TV is followed by drops and inserts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ sound/soc/sunxi/Kconfig            |  24 +
+ sound/soc/sunxi/Makefile           |   4 +
+ sound/soc/sunxi/sun4i-i2s.c        |   8 +-
+ sound/soc/sunxi/sunxi-avsync-pcm.c | 549 ++++++++++++++++++++++
+ sound/soc/sunxi/sunxi-avsync.c     | 731 +++++++++++++++++++++++++++++
+ sound/soc/sunxi/sunxi-avsync.h     | 129 +++++
+ 6 files changed, 1444 insertions(+), 1 deletion(-)
+ create mode 100644 sound/soc/sunxi/sunxi-avsync-pcm.c
+ create mode 100644 sound/soc/sunxi/sunxi-avsync.c
+ create mode 100644 sound/soc/sunxi/sunxi-avsync.h
+
+diff --git a/sound/soc/sunxi/Kconfig b/sound/soc/sunxi/Kconfig
+index fc37617..fe17c8b 100644
+--- a/sound/soc/sunxi/Kconfig
++++ b/sound/soc/sunxi/Kconfig
+@@ -40,6 +40,7 @@ config SND_SUN50I_CODEC_ANALOG
+ 
+ config SND_SUN4I_I2S
+ 	tristate "Allwinner A10 I2S Support"
++	depends on SND_SUNXI_AVSYNC || !SND_SUNXI_AVSYNC
+ 	select SND_SOC_GENERIC_DMAENGINE_PCM
+ 	select REGMAP_MMIO
+ 	help
+@@ -47,6 +48,29 @@ config SND_SUN4I_I2S
+ 	  the Allwinner A10 I2S. You will also need to select the
+ 	  individual machine drivers to support below.
+ 
++config SND_SUNXI_AVSYNC
++	tristate "Allwinner I2S playback paced by the DVB system time clock"
++	depends on DVB_CORE && DMADEVICES
++	select SND_SOC_GENERIC_DMAENGINE_PCM
++	help
++	  Say Y or M to give the I2S controllers a PCM whose playback is paced
++	  by the DVB system time clock, the clock the DVB video decoder shows
++	  its pictures by: the start waits until the first frame is due, late
++	  audio is dropped. The decoding service of the dreamaudio devices
++	  passes the PTS of its writes through the "I2S Audio Sync" controls.
++	  The module will be called snd-soc-sunxi-avsync.
++
++config SND_SUNXI_DREAMAUDIO
++	tristate "dreamaudio DVB audio decoder devices"
++	depends on SND_SUNXI_AVSYNC
++	help
++	  Say Y or M to add the dreamaudio devices used by Enigma2: the DVB
++	  audio API on /dev/dvb/adapter0/dreamaudioN, fed with the transport
++	  stream of the demux audio filters or the PES of a player. A
++	  userspace decoding service (dreamaudiod) decodes the audio and
++	  plays it on the I2S output of HDMI, paced by the DVB system time
++	  clock. The module will be called snd-soc-sunxi-dreamaudio.
++
+ config SND_SUN50I_H616_AHUB
+ 	tristate "Allwinner H616 Audio Hub Support"
+ 	depends on (ARM64 && ARCH_SUNXI) || COMPILE_TEST
+diff --git a/sound/soc/sunxi/Makefile b/sound/soc/sunxi/Makefile
+index 2029f13..c24c212 100644
+--- a/sound/soc/sunxi/Makefile
++++ b/sound/soc/sunxi/Makefile
+@@ -1,6 +1,10 @@
+ # SPDX-License-Identifier: GPL-2.0
+ obj-$(CONFIG_SND_SUN4I_CODEC) += sun4i-codec.o
+ obj-$(CONFIG_SND_SUN4I_I2S) += sun4i-i2s.o
++snd-soc-sunxi-avsync-y := sunxi-avsync.o sunxi-avsync-pcm.o
++obj-$(CONFIG_SND_SUNXI_AVSYNC) += snd-soc-sunxi-avsync.o
++snd-soc-sunxi-dreamaudio-y := sunxi-dreamaudio.o
++obj-$(CONFIG_SND_SUNXI_DREAMAUDIO) += snd-soc-sunxi-dreamaudio.o
+ obj-$(CONFIG_SND_SUN50I_H616_AHUB) += sun50i-h616-ahub.o
+ obj-$(CONFIG_SND_SOC_SUNXI_HDMI) += sunxi-hdmi.o
+ obj-$(CONFIG_SND_SUN4I_SPDIF) += sun4i-spdif.o
+diff --git a/sound/soc/sunxi/sun4i-i2s.c b/sound/soc/sunxi/sun4i-i2s.c
+index 3db1059..431a6c7 100644
+--- a/sound/soc/sunxi/sun4i-i2s.c
++++ b/sound/soc/sunxi/sun4i-i2s.c
+@@ -24,6 +24,8 @@
+ #include <sound/soc.h>
+ #include <sound/soc-dai.h>
+ 
++#include "sunxi-avsync.h"
++
+ #define SUN4I_I2S_CTRL_REG		0x00
+ #define SUN4I_I2S_CTRL_SDO_EN_MASK		GENMASK(11, 8)
+ #define SUN4I_I2S_CTRL_SDO_EN_LINES(lines)		GENMASK(7 + (lines), 8)
+@@ -1783,7 +1785,11 @@ static int sun4i_i2s_probe(struct platform_device *pdev)
+ 		goto err_suspend;
+ 	}
+ 
+-	ret = devm_snd_dmaengine_pcm_register(&pdev->dev, NULL, 0);
++	/* with the playback paced by the DVB system time clock for Enigma2 */
++	if (IS_ENABLED(CONFIG_SND_SUNXI_AVSYNC))
++		ret = devm_sunxi_avsync_pcm_register(&pdev->dev);
++	else
++		ret = devm_snd_dmaengine_pcm_register(&pdev->dev, NULL, 0);
+ 	if (ret) {
+ 		dev_err(&pdev->dev, "Could not register PCM\n");
+ 		goto err_suspend;
+diff --git a/sound/soc/sunxi/sunxi-avsync-pcm.c b/sound/soc/sunxi/sunxi-avsync-pcm.c
+new file mode 100644
+index 0000000..d42fdda
+--- /dev/null
++++ b/sound/soc/sunxi/sunxi-avsync-pcm.c
+@@ -0,0 +1,549 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * PCM of the Allwinner I2S controllers with the playback paced by the DVB
++ * system time clock (sunxi-avsync), for the decoding service of the DVB
++ * audio decoder device (dreamaudio).
++ *
++ * It is the generic dmaengine PCM with three changes for playback: the
++ * start of the DMA waits until the first written frame is due, writes go
++ * through the avsync copy, which drops late data and puts silence before
++ * early data, and the position counts dropped frames as played. The
++ * controls "I2S Audio Sync ..." take the PTS of the next write, the lip
++ * sync offset of the user and the clock mode, as those of the Amlogic AIU.
++ * Writers that give no PTS (mmap, other players) play as before.
++ */
++
++#include <linux/dma-mapping.h>
++#include <linux/dmaengine.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <sound/dmaengine_pcm.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++
++#include "sunxi-avsync.h"
++
++#define DRV_NAME		"sunxi-avsync-pcm"
++#define PREALLOC_BUFFER		(512 * 1024)
++
++struct sunxi_avsync_pcm {
++	struct dma_chan *chan[SNDRV_PCM_STREAM_LAST + 1];
++	bool no_residue[SNDRV_PCM_STREAM_LAST + 1];
++	struct sunxi_avsync avsync;
++	/* playback DMA submitted and running, or paused; under avsync.lock */
++	bool running;
++	bool paused;
++	/* position while the DMA waits for its start */
++	snd_pcm_uframes_t held_pos;
++};
++
++static struct sunxi_avsync_pcm *to_pcm(struct snd_soc_component *component)
++{
++	return snd_soc_component_to_priv(component);
++}
++
++/* the avsync gate timer: the first frame is due, avsync.lock held */
++static void sunxi_avsync_pcm_start(void *priv)
++{
++	struct sunxi_avsync_pcm *pcm = priv;
++	struct snd_pcm_substream *substream = pcm->avsync.substream;
++
++	if (!substream || pcm->running)
++		return;
++	if (pcm->paused)
++		snd_dmaengine_pcm_trigger(substream,
++					  SNDRV_PCM_TRIGGER_PAUSE_RELEASE);
++	else
++		snd_dmaengine_pcm_trigger(substream, SNDRV_PCM_TRIGGER_START);
++	pcm->running = true;
++	pcm->paused = false;
++}
++
++/*
++ * The audio PLL of the H6 has two fixed rates and the system clock runs
++ * on the same crystal: a player's clock does not drift. The PCR of live
++ * TV does; the avsync then drops or inserts frames.
++ */
++static void sunxi_avsync_pcm_set_ppm(void *priv, int ppm)
++{
++}
++
++static const struct sunxi_avsync_ops sunxi_avsync_pcm_avsync_ops = {
++	.start = sunxi_avsync_pcm_start,
++	.set_ppm = sunxi_avsync_pcm_set_ppm,
++};
++
++static int sunxi_avsync_pcm_open(struct snd_soc_component *component,
++				 struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct sunxi_avsync_pcm *pcm = to_pcm(component);
++	struct dma_chan *chan = pcm->chan[substream->stream];
++	struct snd_dmaengine_dai_dma_data *dma_data;
++	struct snd_pcm_hardware hw = {};
++	int ret;
++
++	if (!chan)
++		return -ENODEV;
++
++	dma_data = snd_soc_dai_get_dma_data(snd_soc_rtd_to_cpu(rtd, 0),
++					    substream);
++
++	hw.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |
++		  SNDRV_PCM_INFO_INTERLEAVED;
++	hw.periods_min = 2;
++	hw.periods_max = UINT_MAX;
++	hw.period_bytes_min = dma_data->maxburst * DMA_SLAVE_BUSWIDTH_8_BYTES;
++	if (!hw.period_bytes_min)
++		hw.period_bytes_min = 256;
++	hw.period_bytes_max = dma_get_max_seg_size(chan->device->dev);
++	hw.buffer_bytes_max = SIZE_MAX;
++	hw.fifo_size = dma_data->fifo_size;
++	if (pcm->no_residue[substream->stream])
++		hw.info |= SNDRV_PCM_INFO_BATCH;
++
++	snd_dmaengine_pcm_refine_runtime_hwparams(substream, dma_data, &hw,
++						  chan);
++	/* a resume would start the DMA again from the buffer start */
++	hw.info &= ~SNDRV_PCM_INFO_RESUME;
++
++	ret = snd_soc_set_runtime_hwparams(substream, &hw);
++	if (ret)
++		return ret;
++
++	return snd_dmaengine_pcm_open(substream, chan);
++}
++
++static int sunxi_avsync_pcm_close(struct snd_soc_component *component,
++				  struct snd_pcm_substream *substream)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(component);
++	unsigned long flags;
++
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		sunxi_avsync_trigger_stop(&pcm->avsync);
++		hrtimer_cancel(&pcm->avsync.gate);
++		spin_lock_irqsave(&pcm->avsync.lock, flags);
++		pcm->avsync.substream = NULL;
++		pcm->running = false;
++		pcm->paused = false;
++		spin_unlock_irqrestore(&pcm->avsync.lock, flags);
++		sunxi_avsync_set_sysclock(&pcm->avsync, false);
++	}
++
++	return snd_dmaengine_pcm_close(substream);
++}
++
++static int sunxi_avsync_pcm_hw_params(struct snd_soc_component *component,
++				      struct snd_pcm_substream *substream,
++				      struct snd_pcm_hw_params *params)
++{
++	struct dma_chan *chan = snd_dmaengine_pcm_get_chan(substream);
++	struct dma_slave_config config = {};
++	int ret;
++
++	ret = snd_dmaengine_pcm_prepare_slave_config(substream, params, &config);
++	if (ret)
++		return ret;
++
++	return dmaengine_slave_config(chan, &config);
++}
++
++static int sunxi_avsync_pcm_prepare(struct snd_soc_component *component,
++				    struct snd_pcm_substream *substream)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(component);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return 0;
++
++	/* IEC 61937 bursts in IEC 958 subframes are dropped whole */
++	sunxi_avsync_prepare(&pcm->avsync, substream,
++			     runtime->format == SNDRV_PCM_FORMAT_IEC958_SUBFRAME_LE,
++			     runtime->rate);
++	pcm->held_pos = 0;
++	return 0;
++}
++
++static int sunxi_avsync_pcm_trigger(struct snd_soc_component *component,
++				    struct snd_pcm_substream *substream, int cmd)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(component);
++	unsigned long flags;
++
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return snd_dmaengine_pcm_trigger(substream, cmd);
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		/* otherwise the gate timer starts it when the first frame is due */
++		if (sunxi_avsync_trigger_start(&pcm->avsync)) {
++			spin_lock_irqsave(&pcm->avsync.lock, flags);
++			sunxi_avsync_pcm_start(pcm);
++			spin_unlock_irqrestore(&pcm->avsync.lock, flags);
++		}
++		break;
++	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++	case SNDRV_PCM_TRIGGER_STOP:
++		/* the gate timer has started the DMA or will not */
++		sunxi_avsync_trigger_stop(&pcm->avsync);
++		spin_lock_irqsave(&pcm->avsync.lock, flags);
++		if (pcm->running) {
++			if (cmd == SNDRV_PCM_TRIGGER_PAUSE_PUSH) {
++				snd_dmaengine_pcm_trigger(substream, cmd);
++				pcm->paused = true;
++			} else {
++				snd_dmaengine_pcm_trigger(substream,
++							  SNDRV_PCM_TRIGGER_STOP);
++			}
++			pcm->running = false;
++		} else if (cmd != SNDRV_PCM_TRIGGER_PAUSE_PUSH && pcm->paused) {
++			snd_dmaengine_pcm_trigger(substream,
++						  SNDRV_PCM_TRIGGER_STOP);
++			pcm->paused = false;
++		}
++		spin_unlock_irqrestore(&pcm->avsync.lock, flags);
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static snd_pcm_uframes_t
++sunxi_avsync_pcm_dma_pointer(struct sunxi_avsync_pcm *pcm,
++			     struct snd_pcm_substream *substream)
++{
++	if (pcm->no_residue[substream->stream])
++		return snd_dmaengine_pcm_pointer_no_residue(substream);
++	return snd_dmaengine_pcm_pointer(substream);
++}
++
++static snd_pcm_uframes_t
++sunxi_avsync_pcm_pointer(struct snd_soc_component *component,
++			 struct snd_pcm_substream *substream)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(component);
++	snd_pcm_uframes_t pos;
++
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return sunxi_avsync_pcm_dma_pointer(pcm, substream);
++
++	/* held until the first frame is due */
++	if (sunxi_avsync_gating(&pcm->avsync) ||
++	    !(READ_ONCE(pcm->running) || READ_ONCE(pcm->paused)))
++		return pcm->held_pos;
++
++	pos = sunxi_avsync_pointer(&pcm->avsync, substream->runtime,
++				   sunxi_avsync_pcm_dma_pointer(pcm, substream));
++	pcm->held_pos = pos;
++	return pos;
++}
++
++static int sunxi_avsync_pcm_copy(struct snd_soc_component *component,
++				 struct snd_pcm_substream *substream,
++				 int channel, unsigned long hwoff,
++				 struct iov_iter *iter, unsigned long bytes)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(component);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK) {
++		if (copy_to_iter(runtime->dma_area + hwoff, bytes, iter) != bytes)
++			return -EFAULT;
++		return 0;
++	}
++
++	return sunxi_avsync_copy(&pcm->avsync, substream,
++				 bytes_to_frames(runtime, hwoff), iter,
++				 bytes_to_frames(runtime, bytes));
++}
++
++static int sunxi_avsync_pcm_sync_stop(struct snd_soc_component *component,
++				      struct snd_pcm_substream *substream)
++{
++	return snd_dmaengine_pcm_sync_stop(substream);
++}
++
++static bool sunxi_avsync_pcm_residue(struct device *dev, struct dma_chan *chan)
++{
++	struct dma_slave_caps caps;
++
++	if (dma_get_slave_caps(chan, &caps))
++		return false;
++
++	return caps.residue_granularity != DMA_RESIDUE_GRANULARITY_DESCRIPTOR;
++}
++
++static int sunxi_avsync_pcm_new(struct snd_soc_component *component,
++				struct snd_soc_pcm_runtime *rtd)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(component);
++	unsigned int i;
++
++	for_each_pcm_streams(i) {
++		struct snd_pcm_substream *substream = rtd->pcm->streams[i].substream;
++
++		if (!substream)
++			continue;
++		if (!pcm->chan[i]) {
++			dev_err(component->dev,
++				"Missing dma channel for stream: %d\n", i);
++			return -EINVAL;
++		}
++
++		snd_pcm_set_managed_buffer(substream, SNDRV_DMA_TYPE_DEV_IRAM,
++					   pcm->chan[i]->device->dev,
++					   PREALLOC_BUFFER, SIZE_MAX);
++		pcm->no_residue[i] = !sunxi_avsync_pcm_residue(component->dev,
++							       pcm->chan[i]);
++
++		if (rtd->pcm->streams[i].pcm->name[0] == '\0')
++			strscpy_pad(rtd->pcm->streams[i].pcm->name,
++				    rtd->pcm->streams[i].pcm->id,
++				    sizeof(rtd->pcm->streams[i].pcm->name));
++	}
++
++	return 0;
++}
++
++static int sunxi_avsync_pts_info(struct snd_kcontrol *kcontrol,
++				 struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER64;
++	uinfo->count = 1;
++	uinfo->value.integer64.min = -1;
++	uinfo->value.integer64.max = 0x1ffffffffLL;
++	return 0;
++}
++
++static int sunxi_avsync_pts_get(struct snd_kcontrol *kcontrol,
++				struct snd_ctl_elem_value *ucontrol)
++{
++	ucontrol->value.integer64.value[0] = -1;
++	return 0;
++}
++
++/* PTS of the first frame of the next write */
++static int sunxi_avsync_pts_put(struct snd_kcontrol *kcontrol,
++				struct snd_ctl_elem_value *ucontrol)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(snd_kcontrol_chip(kcontrol));
++
++	sunxi_avsync_set_pts(&pcm->avsync, ucontrol->value.integer64.value[0]);
++	return 0;
++}
++
++static int sunxi_avsync_offset_info(struct snd_kcontrol *kcontrol,
++				    struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 1;
++	uinfo->value.integer.min = -1000;
++	uinfo->value.integer.max = 1000;
++	return 0;
++}
++
++static int sunxi_avsync_offset_get(struct snd_kcontrol *kcontrol,
++				   struct snd_ctl_elem_value *ucontrol)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(snd_kcontrol_chip(kcontrol));
++
++	ucontrol->value.integer.value[0] = pcm->avsync.user_offset_ms;
++	return 0;
++}
++
++/* audio delay in ms, positive plays the audio later */
++static int sunxi_avsync_offset_put(struct snd_kcontrol *kcontrol,
++				   struct snd_ctl_elem_value *ucontrol)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(snd_kcontrol_chip(kcontrol));
++	long val = ucontrol->value.integer.value[0];
++
++	if (val < -1000 || val > 1000)
++		return -EINVAL;
++	if (pcm->avsync.user_offset_ms == val)
++		return 0;
++
++	pcm->avsync.user_offset_ms = val;
++	return 1;
++}
++
++static int sunxi_avsync_clock_get(struct snd_kcontrol *kcontrol,
++				  struct snd_ctl_elem_value *ucontrol)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(snd_kcontrol_chip(kcontrol));
++
++	ucontrol->value.integer.value[0] = READ_ONCE(pcm->avsync.sysclock);
++	return 0;
++}
++
++/*
++ * 0: the system clock follows the demux PCR (live TV), 1: a media player
++ * runs it; back to 0 when the output is closed
++ */
++static int sunxi_avsync_clock_put(struct snd_kcontrol *kcontrol,
++				  struct snd_ctl_elem_value *ucontrol)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(snd_kcontrol_chip(kcontrol));
++
++	sunxi_avsync_set_sysclock(&pcm->avsync,
++				  !!ucontrol->value.integer.value[0]);
++	return 0;
++}
++
++static int sunxi_avsync_status_info(struct snd_kcontrol *kcontrol,
++				    struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 7;
++	uinfo->value.integer.min = INT_MIN;
++	uinfo->value.integer.max = INT_MAX;
++	return 0;
++}
++
++/* error us, clock trim ppm, frame shift, drops, restarts, state, inserts */
++static int sunxi_avsync_status_get(struct snd_kcontrol *kcontrol,
++				   struct snd_ctl_elem_value *ucontrol)
++{
++	struct sunxi_avsync_pcm *pcm = to_pcm(snd_kcontrol_chip(kcontrol));
++
++	sunxi_avsync_get_status(&pcm->avsync, ucontrol->value.integer.value, 7);
++	return 0;
++}
++
++static const struct snd_kcontrol_new sunxi_avsync_pcm_controls[] = {
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "I2S Audio Sync PTS",
++		.info = sunxi_avsync_pts_info,
++		.get = sunxi_avsync_pts_get,
++		.put = sunxi_avsync_pts_put,
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "I2S Audio Sync Offset",
++		.info = sunxi_avsync_offset_info,
++		.get = sunxi_avsync_offset_get,
++		.put = sunxi_avsync_offset_put,
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "I2S Audio Sync Clock",
++		.info = snd_ctl_boolean_mono_info,
++		.get = sunxi_avsync_clock_get,
++		.put = sunxi_avsync_clock_put,
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "I2S Audio Sync Status",
++		.access = SNDRV_CTL_ELEM_ACCESS_READ |
++			  SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++		.info = sunxi_avsync_status_info,
++		.get = sunxi_avsync_status_get,
++	},
++};
++
++static const struct snd_soc_component_driver sunxi_avsync_pcm_component = {
++	.name		= DRV_NAME,
++	.probe_order	= SND_SOC_COMP_ORDER_LATE,
++	.controls	= sunxi_avsync_pcm_controls,
++	.num_controls	= ARRAY_SIZE(sunxi_avsync_pcm_controls),
++	.open		= sunxi_avsync_pcm_open,
++	.close		= sunxi_avsync_pcm_close,
++	.hw_params	= sunxi_avsync_pcm_hw_params,
++	.prepare	= sunxi_avsync_pcm_prepare,
++	.trigger	= sunxi_avsync_pcm_trigger,
++	.pointer	= sunxi_avsync_pcm_pointer,
++	.copy		= sunxi_avsync_pcm_copy,
++	.pcm_new	= sunxi_avsync_pcm_new,
++	.sync_stop	= sunxi_avsync_pcm_sync_stop,
++	.debugfs_prefix	= "dma",
++};
++
++static void sunxi_avsync_pcm_unregister(void *data)
++{
++	snd_soc_unregister_component_by_driver(data,
++					       &sunxi_avsync_pcm_component);
++}
++
++static void sunxi_avsync_pcm_release(void *data)
++{
++	struct sunxi_avsync_pcm *pcm = data;
++	unsigned int i;
++
++	sunxi_avsync_exit(&pcm->avsync);
++	for_each_pcm_streams(i)
++		if (pcm->chan[i])
++			dma_release_channel(pcm->chan[i]);
++}
++
++/**
++ * devm_sunxi_avsync_pcm_register - the PCM of an I2S controller
++ * @dev: the I2S device, with the DMA channels "tx" and "rx"
++ *
++ * Registers the PCM component in place of devm_snd_dmaengine_pcm_register.
++ */
++int devm_sunxi_avsync_pcm_register(struct device *dev)
++{
++	static const char * const names[] = {
++		[SNDRV_PCM_STREAM_PLAYBACK] = "tx",
++		[SNDRV_PCM_STREAM_CAPTURE] = "rx",
++	};
++	struct snd_soc_component *component;
++	struct sunxi_avsync_pcm *pcm;
++	struct dma_chan *chan;
++	unsigned int i;
++	int ret;
++
++	pcm = devm_kzalloc(dev, sizeof(*pcm), GFP_KERNEL);
++	component = snd_soc_component_alloc(dev);
++	if (!pcm || !component)
++		return -ENOMEM;
++
++	for_each_pcm_streams(i) {
++		chan = dma_request_chan(dev, names[i]);
++		if (IS_ERR(chan)) {
++			if (PTR_ERR(chan) == -EPROBE_DEFER) {
++				ret = -EPROBE_DEFER;
++				goto err_release;
++			}
++			continue;
++		}
++		pcm->chan[i] = chan;
++	}
++	if (!pcm->chan[SNDRV_PCM_STREAM_PLAYBACK] &&
++	    !pcm->chan[SNDRV_PCM_STREAM_CAPTURE]) {
++		dev_err(dev, "no DMA channel found for either playback or capture\n");
++		return -ENODEV;
++	}
++
++	sunxi_avsync_init(&pcm->avsync, &sunxi_avsync_pcm_avsync_ops, pcm);
++	ret = devm_add_action_or_reset(dev, sunxi_avsync_pcm_release, pcm);
++	if (ret)
++		return ret;
++
++	/* the drvdata of the device is the I2S driver's */
++	snd_soc_component_set_priv(component, pcm);
++	ret = snd_soc_register_component(component, &sunxi_avsync_pcm_component,
++					 NULL, 0);
++	if (ret)
++		return ret;
++
++	return devm_add_action_or_reset(dev, sunxi_avsync_pcm_unregister, dev);
++
++err_release:
++	for_each_pcm_streams(i)
++		if (pcm->chan[i])
++			dma_release_channel(pcm->chan[i]);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(devm_sunxi_avsync_pcm_register);
++
++MODULE_DESCRIPTION("Allwinner I2S PCM paced by the DVB system time clock");
++MODULE_LICENSE("GPL");
+diff --git a/sound/soc/sunxi/sunxi-avsync.c b/sound/soc/sunxi/sunxi-avsync.c
+new file mode 100644
+index 0000000..2982629
+--- /dev/null
++++ b/sound/soc/sunxi/sunxi-avsync.c
+@@ -0,0 +1,731 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Audio output paced by the DVB system time clock (dvb_stc), the clock the
++ * video output presents its frames by. Userspace passes the PTS of the
++ * data it writes; the start of the output is held until the first frame
++ * is due, late data is dropped and the output clock is trimmed to follow
++ * the system clock.
++ *
++ * A copy of the avsync of the Amlogic AIU (sound/soc/meson/aiu-avsync.c),
++ * based on the avsync of the GTMedia GTX kernel; the clock is dvb_stc
++ * instead of the Amlogic tsync/pcrscr.
++ */
++
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/uio.h>
++#include <media/dvb_stc.h>
++
++#include "sunxi-avsync.h"
++
++/* audio plays this much ahead of the system clock */
++static int avsync_offset_ms = -8;
++module_param(avsync_offset_ms, int, 0644);
++MODULE_PARM_DESC(avsync_offset_ms, "audio lead over the system clock in ms");
++
++static int avsync_debug;
++
++int sunxi_avsync_delay_pcm;
++EXPORT_SYMBOL_GPL(sunxi_avsync_delay_pcm);
++int sunxi_avsync_delay_raw;
++EXPORT_SYMBOL_GPL(sunxi_avsync_delay_raw);
++module_param(avsync_debug, int, 0644);
++MODULE_PARM_DESC(avsync_debug, "1: log the clock trim, 2: also the timing of each write");
++
++#define LATE_DROP_US		20000
++#define EARLY_FIX_US		20000
++/* a live stream comes in real time: run its clock this far behind the audio
++ * when its first audio comes this late
++ */
++#define LIVE_MARGIN_US		500000
++#define LIVE_LATE_US		200000
++#define EARLY_RESTART_US	40000
++#define TIMING_LIMIT_US		2000000
++#define PLAYER_LATE_LIMIT_US	10000000
++#define DROP_MARGIN_US		5000
++#define TRIM_INTERVAL_MS	500
++#define TRIM_KP			50
++#define TRIM_KI			5
++#define TRIM_INTEG_MAX		300
++#define TRIM_PPM_MAX		500
++#define RESTART_HOLDOFF_MS	2000
++#define GATE_MAX_MS		1000
++/* audio this far ahead holds the output until it is due */
++#define GATE_EARLY_US		4000000
++#define GATE_LEAD_US		3000
++#define GATE_POLL_MS		10
++/* demux audio this far behind the system clock is skipped, in 90 kHz */
++#define STALE_PTS		(90 * 200)
++
++static bool avsync_gate_wait(struct sunxi_avsync *s, s64 *wait_us);
++
++/* the paced outputs, for the PTS the DVB audio device reports */
++#define AVSYNC_OUTPUTS		4
++static struct sunxi_avsync *avsync_outputs[AVSYNC_OUTPUTS];
++static DEFINE_SPINLOCK(avsync_outputs_lock);
++
++/*
++ * The held output starts when the first written frame is due, GATE_EARLY_US
++ * ahead at most. A full buffer gets no more writes to work that out on: the
++ * timer looks again until the system clock is usable, GATE_MAX_MS at most.
++ */
++static enum hrtimer_restart avsync_gate_fn(struct hrtimer *t)
++{
++	struct sunxi_avsync *s = container_of(t, struct sunxi_avsync, gate);
++	unsigned long flags;
++	ktime_t now, next;
++	s64 wait_us;
++
++	spin_lock_irqsave(&s->lock, flags);
++	if (s->gating) {
++		now = ktime_get();
++		if (ktime_before(now, s->gate_until)) {
++			next = ktime_set(0, 0);
++			if (!avsync_gate_wait(s, &wait_us)) {
++				next = ktime_add_ms(now, GATE_POLL_MS);
++				if (ktime_after(next, s->gate_until))
++					next = s->gate_until;
++			} else if (wait_us > 0) {
++				/* a known start time holds the output past GATE_MAX_MS */
++				next = ktime_add_us(now, wait_us);
++				if (ktime_after(next, s->gate_until))
++					s->gate_until = next;
++			}
++			if (ktime_to_ns(next)) {
++				s->start_at = next;
++				hrtimer_set_expires(t, next);
++				spin_unlock_irqrestore(&s->lock, flags);
++				return HRTIMER_RESTART;
++			}
++		}
++		s->gating = false;
++		s->started = true;
++		s->ops->start(s->priv);
++	}
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	return HRTIMER_NORESTART;
++}
++
++void sunxi_avsync_init(struct sunxi_avsync *s, const struct sunxi_avsync_ops *ops,
++		     void *priv)
++{
++	unsigned long flags;
++	int i;
++
++	memset(s, 0, sizeof(*s));
++	spin_lock_init(&s->lock);
++	s->ops = ops;
++	s->priv = priv;
++	s->next_pts = -1;
++	hrtimer_setup(&s->gate, avsync_gate_fn, CLOCK_MONOTONIC,
++		      HRTIMER_MODE_ABS);
++
++	spin_lock_irqsave(&avsync_outputs_lock, flags);
++	for (i = 0; i < AVSYNC_OUTPUTS; i++) {
++		if (!avsync_outputs[i]) {
++			avsync_outputs[i] = s;
++			break;
++		}
++	}
++	spin_unlock_irqrestore(&avsync_outputs_lock, flags);
++}
++
++void sunxi_avsync_exit(struct sunxi_avsync *s)
++{
++	unsigned long flags;
++	int i;
++
++	hrtimer_cancel(&s->gate);
++
++	spin_lock_irqsave(&avsync_outputs_lock, flags);
++	for (i = 0; i < AVSYNC_OUTPUTS; i++)
++		if (avsync_outputs[i] == s)
++			avsync_outputs[i] = NULL;
++	spin_unlock_irqrestore(&avsync_outputs_lock, flags);
++}
++
++void sunxi_avsync_prepare(struct sunxi_avsync *s,
++			struct snd_pcm_substream *substream, bool raw,
++			unsigned int rate)
++{
++	unsigned long flags;
++
++	hrtimer_cancel(&s->gate);
++
++	spin_lock_irqsave(&s->lock, flags);
++	s->substream = substream;
++	s->gating = false;
++	s->started = false;
++	s->start_at = ktime_set(0, 0);
++	s->next_pts = -1;
++	s->last_pts = -1;
++	s->reported = false;
++	s->mapped = false;
++	s->shift = 0;
++	s->ptr_shift = 0;
++	s->last_phys = 0;
++	s->rate = rate;
++	s->quantum = raw ? max(1536U * rate / 48000, 1U) : 1;
++	s->raw = raw;
++	s->burst = 0;
++	s->pending = 0;
++	s->err_sum = 0;
++	s->err_cnt = 0;
++	s->integ = 0;
++	s->late_done = false;
++	s->trim_at = ktime_get();
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	/* hw_params may have reset the output clock */
++	if (s->ppm)
++		s->ops->set_ppm(s->priv, s->ppm);
++}
++
++/* true: start the output now, false: the gate timer starts it */
++bool sunxi_avsync_trigger_start(struct sunxi_avsync *s)
++{
++	unsigned long flags;
++	ktime_t now = ktime_get();
++	ktime_t at;
++	bool start = true;
++
++	spin_lock_irqsave(&s->lock, flags);
++	if (s->mapped) {
++		/* without a start time yet the system clock is not usable, look
++		 * again shortly */
++		at = ktime_to_ns(s->start_at) ? s->start_at :
++			ktime_add_ms(now, GATE_POLL_MS);
++		if (ktime_after(at, now)) {
++			s->gating = true;
++			s->gate_until = ktime_add_ms(now, GATE_MAX_MS);
++			hrtimer_start(&s->gate, at, HRTIMER_MODE_ABS);
++			start = false;
++		}
++	}
++	if (start)
++		s->started = true;
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	return start;
++}
++
++void sunxi_avsync_trigger_stop(struct sunxi_avsync *s)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&s->lock, flags);
++	s->gating = false;
++	s->started = false;
++	spin_unlock_irqrestore(&s->lock, flags);
++	hrtimer_try_to_cancel(&s->gate);
++}
++
++bool sunxi_avsync_gating(struct sunxi_avsync *s)
++{
++	return READ_ONCE(s->gating);
++}
++
++void sunxi_avsync_set_pts(struct sunxi_avsync *s, s64 pts)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&s->lock, flags);
++	s->next_pts = pts;
++	spin_unlock_irqrestore(&s->lock, flags);
++}
++
++void sunxi_avsync_set_sysclock(struct sunxi_avsync *s, bool on)
++{
++	WRITE_ONCE(s->sysclock, on);
++}
++
++/* a player in pause: hold the system clock */
++void sunxi_avsync_hold_clock(bool hold)
++{
++	dvb_stc_hold(hold);
++}
++EXPORT_SYMBOL_GPL(sunxi_avsync_hold_clock);
++
++/*
++ * Audio of a demux PES this far behind the system clock comes too late to
++ * play with the picture.
++ */
++bool sunxi_avsync_stale(u32 pts)
++{
++	struct dvb_stc_sample stc;
++
++	if (dvb_stc_read(&stc) || !(stc.flags & DVB_STC_PCR) ||
++	    (stc.flags & DVB_STC_STALE))
++		return false;
++
++	return (s32)(pts - (u32)stc.stc) < -STALE_PTS;
++}
++EXPORT_SYMBOL_GPL(sunxi_avsync_stale);
++
++/* PTS of the frame the first started, paced output plays */
++int sunxi_avsync_output_pts(u64 *pts)
++{
++	unsigned long flags;
++	int i, ret = -ENODATA;
++
++	spin_lock_irqsave(&avsync_outputs_lock, flags);
++	for (i = 0; i < AVSYNC_OUTPUTS && ret; i++)
++		if (avsync_outputs[i])
++			ret = sunxi_avsync_get_pts(avsync_outputs[i], pts);
++	spin_unlock_irqrestore(&avsync_outputs_lock, flags);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(sunxi_avsync_output_pts);
++
++void sunxi_avsync_get_status(struct sunxi_avsync *s, long *val, int n)
++{
++	long v[7];
++
++	v[0] = s->last_err_us;
++	v[1] = s->ppm;
++	v[2] = s->shift;
++	v[3] = s->drops;
++	v[4] = s->restarts;
++	v[5] = (s->gating ? 1 : 0) | (s->started ? 2 : 0) | (s->mapped ? 4 : 0);
++	v[6] = s->inserts;
++	memcpy(val, v, sizeof(long) * min_t(int, n, ARRAY_SIZE(v)));
++}
++
++/* ALSA position of the output: DMA position plus the frames dropped */
++snd_pcm_uframes_t sunxi_avsync_pointer(struct sunxi_avsync *s,
++				     struct snd_pcm_runtime *runtime,
++				     snd_pcm_uframes_t phys)
++{
++	snd_pcm_sframes_t size = runtime->buffer_size;
++	snd_pcm_sframes_t shift = READ_ONCE(s->shift);
++	snd_pcm_sframes_t played = ((snd_pcm_sframes_t)phys -
++		(snd_pcm_sframes_t)s->last_phys + size) % size;
++
++	if (shift > s->ptr_shift)
++		s->ptr_shift = shift;
++	else if (shift < s->ptr_shift)
++		s->ptr_shift = max(shift, s->ptr_shift - played);
++	s->last_phys = phys;
++
++	return ((snd_pcm_sframes_t)phys + s->ptr_shift % size + size) % size;
++}
++
++int sunxi_avsync_get_pts(struct sunxi_avsync *s, u64 *pts)
++{
++	struct snd_pcm_substream *substream;
++	unsigned long flags;
++	s64 frames;
++	int ret = -ENODATA;
++
++	spin_lock_irqsave(&s->lock, flags);
++	substream = s->substream;
++	if (s->started && s->mapped && s->rate && substream &&
++	    substream->runtime) {
++		frames = (s64)(substream->runtime->status->hw_ptr -
++			       s->map_frame);
++		*pts = (s->map_pts + div_s64(frames * 90000, s->rate)) &
++			0x1ffffffffULL;
++		ret = 0;
++	}
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	return ret;
++}
++
++static snd_pcm_uframes_t us_to_frames(struct sunxi_avsync *s, s64 us)
++{
++	return div_u64((u64)us * s->rate, 1000000);
++}
++
++static s64 frames_to_us(struct sunxi_avsync *s, s64 frames)
++{
++	return div_s64(frames * 1000000, s->rate);
++}
++
++static void avsync_trim(struct sunxi_avsync *s, ktime_t now, s64 err_us)
++{
++	s64 avg_us;
++	int ppm;
++
++	s->err_sum += err_us;
++	s->err_cnt++;
++	if (ktime_ms_delta(now, s->trim_at) < TRIM_INTERVAL_MS)
++		return;
++
++	/* late: run faster; the integral follows a stream whose audio does
++	 * not run at the rate its PTS say
++	 */
++	avg_us = div_s64(s->err_sum, s->err_cnt);
++	s->integ = clamp_t(int, s->integ + div_s64(avg_us * TRIM_KI, 1000),
++			   -TRIM_INTEG_MAX, TRIM_INTEG_MAX);
++	ppm = clamp_t(int, div_s64(avg_us * TRIM_KP, 1000) + s->integ,
++		      -TRIM_PPM_MAX, TRIM_PPM_MAX);
++	if (abs(ppm - s->ppm) >= 2) {
++		if (avsync_debug)
++			pr_info("avsync: err %lldus ppm %d integ %d\n",
++				avg_us, ppm, s->integ);
++		s->ppm = ppm;
++		s->ops->set_ppm(s->priv, ppm);
++	}
++	s->err_sum = 0;
++	s->err_cnt = 0;
++	s->trim_at = now;
++}
++
++static void avsync_trim_reset(struct sunxi_avsync *s, ktime_t now)
++{
++	s->err_sum = 0;
++	s->err_cnt = 0;
++	s->trim_at = now;
++}
++
++/*
++ * The system clock: locked to the demux PCR for live TV; for media
++ * playback (sysclock) a free-running clock that the first audio or video
++ * of the player starts. Not usable while held (pause) or without PCRs.
++ */
++static bool avsync_scr(struct sunxi_avsync *s, u32 *scr)
++{
++	struct dvb_stc_sample stc;
++
++	if (dvb_stc_read(&stc))
++		return false;
++	if (stc.flags & (DVB_STC_HOLD | DVB_STC_STALE))
++		return false;
++	if (!(stc.flags & DVB_STC_PCR) && !READ_ONCE(s->sysclock))
++		return false;
++
++	*scr = (u32)stc.stc;
++	return true;
++}
++
++/* media playback without a running clock: the audio starts it */
++static void avsync_start_clock(struct sunxi_avsync *s, u32 pts, s64 lead_us)
++{
++	struct dvb_stc_sample stc;
++
++	if (!READ_ONCE(s->sysclock) || dvb_stc_read(&stc) != -ENODATA)
++		return;
++
++	dvb_stc_set((u32)(pts - (u32)div_s64(lead_us * 9, 100)));
++	if (avsync_debug)
++		pr_info("avsync: started the system clock at %x\n", pts);
++}
++
++/*
++ * The first audio of a live stream in media playback comes late: move the
++ * free-running clock back by margin (90 kHz), once, so that the picture
++ * waits for the audio instead.
++ */
++static bool avsync_audio_late(struct sunxi_avsync *s, u32 margin)
++{
++	struct dvb_stc_sample stc;
++
++	if (s->late_done || dvb_stc_read(&stc) || (stc.flags & DVB_STC_PCR))
++		return false;
++	if (dvb_stc_set((u32)stc.stc - margin))
++		return false;
++
++	s->late_done = true;
++	return true;
++}
++
++/* s->lock held: until the first written frame is due; false while the
++ * system clock gives no usable time for it */
++static bool avsync_gate_wait(struct sunxi_avsync *s, s64 *wait_us)
++{
++	struct snd_pcm_substream *substream = s->substream;
++	struct snd_pcm_runtime *runtime;
++	snd_pcm_uframes_t appl;
++	snd_pcm_sframes_t queued;
++	s64 due_us;
++	u32 pts, scr;
++
++	if (!s->mapped || !s->rate || !substream || !substream->runtime ||
++	    !avsync_scr(s, &scr))
++		return false;
++	runtime = substream->runtime;
++	appl = runtime->control->appl_ptr;
++	pts = (u32)s->map_pts +
++		(u32)div_u64((u64)(appl - s->map_frame) * 90000, s->rate);
++	due_us = div_s64((s64)(s32)(pts - scr) * 100, 9) -
++		(s64)(avsync_offset_ms - s->user_offset_ms) * 1000 +
++		div_s64((s64)(s->quantum > 1 ? READ_ONCE(sunxi_avsync_delay_raw) :
++			      READ_ONCE(sunxi_avsync_delay_pcm)) * 100, 9);
++	if (due_us < -TIMING_LIMIT_US || due_us > GATE_EARLY_US)
++		return false;
++	queued = (snd_pcm_sframes_t)(appl - runtime->status->hw_ptr) -
++		(s->shift - READ_ONCE(s->ptr_shift));
++	*wait_us = due_us - frames_to_us(s, queued) + GATE_LEAD_US;
++	return true;
++}
++
++/* start the held output at the given time, the gate timer is the fallback */
++static void avsync_set_start(struct sunxi_avsync *s, ktime_t at)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&s->lock, flags);
++	s->start_at = at;
++	if (s->gating) {
++		/* the time comes from a due frame, GATE_EARLY_US ahead at most */
++		if (ktime_after(at, s->gate_until))
++			s->gate_until = at;
++		hrtimer_start(&s->gate, at, HRTIMER_MODE_ABS);
++	}
++	spin_unlock_irqrestore(&s->lock, flags);
++}
++
++static snd_pcm_uframes_t avsync_ring_pos(struct snd_pcm_runtime *runtime,
++					 snd_pcm_sframes_t frame)
++{
++	snd_pcm_sframes_t size = runtime->buffer_size;
++	snd_pcm_sframes_t pos = frame % size;
++
++	return pos < 0 ? pos + size : pos;
++}
++
++static void avsync_zero(struct snd_pcm_runtime *runtime,
++			snd_pcm_uframes_t pos, snd_pcm_uframes_t count)
++{
++	snd_pcm_uframes_t first = min(count, runtime->buffer_size - pos);
++
++	memset(runtime->dma_area + frames_to_bytes(runtime, pos), 0,
++	       frames_to_bytes(runtime, first));
++	if (count > first)
++		memset(runtime->dma_area, 0,
++		       frames_to_bytes(runtime, count - first));
++}
++
++static void avsync_update(struct sunxi_avsync *s,
++			  struct snd_pcm_substream *substream,
++			  snd_pcm_uframes_t appl, snd_pcm_uframes_t count)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	snd_pcm_sframes_t queued, room;
++	snd_pcm_uframes_t d;
++	unsigned long flags;
++	s64 pts_in, due_us, play_us, err_us;
++	ktime_t now;
++	u32 pts, scr;
++
++	spin_lock_irqsave(&s->lock, flags);
++	pts_in = s->next_pts;
++	s->next_pts = -1;
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	/* frames decoded from one PES packet repeat its PTS */
++	if (pts_in >= 0 && pts_in != s->last_pts) {
++		/* one burst per write: AC-4 and DTS bursts are no 1536 frames */
++		if (s->raw && s->mapped) {
++			d = appl - s->map_frame;
++			if (d == s->burst && d >= 64 && d <= runtime->buffer_size / 4 &&
++			    d != s->quantum) {
++				s->quantum = d;
++				pr_info("avsync: bursts of %lu frames\n", d);
++			}
++			s->burst = d;
++		}
++		s->last_pts = pts_in;
++		s->map_frame = appl;
++		s->map_pts = pts_in & 0x1ffffffffULL;
++		s->mapped = true;
++	}
++	if (!s->mapped || !s->rate)
++		return;
++	if (READ_ONCE(s->sysclock) && !READ_ONCE(s->started)) {
++		queued = (snd_pcm_sframes_t)(appl - runtime->status->hw_ptr) -
++			(s->shift - READ_ONCE(s->ptr_shift));
++		avsync_start_clock(s, (u32)s->map_pts +
++				   (u32)div_u64((u64)(appl - s->map_frame) * 90000,
++						s->rate),
++				   frames_to_us(s, queued) + GATE_LEAD_US);
++	}
++	if (!avsync_scr(s, &scr))
++		return;
++
++	now = ktime_get();
++	pts = (u32)s->map_pts +
++		(u32)div_u64((u64)(appl - s->map_frame) * 90000, s->rate);
++	/* when the first frame of this write is due, from now */
++	due_us = div_s64((s64)(s32)(pts - scr) * 100, 9) -
++		(s64)(avsync_offset_ms - s->user_offset_ms) * 1000 +
++		div_s64((s64)(s->quantum > 1 ? READ_ONCE(sunxi_avsync_delay_raw) :
++			      READ_ONCE(sunxi_avsync_delay_pcm)) * 100, 9);
++	if (avsync_debug > 1)
++		pr_info_ratelimited("avsync: appl %lu map %lu/%llx pts %x scr %x due %lldus rate %u\n",
++				    appl, s->map_frame, s->map_pts, pts, scr,
++				    due_us, s->rate);
++	/* a player restarts a stream of its own (an audio rendition after an
++	 * inserted ad) and writes its first frames seconds late: drop them
++	 */
++	if (due_us < -(READ_ONCE(s->started) && READ_ONCE(s->sysclock) ?
++		       PLAYER_LATE_LIMIT_US : TIMING_LIMIT_US) ||
++	    due_us > (READ_ONCE(s->started) ? TIMING_LIMIT_US : GATE_EARLY_US))
++		return;
++
++	/* frames ahead of this write in output order */
++	queued = (snd_pcm_sframes_t)(appl - runtime->status->hw_ptr) -
++		(s->shift - READ_ONCE(s->ptr_shift));
++	play_us = frames_to_us(s, queued);
++
++	if (!READ_ONCE(s->started)) {
++		/* the output fetches ahead once started */
++		s64 wait_us = due_us - play_us + GATE_LEAD_US;
++
++		if (wait_us >= 0) {
++			avsync_set_start(s, ktime_add_us(now, wait_us));
++			return;
++		}
++		/* the first audio of a live stream: the clock waits for it;
++		 * audio queued before the clock was valid is no late stream
++		 */
++		if (READ_ONCE(s->sysclock) && -wait_us > LIVE_LATE_US &&
++		    -due_us > LIVE_LATE_US &&
++		    avsync_audio_late(s, (u32)div_u64((LIVE_MARGIN_US - wait_us) * 9, 100))) {
++			avsync_set_start(s, ktime_add_us(now, LIVE_MARGIN_US));
++			return;
++		}
++		/* late: drop what is written and start, the running output
++		 * drops the rest; dropped frames still fill the buffer
++		 */
++		d = roundup(us_to_frames(s, -wait_us), s->quantum);
++		d = min_t(snd_pcm_uframes_t, d, max_t(snd_pcm_sframes_t,
++			  queued + (snd_pcm_sframes_t)count, 0));
++		d = rounddown(d, s->quantum);
++		WRITE_ONCE(s->shift, s->shift + d);
++		if (d)
++			s->drops++;
++		avsync_set_start(s, now);
++		return;
++	}
++
++	err_us = play_us - due_us;
++	s->last_err_us = err_us;
++	if (!s->reported) {
++		s->reported = true;
++		pr_info("avsync: started, %lldus off\n", err_us);
++	}
++
++	if (err_us > LATE_DROP_US || err_us < -EARLY_FIX_US) {
++		/* one stray PTS is no reason to drop or insert */
++		int dir = err_us > 0 ? 1 : -1;
++
++		if (s->pending != dir) {
++			s->pending = dir;
++			s->pending_pts = s->map_pts;
++			return;
++		}
++		if (s->pending_pts == s->map_pts)
++			return;
++	}
++	s->pending = 0;
++
++	if (err_us > LATE_DROP_US) {
++		/* the first audio of a live stream: the clock waits for it */
++		if (READ_ONCE(s->sysclock) && err_us > LIVE_LATE_US &&
++		    -due_us > LIVE_LATE_US &&
++		    avsync_audio_late(s, (u32)div_u64((err_us + LIVE_MARGIN_US) * 9, 100))) {
++			avsync_trim_reset(s, now);
++			return;
++		}
++		/* data written earlier is overwritten */
++		room = queued - (snd_pcm_sframes_t)us_to_frames(s, DROP_MARGIN_US);
++		d = room > 0 ? min_t(snd_pcm_uframes_t,
++				     us_to_frames(s, err_us), room) : 0;
++		/* the reported position jumps by the drop; a jump near the
++		 * buffer size is no progress to ALSA
++		 */
++		d = min_t(snd_pcm_uframes_t, d, runtime->buffer_size / 4);
++		d = rounddown(d, s->quantum);
++		if (!d) {
++			/* less than a burst: the clock trim catches up */
++			avsync_trim(s, now, err_us);
++			return;
++		}
++		WRITE_ONCE(s->shift, s->shift + d);
++		s->drops++;
++		pr_info("avsync: %lldms late, dropped %lu frames\n",
++			div_s64(err_us, 1000), d);
++		avsync_trim_reset(s, now);
++	} else if (err_us < -EARLY_FIX_US) {
++		/* silence before this write, as far as the buffer holds it */
++		room = (snd_pcm_sframes_t)runtime->buffer_size -
++			(snd_pcm_sframes_t)us_to_frames(s, DROP_MARGIN_US) -
++			(queued + (snd_pcm_sframes_t)count);
++		d = room > 0 ? min_t(snd_pcm_uframes_t,
++				     us_to_frames(s, -err_us), room) : 0;
++		d = rounddown(d, s->quantum);
++		if (!d && (us_to_frames(s, -err_us) < s->quantum ||
++			   err_us > -EARLY_RESTART_US)) {
++			/* less than a burst, or no room for silence: the clock
++			 * trim catches up
++			 */
++			avsync_trim(s, now, err_us);
++			return;
++		}
++		if (d) {
++			avsync_zero(runtime,
++				    avsync_ring_pos(runtime, appl - s->shift), d);
++			WRITE_ONCE(s->shift, s->shift - d);
++			s->inserts++;
++			pr_info("avsync: %lldms early, inserted %lu frames\n",
++				div_s64(-err_us, 1000), d);
++		} else if (ktime_after(now, s->restart_at)) {
++			s->restarts++;
++			s->restart_at = ktime_add_ms(now, RESTART_HOLDOFF_MS);
++			pr_info("avsync: %lldms early, restarting the output\n",
++				div_s64(-err_us, 1000));
++			snd_pcm_stop_xrun(substream);
++		}
++		avsync_trim_reset(s, now);
++	} else {
++		avsync_trim(s, now, err_us);
++	}
++}
++
++int sunxi_avsync_copy(struct sunxi_avsync *s, struct snd_pcm_substream *substream,
++		    snd_pcm_uframes_t pos, struct iov_iter *iter,
++		    snd_pcm_uframes_t count)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	snd_pcm_uframes_t size = runtime->buffer_size;
++	snd_pcm_uframes_t dst, first;
++	char *area = runtime->dma_area;
++
++	avsync_update(s, substream, runtime->control->appl_ptr, count);
++
++	dst = avsync_ring_pos(runtime, (snd_pcm_sframes_t)pos - s->shift);
++	first = min(count, size - dst);
++	if (copy_from_iter(area + frames_to_bytes(runtime, dst),
++			   frames_to_bytes(runtime, first), iter) !=
++	    frames_to_bytes(runtime, first))
++		return -EFAULT;
++	if (count > first &&
++	    copy_from_iter(area, frames_to_bytes(runtime, count - first),
++			   iter) != frames_to_bytes(runtime, count - first))
++		return -EFAULT;
++
++	/* after a drop the DMA may run past the data until the next period
++	 * interrupt tells ALSA; only the free part of the ring is silenced,
++	 * a full ring holds the next data to play there
++	 */
++	if (s->shift > READ_ONCE(s->ptr_shift)) {
++		snd_pcm_sframes_t queued = (snd_pcm_sframes_t)
++			(runtime->control->appl_ptr + count -
++			 runtime->status->hw_ptr) -
++			(s->shift - READ_ONCE(s->ptr_shift));
++		snd_pcm_sframes_t room = (snd_pcm_sframes_t)size - queued;
++
++		if (room > 0)
++			avsync_zero(runtime, (dst + count) % size,
++				    min_t(snd_pcm_uframes_t, room,
++					  min_t(snd_pcm_uframes_t, s->shift,
++						runtime->period_size)));
++	}
++
++	return 0;
++}
+diff --git a/sound/soc/sunxi/sunxi-avsync.h b/sound/soc/sunxi/sunxi-avsync.h
+new file mode 100644
+index 0000000..37ff11f
+--- /dev/null
++++ b/sound/soc/sunxi/sunxi-avsync.h
+@@ -0,0 +1,129 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Audio output paced by the DVB system time clock (dvb_stc), the clock the
++ * video output presents its frames by.
++ *
++ * A copy of the avsync of the Amlogic AIU (sound/soc/meson/aiu-avsync.h),
++ * based on the avsync of the GTMedia GTX kernel.
++ */
++
++#ifndef _SUNXI_AVSYNC_H
++#define _SUNXI_AVSYNC_H
++
++#include <linux/errno.h>
++#include <linux/hrtimer.h>
++#include <linux/spinlock.h>
++#include <sound/pcm.h>
++
++struct device;
++
++struct sunxi_avsync_ops {
++	/* start the output DMA, atomic context */
++	void (*start)(void *priv);
++	/* trim the output clock, process context */
++	void (*set_ppm)(void *priv, int ppm);
++};
++
++struct sunxi_avsync {
++	spinlock_t lock;
++	const struct sunxi_avsync_ops *ops;
++	void *priv;
++	struct snd_pcm_substream *substream;
++	struct hrtimer gate;
++
++	/* timing */
++	bool gating;
++	bool started;
++	ktime_t start_at;
++	ktime_t gate_until;
++	ktime_t restart_at;
++
++	/* PTS of the next written frame, -1 = none */
++	s64 next_pts;
++	s64 last_pts;
++	bool mapped;
++	snd_pcm_uframes_t map_frame;
++	u64 map_pts;
++	unsigned int rate;
++	/*
++	 * Drop granularity in frames, a whole IEC 61937 burst for raw data;
++	 * the frames between two mapped writes, seen twice, give the burst.
++	 */
++	unsigned int quantum;
++	/* a drop or insert waits for the next PTS to confirm the error */
++	int pending;
++	u64 pending_pts;
++	bool raw;
++	snd_pcm_uframes_t burst;
++	/* written data lands this far back: dropped minus inserted frames */
++	snd_pcm_sframes_t shift;
++	/*
++	 * Part of the shift the reported position carries, and the last DMA
++	 * position; dropped frames count as played, inserted ones hold it.
++	 */
++	snd_pcm_sframes_t ptr_shift;
++	snd_pcm_uframes_t last_phys;
++
++	int user_offset_ms;
++	/* the player runs the system clock itself (media playback, no PCR) */
++	bool sysclock;
++	/* the clock was moved back once for late live audio */
++	bool late_done;
++
++	/* clock trim */
++	int ppm;
++	int integ;
++	s64 err_sum;
++	int err_cnt;
++	ktime_t trim_at;
++
++	/* status */
++	bool reported;
++	int last_err_us;
++	unsigned int drops;
++	unsigned int restarts;
++	unsigned int inserts;
++};
++
++void sunxi_avsync_init(struct sunxi_avsync *s, const struct sunxi_avsync_ops *ops,
++		     void *priv);
++void sunxi_avsync_exit(struct sunxi_avsync *s);
++/* rate: frames per second the output plays */
++void sunxi_avsync_prepare(struct sunxi_avsync *s,
++			struct snd_pcm_substream *substream, bool raw,
++			unsigned int rate);
++bool sunxi_avsync_trigger_start(struct sunxi_avsync *s);
++void sunxi_avsync_trigger_stop(struct sunxi_avsync *s);
++bool sunxi_avsync_gating(struct sunxi_avsync *s);
++int sunxi_avsync_copy(struct sunxi_avsync *s, struct snd_pcm_substream *substream,
++		    snd_pcm_uframes_t pos, struct iov_iter *iter,
++		    snd_pcm_uframes_t count);
++void sunxi_avsync_set_pts(struct sunxi_avsync *s, s64 pts);
++void sunxi_avsync_set_sysclock(struct sunxi_avsync *s, bool on);
++void sunxi_avsync_get_status(struct sunxi_avsync *s, long *val, int n);
++snd_pcm_uframes_t sunxi_avsync_pointer(struct sunxi_avsync *s,
++				     struct snd_pcm_runtime *runtime,
++				     snd_pcm_uframes_t phys);
++int sunxi_avsync_get_pts(struct sunxi_avsync *s, u64 *pts);
++
++/* for the DVB audio decoder device */
++void sunxi_avsync_hold_clock(bool hold);
++bool sunxi_avsync_stale(u32 pts);
++/* PTS of the frame the running paced output plays */
++int sunxi_avsync_output_pts(u64 *pts);
++
++/* lipsync delay of the user in 90 kHz, positive plays the audio later */
++extern int sunxi_avsync_delay_pcm;
++extern int sunxi_avsync_delay_raw;
++
++/* the PCM of an I2S controller, in place of the generic dmaengine PCM */
++#if IS_ENABLED(CONFIG_SND_SUNXI_AVSYNC)
++int devm_sunxi_avsync_pcm_register(struct device *dev);
++#else
++static inline int devm_sunxi_avsync_pcm_register(struct device *dev)
++{
++	return -ENODEV;
++}
++#endif
++
++#endif /* _SUNXI_AVSYNC_H */
+-- 
+2.43.0
+

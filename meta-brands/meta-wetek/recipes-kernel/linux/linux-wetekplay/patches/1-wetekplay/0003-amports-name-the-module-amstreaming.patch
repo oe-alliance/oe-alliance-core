@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 21:25:00 +0000
+Subject: [PATCH 11/48] amports: name the module amstreaming
+
+Enigma2 takes /sys/module/amports for the sign of an Amlogic vendor system
+whose outputs it drives through sysfs. This box offers /proc/stb instead.
+---
+ drivers/amlogic/amports/Makefile | 36 ++++++++++++++++----------------
+ 1 file changed, 18 insertions(+), 18 deletions(-)
+
+diff --git a/drivers/amlogic/amports/Makefile b/drivers/amlogic/amports/Makefile
+index 89b2c7fb..fc4e4759 100755
+--- a/drivers/amlogic/amports/Makefile
++++ b/drivers/amlogic/amports/Makefile
+@@ -36,39 +36,39 @@ obj-y = g9bb/
+ endif
+ 
+ 
+-obj-$(CONFIG_AM_STREAMING) += amports.o
++obj-$(CONFIG_AM_STREAMING) += amstreaming.o
+ 
+ AMPORTS_OBJS = amstream.o streambuf.o vdec.o adec.o tsdemux.o psparser.o esparser.o rmparser.o amvdec.o amstream_profile.o tsync_pcr.o
+ 
+ ifeq ($(CONFIG_ARCH_MESON8B),y)
+-amports-y    := amstream.o streambuf.o vdec.o adec.o tsdemux.o psparser.o esparser.o rmparser.o amvdec.o amstream_profile.o  tsync_pcr.o
++amstreaming-y    := amstream.o streambuf.o vdec.o adec.o tsdemux.o psparser.o esparser.o rmparser.o amvdec.o amstream_profile.o  tsync_pcr.o
+ else
+ ifeq ($(CONFIG_ARCH_MESON8),y)
+-amports-objs := $(AMPORTS_OBJS)
+-amports-y    := $(AMPORTS_OBJS)
++amstreaming-objs := $(AMPORTS_OBJS)
++amstreaming-y    := $(AMPORTS_OBJS)
+ else
+ ifeq ($(CONFIG_ARCH_MESONG9TV),y)
+-amports-objs := $(AMPORTS_OBJS)
+-amports-y    := $(AMPORTS_OBJS)
++amstreaming-objs := $(AMPORTS_OBJS)
++amstreaming-y    := $(AMPORTS_OBJS)
+ else
+ ifeq ($(CONFIG_ARCH_MESONG9BB),y)
+-amports-objs := $(AMPORTS_OBJS)
+-amports-y    := $(AMPORTS_OBJS)
++amstreaming-objs := $(AMPORTS_OBJS)
++amstreaming-y    := $(AMPORTS_OBJS)
+ else
+ ifeq ($(CONFIG_ARCH_MESON6),y)
+-amports-objs := $(AMPORTS_OBJS)
+-amports-y    := $(AMPORTS_OBJS)
++amstreaming-objs := $(AMPORTS_OBJS)
++amstreaming-y    := $(AMPORTS_OBJS)
+ else
+ ifeq ($(CONFIG_ARCH_MESON6TV),y)
+-amports-objs := $(AMPORTS_OBJS)
+-amports-y    := $(AMPORTS_OBJS)
++amstreaming-objs := $(AMPORTS_OBJS)
++amstreaming-y    := $(AMPORTS_OBJS)
+ else
+ ifeq ($(CONFIG_ARCH_MESON6TVD),y)
+-amports-objs := $(AMPORTS_OBJS)
+-amports-y    := $(AMPORTS_OBJS)
++amstreaming-objs := $(AMPORTS_OBJS)
++amstreaming-y    := $(AMPORTS_OBJS)
+ else
+-amports-objs := $(AMPORTS_OBJS)
+-amports-y    := $(AMPORTS_OBJS)
++amstreaming-objs := $(AMPORTS_OBJS)
++amstreaming-y    := $(AMPORTS_OBJS)
+ endif
+ endif
+ endif
+@@ -180,8 +180,8 @@ endif
+ endif
+ 
+ ifeq ($(CONFIG_AM_VIDEOCAPTURE),y)
+-amports-objs +=  amvideocap.o
+-amports-y   +=  amvideocap.o
++amstreaming-objs +=  amvideocap.o
++amstreaming-y   +=  amvideocap.o
+ endif
+ 
+ obj-$(CONFIG_AM_VIDEO2) += amvideo2.o

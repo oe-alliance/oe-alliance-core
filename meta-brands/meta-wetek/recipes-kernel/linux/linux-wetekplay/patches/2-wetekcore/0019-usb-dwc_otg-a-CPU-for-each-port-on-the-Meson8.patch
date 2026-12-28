@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 01:13:58 +0000
+Subject: [PATCH 19/23] usb: dwc_otg: a CPU for each port on the Meson8
+
+A USB tuner lost a packet now and then while other interrupts ran on the same
+CPU.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/usb/dwc_otg/310/dwc_otg_hcd_linux.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/amlogic/usb/dwc_otg/310/dwc_otg_hcd_linux.c b/drivers/amlogic/usb/dwc_otg/310/dwc_otg_hcd_linux.c
+index f69adc36..5f6d4b66 100755
+--- a/drivers/amlogic/usb/dwc_otg/310/dwc_otg_hcd_linux.c
++++ b/drivers/amlogic/usb/dwc_otg/310/dwc_otg_hcd_linux.c
+@@ -611,6 +611,15 @@ int hcd_init(
+ 		goto error2;
+ 	}
+ 
++#if defined(CONFIG_ARCH_MESON8) && defined(CONFIG_SMP)
++	/*
++	 * All interrupts go to the first CPU otherwise. USB tuners hold less than
++	 * a millisecond of data: give the two ports a CPU each.
++	 */
++	if (num_possible_cpus() == 4)
++		irq_set_affinity(_dev->irq, cpumask_of(2 + (_dev->irq & 1)));
++#endif
++
+ 	dwc_otg_hcd_set_priv_data(dwc_otg_hcd, hcd);
+ 	return 0;
+ 

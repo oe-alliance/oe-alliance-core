@@ -56,6 +56,19 @@ stb_kodi_prepare_widevine()
     fi
 }
 
+stb_kodi_root_on_card()
+{
+    # True when the root file system is on an SD card or a USB disk rather
+    # than on the receiver's internal flash (NAND or eMMC).
+    _stb_kodi_root_dev=$(mountpoint -d / 2>/dev/null) || return 1
+    _stb_kodi_root_sys=$(readlink -f "/sys/dev/block/${_stb_kodi_root_dev}" 2>/dev/null) || return 1
+    case "${_stb_kodi_root_sys}" in
+        */usb*) return 0 ;;
+    esac
+    [ ! -e "${_stb_kodi_root_sys}/partition" ] || _stb_kodi_root_sys="${_stb_kodi_root_sys%/*}"
+    [ "$(cat "${_stb_kodi_root_sys}/device/type" 2>/dev/null)" = "SD" ]
+}
+
 stb_kodi_prepare_profile()
 {
     # Keep Kodi's complete writable profile off the receiver's limited flash.
@@ -71,6 +84,16 @@ stb_kodi_prepare_profile()
     if ! mkdir -p "${KODI_DATA}"; then
         echo "Kodi: cannot create profile directory ${KODI_DATA}" >&2
         return 1
+    fi
+
+    # Without a disk on /media/hdd the profile would fill the small /media
+    # tmpfs and Kodi hangs. A system that runs from an SD card or a USB disk
+    # has room on its root file system: keep the profile there.
+    if ! mountpoint -q /media/hdd && ! mountpoint -q "${KODI_DATA}" && stb_kodi_root_on_card; then
+        if ! mkdir -p /home/root/.kodi || ! mount --bind /home/root/.kodi "${KODI_DATA}"; then
+            echo "Kodi: cannot bind /home/root/.kodi to ${KODI_DATA}" >&2
+            return 1
+        fi
     fi
 }
 

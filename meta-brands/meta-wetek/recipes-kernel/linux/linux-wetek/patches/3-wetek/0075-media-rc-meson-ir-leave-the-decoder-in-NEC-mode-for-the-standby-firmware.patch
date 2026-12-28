@@ -1,0 +1,70 @@
+From 7448cfe924c49b7a8de3c9977a83b40721c4d7eb Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 18:48:34 +0000
+Subject: [PATCH] media: rc: meson-ir: leave the decoder in NEC mode for the
+ standby firmware
+
+While the S905 sleeps, its SCP firmware waits for the power key of the
+remote. The version on the WeTek Play2 (2017) programs the IR decoder for
+that itself. The one on the WeTek Hub (2016) only polls the status register
+and compares the decoded frame. Suspend had switched the decoder off, and
+before that it was in raw mode, so the remote could not wake the Hub.
+
+Program the decoder in suspend with the NEC settings of the 2017 firmware.
+Resume writes the saved registers back.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/rc/meson-ir.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/drivers/media/rc/meson-ir.c b/drivers/media/rc/meson-ir.c
+index 9d88038..8769a23 100644
+--- a/drivers/media/rc/meson-ir.c
++++ b/drivers/media/rc/meson-ir.c
+@@ -604,6 +604,25 @@ static __maybe_unused int meson_ir_resume(struct device *dev)
+ 	return 0;
+ }
+ 
++/*
++ * The decoder in NEC mode with the settings of the Amlogic standby firmware.
++ * That of 2017 (WeTek Play2) sets them up itself when the system goes to
++ * sleep. That of 2016 (WeTek Hub) only reads status and frame and compares
++ * the frame with the power key of its remote: it relies on the decoder of the
++ * vendor kernel, and nothing but a timer woke the box.
++ */
++static const struct reg_sequence meson_ir_standby_nec[] = {
++	{ IR_DEC_LDR_ACTIVE, 0x01dd0190 },
++	{ IR_DEC_LDR_IDLE, 0x00f800ca },
++	{ IR_DEC_LDR_REPEAT, 0x0082006e },
++	{ IR_DEC_BIT_0, 0x003c0030 },
++	{ IR_DEC_REG0, 0x30fa0013 },
++	{ IR_DEC_STATUS, 0x06f19000 },
++	{ IR_DEC_REG2, 0x00000000 },
++	{ IR_DEC_REG1, 0x00009f51 },	/* reset */
++	{ IR_DEC_REG1, 0x00009f50 },
++};
++
+ static __maybe_unused int meson_ir_suspend(struct device *dev)
+ {
+ 	struct meson_ir *ir = dev_get_drvdata(dev);
+@@ -614,6 +633,16 @@ static __maybe_unused int meson_ir_suspend(struct device *dev)
+ 	for (reg = 0; reg <= ir->param->max_register; reg += 4)
+ 		regmap_read(ir->reg, reg, &ir->saved_regs[reg / 4]);
+ 	regmap_update_bits(ir->reg, IR_DEC_REG1, IR_DEC_REG1_ENABLE, 0);
++	if (of_device_is_compatible(dev->of_node, "amlogic,meson-gxbb-ir")) {
++		unsigned int i, val;
++
++		for (i = 0; i < ARRAY_SIZE(meson_ir_standby_nec); i++)
++			regmap_write(ir->reg, meson_ir_standby_nec[i].reg,
++				     meson_ir_standby_nec[i].def);
++		/* no old frame */
++		regmap_read(ir->reg, IR_DEC_STATUS, &val);
++		regmap_read(ir->reg, IR_DEC_FRAME, &val);
++	}
+ 	spin_unlock_irqrestore(&ir->lock, flags);
+ 
+ 	return 0;
+-- 
+2.43.0
+

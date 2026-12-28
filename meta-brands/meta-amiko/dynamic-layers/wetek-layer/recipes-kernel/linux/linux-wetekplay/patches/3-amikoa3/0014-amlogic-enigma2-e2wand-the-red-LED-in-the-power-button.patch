@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 16:42:28 +0000
+Subject: [PATCH 14/17] amlogic: enigma2: e2wand: the red LED in the power
+ button
+
+The receiver of the radio remote control switches it: on in standby and deep
+standby, blinking while Enigma2 records, dark otherwise.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/Kconfig      |  1 +
+ drivers/amlogic/enigma2/dreamvideo.c |  5 ++
+ drivers/amlogic/enigma2/e2stb.h      |  5 ++
+ drivers/amlogic/enigma2/e2wand.c     | 72 ++++++++++++++++++++++++----
+ drivers/leds/trigger/ledtrig-stbfp.c |  7 +++
+ 5 files changed, 80 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/amlogic/enigma2/Kconfig b/drivers/amlogic/enigma2/Kconfig
+index fb5520fe..c3ad3ed6 100644
+--- a/drivers/amlogic/enigma2/Kconfig
++++ b/drivers/amlogic/enigma2/Kconfig
+@@ -29,6 +29,7 @@ config WETEK_E2STB
+ config AMIKO_A3
+ 	bool "Display, remote control, power switches and boot settings of the Amiko A3"
+ 	depends on WETEK_E2STB && ARCH_MESON6 && MTD && HID=y && USB_HID=y
++	depends on LEDS_TRIGGER_STBFP=y
+ 	help
+ 	  The four digit display (CH455) as /dev/dbox/lcd0, the power of the
+ 	  USB sockets, the SATA bridge and WLAN, and the environment of the
+diff --git a/drivers/amlogic/enigma2/dreamvideo.c b/drivers/amlogic/enigma2/dreamvideo.c
+index 94749816..11d5d59f 100644
+--- a/drivers/amlogic/enigma2/dreamvideo.c
++++ b/drivers/amlogic/enigma2/dreamvideo.c
+@@ -664,6 +664,11 @@ static const struct dmxdev_av_sink dreamvideo_sink = {
+ 	.room = dreamvideo_sink_room,
+ };
+ 
++bool dreamvideo_active(void)
++{
++	return ACCESS_ONCE(dreamvideo.players);
++}
++
+ static int dreamvideo_open(struct inode *inode, struct file *file)
+ {
+ 	struct dreamvideo_file *f = kzalloc(sizeof(*f), GFP_KERNEL);
+diff --git a/drivers/amlogic/enigma2/e2stb.h b/drivers/amlogic/enigma2/e2stb.h
+index 3003c701..c47af208 100644
+--- a/drivers/amlogic/enigma2/e2stb.h
++++ b/drivers/amlogic/enigma2/e2stb.h
+@@ -15,4 +15,9 @@ void e2stb_video_rate(unsigned int frame_rate);
+  */
+ void e2stb_video_adjust(int brightness, int contrast, int saturation, int hue);
+ 
++/* ledtrig-stbfp.c: ~0 while Enigma2 runs, 0 in standby, else it records */
++u32 stbfp_led_pattern(void);
++/* does somebody play video on the first decoder? */
++bool dreamvideo_active(void);
++
+ #endif
+diff --git a/drivers/amlogic/enigma2/e2wand.c b/drivers/amlogic/enigma2/e2wand.c
+index 10c20f65..97a4cd01 100644
+--- a/drivers/amlogic/enigma2/e2wand.c
++++ b/drivers/amlogic/enigma2/e2wand.c
+@@ -9,6 +9,9 @@
+  * control. The mouse stays a mouse, without its wheel: that changes the
+  * channel.
+  *
++ * The receiver has the red LED in the power button as well. It blinks while
++ * Enigma2 records and is on in standby and deep standby.
++ *
+  * The remote control has no keys to play and stop, for the text or the audio
+  * track. Home gives the keys a second meaning: held down, or pressed on its
+  * own, for the next key within three seconds. Pressed twice it is Home. The
+@@ -20,10 +23,17 @@
+ #include <linux/input.h>
+ #include <linux/jiffies.h>
+ #include <linux/module.h>
++#include <linux/reboot.h>
+ #include <linux/slab.h>
+ #include <linux/workqueue.h>
+ 
++#include "e2stb.h"
++
+ #define MSG_LEN		32
++#define LED_DARK	0
++#define LED_RED		1
++#define LED_BLINKS	2
++#define LED_UNKNOWN	0xff
+ #define REPORT_MOUSE	1
+ #define REPORT_KEYS	2
+ #define KEYS		6
+@@ -36,6 +46,8 @@ struct e2wand {
+ 	struct delayed_work alive;
+ 	struct mutex lock;
+ 	u8 *msg;
++	u8 led;
++	struct notifier_block reboot;
+ 	/* the second one */
+ 	struct input_dev *input;
+ 	u8 pressed[KEYS];
+@@ -95,32 +107,68 @@ static u16 e2wand_key(u8 usage, bool second)
+ 	return KEY_RESERVED;
+ }
+ 
+-/* a message of the vendor: group, length of the data, command, data */
+-static int e2wand_send(struct e2wand *w, u8 group, u8 command, u8 a, u8 b)
++static int e2wand_output(struct e2wand *w, const u8 *data, size_t len)
+ {
+ 	int ret;
+ 
+ 	mutex_lock(&w->lock);
+ 	memset(w->msg, 0, MSG_LEN);
+-	w->msg[0] = 0x1d;
+-	w->msg[5] = group;
+-	w->msg[6] = 1;
+-	w->msg[7] = command;
+-	w->msg[8] = a;
+-	w->msg[9] = b;
++	memcpy(w->msg, data, len);
+ 	ret = w->hdev->hid_output_raw_report(w->hdev, w->msg, MSG_LEN,
+ 					     HID_OUTPUT_REPORT);
+ 	mutex_unlock(&w->lock);
+ 	return ret;
+ }
+ 
++/* a message of the vendor: group, length of the data, command, data */
++static int e2wand_send(struct e2wand *w, u8 group, u8 command, u8 a, u8 b)
++{
++	const u8 msg[] = { 0x1d, 0, 0, 0, 0, group, 1, command, a, b };
++
++	return e2wand_output(w, msg, sizeof(msg));
++}
++
++/* 0 off, 1 on, from 2 on it blinks */
++static void e2wand_set_led(struct e2wand *w, u8 led)
++{
++	const u8 msg[] = { 0x03, 0, 0, 0, 0x0c, 0, led };
++
++	if (led != w->led && e2wand_output(w, msg, sizeof(msg)) >= 0)
++		w->led = led;
++}
++
++static u8 e2wand_led(void)
++{
++	u32 pattern = stbfp_led_pattern();
++
++	if (pattern == ~0U)
++		return LED_DARK;
++	if (pattern)
++		return LED_BLINKS;
++	/* standby; the end of a time shift says the same */
++	return dreamvideo_active() ? LED_DARK : LED_RED;
++}
++
++/* red until the box starts again */
++static int e2wand_reboot(struct notifier_block *nb, unsigned long event,
++			 void *unused)
++{
++	struct e2wand *w = container_of(nb, struct e2wand, reboot);
++
++	cancel_delayed_work_sync(&w->alive);
++	e2wand_set_led(w, event == SYS_RESTART ? LED_DARK : LED_RED);
++	return NOTIFY_DONE;
++}
++
+ static void e2wand_alive(struct work_struct *work)
+ {
+ 	struct e2wand *w = container_of(to_delayed_work(work), struct e2wand,
+ 					alive);
+ 
+-	if (e2wand_send(w, 8, 0, 1, 1) != -ENODEV)
+-		schedule_delayed_work(&w->alive, HZ);
++	if (e2wand_send(w, 8, 0, 1, 1) == -ENODEV)
++		return;
++	e2wand_set_led(w, e2wand_led());
++	schedule_delayed_work(&w->alive, HZ);
+ }
+ 
+ /* 1: wait for a new remote control, 0: no longer */
+@@ -317,6 +365,9 @@ static int e2wand_probe(struct hid_device *hdev, const struct hid_device_id *id)
+ 	if (control) {
+ 		if (device_create_file(&hdev->dev, &dev_attr_pair))
+ 			hid_warn(hdev, "no attribute for the pairing\n");
++		w->led = LED_UNKNOWN;
++		w->reboot.notifier_call = e2wand_reboot;
++		register_reboot_notifier(&w->reboot);
+ 		schedule_delayed_work(&w->alive, 0);
+ 		return 0;
+ 	}
+@@ -335,6 +386,7 @@ static void e2wand_remove(struct hid_device *hdev)
+ 	struct input_dev *input = w->input;
+ 
+ 	if (w->msg) {
++		unregister_reboot_notifier(&w->reboot);
+ 		device_remove_file(&hdev->dev, &dev_attr_pair);
+ 		cancel_delayed_work_sync(&w->alive);
+ 	}
+diff --git a/drivers/leds/trigger/ledtrig-stbfp.c b/drivers/leds/trigger/ledtrig-stbfp.c
+index 70cd5f9d..ef53d0f6 100644
+--- a/drivers/leds/trigger/ledtrig-stbfp.c
++++ b/drivers/leds/trigger/ledtrig-stbfp.c
+@@ -58,6 +58,13 @@ static unsigned int stbfp_bit;
+ static bool stbfp_blink = true;
+ static bool stbfp_powerled = true;
+ 
++/* for a board whose LED blinks by itself: what Enigma2 has written */
++u32 stbfp_led_pattern(void)
++{
++	return ACCESS_ONCE(stbfp_pattern);
++}
++EXPORT_SYMBOL_GPL(stbfp_led_pattern);
++
+ /* caller holds stbfp_lock */
+ static u32 stbfp_shown(void)
+ {

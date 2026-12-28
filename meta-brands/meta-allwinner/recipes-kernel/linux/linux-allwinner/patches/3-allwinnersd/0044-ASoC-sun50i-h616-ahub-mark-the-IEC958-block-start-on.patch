@@ -1,0 +1,53 @@
+From 4e2bb236a6b1453d2e9612feca78344fd5f465a5 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 18:02:33 +0000
+Subject: [PATCH] ASoC: sun50i-h616-ahub: mark the IEC958 block start on both
+ subframes
+
+As in sun4i-i2s: the DesignWare HDMI transmitter wants the block start
+bit on both subframes of the pair that starts an IEC958 block. ALSA has
+its Z preamble on the first one only, and the translation of the audio
+hub took it over as it was. AC-3 and DTS passed through stayed silent
+on an AV receiver.
+---
+ sound/soc/sunxi/sun50i-h616-ahub.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/sunxi/sun50i-h616-ahub.c b/sound/soc/sunxi/sun50i-h616-ahub.c
+index 6016e2dd3..1669a381c 100644
+--- a/sound/soc/sunxi/sun50i-h616-ahub.c
++++ b/sound/soc/sunxi/sun50i-h616-ahub.c
+@@ -1050,6 +1050,7 @@ static void sun50i_ahub_hdmi_convert(struct snd_pcm_runtime *runtime,
+ 	__le32 *ptr = (__le32 *)(runtime->dma_area +
+ 				 frames_to_bytes(runtime, offset));
+ 	__le32 *end = ptr + frames * runtime->channels;
++	bool block_start = false;
+ 
+ 	for (; ptr < end; ptr++) {
+ 		u32 sample = le32_to_cpu(*ptr);
+@@ -1058,10 +1059,20 @@ static void sun50i_ahub_hdmi_convert(struct snd_pcm_runtime *runtime,
+ 		/* Move P, C, U and V from bits 31:28 to bits 30:27. */
+ 		hdmi |= (sample & SUN50I_AHUB_HDMI_PCUV_MASK) >> 1;
+ 
+-		/* ALSA's Z preamble marks the first frame of an IEC958 block. */
++		/*
++		 * ALSA's Z preamble marks the first subframe of an IEC958
++		 * block, the second subframe of the pair carries a Y. The
++		 * transmitter wants B on both subframes of that pair: with B
++		 * on the first one only, the sink gets no audio at all.
++		 */
+ 		if ((sample & IEC958_SUBFRAME_PREAMBLE_MASK) ==
+-		    SUN50I_AHUB_HDMI_PREAMBLE_B)
++		    SUN50I_AHUB_HDMI_PREAMBLE_B) {
+ 			hdmi |= BIT(31);
++			block_start = true;
++		} else if (block_start) {
++			hdmi |= BIT(31);
++			block_start = false;
++		}
+ 
+ 		*ptr = cpu_to_le32(hdmi);
+ 	}
+-- 
+2.43.0
+

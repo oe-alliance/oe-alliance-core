@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 15:11:09 +0000
+Subject: [PATCH 10/17] ARM: meson6: start anew after deep standby
+
+The firmware of the Amiko A3 returns to the kernel, which has nothing to run any
+more: the box came back with the last picture and stayed there.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/mach-meson6/pm.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/mach-meson6/pm.c b/arch/arm/mach-meson6/pm.c
+index 008da8dd..a1470ac2 100755
+--- a/arch/arm/mach-meson6/pm.c
++++ b/arch/arm/mach-meson6/pm.c
+@@ -17,6 +17,7 @@
+ #include <linux/clk.h>
+ #include <linux/fs.h>
+ 
++#include <asm/system_misc.h>
+ #include <asm/cacheflush.h>
+ #include <asm/delay.h>
+ #include <asm/uaccess.h>
+@@ -959,6 +960,17 @@ static void meson_pm_suspend(void)
+     analog_switch(ON);
+ }
+ 
++/*
++ * Deep standby: the firmware sleeps until a power key or the alarm of the RTC.
++ * That of the WeTek Play starts the box anew by itself, that of the Amiko A3
++ * comes back here, where init has ended and nothing runs any more.
++ */
++static void meson6_power_off(void)
++{
++	meson_pm_suspend();
++	arm_pm_restart(0, NULL);
++}
++
+ static int meson_pm_prepare(void)
+ {
+ 	  printk(KERN_INFO "enter meson_pm_prepare!\n");
+@@ -1158,7 +1170,7 @@ static struct platform_driver meson_pm_driver = {
+ static int __init meson_pm_init(void)
+ {
+ 	printk("enter %s\n",__func__);
+-	pm_power_off = meson_pm_suspend;
++	pm_power_off = meson6_power_off;
+     return platform_driver_probe(&meson_pm_driver, meson_pm_probe);
+ }
+ late_initcall(meson_pm_init);

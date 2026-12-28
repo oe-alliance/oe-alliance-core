@@ -94,10 +94,16 @@ do_install:append() {
     fi
 }
 
-do_install:append:gtmedia-combo() {
-    if ! grep -Eq '^[^#[:space:]]+[[:space:]]+/run[[:space:]]' ${D}${sysconfdir}/fstab; then
-        printf '%s\n' 'tmpfs /run tmpfs mode=0755,nosuid,nodev 0 0' >> ${D}${sysconfdir}/fstab
-    fi
+# /run must be a tmpfs (it is in the fstab). On the root filesystem, pid files outlive
+# a reboot; after a power cut they may even be empty. An empty /run/avahi-daemon/pid
+# makes "avahi-daemon -c" say running, so avahi never starts again, and the stop
+# script's "avahi-daemon -k" then signals pid 0, the whole process group: it kills
+# rc 0/6, the box neither powers off nor reboots. fstab is a conffile, so add the line
+# on boxes that update as well; it takes effect with the next boot.
+pkg_postinst:${PN}:append() {
+if [ -z "$D" ] && [ -f /etc/fstab ] && ! grep -Eq '^[^#[:space:]]+[[:space:]]+/run[[:space:]]' /etc/fstab; then
+	printf 'tmpfs\t\t\t/run\t\ttmpfs\t\tmode=0755,nosuid,nodev\t\t\t0  0\n' >> /etc/fstab
+fi
 }
 
 # For Classic Dreambox Inject the /boot partition into /etc/fstab. At image creation time,

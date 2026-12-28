@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Mon, 7 Dec 2026 06:00:00 +0000
+Subject: [PATCH] ASoC: meson: dreamaudio: report the position of a
+ self-clocked player
+
+Enigma2 plays files with GStreamer in sync mode: dvbaudiosink turns
+AUDIO_SET_AV_SYNC off and dreamaudiod gives the output no PTS, so
+AUDIO_GET_PTS had no position (-ENODATA). Enigma2 asks the audio sink
+first; dvbaudiosink then reports its last position, zero, which counts
+as valid, and the progress bar of the media player stood still.
+
+The picture of such a player runs by the free system clock, which a
+pause freezes and a seek or a stop restarts. Report that clock when the
+output has no position of its own, for a memory source that plays and
+only while the clock is not the PCR clock of a demux.
+---
+ sound/soc/meson/dreamaudio.c | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/sound/soc/meson/dreamaudio.c b/sound/soc/meson/dreamaudio.c
+--- a/sound/soc/meson/dreamaudio.c
++++ b/sound/soc/meson/dreamaudio.c
+@@ -578,6 +578,31 @@
+ 	return ret;
+ }
+ 
++/*
++ * A player that clocks the audio itself (AUDIO_SET_AV_SYNC off, GStreamer
++ * with sync) gives the output no PTS, so the output has no position. The
++ * picture of such a player still runs by the system clock, and the player
++ * asks the audio decoder first for its position (the progress bar of
++ * Enigma2 stood still): the clock stands in, frozen in a pause.
++ */
++static int dreamaudio_clock_pts(struct dreamaudio *dev, u64 *pts)
++{
++	struct dvb_stc_sample stc;
++	unsigned long flags;
++	bool player;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	player = dev->state.source == AUDIO_SOURCE_MEMORY &&
++		 dev->state.play_state != AUDIO_STOPPED;
++	spin_unlock_irqrestore(&dev->lock, flags);
++	/* a PCR clock is that of a demux, not of the player */
++	if (!player || dvb_stc_read(&stc) || (stc.flags & DVB_STC_PCR))
++		return -ENODATA;
++	*pts = stc.stc & DVB_STC_MASK;
++
++	return 0;
++}
++
+ static long dreamaudio_ioctl(struct file *file, unsigned int cmd,
+ 			     unsigned long arg)
+ {
+@@ -604,6 +629,8 @@
+ 	case AUDIO_GET_PTS:
+ 		ret = aiu_avsync_output_pts(&pts);
+ 		if (ret)
++			ret = dreamaudio_clock_pts(dev, &pts);
++		if (ret)
+ 			return ret;
+ 		return copy_to_user(uarg, &pts, sizeof(pts)) ? -EFAULT : 0;
+ 	case AUDIO_GET_STATUS:
+-- 
+2.43.0

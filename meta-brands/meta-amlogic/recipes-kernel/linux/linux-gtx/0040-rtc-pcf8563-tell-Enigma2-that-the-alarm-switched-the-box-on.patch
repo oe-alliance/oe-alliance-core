@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 27 Dec 2026 09:45:00 +0100
+Subject: [PATCH] rtc: pcf8563: tell Enigma2 that the alarm switched the box on
+
+The boot loader of the ODROID-N2 wakes the board by the alarm of its PCF8563, but the driver
+cleared the alarm flag unread. Enigma2 took the start for one by hand and left the box running
+after the recording. Keep the flag and show it in /proc/stb/fp/was_timer_wakeup.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+--- a/drivers/platform/gtx-stb-info.c
++++ b/drivers/platform/gtx-stb-info.c
+@@ -34,6 +34,52 @@
+ 	return 0;
+ }
+ 
++#if IS_BUILTIN(CONFIG_RTC_DRV_PCF8563)
++/* Boards with a PCF8563 (ODROID-N2): Enigma2 asks whether a timer has switched the box on. */
++extern bool pcf8563_alarm_wakeup;
++
++static int gtx_timer_wakeup_show(struct seq_file *seq, void *unused)
++{
++	seq_printf(seq, "%d\n", pcf8563_alarm_wakeup);
++	return 0;
++}
++
++static int gtx_timer_wakeup_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, gtx_timer_wakeup_show, NULL);
++}
++
++static ssize_t gtx_timer_wakeup_write(struct file *file, const char __user *buf, size_t count, loff_t *pos)
++{
++	bool value;
++	int ret = kstrtobool_from_user(buf, count, &value);
++
++	if (ret)
++		return ret;
++	pcf8563_alarm_wakeup = value;
++	return count;
++}
++
++static const struct proc_ops gtx_timer_wakeup_ops = {
++	.proc_open = gtx_timer_wakeup_open,
++	.proc_read = seq_read,
++	.proc_write = gtx_timer_wakeup_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static void __init gtx_timer_wakeup_init(void)
++{
++	struct device_node *rtc = of_find_compatible_node(NULL, NULL, "nxp,pcf8563");
++
++	if (rtc && of_device_is_available(rtc))
++		proc_create("stb/fp/was_timer_wakeup", 0644, NULL, &gtx_timer_wakeup_ops);
++	of_node_put(rtc);
++}
++#else
++static inline void gtx_timer_wakeup_init(void) { }
++#endif
++
+ static int __init gtx_stb_info_init(void)
+ {
+ 	struct proc_dir_entry *stb, *info;
+@@ -60,6 +106,7 @@
+ 		proc_remove(stb);
+ 		return -ENOMEM;
+ 	}
++	gtx_timer_wakeup_init();
+ 	return 0;
+ }
+ device_initcall(gtx_stb_info_init);
+--- a/drivers/rtc/rtc-pcf8563.c
++++ b/drivers/rtc/rtc-pcf8563.c
+@@ -59,6 +59,9 @@
+ 
+ static struct i2c_driver pcf8563_driver;
+ 
++/* The alarm was due before this start: it switched the box on. */
++bool pcf8563_alarm_wakeup;
++
+ struct pcf8563 {
+ 	struct rtc_device *rtc;
+ 	/*
+@@ -551,6 +554,11 @@
+ 		return err;
+ 	}
+ 
++	/* An alarm that is on and due has woken the board, tell before the flag is gone */
++	err = pcf8563_read_block_data(client, PCF8563_REG_ST2, 1, &buf);
++	if (!err)
++		pcf8563_alarm_wakeup = (buf & PCF8563_BIT_AIE) && (buf & PCF8563_BIT_AF);
++
+ 	/* Clear flags and disable interrupts */
+ 	buf = 0;
+ 	err = pcf8563_write_block_data(client, PCF8563_REG_ST2, 1, &buf);

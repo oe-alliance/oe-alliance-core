@@ -1,0 +1,320 @@
+From: meta-wetek <noreply@oe-alliance.org>
+Subject: [PATCH] drm/meson: dreamvideo: bob interlaced pictures on a progressive mode
+
+On a progressive screen mode (1080p50, the default) the video layer
+showed an interlaced picture whole, the two fields woven into one frame:
+still parts look fine, everything that moves gets comb artefacts. The
+GXBB deinterlacer (meson-di) cannot help so far, its pre stage never
+runs under mainline.
+
+Show such a picture field by field instead (bob), as the vendor kernel
+does without the deinterlacer: the VD1 fetch reads every other line
+(skip pattern 8) from the first or the second line, the picture counts
+half the lines, and the scaler takes it to the full height. The top
+field is sampled half a field line further down so both fields land on
+the same screen lines, and the chroma formatter gets the phases of the
+vendor kernel for field chroma (0xe top, 0xa bottom).
+
+meson_ext_frame and meson_overlay_frame get a field; dreamvideo keeps
+the DREAMVIDEO_FRAME_INTERLACED and _TOP_FIRST flags dreamvideod already
+sets and shows the first field at the vsync the picture goes up and the
+second one from the next vsync on. A picture held longer (pause, slow
+motion) stays on the second field. With fewer than two vsyncs per
+picture (a 25 Hz mode for 25 fps) and on interlaced screen modes the
+picture is shown whole as before. The module parameter "bob" turns it
+off.
+
+Signed-off-by: meta-wetek <noreply@oe-alliance.org>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/meson/meson_dreamvideo.c |   44 ++++++++++++++++++++++++
+ drivers/gpu/drm/meson/meson_ext_video.c  |    6 +++
+ drivers/gpu/drm/meson/meson_ext_video.h  |    9 ++++
+ drivers/gpu/drm/meson/meson_overlay.c    |   56 ++++++++++++++++++++++++++-----
+ drivers/gpu/drm/meson/meson_overlay.h    |    8 ++++
+ 5 files changed, 115 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_dreamvideo.c b/drivers/gpu/drm/meson/meson_dreamvideo.c
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -89,6 +89,10 @@
+ module_param(tv_format, int, 0644);
+ MODULE_PARM_DESC(tv_format, "initial aspect of the screen: 0 4:3, 1 16:9, 2 any (fill it)");
+ 
++static bool bob = true;
++module_param(bob, bool, 0644);
++MODULE_PARM_DESC(bob, "show interlaced pictures field by field on a progressive screen mode instead of weaving both fields");
++
+ /* not in video_displayformat_t: fill the screen, ignore the aspect */
+ #define DISPLAY_STRETCH	3
+ /* not in video_format_t: the screen takes any aspect */
+@@ -119,6 +123,7 @@
+ 	u64 cookie;
+ 	u64 pts;
+ 	u32 duration;
++	u32 flags;	/* DREAMVIDEO_FRAME_* */
+ 	/* visible part as queued; ext.src_* may cut it further */
+ 	int crop_x, crop_y, crop_w, crop_h;
+ 	struct meson_ext_frame ext;
+@@ -499,6 +504,34 @@
+ 	return f;
+ }
+ 
++/*
++ * caller holds dev->lock: the field of an interlaced picture to show on a
++ * progressive screen mode (bob), the first one at the vsync the picture
++ * goes up, the second one from the next vsync on. A picture held longer
++ * (pause, slow motion) stays on the second field. With fewer than two
++ * vsyncs per picture there is no time for both fields, so the picture is
++ * shown whole, the two fields woven, as on an interlaced screen mode.
++ */
++static u32 dv_field(struct dreamvideo *dev, const struct dv_frame *f,
++		    const struct meson_ext_mode *mode, u64 period_ns,
++		    unsigned int vsyncs)
++{
++	bool top_first = f->flags & DREAMVIDEO_FRAME_TOP_FIRST;
++	u32 dur = f->duration;
++
++	if (!bob || !(f->flags & DREAMVIDEO_FRAME_INTERLACED) ||
++	    mode->interlace)
++		return MESON_EXT_FIELD_NONE;
++	if (!dur && dev->info_valid && dev->info.frame_rate)
++		dur = 90000000 / dev->info.frame_rate;
++	if (dur && dv_90k_to_ns(dur) * 2 < period_ns * 3)
++		return MESON_EXT_FIELD_NONE;
++
++	if (!vsyncs)
++		return top_first ? MESON_EXT_FIELD_TOP : MESON_EXT_FIELD_BOTTOM;
++	return top_first ? MESON_EXT_FIELD_BOTTOM : MESON_EXT_FIELD_TOP;
++}
++
+ /* meson-drm vsync interrupt */
+ static void dreamvideo_vsync(void *data, ktime_t now)
+ {
+@@ -534,6 +567,7 @@
+ 
+ 	if (f) {
+ 		dv_window(dev, f, &mode);
++		f->ext.field = dv_field(dev, f, &mode, period_ns, 0);
+ 		if (meson_ext_video_show(dev->ev, &f->ext)) {
+ 			list_add_tail(&f->list, &dev->done);
+ 			wake = true;
+@@ -556,9 +590,18 @@
+ 		   (dev->mode_seq != mode.seq || dev->window_dirty)) {
+ 		/* a new mode or aspect: the window changes with it */
+ 		dv_window(dev, dev->current_frame, &mode);
++		dev->current_frame->ext.field =
++			dv_field(dev, dev->current_frame, &mode, period_ns,
++				 dev->current_vsyncs);
+ 		meson_ext_video_show(dev->ev, &dev->current_frame->ext);
+ 		dev->mode_seq = mode.seq;
+ 		dev->window_dirty = false;
++	} else if (dev->current_frame && dev->current_vsyncs == 1 &&
++		   dev->current_frame->ext.field != MESON_EXT_FIELD_NONE) {
++		/* bob: the second field */
++		dev->current_frame->ext.field =
++			dv_field(dev, dev->current_frame, &mode, period_ns, 1);
++		meson_ext_video_show(dev->ev, &dev->current_frame->ext);
+ 	}
+ out:
+ 	spin_unlock(&dev->lock);
+@@ -691,6 +734,7 @@
+ 	f->cookie = q.cookie;
+ 	f->pts = q.pts == DREAMVIDEO_NO_PTS ? q.pts : q.pts & DVB_STC_MASK;
+ 	f->duration = q.duration;
++	f->flags = q.flags;
+ 	f->ext.format = q.fourcc;
+ 	f->ext.width = q.width;
+ 	f->ext.height = q.height;
+diff --git a/drivers/gpu/drm/meson/meson_ext_video.c b/drivers/gpu/drm/meson/meson_ext_video.c
+--- a/drivers/gpu/drm/meson/meson_ext_video.c
++++ b/drivers/gpu/drm/meson/meson_ext_video.c
+@@ -118,6 +118,10 @@
+ 	f.crtc_w = ev->mode.hdisplay;
+ 	f.crtc_h = ev->mode.vdisplay;
+ 	f.interlace = ev->mode.interlace;
++	if (fr->field == MESON_EXT_FIELD_TOP)
++		f.field = MESON_OVERLAY_FIELD_TOP;
++	else if (fr->field == MESON_EXT_FIELD_BOTTOM)
++		f.field = MESON_OVERLAY_FIELD_BOTTOM;
+ 
+ 	spin_lock(&priv->drm->event_lock);
+ 	meson_overlay_program(priv, &f, DRM_FORMAT_MOD_LINEAR);
+@@ -283,6 +287,8 @@
+ 		return false;
+ 	if (f->dst_w > 0 && f->dst_h <= 0)
+ 		return false;
++	if (f->field > MESON_EXT_FIELD_BOTTOM)
++		return false;
+ 
+ 	return true;
+ }
+diff --git a/drivers/gpu/drm/meson/meson_ext_video.h b/drivers/gpu/drm/meson/meson_ext_video.h
+--- a/drivers/gpu/drm/meson/meson_ext_video.h
++++ b/drivers/gpu/drm/meson/meson_ext_video.h
+@@ -40,6 +40,10 @@
+  * @dst_y: window on the screen
+  * @dst_w: window on the screen
+  * @dst_h: window on the screen
++ * @field: MESON_EXT_FIELD_NONE shows the whole picture; MESON_EXT_FIELD_TOP
++ *	or MESON_EXT_FIELD_BOTTOM shows one field of an interlaced picture,
++ *	scaled to the full height (bob). Progressive screen modes only; an
++ *	interlaced mode shows the whole picture.
+  */
+ struct meson_ext_frame {
+ 	u32 format;
+@@ -48,8 +52,13 @@
+ 	u32 pitch[2];
+ 	int src_x, src_y, src_w, src_h;
+ 	int dst_x, dst_y, dst_w, dst_h;
++	u32 field;
+ };
+ 
++#define MESON_EXT_FIELD_NONE	0
++#define MESON_EXT_FIELD_TOP	1
++#define MESON_EXT_FIELD_BOTTOM	2
++
+ /**
+  * struct meson_ext_mode - the screen mode
+  * @hdisplay: visible pixels per line
+diff --git a/drivers/gpu/drm/meson/meson_overlay.c b/drivers/gpu/drm/meson/meson_overlay.c
+--- a/drivers/gpu/drm/meson/meson_overlay.c
++++ b/drivers/gpu/drm/meson/meson_overlay.c
+@@ -241,6 +241,12 @@
+ {
+ 	int video_top, video_left, video_width, video_height;
+ 	bool interlace_mode = f->interlace;
++	/* one field of an interlaced picture: every other line, from the
++	 * first or the second, as a picture of half the height (bob)
++	 */
++	bool bob = f->field != MESON_OVERLAY_FIELD_NONE && !interlace_mode &&
++		   !priv->viu.vd1_afbc;
++	unsigned int bottom = bob && f->field == MESON_OVERLAY_FIELD_BOTTOM;
+ 	unsigned int vd_start_lines, vd_end_lines;
+ 	unsigned int hd_start_lines, hd_end_lines;
+ 	unsigned int crtc_height, crtc_width;
+@@ -264,6 +270,10 @@
+ 	h_in = f->src_h;
+ 	crop_top = f->src_y;
+ 	crop_left = f->src_x;
++	if (bob) {
++		h_in >>= 1;
++		crop_top >>= 1;
++	}
+ 
+ 	video_top = f->dst_y;
+ 	video_left = f->dst_x;
+@@ -405,6 +415,14 @@
+ 	priv->viu.vpp_vsc_start_phase_step = ratio_y << 6;
+ 
+ 	priv->viu.vpp_vsc_ini_phase = vphase << 8;
++	/*
++	 * The lines of the bottom field lie half a field line below those
++	 * of the top field: sample the top field half a line further down
++	 * so that both fields land on the same screen lines.
++	 */
++	if (bob && !bottom)
++		priv->viu.vpp_vsc_ini_phase =
++			min((vphase << 8) + 0x8000, 0xffff);
+ 	priv->viu.vpp_vsc_phase_ctrl = (1 << 13) | (4 << 8) |
+ 				       vphase_repeat_skip;
+ 
+@@ -446,11 +464,22 @@
+ 				AFBC_HSIZE_IN(afbc_right - afbc_left) |
+ 				AFBC_VSIZE_IN(afbc_bottom_src - afbc_top_src);
+ 
+-	priv->viu.vd1_if0_luma_y0 = VD_Y_START(vd_start_lines) |
+-				    VD_Y_END(vd_end_lines);
+-
+-	priv->viu.vd1_if0_chroma_y0 = VD_Y_START(vd_start_lines >> 1) |
+-				      VD_Y_END(vd_end_lines >> 1);
++	if (bob) {
++		/* field lines to picture lines; 4:2:0 chroma lines also
++		 * alternate between the fields
++		 */
++		priv->viu.vd1_if0_luma_y0 =
++			VD_Y_START(2 * vd_start_lines + bottom) |
++			VD_Y_END(2 * vd_end_lines + bottom);
++		priv->viu.vd1_if0_chroma_y0 =
++			VD_Y_START(2 * (vd_start_lines >> 1) + bottom) |
++			VD_Y_END(2 * (vd_end_lines >> 1) + bottom);
++	} else {
++		priv->viu.vd1_if0_luma_y0 = VD_Y_START(vd_start_lines) |
++					    VD_Y_END(vd_end_lines);
++		priv->viu.vd1_if0_chroma_y0 = VD_Y_START(vd_start_lines >> 1) |
++					      VD_Y_END(vd_end_lines >> 1);
++	}
+ 
+ 	priv->viu.vpp_pic_in_height = h_in;
+ 
+@@ -494,6 +523,8 @@
+ void meson_overlay_program(struct meson_drm *priv,
+ 			   const struct meson_overlay_frame *f, u64 modifier)
+ {
++	bool bob;
++
+ 	if ((modifier & DRM_FORMAT_MOD_AMLOGIC_FBC(0, 0)) ==
+ 			    DRM_FORMAT_MOD_AMLOGIC_FBC(0, 0)) {
+ 		priv->viu.vd1_afbc = true;
+@@ -569,8 +600,11 @@
+ 	meson_overlay_setup_scaler_params(priv, f);
+ 
+ 	priv->viu.vd1_if0_repeat_loop = 0;
+-	priv->viu.vd1_if0_luma0_rpt_pat = f->interlace ? 8 : 0;
+-	priv->viu.vd1_if0_chroma0_rpt_pat = f->interlace ? 8 : 0;
++	bob = f->field != MESON_OVERLAY_FIELD_NONE && !f->interlace &&
++	      !priv->viu.vd1_afbc;
++	/* 8: skip every other line */
++	priv->viu.vd1_if0_luma0_rpt_pat = f->interlace || bob ? 8 : 0;
++	priv->viu.vd1_if0_chroma0_rpt_pat = f->interlace || bob ? 8 : 0;
+ 	priv->viu.vd1_range_map_y = 0;
+ 	priv->viu.vd1_range_map_cb = 0;
+ 	priv->viu.vd1_range_map_cr = 0;
+@@ -606,10 +640,16 @@
+ 			priv->viu.vd1_if0_gen_reg2 = VD_COLOR_MAP(1);
+ 		else
+ 			priv->viu.vd1_if0_gen_reg2 = VD_COLOR_MAP(2);
++		/* the chroma of a field sits a quarter of a chroma line
++		 * lower in the top field than in the bottom one (vendor
++		 * kernel: 0xe and 0xa)
++		 */
+ 		priv->viu.viu_vd1_fmt_ctrl = VD_HORZ_Y_C_RATIO(1) | /* /2 */
+ 					     VD_HORZ_FMT_EN |
+ 					     VD_VERT_RPT_LINE0 |
+-					     VD_VERT_INITIAL_PHASE(12) |
++					     VD_VERT_INITIAL_PHASE(!bob ? 12 :
++						f->field == MESON_OVERLAY_FIELD_TOP ?
++						14 : 10) |
+ 					     VD_VERT_PHASE_STEP(8) | /* /4 */
+ 					     VD_VERT_FMT_EN;
+ 		break;
+diff --git a/drivers/gpu/drm/meson/meson_overlay.h b/drivers/gpu/drm/meson/meson_overlay.h
+--- a/drivers/gpu/drm/meson/meson_overlay.h
++++ b/drivers/gpu/drm/meson/meson_overlay.h
+@@ -29,6 +29,9 @@
+  * @crtc_w: size of the screen
+  * @crtc_h: size of the screen
+  * @interlace: the screen mode is interlaced
++ * @field: MESON_OVERLAY_FIELD_NONE for the whole picture, or one field of
++ *	an interlaced picture, scaled to the full height (bob); taken on a
++ *	progressive screen mode only
+  */
+ struct meson_overlay_frame {
+ 	u32 format;
+@@ -40,8 +43,13 @@
+ 	int dst_x, dst_y, dst_w, dst_h;
+ 	unsigned int crtc_w, crtc_h;
+ 	bool interlace;
++	unsigned int field;
+ };
+ 
++#define MESON_OVERLAY_FIELD_NONE	0
++#define MESON_OVERLAY_FIELD_TOP		1
++#define MESON_OVERLAY_FIELD_BOTTOM	2
++
+ int meson_overlay_create(struct meson_drm *priv);
+ /* priv->drm->event_lock held */
+ void meson_overlay_program(struct meson_drm *priv,
+-- 
+2.43.0
+

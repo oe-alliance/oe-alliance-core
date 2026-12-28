@@ -1,0 +1,236 @@
+From 93479e7cb2be6834e1ddfbfd7d2f301e590c440b Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 13:23:21 +0000
+Subject: [PATCH] wetek: cxd2837: change of the delivery system, bandwidth,
+ signal values
+
+- Leave the delivery system the demodulator is in, not the one it goes to, and
+  remember that it is active after that. After the first change it was taken for
+  asleep for good, and the registers of DVB-T2 stayed as they were.
+- A bandwidth of 0 is the "auto" of Enigma2, 1.712 MHz that of DVB-T2; both
+  were an error. The tuner has no filter below 6 MHz.
+- The modulation of DVB-C was one too low (QAM 128 for QAM 256), the inversion
+  never set.
+- The SNR came in steps of 3 dB, take the logarithm of dvb-core. It is there in
+  dB for DTV_STAT_CNR now, Enigma2 shows it.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/wetek/cxd2837.c | 96 ++++++++++++++++-----------------
+ drivers/amlogic/wetek/mxl603.c  |  3 ++
+ 2 files changed, 51 insertions(+), 48 deletions(-)
+
+diff --git a/drivers/amlogic/wetek/cxd2837.c b/drivers/amlogic/wetek/cxd2837.c
+index 44193a76..210389c8 100644
+--- a/drivers/amlogic/wetek/cxd2837.c
++++ b/drivers/amlogic/wetek/cxd2837.c
+@@ -738,6 +738,14 @@ static void Sleep_to_ActiveC(struct cxd_state *state, u32 iffreq)
+ 	writeregt(state, 0x00, 0x80, 0x28); /* Disable HiZ Setting 1 */
+ 	writeregt(state, 0x00, 0x81, 0x00); /* Disable HiZ Setting 2 */
+ }
++/* out of the delivery system it is in, the registers of T2 need more */
++static void Leave_System(struct cxd_state *state)
++{
++	if (state->delivery_system == SYS_DVBT2)
++		ActiveT2_to_Sleep(state);
++	else
++		Active_to_Sleep(state);
++}
+ static void T2_SetParameters(struct cxd_state *state)
+ {
+ 	u8 Profile = 0x00;    /* Automatic Profile detection */
+@@ -783,6 +791,7 @@ static void release(struct dvb_frontend *fe)
+ 	kfree(state);
+ }
+ static int read_status(struct dvb_frontend *fe, enum fe_status *status);
++static int read_snr(struct dvb_frontend *fe, u16 *snr);
+ 
+ static int set_parameters(struct dvb_frontend *fe)
+ {
+@@ -800,8 +809,12 @@ static int set_parameters(struct dvb_frontend *fe)
+ 		}
+ 	}
+ 	if (c->delivery_system != SYS_DVBC_ANNEX_A) {	
++		/* "auto" of Enigma2 */
++		if (!c->bandwidth_hz)
++			c->bandwidth_hz = 8000000;
+ 		switch (c->bandwidth_hz) {
+ 		case 1700000:
++		case 1712000:
+ 			state->bw = 1;
+ 			break;
+ 		case 5000000:
+@@ -845,52 +858,36 @@ static int set_parameters(struct dvb_frontend *fe)
+ 	state->LastBERDenominator = 1;
+ 	state->BERScaleMax = 19;
+ 	
++	if (state->state == Active && c->delivery_system != state->delivery_system)
++		Leave_System(state);
++
+ 	switch (c->delivery_system) {
+ 	case SYS_DVBC_ANNEX_A:
+ 		state->BERScaleMax = 19;
+-		if ( state->state == Active && c->delivery_system == state->delivery_system) {
++		if (state->state == Active)
+ 			writeregt(state, 0x00, 0xC3, 0x01);   /* Disable TS Output */
+-		} else if (state->state == Active && c->delivery_system != state->delivery_system) {
+-			Active_to_Sleep(state);
+-			Sleep_to_ActiveC(state, IF);
+-			state->delivery_system = c->delivery_system;
+-		} else if (state->state == Sleep) {
++		else
+ 			Sleep_to_ActiveC(state, IF);
+-			state->delivery_system = c->delivery_system;
+-			state->state = Active;
+-		}
+-	break;
++		break;
+ 	case SYS_DVBT:
+ 		state->BERScaleMax = 18;
+ 		/* Stick with HP ( 0x01 = LP ) */
+ 		writeregt(state, 0x10, 0x67, 0x00);
+-		if ( state->state == Active && c->delivery_system == state->delivery_system) {
++		if (state->state == Active) {
+ 			writeregt(state, 0x00, 0xC3, 0x01);   /* Disable TS Output */
+ 			BandSettingT(state, IF);
+-		} else if (state->state == Active && c->delivery_system != state->delivery_system) {	
+-			Active_to_Sleep(state);
++		} else {
+ 			Sleep_to_ActiveT(state, IF);
+-			state->delivery_system = c->delivery_system;
+-		} else if (state->state == Sleep) {
+-			Sleep_to_ActiveT(state, IF);
+-			state->delivery_system = c->delivery_system;
+-			state->state = Active;
+ 		}
+-	break;
++		break;
+ 	case SYS_DVBT2:
+ 		state->BERScaleMax = 12;
+ 		T2_SetParameters(state);
+-		if ( state->state == Active && c->delivery_system == state->delivery_system) {
++		if (state->state == Active) {
+ 			writeregt(state, 0x00, 0xC3, 0x01);   /* Disable TS Output */
+ 			BandSettingT2(state, IF);
+-		} else if (state->state == Active && c->delivery_system != state->delivery_system) {	
+-			ActiveT2_to_Sleep(state);
+-			Sleep_to_ActiveT2(state, IF);
+-			state->delivery_system = c->delivery_system;
+-		} else if (state->state == Sleep) {
++		} else {
+ 			Sleep_to_ActiveT2(state, IF);
+-			state->delivery_system = c->delivery_system;
+-			state->state = Active;
+ 		}
+ 		break;
+ 	default:
+@@ -898,6 +895,9 @@ static int set_parameters(struct dvb_frontend *fe)
+ 		goto err;
+ 	}
+ 
++	state->delivery_system = c->delivery_system;
++	state->state = Active;
++
+ 	writeregt(state, 0x00, 0xFE, 0x01);   /* SW Reset */
+ 	writeregt(state, 0x00, 0xC3, 0x00);   /* Enable TS Output */
+ 	state->freq = c->frequency;
+@@ -992,6 +992,7 @@ static int get_tune_settings(struct dvb_frontend *fe,
+ static int read_status(struct dvb_frontend *fe, enum fe_status *status)
+ {
+ 	struct cxd_state *state = fe->demodulator_priv;
++	u16 snr;
+ 	u8 rdata;
+ 
+ 	*status = 0;
+@@ -1036,6 +1037,12 @@ static int read_status(struct dvb_frontend *fe, enum fe_status *status)
+ 		break;
+ 	}
+ 	state->last_status = *status;
++	if (*status == 0x1f) {
++		read_snr(fe, &snr);
++	} else {
++		fe->dtv_property_cache.cnr.len = 1;
++		fe->dtv_property_cache.cnr.stat[0].scale = FE_SCALE_NOT_AVAILABLE;
++	}
+ 	return 0;
+ }
+ 
+@@ -1194,22 +1201,15 @@ static int read_ber(struct dvb_frontend *fe, u32 *ber)
+ 	
+ 	return 0;
+ }
++/* 100 * log10(x) and 100 * ln(x) */
+ static u32 sony_math_log10(u32 x)
+ {
+-	u32 count = 0;
+-
+-	for (x >>= 1; x > 0; x >>= 1)
+-		count++;
+-	return 10000 * count / 332;
++	return ((u64)intlog10(x) * 100) >> 24;
+ }
+ 
+ static u32 sony_math_log(u32 x)
+ {
+-	u32 count = 0;
+-
+-	for (x >>= 1; x > 0; x >>= 1)
+-		count++;
+-	return 10000 * count / 144;
++	return ((u64)intlog10(x) * 23026 / 100) >> 24;
+ }
+ 
+ static void GetSignalToNoiseT2(struct cxd_state *state, int *SignalToNoise)
+@@ -1316,7 +1316,12 @@ static int read_snr(struct dvb_frontend *fe, u16 *snr)
+ 	default:
+ 		break;
+ 	}
+-	*snr = tSnr & 0xffff;
++	if (tSnr < 0)
++		tSnr = 0;
++	fe->dtv_property_cache.cnr.len = 1;
++	fe->dtv_property_cache.cnr.stat[0].scale = FE_SCALE_DECIBEL;
++	fe->dtv_property_cache.cnr.stat[0].svalue = tSnr;
++	*snr = min(tSnr, 0xffff);
+ 	return 0;
+ }
+ static int get_signal_strengthC(struct cxd_state *state, u16 *strength)
+@@ -1664,16 +1669,11 @@ static int get_fe_c(struct cxd_state *state)
+ 	
+ 	p->symbol_rate = 2500 * ((rate[0] & 0x0f) << 8 | rate[1]);
+ 	
+-	p->modulation = qam & 0x07;
+-	
+-	switch (qam & 0x80) {
+-	case 0:
+-		p->inversion = INVERSION_OFF;
+-		break;
+-	case 1:
+-		p->inversion = INVERSION_ON;
+-		break;
+-	}
++	/* 0 is QAM 16, 4 is QAM 256 */
++	if ((qam & 0x07) <= 4)
++		p->modulation = QAM_16 + (qam & 0x07);
++
++	p->inversion = qam & 0x80 ? INVERSION_ON : INVERSION_OFF;
+ 	
+ 	return 0;
+ }
+diff --git a/drivers/amlogic/wetek/mxl603.c b/drivers/amlogic/wetek/mxl603.c
+index bc7018c3..55d12810 100644
+--- a/drivers/amlogic/wetek/mxl603.c
++++ b/drivers/amlogic/wetek/mxl603.c
+@@ -848,6 +848,9 @@ static int mxl603_set_params(struct dvb_frontend *fe)
+ 		mode = MxL603_MODE_DVBT;
+ 		ftable = MxL603_Digital;
+ 		switch (c->bandwidth_hz) {
++		case 1700000:
++		case 1712000:
++		case 5000000:
+ 		case 6000000:
+ 			bw = MxL603_TERR_BW_6MHz;
+ 			break;
+-- 
+2.43.0
+

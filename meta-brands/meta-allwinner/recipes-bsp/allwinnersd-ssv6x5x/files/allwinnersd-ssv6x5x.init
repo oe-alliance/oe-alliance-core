@@ -1,0 +1,45 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          allwinnersd-ssv6x5x
+# Required-Start:    allwinnersd-boxinfo
+# Default-Start:     S
+# Short-Description: iComm SSV6006C WLAN
+### END INIT INFO
+#
+# The SSV6006C on SDIO (3030:3030) gets its firmware when its driver loads. That waits for
+# allwinnersd-boxinfo (S41), which copies the firmware from the box's own Android on the first
+# start; networking (rc5) comes after this.
+
+FIRMWARE=/lib/firmware/ssv6x5x-sw.bin
+
+log() {
+	logger -t allwinnersd-ssv6x5x "$*"
+	echo "allwinnersd-ssv6x5x: $*" > /dev/kmsg
+}
+
+present() {
+	for function in /sys/bus/sdio/devices/*; do
+		[ -e "$function/vendor" ] || continue
+		[ "$(cat "$function/vendor")" = 0x3030 ] && [ "$(cat "$function/device")" = 0x3030 ] && return 0
+	done
+	return 1
+}
+
+case "$1" in
+start)
+	present || exit 0
+	if [ ! -s $FIRMWARE ]; then
+		log "no firmware (ssv6x5x-sw.bin): WLAN stays off"
+		exit 0
+	fi
+	modprobe ssv6x5x || log "the driver does not load"
+	;;
+stop)
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac
+
+exit 0

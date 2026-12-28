@@ -1,0 +1,2354 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 12:20:07 +0000
+Subject: [PATCH 5/7] drm/sun4i: add the dreamvideo DVB video decoder device
+
+Enigma2 and dvbmediasink use the DVB video API on
+/dev/dvb/adapter0/video0. The transport stream of the video decoder
+filters comes from dmxdev (dmxdev_av), the PES of a player through
+write(). A decoding service (dreamvideod) reads both, decodes them with
+the V4L2 decoder (Cedrus) and queues the pictures back as dma-bufs.
+
+This driver puts each picture on the first VI layer of the sun8i mixer
+(sun8i_ext_video) at the vsync its PTS is due at by the DVB system time
+clock, the clock the audio output is paced by. It also offers the
+/proc/stb/vmpeg entries of Enigma2 (aspect, policy, video window,
+picture controls, stream attributes), still pictures through
+VIDEO_SET_FRAME, screenshots through DREAMVIDEO_GRAB, and switches the
+refresh rate of the output to the frame rate of the video through the
+Enigma2 OSD (sun4i_e2osd).
+
+It is the dreamvideo driver of the WeTek kernel (meson_dreamvideo,
+meta-wetek 0012 and its follow-ups) on the interface of sun8i_ext_video,
+which is that of meson_ext_video.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/Kconfig            |   15 +
+ drivers/gpu/drm/sun4i/Makefile           |    3 +
+ drivers/gpu/drm/sun4i/sun4i_dreamvideo.c | 2139 ++++++++++++++++++++++
+ include/uapi/linux/dvb/dreamvideo.h      |  107 ++
+ include/uapi/linux/dvb/video.h           |    2 +
+ 5 files changed, 2266 insertions(+)
+ create mode 100644 drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+ create mode 100644 include/uapi/linux/dvb/dreamvideo.h
+
+diff --git a/drivers/gpu/drm/sun4i/Kconfig b/drivers/gpu/drm/sun4i/Kconfig
+index bb4b301..fb5c47e 100644
+--- a/drivers/gpu/drm/sun4i/Kconfig
++++ b/drivers/gpu/drm/sun4i/Kconfig
+@@ -87,6 +87,21 @@ config DRM_SUN4I_E2OSD
+ 
+ 	  Say Y only for Enigma2 set-top box images.
+ 
++config DRM_SUN4I_DREAMVIDEO
++	tristate "DVB video decoder device for Enigma2 on the sun8i video layer"
++	depends on DRM_SUN8I_MIXER && DVB_CORE && DMA_SHARED_BUFFER
++	help
++	  Select Y or M to add the dreamvideo device used by Enigma2 and
++	  dvbmediasink: the DVB video API on /dev/dvb/adapter0/video0, fed
++	  with the transport stream of the video decoder filters or with PES
++	  written by a player. A userspace decoding service (dreamvideod)
++	  decodes the video with the V4L2 decoder (Cedrus) and queues the
++	  pictures back; the driver puts each one on the first VI layer of
++	  the mixer at the vsync its PTS is due at by the DVB system time
++	  clock, in sync with the audio.
++
++	  Say Y or M only for Enigma2 set-top box images.
++
+ config DRM_SUN8I_MIXER
+ 	tristate "Support for Allwinner Display Engine 2.0 Mixer"
+ 	default DRM_SUN4I
+diff --git a/drivers/gpu/drm/sun4i/Makefile b/drivers/gpu/drm/sun4i/Makefile
+index bb598ac..b161b1b 100644
+--- a/drivers/gpu/drm/sun4i/Makefile
++++ b/drivers/gpu/drm/sun4i/Makefile
+@@ -6,6 +6,8 @@ sun4i-drm-y			+= sun4i_drv.o
+ sun4i-drm-y			+= sun4i_framebuffer.o
+ sun4i-drm-$(CONFIG_DRM_SUN4I_E2OSD)	+= sun4i_e2osd.o
+ 
++sun4i-dreamvideo-y		:= sun4i_dreamvideo.o
++
+ sun4i-drm-hdmi-y		+= sun4i_hdmi_ddc_clk.o
+ sun4i-drm-hdmi-y		+= sun4i_hdmi_enc.o
+ sun4i-drm-hdmi-y		+= sun4i_hdmi_i2c.o
+@@ -42,3 +44,4 @@ obj-$(CONFIG_DRM_SUN6I_DSI)	+= sun6i_mipi_dsi.o
+ obj-$(CONFIG_DRM_SUN8I_DW_HDMI)	+= sun8i-drm-hdmi.o
+ obj-$(CONFIG_DRM_SUN8I_MIXER)	+= sun8i-mixer.o sun50i_wb.o
+ obj-$(CONFIG_DRM_SUN8I_TCON_TOP) += sun8i_tcon_top.o
++obj-$(CONFIG_DRM_SUN4I_DREAMVIDEO) += sun4i-dreamvideo.o
+diff --git a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+new file mode 100644
+index 0000000..405ca5d
+--- /dev/null
++++ b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+@@ -0,0 +1,2139 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * dreamvideo - DVB video decoder device run by a userspace decoding service
++ *
++ * Enigma2 and dvbmediasink use the DVB video API on /dev/dvb/adapter0/video0.
++ * The transport stream packets of the video decoder filters come from
++ * dmxdev (dmxdev_av), PES of a player through write(). A decoding service
++ * (dreamvideod) reads both, decodes them with Cedrus and queues the
++ * pictures back as dma-bufs. This driver puts each picture on a VI layer
++ * of the sun8i mixer (sun8i_ext_video) at the vsync its PTS is due at by
++ * the DVB system time clock (dvb_stc), the clock the audio output is paced
++ * by. Picture and sound so stay in sync, with the timing in the kernel and
++ * the decoding in userspace.
++ *
++ * The same driver as meson_dreamvideo of the WeTek kernel, on sun4i-drm.
++ */
++
++#include <linux/delay.h>
++#include <linux/dma-buf.h>
++#include <linux/dma-direction.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/kernel.h>
++#include <linux/kfifo.h>
++#include <linux/list.h>
++#include <linux/math64.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/poll.h>
++#include <linux/proc_fs.h>
++#include <linux/scatterlist.h>
++#include <linux/seq_file.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/timer.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++#include <linux/wait.h>
++#include <linux/dvb/dreamvideo.h>
++#include <linux/dvb/video.h>
++
++#include <drm/drm_fourcc.h>
++#include <media/dmxdev_av.h>
++#include <media/dvb_stc.h>
++
++#include "sun4i_e2osd.h"
++#include "sun8i_ext_video.h"
++
++#define TS_SIZE		188
++/* a few seconds of a high bitrate video stream */
++#define FIFO_SIZE	(8 * 1024 * 1024)
++#define READ_CHUNK	(TS_SIZE * 512)
++/* pictures waiting for their vsync */
++#define MAX_QUEUED	16
++#define MAX_EVENTS	16
++/* a PTS this far from the clock does not belong to it */
++#define SYNC_RANGE	(5 * 90000)
++/* a player stays this far ahead of the picture shown, in 90 kHz; more
++ * than PLAYER_JUMP is a jump
++ */
++#define PLAYER_LEAD	(4 * 90000)
++#define PLAYER_JUMP	(10 * 90000)
++#define PLAYER_POLL_MS	20
++/* a picture on the screen this long holds no player back: a still, a
++ * stopped clock or a jump the lead cannot judge
++ */
++#define PLAYER_STILL_MS	1000
++/* without a new picture for this long a drained player has played out */
++#define PLAYER_DRAIN_MS	200
++
++static bool show_first = true;
++module_param(show_first, bool, 0644);
++MODULE_PARM_DESC(show_first, "put the first picture after a start up at once, before it is due");
++
++static bool slow_start = true;
++module_param(slow_start, bool, 0644);
++MODULE_PARM_DESC(slow_start, "after a start or a seek, run pictures ahead of the clock slowly until it reaches them instead of holding them");
++
++static int vsync_delay_us;
++module_param(vsync_delay_us, int, 0644);
++MODULE_PARM_DESC(vsync_delay_us, "time from the vsync interrupt to the picture on the screen");
++
++static int display_format = VIDEO_LETTER_BOX;
++module_param(display_format, int, 0644);
++MODULE_PARM_DESC(display_format, "initial video_displayformat_t: 0 pan&scan, 1 letterbox, 2 center cut out, 3 stretch");
++
++static int tv_format = VIDEO_FORMAT_16_9;
++module_param(tv_format, int, 0644);
++MODULE_PARM_DESC(tv_format, "initial aspect of the screen: 0 4:3, 1 16:9, 2 any (fill it)");
++
++static bool bob = true;
++module_param(bob, bool, 0644);
++MODULE_PARM_DESC(bob, "show interlaced pictures field by field on a progressive screen mode instead of weaving both fields");
++
++/* not in video_displayformat_t: fill the screen, ignore the aspect */
++#define DISPLAY_STRETCH	3
++/* not in video_format_t: the screen takes any aspect */
++#define TV_ANY		2
++
++/* how a picture of another aspect than the screen fits it */
++enum dv_fit {
++	DV_FIT_BARS,	/* all of it, black bars at two sides */
++	DV_FIT_CROP,	/* fill the screen, cut two sides off */
++	DV_FIT_STRETCH,	/* fill the screen, distorted */
++};
++
++/* the grid of /proc/stb/vmpeg/0/dst_*, whatever the output mode */
++#define WIN_W		720
++#define WIN_H		576
++
++/* the picture controls /proc/stb/vmpeg/0/pep_* */
++enum {
++	DV_PEP_BRIGHTNESS,
++	DV_PEP_CONTRAST,
++	DV_PEP_SATURATION,
++	DV_PEP_HUE,
++	DV_PEP_N
++};
++
++struct dv_frame {
++	struct list_head list;
++	u64 cookie;
++	u64 pts;
++	u32 duration;
++	u32 flags;	/* DREAMVIDEO_FRAME_* */
++	/* visible part as queued; ext.src_* may cut it further */
++	int crop_x, crop_y, crop_w, crop_h;
++	struct sun8i_ext_frame ext;
++	unsigned int nbufs;
++	struct dma_buf *buf[2];
++	struct dma_buf_attachment *att[2];
++	struct sg_table *sgt[2];
++	/* where the planes start in their dma-bufs, for DREAMVIDEO_GRAB */
++	u32 offset[2];
++};
++
++struct dreamvideo {
++	struct miscdevice misc;
++	spinlock_t lock;
++	/* when the service queued the last picture */
++	unsigned long queue_jiffies;
++	struct kfifo fifo;
++	/* the service waits here for data, state changes, pictures back */
++	wait_queue_head_t wait;
++	/* players wait here for room and events */
++	wait_queue_head_t room;
++	struct dreamvideo_state state;
++	struct file *service;
++	/* files that control playback; the last one closed stops it */
++	unsigned int players;
++	u8 mem_cc;
++	/* PTS of the first and the newest PES of a player since a clear */
++	bool mem_valid;
++	u32 mem_first_pts;
++	u32 mem_last_pts;
++	struct timer_list room_timer;
++	bool blank;
++	/* the aspect of the screen and the fit for pictures wider than it
++	 * (Enigma2 policy2) and narrower (policy)
++	 */
++	int tv_format;
++	enum dv_fit fit_wide;
++	enum dv_fit fit_narrow;
++	/* the video window in the 720x576 grid; set by Enigma2 field by
++	 * field, taken over at dst_apply
++	 */
++	int win[4];
++	int win_set[4];
++	/* picture controls pep_*, as Enigma2 writes them; under dv_proc_lock */
++	u32 pep[DV_PEP_N];
++	bool proc_done;
++
++	/* presentation, also used in the vsync interrupt */
++	struct sun8i_ext_video *ev;
++	struct list_head queue;
++	unsigned int queued;
++	/* on the screen; replaced at the last vsync, read until the next */
++	struct dv_frame *current_frame;
++	struct dv_frame *retiring;
++	unsigned int current_vsyncs;
++	/* after a start or a clear: pictures ahead of the clock run slowly */
++	bool catch_up;
++	/* mode the window of the current picture was set up for */
++	u32 mode_seq;
++	bool window_dirty;
++	/* back to the service by DREAMVIDEO_DEQUEUE */
++	struct list_head done;
++	bool screen_pts_valid;
++	u64 screen_pts;
++	/* jiffies of the last new PTS on the screen */
++	unsigned long screen_moved;
++	struct dreamvideo_status status;
++
++	/* the stream as the player sees it */
++	bool info_valid;
++	struct dreamvideo_info info;
++	struct video_event events[MAX_EVENTS];
++	unsigned int event_head;
++	unsigned int event_count;
++};
++
++struct dreamvideo_file {
++	struct dreamvideo *dev;
++	struct mutex read_lock;
++	u8 *chunk;
++	u32 seen_seq;
++	bool player;
++};
++
++static struct dreamvideo dreamvideo;
++
++/* a - b of two 33 bit time stamps */
++static s64 dv_pts_diff(u64 a, u64 b)
++{
++	return sign_extend64((a - b) & DVB_STC_MASK, 32);
++}
++
++static u64 dv_90k_to_ns(u64 ticks)
++{
++	return div_u64(ticks * 100000, 9);
++}
++
++static u64 dv_ns_to_90k(u64 ns)
++{
++	return div_u64(ns * 9, 100000);
++}
++
++/* caller holds dev->lock */
++static void dv_changed(struct dreamvideo *dev)
++{
++	dev->state.seq++;
++	wake_up_interruptible(&dev->wait);
++}
++
++/* caller holds dev->lock: an event for the players */
++static void dv_event(struct dreamvideo *dev, const struct video_event *ev)
++{
++	unsigned int i;
++
++	if (dev->event_count == MAX_EVENTS) {
++		dev->event_head = (dev->event_head + 1) % MAX_EVENTS;
++		dev->event_count--;
++	}
++	i = (dev->event_head + dev->event_count) % MAX_EVENTS;
++	dev->events[i] = *ev;
++	dev->event_count++;
++	wake_up_interruptible(&dev->room);
++}
++
++/* caller holds dev->lock: the stream attributes are gone */
++static void dv_invalidate(struct dreamvideo *dev)
++{
++	dev->info_valid = false;
++	dev->event_count = 0;
++	/* the output back to the mode of Enigma2 */
++	sun4i_e2osd_video_rate(0);
++}
++
++/* caller holds dev->lock: drop the queued pictures */
++static void dv_drop_queue(struct dreamvideo *dev)
++{
++	if (list_empty(&dev->queue))
++		return;
++	list_splice_tail_init(&dev->queue, &dev->done);
++	dev->queued = 0;
++	wake_up_interruptible(&dev->wait);
++}
++
++/* caller holds dev->lock: take the picture off the screen */
++static void dv_blank(struct dreamvideo *dev)
++{
++	if (!dev->current_frame || !dev->ev)
++		return;
++	sun8i_ext_video_hide(dev->ev);
++	/* the layer may still be read until the next vsync */
++	if (dev->retiring)
++		list_add_tail(&dev->retiring->list, &dev->done);
++	dev->retiring = dev->current_frame;
++	dev->current_frame = NULL;
++	dev->screen_pts_valid = false;
++	wake_up_interruptible(&dev->wait);
++}
++
++/* caller holds dev->lock */
++static void dv_clear(struct dreamvideo *dev)
++{
++	kfifo_reset(&dev->fifo);
++	dev->mem_valid = false;
++	dv_drop_queue(dev);
++	dev->catch_up = true;
++	wake_up_interruptible(&dev->room);
++	dev->state.clear_seq++;
++	dv_changed(dev);
++}
++
++/* caller holds dev->lock: a video_displayformat_t for both cases */
++static void dv_set_display_format(struct dreamvideo *dev, int format)
++{
++	switch (format) {
++	case VIDEO_LETTER_BOX:
++		dev->fit_wide = DV_FIT_BARS;
++		dev->fit_narrow = DV_FIT_BARS;
++		break;
++	case DISPLAY_STRETCH:
++		dev->fit_wide = DV_FIT_STRETCH;
++		dev->fit_narrow = DV_FIT_STRETCH;
++		break;
++	default:
++		dev->fit_wide = DV_FIT_CROP;
++		dev->fit_narrow = DV_FIT_CROP;
++		break;
++	}
++}
++
++/* caller holds dev->lock: work out where the picture goes on the screen */
++static void dv_window(struct dreamvideo *dev, struct dv_frame *f,
++		      const struct sun8i_ext_mode *mode)
++{
++	struct sun8i_ext_frame *e = &f->ext;
++	u64 pn = dev->info.aspect_num, pd = dev->info.aspect_den;
++	int w = mode->hdisplay, h = mode->vdisplay;
++	int sx = f->crop_x, sy = f->crop_y, sw = f->crop_w, sh = f->crop_h;
++	int wx, wy, ww, wh;
++	enum dv_fit fit;
++	u64 sn, sd;
++
++	/* the window, from the 720x576 grid to the mode */
++	wx = ALIGN_DOWN(dev->win[0] * w / WIN_W, 2);
++	wy = ALIGN_DOWN(dev->win[1] * h / WIN_H, 2);
++	ww = ALIGN_DOWN(dev->win[2] * w / WIN_W, 2);
++	wh = ALIGN_DOWN(dev->win[3] * h / WIN_H, 2);
++	if (ww < 16 || wh < 16 || wx + ww > w || wy + wh > h) {
++		wx = 0;
++		wy = 0;
++		ww = w;
++		wh = h;
++	}
++
++	e->src_x = sx;
++	e->src_y = sy;
++	e->src_w = sw;
++	e->src_h = sh;
++	e->dst_x = wx;
++	e->dst_y = wy;
++	e->dst_w = ww;
++	e->dst_h = wh;
++	if (!dev->info_valid || !pn || !pd) {
++		pn = sw;
++		pd = sh;
++	}
++	if (dev->tv_format == TV_ANY)
++		return;
++
++	/* the shape of the window on the screen */
++	sn = (dev->tv_format == VIDEO_FORMAT_4_3 ? 4 : 16) * (u64)ww * h;
++	sd = (dev->tv_format == VIDEO_FORMAT_4_3 ? 3 : 9) * (u64)wh * w;
++	if (pn * sd == sn * pd)
++		return;
++	fit = pn * sd > sn * pd ? dev->fit_wide : dev->fit_narrow;
++	if (fit == DV_FIT_STRETCH)
++		return;
++
++	if (fit == DV_FIT_BARS) {
++		if (pn * sd > sn * pd) {
++			/* wider than the window: bars above and below */
++			e->dst_h = ALIGN_DOWN(div64_u64(wh * sn * pd, pn * sd), 2);
++			e->dst_y = wy + ALIGN_DOWN((wh - e->dst_h) / 2, 2);
++		} else {
++			/* narrower: bars left and right */
++			e->dst_w = ALIGN_DOWN(div64_u64(ww * pn * sd, sn * pd), 2);
++			e->dst_x = wx + ALIGN_DOWN((ww - e->dst_w) / 2, 2);
++		}
++		return;
++	}
++
++	/* fill the window, cut the sides that stick out off */
++	if (pn * sd > sn * pd) {
++		int cw = ALIGN_DOWN(div64_u64(sw * sn * pd, pn * sd), 2);
++
++		e->src_x = sx + (sw - cw) / 2;
++		e->src_w = cw;
++	} else {
++		int ch = ALIGN_DOWN(div64_u64(sh * pn * sd, sn * pd), 2);
++
++		e->src_y = sy + (sh - ch) / 2;
++		e->src_h = ch;
++	}
++}
++
++/*
++ * Caller holds dev->lock, in the vsync interrupt: the picture to put up
++ * now, taken off the queue, or NULL to keep the one on the screen.
++ *
++ * By the clock, the newest picture whose PTS is due within half a vsync
++ * period goes up and older ones are dropped as late. Without a usable clock
++ * (no PCR yet, trick modes, no PTS) each picture stays up for its duration.
++ *
++ * Without a PCR (a file through the player or a recording through the DVR
++ * device) the pictures start and restart the clock. dvb_stc_set() refuses
++ * while the demux owns the clock.
++ *
++ * After a start or a seek the picture of a recording comes seconds before
++ * its sound: the audio starts or moves back the clock and the picture
++ * waits for it. Instead of a still picture, slow_start shows the pictures
++ * ahead of the clock at a half to a quarter of their rate until the clock
++ * reaches them.
++ */
++static struct dv_frame *dv_pick(struct dreamvideo *dev, ktime_t now,
++				u64 period_ns)
++{
++	struct dv_frame *f = list_first_entry(&dev->queue, struct dv_frame,
++					      list);
++	bool trick = dev->state.fast_forward || dev->state.slow_motion;
++	s64 half = dv_ns_to_90k(period_ns) / 2;
++	struct dvb_stc_sample stc;
++	struct dv_frame *next;
++	unsigned int need;
++	ktime_t at;
++	u32 dur;
++	s64 d;
++	int ret;
++
++	if (trick || f->pts == DREAMVIDEO_NO_PTS)
++		goto free_run;
++
++	at = ktime_add_us(now, vsync_delay_us);
++	ret = dvb_stc_read_at(at, &stc);
++	/* a file has no PCR: its first picture starts the clock */
++	if (ret == -ENODATA && !dvb_stc_set(f->pts)) {
++		dev->status.resyncs++;
++		ret = dvb_stc_read_at(at, &stc);
++	}
++	if (ret || (stc.flags & DVB_STC_STALE))
++		goto free_run;
++
++	d = dv_pts_diff(f->pts, stc.stc);
++	if (abs(d) > SYNC_RANGE) {
++		/* a jump in a file: restart the clock there */
++		if ((stc.flags & DVB_STC_PCR) || dvb_stc_set(f->pts))
++			goto free_run;
++		dev->status.resyncs++;
++		stc.stc = f->pts;
++	}
++
++	while (!list_is_last(&f->list, &dev->queue)) {
++		next = list_next_entry(f, list);
++		if (next->pts == DREAMVIDEO_NO_PTS ||
++		    dv_pts_diff(next->pts, stc.stc) > half)
++			break;
++		list_move_tail(&f->list, &dev->done);
++		dev->queued--;
++		dev->status.late++;
++		f = next;
++	}
++
++	d = dv_pts_diff(f->pts, stc.stc);
++	if (d <= half) {
++		dev->catch_up = false;
++	} else if (!dev->current_frame) {
++		if (!show_first)
++			return NULL;
++		dev->catch_up = true;
++	} else if (dev->catch_up && slow_start) {
++		/* the further ahead, the slower: 2 below 1.5 s, 3 below
++		 * 2.25 s, else 4 times the duration of the picture shown
++		 */
++		unsigned int k = d < 135000 ? 2 : d < 202500 ? 3 : 4;
++
++		dur = dev->current_frame->duration;
++		if (!dur && dev->info_valid && dev->info.frame_rate)
++			dur = 90000000 / dev->info.frame_rate;
++		need = dur ? div64_u64(dv_90k_to_ns(dur) * k + period_ns / 2,
++				       period_ns) : k;
++		if (dev->current_vsyncs < max(need, 1U))
++			return NULL;
++	} else {
++		return NULL;
++	}
++	dev->status.sync = 1;
++	dev->status.last_error_us = (s32)div_s64(d * 100, 9);
++	goto take;
++
++free_run:
++	if (dev->current_frame) {
++		if (trick) {
++			need = max(dev->state.slow_motion, 1);
++		} else {
++			dur = dev->current_frame->duration;
++			if (!dur && dev->info_valid && dev->info.frame_rate)
++				dur = 90000000 / dev->info.frame_rate;
++			need = dur ? div64_u64(dv_90k_to_ns(dur) +
++					       period_ns / 2, period_ns) : 1;
++			need = max(need, 1U);
++		}
++		if (dev->current_vsyncs < need)
++			return NULL;
++	}
++	dev->status.sync = 0;
++take:
++	list_del(&f->list);
++	dev->queued--;
++
++	return f;
++}
++
++/*
++ * caller holds dev->lock: the field of an interlaced picture to show on a
++ * progressive screen mode (bob), the first one at the vsync the picture
++ * goes up, the second one from the next vsync on. A picture held longer
++ * (pause, slow motion) stays on the second field. With fewer than two
++ * vsyncs per picture there is no time for both fields, so the picture is
++ * shown whole, the two fields woven, as on an interlaced screen mode.
++ */
++static u32 dv_field(struct dreamvideo *dev, const struct dv_frame *f,
++		    const struct sun8i_ext_mode *mode, u64 period_ns,
++		    unsigned int vsyncs)
++{
++	bool top_first = f->flags & DREAMVIDEO_FRAME_TOP_FIRST;
++	u32 dur = f->duration;
++
++	if (!bob || !(f->flags & DREAMVIDEO_FRAME_INTERLACED) ||
++	    mode->interlace)
++		return SUN8I_EXT_FIELD_NONE;
++	if (!dur && dev->info_valid && dev->info.frame_rate)
++		dur = 90000000 / dev->info.frame_rate;
++	if (dur && dv_90k_to_ns(dur) * 2 < period_ns * 3)
++		return SUN8I_EXT_FIELD_NONE;
++
++	if (!vsyncs)
++		return top_first ? SUN8I_EXT_FIELD_TOP : SUN8I_EXT_FIELD_BOTTOM;
++	return top_first ? SUN8I_EXT_FIELD_BOTTOM : SUN8I_EXT_FIELD_TOP;
++}
++
++/* vsync interrupt of the TCON */
++static void dreamvideo_vsync(void *data, ktime_t now)
++{
++	struct dreamvideo *dev = data;
++	struct sun8i_ext_mode mode;
++	struct dv_frame *f = NULL;
++	unsigned int late;
++	bool wake = false;
++	u64 period_ns;
++
++	spin_lock(&dev->lock);
++	if (dev->retiring) {
++		list_add_tail(&dev->retiring->list, &dev->done);
++		dev->retiring = NULL;
++		wake = true;
++	}
++	if (dev->current_frame)
++		dev->current_vsyncs++;
++
++	/* the claim has not returned yet */
++	if (!dev->ev)
++		goto out;
++	if (sun8i_ext_video_get_mode(dev->ev, &mode) || !mode.refresh_mhz)
++		goto out;
++	period_ns = div_u64(1000000000000ULL, mode.refresh_mhz);
++
++	if (dev->state.play_state == VIDEO_PLAYING &&
++	    !list_empty(&dev->queue)) {
++		late = dev->status.late;
++		f = dv_pick(dev, now, period_ns);
++		wake |= dev->status.late != late;
++	}
++
++	if (f) {
++		dv_window(dev, f, &mode);
++		f->ext.field = dv_field(dev, f, &mode, period_ns, 0);
++		if (sun8i_ext_video_show(dev->ev, &f->ext)) {
++			list_add_tail(&f->list, &dev->done);
++			wake = true;
++			goto out;
++		}
++		if (dev->current_frame)
++			dev->retiring = dev->current_frame;
++		dev->current_frame = f;
++		dev->current_vsyncs = 0;
++		dev->mode_seq = mode.seq;
++		dev->window_dirty = false;
++		dev->status.shown++;
++		if (f->pts != DREAMVIDEO_NO_PTS) {
++			if (!dev->screen_pts_valid || f->pts != dev->screen_pts)
++				dev->screen_moved = jiffies;
++			dev->screen_pts = f->pts;
++			dev->screen_pts_valid = true;
++		}
++	} else if (dev->current_frame &&
++		   (dev->mode_seq != mode.seq || dev->window_dirty)) {
++		/* a new mode or aspect: the window changes with it */
++		dv_window(dev, dev->current_frame, &mode);
++		dev->current_frame->ext.field =
++			dv_field(dev, dev->current_frame, &mode, period_ns,
++				 dev->current_vsyncs);
++		sun8i_ext_video_show(dev->ev, &dev->current_frame->ext);
++		dev->mode_seq = mode.seq;
++		dev->window_dirty = false;
++	} else if (dev->current_frame && dev->current_vsyncs == 1 &&
++		   dev->current_frame->ext.field != SUN8I_EXT_FIELD_NONE) {
++		/* bob: the second field */
++		dev->current_frame->ext.field =
++			dv_field(dev, dev->current_frame, &mode, period_ns, 1);
++		sun8i_ext_video_show(dev->ev, &dev->current_frame->ext);
++	}
++out:
++	spin_unlock(&dev->lock);
++	if (wake)
++		wake_up_interruptible(&dev->wait);
++}
++
++static const struct sun8i_ext_video_ops dreamvideo_ext_ops = {
++	.vsync = dreamvideo_vsync,
++};
++
++/* process context: give the buffers of a picture back */
++static void dv_frame_free(struct dv_frame *f)
++{
++	unsigned int i;
++
++	for (i = 0; i < f->nbufs; i++) {
++		dma_buf_unmap_attachment_unlocked(f->att[i], f->sgt[i],
++						  DMA_TO_DEVICE);
++		dma_buf_detach(f->buf[i], f->att[i]);
++		dma_buf_put(f->buf[i]);
++	}
++	kfree(f);
++}
++
++/* the DMA address of a contiguous buffer of at least @size bytes */
++static int dv_contig_addr(struct sg_table *sgt, size_t size, dma_addr_t *addr)
++{
++	struct scatterlist *sg;
++	dma_addr_t next = 0;
++	size_t len = 0;
++	unsigned int i;
++
++	for_each_sgtable_dma_sg(sgt, sg, i) {
++		if (i && sg_dma_address(sg) != next)
++			break;
++		if (!i)
++			*addr = sg_dma_address(sg);
++		len += sg_dma_len(sg);
++		next = sg_dma_address(sg) + sg_dma_len(sg);
++	}
++	if (len < size)
++		return -EINVAL;
++	/* the mixer takes 32 bit addresses */
++	if (upper_32_bits(*addr + size - 1))
++		return -EINVAL;
++
++	return 0;
++}
++
++static int dv_frame_import(struct dreamvideo *dev, struct dv_frame *f,
++			   const struct dreamvideo_frame *q)
++{
++	struct device *dma = sun8i_ext_video_dma_device(dev->ev);
++	/* YUYV: one packed plane */
++	unsigned int planes = q->fourcc == DRM_FORMAT_YUYV ? 1 : 2;
++	size_t size[2];
++	dma_addr_t addr;
++	unsigned int i;
++	int ret;
++
++	if (!dma)
++		return -ENODEV;
++	size[0] = (size_t)q->pitch[0] * q->height;
++	size[1] = (size_t)q->pitch[1] * (q->height / 2);
++
++	for (i = 0; i < planes; i++) {
++		if (i == 1 && q->fd[1] < 0) {
++			/* the chroma plane follows in the first buffer */
++			ret = dv_contig_addr(f->sgt[0], q->offset[1] + size[1],
++					     &addr);
++			if (ret)
++				return ret;
++			f->ext.addr[1] = addr + q->offset[1];
++			break;
++		}
++		f->buf[i] = dma_buf_get(q->fd[i]);
++		if (IS_ERR(f->buf[i]))
++			return PTR_ERR(f->buf[i]);
++		f->att[i] = dma_buf_attach(f->buf[i], dma);
++		if (IS_ERR(f->att[i])) {
++			dma_buf_put(f->buf[i]);
++			return PTR_ERR(f->att[i]);
++		}
++		f->sgt[i] = dma_buf_map_attachment_unlocked(f->att[i],
++							    DMA_TO_DEVICE);
++		if (IS_ERR(f->sgt[i])) {
++			dma_buf_detach(f->buf[i], f->att[i]);
++			dma_buf_put(f->buf[i]);
++			return PTR_ERR(f->sgt[i]);
++		}
++		f->nbufs++;
++		ret = dv_contig_addr(f->sgt[i], q->offset[i] + size[i], &addr);
++		if (ret)
++			return ret;
++		f->ext.addr[i] = addr + q->offset[i];
++	}
++
++	return 0;
++}
++
++static int dreamvideo_queue(struct dreamvideo *dev,
++			    const struct dreamvideo_frame __user *uarg)
++{
++	const struct drm_format_info *info;
++	struct dreamvideo_frame q;
++	unsigned long flags;
++	struct dv_frame *f;
++	bool full, stale;
++	unsigned int i;
++	int ret;
++
++	if (copy_from_user(&q, uarg, sizeof(q)))
++		return -EFAULT;
++	if (q.fourcc != DRM_FORMAT_NV12 && q.fourcc != DRM_FORMAT_NV21 &&
++	    q.fourcc != DRM_FORMAT_P010 && q.fourcc != DRM_FORMAT_YUYV)
++		return -EINVAL;
++	if (!q.width || !q.height || (q.width | q.height) & 1)
++		return -EINVAL;
++	info = drm_format_info(q.fourcc);
++	for (i = 0; i < info->num_planes; i++)
++		if (q.pitch[i] < drm_format_info_min_pitch(info, i,
++				drm_format_info_plane_width(info, q.width, i)))
++			return -EINVAL;
++	if (q.crop_width &&
++	    (!q.crop_height || q.crop_left + q.crop_width > q.width ||
++	     q.crop_top + q.crop_height > q.height))
++		return -EINVAL;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	full = dev->queued >= MAX_QUEUED;
++	spin_unlock_irqrestore(&dev->lock, flags);
++	if (full)
++		return -EAGAIN;
++
++	f = kzalloc(sizeof(*f), GFP_KERNEL);
++	if (!f)
++		return -ENOMEM;
++	f->cookie = q.cookie;
++	f->pts = q.pts == DREAMVIDEO_NO_PTS ? q.pts : q.pts & DVB_STC_MASK;
++	f->duration = q.duration;
++	f->flags = q.flags;
++	f->ext.format = q.fourcc;
++	f->ext.width = q.width;
++	f->ext.height = q.height;
++	f->ext.pitch[0] = q.pitch[0];
++	f->ext.pitch[1] = q.pitch[1];
++	f->offset[0] = q.offset[0];
++	f->offset[1] = q.offset[1];
++	if (q.crop_width) {
++		f->crop_x = q.crop_left;
++		f->crop_y = q.crop_top;
++		f->crop_w = q.crop_width;
++		f->crop_h = q.crop_height;
++	} else {
++		f->crop_w = q.width;
++		f->crop_h = q.height;
++	}
++	ret = dv_frame_import(dev, f, &q);
++	if (ret) {
++		dv_frame_free(f);
++		return ret;
++	}
++
++	spin_lock_irqsave(&dev->lock, flags);
++	stale = q.clear_seq != dev->state.clear_seq ||
++		dev->state.play_state == VIDEO_STOPPED;
++	if (stale) {
++		/* from before a clear: straight back */
++		list_add_tail(&f->list, &dev->done);
++		wake_up_interruptible(&dev->wait);
++	} else {
++		list_add_tail(&f->list, &dev->queue);
++		dev->queued++;
++		dev->queue_jiffies = jiffies;
++	}
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	return 0;
++}
++
++static int dreamvideo_dequeue(struct dreamvideo *dev, u64 __user *uarg)
++{
++	unsigned long flags;
++	struct dv_frame *f;
++	u64 cookie;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	f = list_first_entry_or_null(&dev->done, struct dv_frame, list);
++	if (f)
++		list_del(&f->list);
++	spin_unlock_irqrestore(&dev->lock, flags);
++	if (!f)
++		return -EAGAIN;
++
++	cookie = f->cookie;
++	dv_frame_free(f);
++
++	return put_user(cookie, uarg);
++}
++
++static int dreamvideo_set_info(struct dreamvideo *dev,
++			       const struct dreamvideo_info __user *uarg)
++{
++	struct dreamvideo_info info, old;
++	struct video_event ev = {};
++	unsigned long flags;
++	bool was_valid;
++
++	if (copy_from_user(&info, uarg, sizeof(info)))
++		return -EFAULT;
++	if (info.width > 8192 || info.height > 8192)
++		return -EINVAL;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	old = dev->info;
++	was_valid = dev->info_valid;
++	dev->info = info;
++	dev->info_valid = info.width && info.height;
++	if (old.aspect_num != info.aspect_num ||
++	    old.aspect_den != info.aspect_den)
++		dev->window_dirty = true;
++	if (dev->info_valid) {
++		if (!was_valid || old.width != info.width ||
++		    old.height != info.height || old.aspect != info.aspect) {
++			ev.type = VIDEO_EVENT_SIZE_CHANGED;
++			ev.u.size.w = info.width;
++			ev.u.size.h = info.height;
++			ev.u.size.aspect_ratio = info.aspect;
++			dv_event(dev, &ev);
++		}
++		if (info.frame_rate &&
++		    (!was_valid || old.frame_rate != info.frame_rate)) {
++			memset(&ev, 0, sizeof(ev));
++			ev.type = VIDEO_EVENT_FRAME_RATE_CHANGED;
++			ev.u.frame_rate = info.frame_rate;
++			dv_event(dev, &ev);
++		}
++		/* the output to the refresh rate of the video */
++		sun4i_e2osd_video_rate(info.frame_rate);
++		if (info.progressive >= 0 &&
++		    (!was_valid || old.progressive != info.progressive)) {
++			memset(&ev, 0, sizeof(ev));
++			ev.type = 16;	/* VIDEO_EVENT_PROGRESSIVE_CHANGED */
++			ev.u.frame_rate = info.progressive;
++			dv_event(dev, &ev);
++		}
++		if (info.gamma >= 0 &&
++		    (!was_valid || old.gamma != info.gamma)) {
++			memset(&ev, 0, sizeof(ev));
++			ev.type = 17;	/* VIDEO_EVENT_GAMMA_CHANGED */
++			ev.u.frame_rate = info.gamma;
++			dv_event(dev, &ev);
++		}
++	} else {
++		sun4i_e2osd_video_rate(0);
++	}
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	return 0;
++}
++
++static void dreamvideo_sink_start(void *priv, int index)
++{
++	struct dreamvideo *dev = &dreamvideo;
++	unsigned long flags;
++
++	if (index)
++		return;
++	spin_lock_irqsave(&dev->lock, flags);
++	dv_clear(dev);
++	spin_unlock_irqrestore(&dev->lock, flags);
++}
++
++static void dreamvideo_sink_write(void *priv, int index, const u8 *buf1,
++				  size_t len1, const u8 *buf2, size_t len2)
++{
++	struct dreamvideo *dev = &dreamvideo;
++	unsigned long flags;
++
++	/* one decoder; the PiP decoders of the demux API have none */
++	if (index)
++		return;
++	spin_lock_irqsave(&dev->lock, flags);
++	if (!dev->service || dev->state.source != VIDEO_SOURCE_DEMUX) {
++		spin_unlock_irqrestore(&dev->lock, flags);
++		return;
++	}
++	if (kfifo_avail(&dev->fifo) < len1 + len2) {
++		dev->state.overflows += (len1 + len2) / TS_SIZE;
++	} else {
++		kfifo_in(&dev->fifo, buf1, len1);
++		if (len2)
++			kfifo_in(&dev->fifo, buf2, len2);
++	}
++	spin_unlock_irqrestore(&dev->lock, flags);
++	wake_up_interruptible(&dev->wait);
++}
++
++static void dreamvideo_sink_stop(void *priv, int index)
++{
++}
++
++static size_t dreamvideo_sink_room(void *priv, int index)
++{
++	struct dreamvideo *dev = &dreamvideo;
++	unsigned long flags;
++	size_t room = SIZE_MAX;
++
++	if (index)
++		return room;
++	spin_lock_irqsave(&dev->lock, flags);
++	if (dev->service && dev->state.source == VIDEO_SOURCE_DEMUX)
++		room = kfifo_avail(&dev->fifo);
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	return room;
++}
++
++static const struct dmxdev_av_sink dreamvideo_sink = {
++	.start = dreamvideo_sink_start,
++	.write = dreamvideo_sink_write,
++	.stop = dreamvideo_sink_stop,
++	.room = dreamvideo_sink_room,
++};
++
++static int dreamvideo_open(struct inode *inode, struct file *file)
++{
++	struct dreamvideo_file *f = kzalloc(sizeof(*f), GFP_KERNEL);
++
++	if (!f)
++		return -ENOMEM;
++	f->dev = &dreamvideo;
++	mutex_init(&f->read_lock);
++	file->private_data = f;
++
++	return nonseekable_open(inode, file);
++}
++
++/* process context: the service has gone, give everything back */
++static void dv_service_gone(struct dreamvideo *dev)
++{
++	struct dv_frame *f, *tmp;
++	unsigned long flags;
++	LIST_HEAD(frames);
++
++	/* no vsync callback after this */
++	sun8i_ext_video_release(dev->ev);
++
++	spin_lock_irqsave(&dev->lock, flags);
++	dev->ev = NULL;
++	dev->service = NULL;
++	kfifo_reset(&dev->fifo);
++	list_splice_tail_init(&dev->queue, &frames);
++	list_splice_tail_init(&dev->done, &frames);
++	if (dev->current_frame)
++		list_add_tail(&dev->current_frame->list, &frames);
++	if (dev->retiring)
++		list_add_tail(&dev->retiring->list, &frames);
++	dev->current_frame = NULL;
++	dev->retiring = NULL;
++	dev->queued = 0;
++	dev->screen_pts_valid = false;
++	dv_invalidate(dev);
++	wake_up_interruptible(&dev->room);
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	list_for_each_entry_safe(f, tmp, &frames, list)
++		dv_frame_free(f);
++}
++
++static int dreamvideo_release(struct inode *inode, struct file *file)
++{
++	struct dreamvideo_file *f = file->private_data;
++	struct dreamvideo *dev = f->dev;
++	unsigned long flags;
++	bool memory;
++
++	if (dev->service == file)
++		dv_service_gone(dev);
++
++	spin_lock_irqsave(&dev->lock, flags);
++	memory = dev->state.source != VIDEO_SOURCE_DEMUX;
++	if (f->player && !--dev->players &&
++	    (dev->state.play_state != VIDEO_STOPPED || memory)) {
++		/* the picture stays up, as after VIDEO_STOP(0) */
++		dev->state.play_state = VIDEO_STOPPED;
++		dev->state.source = VIDEO_SOURCE_DEMUX;
++		dev->state.fast_forward = 0;
++		dev->state.slow_motion = 0;
++		kfifo_reset(&dev->fifo);
++		dv_drop_queue(dev);
++		dv_invalidate(dev);
++		dev->state.clear_seq++;
++		wake_up_interruptible(&dev->room);
++		dv_changed(dev);
++	} else {
++		memory = false;
++	}
++	spin_unlock_irqrestore(&dev->lock, flags);
++	/* a player gone: no picture of it starts the clock any more */
++	if (memory) {
++		dvb_stc_hold(false);
++		dvb_stc_stop();
++	}
++	kfree(f->chunk);
++	kfree(f);
++
++	return 0;
++}
++
++static ssize_t dreamvideo_read(struct file *file, char __user *buf,
++			       size_t count, loff_t *ppos)
++{
++	struct dreamvideo_file *f = file->private_data;
++	struct dreamvideo *dev = f->dev;
++	unsigned long flags;
++	unsigned int n;
++	ssize_t ret;
++
++	if (dev->service != file)
++		return -EPERM;
++	count = rounddown(min_t(size_t, count, READ_CHUNK), TS_SIZE);
++	if (!count)
++		return -EINVAL;
++
++	mutex_lock(&f->read_lock);
++	for (;;) {
++		spin_lock_irqsave(&dev->lock, flags);
++		/*
++		 * Data only for the state the service has seen: after a clear
++		 * it would otherwise feed the first picture of the new stream
++		 * to the old decoder session and drop it with the reset that
++		 * follows DREAMVIDEO_GET_STATE.
++		 */
++		if (dev->state.seq != f->seen_seq) {
++			spin_unlock_irqrestore(&dev->lock, flags);
++			mutex_unlock(&f->read_lock);
++			return -EAGAIN;
++		}
++		n = kfifo_out(&dev->fifo, f->chunk, count);
++		spin_unlock_irqrestore(&dev->lock, flags);
++		if (n)
++			break;
++		if (file->f_flags & O_NONBLOCK) {
++			mutex_unlock(&f->read_lock);
++			return -EAGAIN;
++		}
++		ret = wait_event_interruptible(dev->wait,
++			!kfifo_is_empty(&dev->fifo) ||
++			READ_ONCE(dev->state.seq) != f->seen_seq);
++		if (ret) {
++			mutex_unlock(&f->read_lock);
++			return ret;
++		}
++	}
++	ret = copy_to_user(buf, f->chunk, n) ? -EFAULT : n;
++	mutex_unlock(&f->read_lock);
++	wake_up_interruptible(&dev->room);
++
++	return ret;
++}
++
++static void dreamvideo_room_timer(struct timer_list *timer)
++{
++	struct dreamvideo *dev = timer_container_of(dev, timer, room_timer);
++
++	wake_up_interruptible(&dev->room);
++}
++
++/*
++ * A player writes as fast as the buffer takes it, which at a low bitrate
++ * is far more than a flush should throw away. Hold it PLAYER_LEAD ahead of
++ * the picture on the screen; until there is one, the buffer alone limits
++ * it.
++ */
++static bool dreamvideo_ahead(struct dreamvideo *dev)
++{
++	unsigned long flags, moved;
++	u32 first, last, ref;
++	bool valid;
++	s32 lead;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	valid = dev->mem_valid && dev->service && dev->screen_pts_valid &&
++		dev->state.source != VIDEO_SOURCE_DEMUX &&
++		dev->state.play_state == VIDEO_PLAYING;
++	first = dev->mem_first_pts;
++	last = dev->mem_last_pts;
++	ref = (u32)dev->screen_pts;
++	moved = dev->screen_moved;
++	spin_unlock_irqrestore(&dev->lock, flags);
++	if (!valid)
++		return false;
++	/* the screen waits for this data: holding it back would never end */
++	if (time_after(jiffies, moved + msecs_to_jiffies(PLAYER_STILL_MS)))
++		return false;
++	/* still at the position before a flush */
++	if (abs((s32)(last - ref)) >= PLAYER_JUMP)
++		ref = first;
++	lead = (s32)(last - ref);
++
++	return lead > PLAYER_LEAD && lead < PLAYER_JUMP;
++}
++
++/* caller holds dev->lock: the PTS of a PES a player starts */
++static void dreamvideo_player_pts(struct dreamvideo *dev, const u8 *pes)
++{
++	u32 pts;
++
++	if (!(pes[7] & 0x80))
++		return;
++	pts = ((u32)(pes[9] & 0x06) << 29) | (pes[10] << 22) |
++	      ((pes[11] & 0xfe) << 14) | (pes[12] << 7) | (pes[13] >> 1);
++	/* a DVD starts its cells and VOBs on a new time base without a
++	 * clear: the lead counts from there
++	 */
++	if (!dev->mem_valid ||
++	    abs((s32)(pts - dev->mem_last_pts)) >= PLAYER_JUMP)
++		dev->mem_first_pts = pts;
++	dev->mem_last_pts = pts;
++	dev->mem_valid = true;
++}
++
++/*
++ * PES of a player (VIDEO_SOURCE_MEMORY), in TS packets as the demux hands
++ * them to the service. A write that starts with a PES start code (stream
++ * id 0xbc and up, which no video start code reaches) starts a PES; players
++ * write header and payload separately. Without a service the data is
++ * dropped, a full buffer blocks the writer unless it opened the device
++ * non-blocking.
++ */
++/* copies from the kernel buffer if there is one, else from the user's */
++static int dv_copy_in(void *dst, const u8 *kbuf, const char __user *buf,
++		      size_t off, size_t len)
++{
++	if (kbuf) {
++		memcpy(dst, kbuf + off, len);
++		return 0;
++	}
++	return copy_from_user(dst, buf + off, len) ? -EFAULT : 0;
++}
++
++static ssize_t dv_player_write(struct file *file, const u8 *kbuf,
++			       const char __user *buf, size_t count)
++{
++	struct dreamvideo_file *f = file->private_data;
++	struct dreamvideo *dev = f->dev;
++	u8 ts[TS_SIZE];
++	unsigned long flags;
++	size_t done = 0;
++	bool start;
++	u8 head[4];
++	u8 pes[14];
++	int ret;
++
++	if (dev->service == file)
++		return -EPERM;
++	if (!count)
++		return 0;
++	start = count >= 4 && !dv_copy_in(head, kbuf, buf, 0, 4) &&
++		!head[0] && !head[1] && head[2] == 1 && head[3] >= 0xbc;
++
++	/* a PES goes in whole: hold it back before its first byte */
++	while (start && dreamvideo_ahead(dev)) {
++		if (file->f_flags & O_NONBLOCK)
++			return -EAGAIN;
++		if (msleep_interruptible(PLAYER_POLL_MS))
++			return -ERESTARTSYS;
++	}
++	if (start && count >= 14 && !dv_copy_in(pes, kbuf, buf, 0, 14)) {
++		spin_lock_irqsave(&dev->lock, flags);
++		dreamvideo_player_pts(dev, pes);
++		spin_unlock_irqrestore(&dev->lock, flags);
++	}
++
++	while (done < count) {
++		size_t len = min_t(size_t, count - done, TS_SIZE - 4);
++		size_t stuff = TS_SIZE - 4 - len;
++
++		if ((file->f_flags & O_NONBLOCK) && READ_ONCE(dev->service) &&
++		    kfifo_avail(&dev->fifo) < TS_SIZE)
++			return done ? done : -EAGAIN;
++		ret = wait_event_interruptible(dev->room,
++			!READ_ONCE(dev->service) ||
++			kfifo_avail(&dev->fifo) >= TS_SIZE);
++		if (ret)
++			return done ? done : ret;
++		if (!READ_ONCE(dev->service))
++			return count;
++
++		ts[0] = 0x47;
++		ts[1] = (start && !done ? 0x40 : 0) | 0x01;
++		ts[2] = 0x00;
++		if (stuff) {
++			/* the adaptation field fills a short packet */
++			ts[4] = stuff - 1;
++			if (stuff > 1) {
++				ts[5] = 0;
++				memset(ts + 6, 0xff, stuff - 2);
++			}
++		}
++		if (dv_copy_in(ts + 4 + stuff, kbuf, buf, done, len))
++			return done ? done : -EFAULT;
++
++		spin_lock_irqsave(&dev->lock, flags);
++		if (kfifo_avail(&dev->fifo) < TS_SIZE) {
++			/* the demux filled it meanwhile */
++			spin_unlock_irqrestore(&dev->lock, flags);
++			continue;
++		}
++		ts[3] = (stuff ? 0x30 : 0x10) | (dev->mem_cc++ & 0x0f);
++		kfifo_in(&dev->fifo, ts, TS_SIZE);
++		spin_unlock_irqrestore(&dev->lock, flags);
++		wake_up_interruptible(&dev->wait);
++		done += len;
++	}
++
++	return done;
++}
++
++static ssize_t dreamvideo_write(struct file *file, const char __user *buf,
++				size_t count, loff_t *ppos)
++{
++	return dv_player_write(file, NULL, buf, count);
++}
++
++/*
++ * VIDEO_SET_FRAME of the 64-bit Dreamboxes: showiframe hands a still picture
++ * as up to eight chunks (picture, sequence end, stuffing) instead of writing
++ * it. Each chunk goes the way of write(); a picture without PES header gets
++ * the one Enigma2 uses for still pictures (PTS 0). showiframe stops the
++ * decoder 150 ms later, which drops pictures not on the screen yet, so the
++ * call waits until a new picture is shown, for at most two seconds.
++ */
++struct dreamvideo_still {
++	__u64 pts;
++	__s64 bytes[8];
++	__u64 data[8];
++	__s32 is_phys_addr[8];
++};
++
++#define VIDEO_SET_FRAME		_IOWR('o', 64, struct dreamvideo_still)
++#define STILL_WAIT_MS		2000
++
++static long dreamvideo_set_frame(struct file *file, void __user *uarg)
++{
++	static const u8 pes[] = { 0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5,
++				  0x21, 0, 1, 0, 1 };
++	struct dreamvideo_file *f = file->private_data;
++	struct dreamvideo *dev = f->dev;
++	struct dreamvideo_still fr;
++	unsigned long flags, timeout;
++	bool first = true;
++	u64 shown;
++	ssize_t ret;
++	int i;
++
++	if (copy_from_user(&fr, uarg, sizeof(fr)))
++		return -EFAULT;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	shown = dev->status.shown;
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	for (i = 0; i < ARRAY_SIZE(fr.bytes); i++) {
++		const char __user *p = u64_to_user_ptr(fr.data[i]);
++		u8 head[4];
++
++		if (fr.bytes[i] <= 0)
++			continue;
++		if (fr.is_phys_addr[i])
++			return -EINVAL;
++		if (first && (fr.bytes[i] < 4 ||
++			      copy_from_user(head, p, 4) || head[0] ||
++			      head[1] || head[2] != 1 || head[3] < 0xbc)) {
++			ret = dv_player_write(file, pes, NULL, sizeof(pes));
++			if (ret < 0)
++				return ret;
++		}
++		first = false;
++		ret = dv_player_write(file, NULL, p, fr.bytes[i]);
++		if (ret < 0)
++			return ret;
++	}
++
++	timeout = jiffies + msecs_to_jiffies(STILL_WAIT_MS);
++	while (READ_ONCE(dev->service) && time_before(jiffies, timeout)) {
++		spin_lock_irqsave(&dev->lock, flags);
++		ret = dev->status.shown != shown;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		if (ret)
++			break;
++		if (msleep_interruptible(10))
++			return -ERESTARTSYS;
++	}
++
++	return 0;
++}
++
++static __poll_t dreamvideo_poll(struct file *file, poll_table *wait)
++{
++	struct dreamvideo_file *f = file->private_data;
++	struct dreamvideo *dev = f->dev;
++	unsigned long flags;
++	__poll_t mask = 0;
++
++	if (dev->service != file) {
++		/* a player waits for room, its lead to shrink, and events */
++		poll_wait(file, &dev->room, wait);
++		spin_lock_irqsave(&dev->lock, flags);
++		if (dev->event_count)
++			mask |= EPOLLPRI;
++		/*
++		 * Played out, the "buffer empty" a player waits for at the
++		 * end of a stream (dvbmediasink polls for it on EOS): no data
++		 * left, no picture left, and none for a while.
++		 */
++		if (dev->state.source != VIDEO_SOURCE_DEMUX &&
++		    kfifo_is_empty(&dev->fifo) && !dev->queued &&
++		    time_after(jiffies, dev->queue_jiffies +
++			       msecs_to_jiffies(PLAYER_DRAIN_MS)))
++			mask |= EPOLLIN | EPOLLRDNORM;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		if (dreamvideo_ahead(dev))
++			mod_timer(&dev->room_timer, jiffies +
++				  msecs_to_jiffies(PLAYER_POLL_MS));
++		else if (!READ_ONCE(dev->service) ||
++			 kfifo_avail(&dev->fifo) >= TS_SIZE)
++			mask |= EPOLLOUT | EPOLLWRNORM;
++		return mask;
++	}
++	poll_wait(file, &dev->wait, wait);
++	spin_lock_irqsave(&dev->lock, flags);
++	if (!kfifo_is_empty(&dev->fifo))
++		mask |= EPOLLIN | EPOLLRDNORM;
++	if (dev->state.seq != f->seen_seq)
++		mask |= EPOLLPRI;
++	if (!list_empty(&dev->done))
++		mask |= EPOLLOUT | EPOLLWRNORM;
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	return mask;
++}
++
++static void dv_proc_create(struct dreamvideo *dev);
++
++static int dreamvideo_service(struct file *file)
++{
++	struct dreamvideo_file *f = file->private_data;
++	struct dreamvideo *dev = f->dev;
++	struct sun8i_ext_video *ev;
++	unsigned long flags;
++	int ret = 0;
++
++	if (dev->service == file)
++		return 0;
++	if (!f->chunk) {
++		f->chunk = kmalloc(READ_CHUNK, GFP_KERNEL);
++		if (!f->chunk)
++			return -ENOMEM;
++	}
++	if (READ_ONCE(dev->service))
++		return -EBUSY;
++
++	dv_proc_create(dev);
++
++	/* the video layer of the display: retried on the next call */
++	ev = sun8i_ext_video_claim(&dreamvideo_ext_ops, dev);
++	if (IS_ERR(ev))
++		return PTR_ERR(ev);
++
++	spin_lock_irqsave(&dev->lock, flags);
++	if (dev->service) {
++		ret = -EBUSY;
++	} else {
++		dev->service = file;
++		dev->ev = ev;
++		dev->mode_seq = 0;
++		dev->window_dirty = true;
++		dev->status.resyncs = 0;
++		dev->status.late = 0;
++		dev->status.shown = 0;
++	}
++	spin_unlock_irqrestore(&dev->lock, flags);
++	if (ret)
++		sun8i_ext_video_release(ev);
++
++	return ret;
++}
++
++/*
++ * Any opener: the picture on the screen for a screenshot (aio-grab). The
++ * planes come back as new dma-buf fds to map read only; fd[1] is -1 when
++ * the chroma plane follows in the first buffer. The buffer may be decoded
++ * into again while it is read.
++ */
++static long dreamvideo_grab(struct dreamvideo *dev,
++			    struct dreamvideo_frame __user *uarg)
++{
++	struct dreamvideo_frame q = { .fd = { -1, -1 } };
++	struct dma_buf *buf[2] = {};
++	unsigned long flags;
++	struct dv_frame *f;
++	unsigned int i, n = 0;
++	int fd[2] = { -1, -1 };
++	int ret = -ENODATA;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	f = dev->current_frame;
++	if (f) {
++		q.pts = f->pts;
++		q.fourcc = f->ext.format;
++		q.width = f->ext.width;
++		q.height = f->ext.height;
++		for (i = 0; i < 2; i++) {
++			q.pitch[i] = f->ext.pitch[i];
++			q.offset[i] = f->offset[i];
++		}
++		q.crop_left = f->crop_x;
++		q.crop_top = f->crop_y;
++		q.crop_width = f->crop_w;
++		q.crop_height = f->crop_h;
++		n = f->nbufs;
++		for (i = 0; i < n; i++) {
++			buf[i] = f->buf[i];
++			get_dma_buf(buf[i]);
++		}
++	}
++	spin_unlock_irqrestore(&dev->lock, flags);
++	if (!n)
++		return ret;
++
++	for (i = 0; i < n; i++) {
++		fd[i] = get_unused_fd_flags(O_CLOEXEC);
++		if (fd[i] < 0) {
++			ret = fd[i];
++			goto err;
++		}
++		q.fd[i] = fd[i];
++	}
++	if (copy_to_user(uarg, &q, sizeof(q))) {
++		ret = -EFAULT;
++		goto err;
++	}
++	/* the references of get_dma_buf go to the new files */
++	for (i = 0; i < n; i++)
++		fd_install(fd[i], buf[i]->file);
++
++	return 0;
++
++err:
++	for (i = 0; i < n; i++) {
++		if (fd[i] >= 0)
++			put_unused_fd(fd[i]);
++		dma_buf_put(buf[i]);
++	}
++	return ret;
++}
++
++/* ioctls of the decoding service */
++static long dreamvideo_service_ioctl(struct file *file, unsigned int cmd,
++				     unsigned long arg)
++{
++	struct dreamvideo_file *f = file->private_data;
++	struct dreamvideo *dev = f->dev;
++	void __user *uarg = (void __user *)arg;
++	struct dreamvideo_status status;
++	struct dreamvideo_state copy;
++	unsigned long flags;
++
++	if (cmd == DREAMVIDEO_SERVICE)
++		return dreamvideo_service(file);
++	if (cmd == DREAMVIDEO_GRAB)
++		return dreamvideo_grab(dev, uarg);
++	if (dev->service != file)
++		return -EPERM;
++
++	switch (cmd) {
++	case DREAMVIDEO_GET_STATE:
++		spin_lock_irqsave(&dev->lock, flags);
++		copy = dev->state;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		f->seen_seq = copy.seq;
++		return copy_to_user(uarg, &copy, sizeof(copy)) ? -EFAULT : 0;
++	case DREAMVIDEO_QUEUE:
++		return dreamvideo_queue(dev, uarg);
++	case DREAMVIDEO_DEQUEUE:
++		return dreamvideo_dequeue(dev, uarg);
++	case DREAMVIDEO_SET_INFO:
++		return dreamvideo_set_info(dev, uarg);
++	case DREAMVIDEO_FLUSH:
++		spin_lock_irqsave(&dev->lock, flags);
++		dv_drop_queue(dev);
++		if (arg)
++			dv_blank(dev);
++		spin_unlock_irqrestore(&dev->lock, flags);
++		return 0;
++	case DREAMVIDEO_GET_STATUS:
++		spin_lock_irqsave(&dev->lock, flags);
++		status = dev->status;
++		status.pts = dev->screen_pts_valid ? dev->screen_pts :
++						     DREAMVIDEO_NO_PTS;
++		status.queued = dev->queued;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		return copy_to_user(uarg, &status, sizeof(status)) ? -EFAULT : 0;
++	}
++
++	return -ENOTTY;
++}
++
++static long dreamvideo_ioctl(struct file *file, unsigned int cmd,
++			     unsigned long arg)
++{
++	struct dreamvideo_file *f = file->private_data;
++	struct dreamvideo *dev = f->dev;
++	struct dreamvideo_state *st = &dev->state;
++	void __user *uarg = (void __user *)arg;
++	struct video_status status;
++	struct video_event event;
++	unsigned long flags;
++	video_size_t size;
++	int hold = -1;
++	bool stop_clock = false;
++	unsigned int rate;
++	u64 pts;
++	int ret = 0;
++
++	if (_IOC_TYPE(cmd) == 'o' && _IOC_NR(cmd) >= 0xd8 &&
++	    _IOC_NR(cmd) <= 0xdf)
++		return dreamvideo_service_ioctl(file, cmd, arg);
++	if (cmd == VIDEO_SET_FRAME)
++		return dreamvideo_set_frame(file, uarg);
++
++	/* queries */
++	switch (cmd) {
++	case VIDEO_GET_PTS:
++		spin_lock_irqsave(&dev->lock, flags);
++		ret = dev->screen_pts_valid ? 0 : -ENODATA;
++		pts = dev->screen_pts;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		if (ret)
++			return ret;
++		return copy_to_user(uarg, &pts, sizeof(pts)) ? -EFAULT : 0;
++	case VIDEO_GET_SIZE:
++		memset(&size, 0, sizeof(size));
++		spin_lock_irqsave(&dev->lock, flags);
++		ret = dev->info_valid ? 0 : -EAGAIN;
++		size.w = dev->info.width;
++		size.h = dev->info.height;
++		size.aspect_ratio = dev->info.aspect;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		if (ret)
++			return ret;
++		return copy_to_user(uarg, &size, sizeof(size)) ? -EFAULT : 0;
++	case VIDEO_GET_FRAME_RATE:
++		spin_lock_irqsave(&dev->lock, flags);
++		rate = dev->info_valid ? dev->info.frame_rate : 0;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		if (!rate)
++			return -EAGAIN;
++		return put_user(rate, (unsigned int __user *)uarg);
++	case VIDEO_GET_EVENT:
++		spin_lock_irqsave(&dev->lock, flags);
++		if (dev->event_count) {
++			event = dev->events[dev->event_head];
++			dev->event_head = (dev->event_head + 1) % MAX_EVENTS;
++			dev->event_count--;
++		} else {
++			ret = -EWOULDBLOCK;
++		}
++		spin_unlock_irqrestore(&dev->lock, flags);
++		if (ret)
++			return ret;
++		return copy_to_user(uarg, &event, sizeof(event)) ? -EFAULT : 0;
++	case VIDEO_GET_STATUS:
++		memset(&status, 0, sizeof(status));
++		spin_lock_irqsave(&dev->lock, flags);
++		status.video_blank = dev->blank;
++		status.play_state = st->play_state;
++		status.stream_source = st->source;
++		status.video_format = dev->info_valid ? dev->info.aspect :
++				dev->tv_format == VIDEO_FORMAT_4_3 ?
++				VIDEO_FORMAT_4_3 : VIDEO_FORMAT_16_9;
++		status.display_format =
++			dev->fit_wide == DV_FIT_BARS ? VIDEO_LETTER_BOX :
++			dev->fit_wide == DV_FIT_CROP ? VIDEO_PAN_SCAN :
++			DISPLAY_STRETCH;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		return copy_to_user(uarg, &status, sizeof(status)) ? -EFAULT : 0;
++	case VIDEO_GET_CAPABILITIES:
++		return put_user(VIDEO_CAP_MPEG1 | VIDEO_CAP_MPEG2 |
++				VIDEO_CAP_SYS | VIDEO_CAP_PROG,
++				(unsigned int __user *)uarg);
++	case VIDEO_GET_FRAME_COUNT:
++		spin_lock_irqsave(&dev->lock, flags);
++		pts = dev->status.shown;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		return copy_to_user(uarg, &pts, sizeof(pts)) ? -EFAULT : 0;
++	}
++
++	spin_lock_irqsave(&dev->lock, flags);
++	if (!f->player) {
++		f->player = true;
++		dev->players++;
++	}
++	switch (cmd) {
++	case VIDEO_STOP:
++		st->play_state = VIDEO_STOPPED;
++		st->fast_forward = 0;
++		st->slow_motion = 0;
++		kfifo_reset(&dev->fifo);
++		dev->mem_valid = false;
++		dv_drop_queue(dev);
++		dv_invalidate(dev);
++		dev->blank = arg;
++		if (arg)
++			dv_blank(dev);
++		st->clear_seq++;
++		/* without effect while the demux owns the clock */
++		stop_clock = true;
++		hold = 0;
++		wake_up_interruptible(&dev->room);
++		break;
++	case VIDEO_PLAY:
++		st->play_state = VIDEO_PLAYING;
++		hold = 0;
++		break;
++	case VIDEO_FREEZE:
++		if (st->play_state == VIDEO_PLAYING) {
++			st->play_state = VIDEO_FREEZED;
++			hold = 1;
++		}
++		break;
++	case VIDEO_CONTINUE:
++		if (st->play_state == VIDEO_FREEZED) {
++			st->play_state = VIDEO_PLAYING;
++			hold = 0;
++		}
++		break;
++	case VIDEO_SELECT_SOURCE:
++		/* Enigma2 takes the HDMI input (2) without a demux */
++		if (arg != VIDEO_SOURCE_DEMUX && arg != VIDEO_SOURCE_MEMORY &&
++		    arg != 2) {
++			ret = -EINVAL;
++			break;
++		}
++		if (st->source != arg) {
++			st->source = arg;
++			dv_clear(dev);
++		}
++		dev->mem_valid = false;
++		stop_clock = arg != VIDEO_SOURCE_DEMUX;
++		break;
++	case VIDEO_SET_STREAMTYPE:
++		if (st->stream_type != arg) {
++			st->stream_type = arg;
++			dv_clear(dev);
++		}
++		break;
++	case VIDEO_FAST_FORWARD:
++		st->fast_forward = arg;
++		break;
++	case VIDEO_SLOWMOTION:
++		st->slow_motion = arg;
++		break;
++	case VIDEO_CLEAR_BUFFER:
++		dv_clear(dev);
++		stop_clock = true;
++		spin_unlock_irqrestore(&dev->lock, flags);
++		/* a seek in a file or recording: the next picture or audio
++		 * restarts it
++		 */
++		if (stop_clock) {
++			dvb_stc_hold(false);
++			dvb_stc_stop();
++		}
++		return 0;
++	case VIDEO_SET_BLANK:
++		dev->blank = arg;
++		break;
++	case VIDEO_SET_DISPLAY_FORMAT:
++		if (arg > DISPLAY_STRETCH) {
++			ret = -EINVAL;
++			break;
++		}
++		dv_set_display_format(dev, arg);
++		dev->window_dirty = true;
++		break;
++	case VIDEO_SET_FORMAT:
++		if (arg != VIDEO_FORMAT_4_3 && arg != VIDEO_FORMAT_16_9) {
++			ret = -EINVAL;
++			break;
++		}
++		dev->tv_format = arg;
++		dev->window_dirty = true;
++		break;
++	default:
++		ret = -ENOTTY;
++		break;
++	}
++	if (!ret)
++		dv_changed(dev);
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	/* the clock of a player: frozen with its picture, gone with a stop */
++	if (hold >= 0)
++		dvb_stc_hold(hold);
++	if (stop_clock)
++		dvb_stc_stop();
++
++	return ret;
++}
++
++/*
++ * /proc/stb: Enigma2 sets the aspect of the screen, the fit and the video
++ * window here and reads the attributes of the stream. The directory comes
++ * with the Enigma2 OSD of sun4i-drm (sun4i_e2osd).
++ */
++enum dv_proc_id {
++	DV_PROC_ASPECT,
++	DV_PROC_ASPECT_CHOICES,
++	DV_PROC_POLICY,
++	DV_PROC_POLICY_CHOICES,
++	DV_PROC_POLICY2,
++	DV_PROC_POLICY2_CHOICES,
++	DV_PROC_XRES,
++	DV_PROC_YRES,
++	DV_PROC_STREAM_ASPECT,
++	DV_PROC_FRAMERATE,
++	DV_PROC_PROGRESSIVE,
++	DV_PROC_GAMMA,
++	DV_PROC_DST_LEFT,
++	DV_PROC_DST_TOP,
++	DV_PROC_DST_WIDTH,
++	DV_PROC_DST_HEIGHT,
++	DV_PROC_DST_APPLY,
++	DV_PROC_PEP_BRIGHTNESS,
++	DV_PROC_PEP_CONTRAST,
++	DV_PROC_PEP_SATURATION,
++	DV_PROC_PEP_HUE,
++	DV_PROC_PEP_APPLY,
++};
++
++static const struct {
++	const char *path;
++	enum dv_proc_id id;
++	umode_t mode;
++} dv_proc_entries[] = {
++	{ "stb/video/aspect", DV_PROC_ASPECT, 0644 },
++	{ "stb/video/aspect_choices", DV_PROC_ASPECT_CHOICES, 0444 },
++	{ "stb/video/policy", DV_PROC_POLICY, 0644 },
++	{ "stb/video/policy_choices", DV_PROC_POLICY_CHOICES, 0444 },
++	{ "stb/video/policy2", DV_PROC_POLICY2, 0644 },
++	{ "stb/video/policy2_choices", DV_PROC_POLICY2_CHOICES, 0444 },
++	{ "stb/vmpeg/0/xres", DV_PROC_XRES, 0444 },
++	{ "stb/vmpeg/0/yres", DV_PROC_YRES, 0444 },
++	{ "stb/vmpeg/0/aspect", DV_PROC_STREAM_ASPECT, 0444 },
++	{ "stb/vmpeg/0/framerate", DV_PROC_FRAMERATE, 0444 },
++	{ "stb/vmpeg/0/progressive", DV_PROC_PROGRESSIVE, 0444 },
++	{ "stb/vmpeg/0/gamma", DV_PROC_GAMMA, 0444 },
++	{ "stb/vmpeg/0/dst_left", DV_PROC_DST_LEFT, 0644 },
++	{ "stb/vmpeg/0/dst_top", DV_PROC_DST_TOP, 0644 },
++	{ "stb/vmpeg/0/dst_width", DV_PROC_DST_WIDTH, 0644 },
++	{ "stb/vmpeg/0/dst_height", DV_PROC_DST_HEIGHT, 0644 },
++	{ "stb/vmpeg/0/dst_apply", DV_PROC_DST_APPLY, 0644 },
++	{ "stb/vmpeg/0/pep_brightness", DV_PROC_PEP_BRIGHTNESS, 0644 },
++	{ "stb/vmpeg/0/pep_contrast", DV_PROC_PEP_CONTRAST, 0644 },
++	{ "stb/vmpeg/0/pep_saturation", DV_PROC_PEP_SATURATION, 0644 },
++	{ "stb/vmpeg/0/pep_hue", DV_PROC_PEP_HUE, 0644 },
++	{ "stb/vmpeg/0/pep_apply", DV_PROC_PEP_APPLY, 0644 },
++};
++
++static const char * const dv_tv_names[] = {
++	[VIDEO_FORMAT_4_3] = "4:3",
++	[VIDEO_FORMAT_16_9] = "16:9",
++	[TV_ANY] = "any",
++};
++
++/*
++ * The fit by the names of the Broadcom drivers Enigma2 was made for.
++ * policy2 is for pictures wider than the screen, policy for narrower ones,
++ * and there "panscan" means bars left and right, "letterbox" filling the
++ * screen; Enigma2 shows them as Pillarbox and Pan&scan.
++ */
++static const char * const dv_fit_wide_names[] = {
++	[DV_FIT_BARS] = "letterbox",
++	[DV_FIT_CROP] = "panscan",
++	[DV_FIT_STRETCH] = "bestfit",
++};
++
++static const char * const dv_fit_narrow_names[] = {
++	[DV_FIT_BARS] = "panscan",
++	[DV_FIT_CROP] = "letterbox",
++	[DV_FIT_STRETCH] = "bestfit",
++};
++
++static DEFINE_MUTEX(dv_proc_lock);
++
++/*
++ * dv_proc_lock held: the picture controls to the video layer. Enigma2
++ * writes each as its slider value 0..255 times 256, 128 in the middle.
++ */
++static void dv_pep_apply(struct dreamvideo *dev)
++{
++	struct sun8i_ext_adjust adj;
++	int v[DV_PEP_N], i;
++
++	for (i = 0; i < DV_PEP_N; i++)
++		v[i] = (dev->pep[i] >> 8) & 0xff;
++	adj.brightness = (v[DV_PEP_BRIGHTNESS] - 128) * 2;
++	adj.contrast = v[DV_PEP_CONTRAST];
++	adj.saturation = v[DV_PEP_SATURATION];
++	adj.hue = (v[DV_PEP_HUE] - 128) * 90 / 128;
++	sun8i_ext_video_set_adjust(&adj);
++}
++
++static int dv_proc_show(struct seq_file *m, void *v)
++{
++	struct dreamvideo *dev = &dreamvideo;
++	enum dv_proc_id id = (uintptr_t)m->private;
++	struct dreamvideo_info info;
++	enum dv_fit wide, narrow;
++	unsigned long flags;
++	int tv, win[4];
++	bool valid;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	info = dev->info;
++	valid = dev->info_valid;
++	tv = dev->tv_format;
++	wide = dev->fit_wide;
++	narrow = dev->fit_narrow;
++	memcpy(win, dev->win_set, sizeof(win));
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	switch (id) {
++	case DV_PROC_ASPECT:
++		seq_printf(m, "%s\n", dv_tv_names[tv]);
++		break;
++	case DV_PROC_ASPECT_CHOICES:
++		seq_puts(m, "4:3 16:9 any\n");
++		break;
++	case DV_PROC_POLICY:
++		seq_printf(m, "%s\n", dv_fit_narrow_names[narrow]);
++		break;
++	case DV_PROC_POLICY2:
++		seq_printf(m, "%s\n", dv_fit_wide_names[wide]);
++		break;
++	case DV_PROC_POLICY_CHOICES:
++	case DV_PROC_POLICY2_CHOICES:
++		seq_puts(m, "letterbox panscan bestfit\n");
++		break;
++	case DV_PROC_XRES:
++		seq_printf(m, "%x\n", valid ? info.width : 0);
++		break;
++	case DV_PROC_YRES:
++		seq_printf(m, "%x\n", valid ? info.height : 0);
++		break;
++	case DV_PROC_STREAM_ASPECT:
++		/* the aspect_ratio_information codes of MPEG: 2 4:3, 3 16:9 */
++		seq_printf(m, "%x\n", !valid ? 0 :
++			   info.aspect == VIDEO_FORMAT_4_3 ? 2 : 3);
++		break;
++	case DV_PROC_FRAMERATE:
++		seq_printf(m, "%u\n", valid ? info.frame_rate : 0);
++		break;
++	case DV_PROC_PROGRESSIVE:
++		seq_printf(m, "%x\n", valid && info.progressive > 0);
++		break;
++	case DV_PROC_GAMMA:
++		/*
++		 * 0 SDR, 1 HDR luminance range, 2 HDR10 (PQ), 3 HLG, as the
++		 * gamma event; -1 while unknown, which Enigma2 leaves alone
++		 */
++		seq_printf(m, "%d\n", valid ? info.gamma : -1);
++		break;
++	case DV_PROC_DST_LEFT:
++	case DV_PROC_DST_TOP:
++	case DV_PROC_DST_WIDTH:
++	case DV_PROC_DST_HEIGHT:
++		seq_printf(m, "%x\n", win[id - DV_PROC_DST_LEFT]);
++		break;
++	case DV_PROC_DST_APPLY:
++	case DV_PROC_PEP_APPLY:
++		seq_puts(m, "0\n");
++		break;
++	case DV_PROC_PEP_BRIGHTNESS:
++	case DV_PROC_PEP_CONTRAST:
++	case DV_PROC_PEP_SATURATION:
++	case DV_PROC_PEP_HUE:
++		mutex_lock(&dv_proc_lock);
++		seq_printf(m, "%08x\n", dev->pep[id - DV_PROC_PEP_BRIGHTNESS]);
++		mutex_unlock(&dv_proc_lock);
++		break;
++	}
++
++	return 0;
++}
++
++static int dv_proc_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, dv_proc_show, pde_data(inode));
++}
++
++/* the index of @value in @names, -1 if it is not there */
++static int dv_proc_match(const char *value, const char * const *names,
++			 int n)
++{
++	int i;
++
++	for (i = 0; i < n; i++)
++		if (!strcmp(value, names[i]))
++			return i;
++	return -1;
++}
++
++static ssize_t dv_proc_write(struct file *file, const char __user *ubuf,
++			     size_t len, loff_t *ppos)
++{
++	struct dreamvideo *dev = &dreamvideo;
++	enum dv_proc_id id = (uintptr_t)pde_data(file_inode(file));
++	unsigned long flags;
++	char buf[16], *v;
++	int i = -1;
++	u32 num = 0;
++
++	if (!len || len >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++	buf[len] = '\0';
++	v = strim(buf);
++
++	switch (id) {
++	case DV_PROC_ASPECT:
++		i = dv_proc_match(v, dv_tv_names, ARRAY_SIZE(dv_tv_names));
++		break;
++	case DV_PROC_POLICY:
++		i = dv_proc_match(v, dv_fit_narrow_names,
++				  ARRAY_SIZE(dv_fit_narrow_names));
++		break;
++	case DV_PROC_POLICY2:
++		i = dv_proc_match(v, dv_fit_wide_names,
++				  ARRAY_SIZE(dv_fit_wide_names));
++		break;
++	case DV_PROC_DST_LEFT:
++	case DV_PROC_DST_TOP:
++	case DV_PROC_DST_WIDTH:
++	case DV_PROC_DST_HEIGHT:
++		if (kstrtou32(v, 16, &num) || num > 4 * WIN_W)
++			return -EINVAL;
++		i = 0;
++		break;
++	case DV_PROC_DST_APPLY:
++		i = 0;
++		break;
++	case DV_PROC_PEP_BRIGHTNESS:
++	case DV_PROC_PEP_CONTRAST:
++	case DV_PROC_PEP_SATURATION:
++	case DV_PROC_PEP_HUE:
++		if (kstrtou32(v, 16, &num) || num > 0xffff)
++			return -EINVAL;
++		fallthrough;
++	case DV_PROC_PEP_APPLY:
++		/* each value takes effect at once, apply has nothing left */
++		mutex_lock(&dv_proc_lock);
++		if (id != DV_PROC_PEP_APPLY)
++			dev->pep[id - DV_PROC_PEP_BRIGHTNESS] = num;
++		dv_pep_apply(dev);
++		mutex_unlock(&dv_proc_lock);
++		return len;
++	default:
++		return -EPERM;
++	}
++	/* the other stretch modes of the Broadcom drivers */
++	if (i < 0 && (id == DV_PROC_POLICY || id == DV_PROC_POLICY2) &&
++	    (!strcmp(v, "nonlinear") || !strcmp(v, "scale") ||
++	     !strcmp(v, "auto") || !strcmp(v, "full")))
++		i = DV_FIT_STRETCH;
++	if (i < 0)
++		return -EINVAL;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	switch (id) {
++	case DV_PROC_ASPECT:
++		dev->tv_format = i;
++		break;
++	case DV_PROC_POLICY:
++		dev->fit_narrow = i;
++		break;
++	case DV_PROC_POLICY2:
++		dev->fit_wide = i;
++		break;
++	case DV_PROC_DST_APPLY:
++		memcpy(dev->win, dev->win_set, sizeof(dev->win));
++		break;
++	default:
++		dev->win_set[id - DV_PROC_DST_LEFT] = num;
++		break;
++	}
++	dev->window_dirty = true;
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	return len;
++}
++
++static const struct proc_ops dv_proc_ops = {
++	.proc_open = dv_proc_open,
++	.proc_read = seq_read,
++	.proc_write = dv_proc_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++/* at load and again at the first service, sun4i-drm may come later */
++static void dv_proc_create(struct dreamvideo *dev)
++{
++	struct proc_dir_entry *vmpeg;
++	int i;
++
++	mutex_lock(&dv_proc_lock);
++	if (dev->proc_done)
++		goto out;
++	vmpeg = proc_mkdir("stb/vmpeg", NULL);
++	if (!vmpeg)
++		goto out;
++	if (!proc_mkdir("0", vmpeg)) {
++		proc_remove(vmpeg);
++		goto out;
++	}
++	for (i = 0; i < ARRAY_SIZE(dv_proc_entries); i++)
++		if (!proc_create_data(dv_proc_entries[i].path,
++				      dv_proc_entries[i].mode, NULL,
++				      &dv_proc_ops,
++				      (void *)(uintptr_t)dv_proc_entries[i].id))
++			pr_warn("dreamvideo: no /proc/%s\n",
++				dv_proc_entries[i].path);
++	dev->proc_done = true;
++out:
++	mutex_unlock(&dv_proc_lock);
++}
++
++static void dv_proc_remove(struct dreamvideo *dev)
++{
++	int i;
++
++	if (!dev->proc_done)
++		return;
++	for (i = 0; i < ARRAY_SIZE(dv_proc_entries); i++)
++		if (strncmp(dv_proc_entries[i].path, "stb/vmpeg/", 10))
++			remove_proc_entry(dv_proc_entries[i].path, NULL);
++	remove_proc_subtree("stb/vmpeg", NULL);
++}
++
++static const struct file_operations dreamvideo_fops = {
++	.owner = THIS_MODULE,
++	.open = dreamvideo_open,
++	.release = dreamvideo_release,
++	.read = dreamvideo_read,
++	.write = dreamvideo_write,
++	.poll = dreamvideo_poll,
++	.unlocked_ioctl = dreamvideo_ioctl,
++	.compat_ioctl = dreamvideo_ioctl,
++};
++
++static int __init dreamvideo_init(void)
++{
++	struct dreamvideo *dev = &dreamvideo;
++	void *buf;
++	int ret, i;
++
++	spin_lock_init(&dev->lock);
++	init_waitqueue_head(&dev->wait);
++	init_waitqueue_head(&dev->room);
++	timer_setup(&dev->room_timer, dreamvideo_room_timer, 0);
++	INIT_LIST_HEAD(&dev->queue);
++	INIT_LIST_HEAD(&dev->done);
++	dev->state.play_state = VIDEO_STOPPED;
++	dev->state.source = VIDEO_SOURCE_DEMUX;
++	dv_set_display_format(dev, clamp(display_format, 0, DISPLAY_STRETCH));
++	dev->tv_format = tv_format == VIDEO_FORMAT_4_3 ? VIDEO_FORMAT_4_3 :
++			 tv_format == TV_ANY ? TV_ANY : VIDEO_FORMAT_16_9;
++	dev->win[2] = dev->win_set[2] = WIN_W;
++	dev->win[3] = dev->win_set[3] = WIN_H;
++	for (i = 0; i < DV_PEP_N; i++)
++		dev->pep[i] = 0x8000;
++
++	buf = vmalloc(FIFO_SIZE);
++	if (!buf)
++		return -ENOMEM;
++	ret = kfifo_init(&dev->fifo, buf, FIFO_SIZE);
++	if (ret)
++		goto err_fifo;
++
++	dev->misc.minor = MISC_DYNAMIC_MINOR;
++	dev->misc.name = "dreamvideo0";
++	dev->misc.nodename = "dvb/adapter0/video0";
++	dev->misc.mode = 0660;
++	dev->misc.fops = &dreamvideo_fops;
++	ret = misc_register(&dev->misc);
++	if (ret)
++		goto err_fifo;
++
++	ret = dmxdev_av_sink_register(DMXDEV_AV_VIDEO, &dreamvideo_sink);
++	if (ret)
++		goto err_misc;
++	dv_proc_create(dev);
++
++	return 0;
++
++err_misc:
++	misc_deregister(&dev->misc);
++err_fifo:
++	timer_shutdown_sync(&dev->room_timer);
++	vfree(buf);
++	return ret;
++}
++module_init(dreamvideo_init);
++
++static void __exit dreamvideo_exit(void)
++{
++	struct dreamvideo *dev = &dreamvideo;
++
++	dv_proc_remove(dev);
++	dmxdev_av_sink_unregister(DMXDEV_AV_VIDEO, &dreamvideo_sink);
++	misc_deregister(&dev->misc);
++	timer_shutdown_sync(&dev->room_timer);
++	vfree(dev->fifo.kfifo.data);
++}
++module_exit(dreamvideo_exit);
++
++MODULE_DESCRIPTION("DVB video decoder device for a userspace decoding service");
++MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("DMA_BUF");
+diff --git a/include/uapi/linux/dvb/dreamvideo.h b/include/uapi/linux/dvb/dreamvideo.h
+new file mode 100644
+index 0000000..71726c2
+--- /dev/null
++++ b/include/uapi/linux/dvb/dreamvideo.h
+@@ -0,0 +1,107 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later WITH Linux-syscall-note */
++/*
++ * dreamvideo.h - video decoder device run by a userspace decoding service
++ *
++ * The device takes the DVB video API from the player (Enigma2,
++ * dvbmediasink) and the transport stream packets of PES filters with
++ * decoder output for its video decoder. A decoding service reads both,
++ * decodes with a V4L2 decoder and queues the pictures back as dma-bufs with
++ * their PTS. The kernel puts each picture up at the vsync its PTS is due at
++ * by the DVB system time clock, the clock the audio output is paced by.
++ */
++
++#ifndef _UAPI_DVBDREAMVIDEO_H_
++#define _UAPI_DVBDREAMVIDEO_H_
++
++#include <linux/types.h>
++
++struct dreamvideo_state {
++	__u32 seq;		/* changes with every command */
++	__u32 clear_seq;	/* VIDEO_CLEAR_BUFFER, VIDEO_STOP, restarts */
++	__u32 play_state;	/* video_play_state_t */
++	__u32 source;		/* video_stream_source_t */
++	__u32 stream_type;	/* VIDEO_SET_STREAMTYPE value */
++	__s32 fast_forward;	/* VIDEO_FAST_FORWARD: frames skipped */
++	__s32 slow_motion;	/* VIDEO_SLOWMOTION: times each is shown */
++	__u32 overflows;	/* transport stream packets lost */
++	__u32 reserved[4];
++};
++
++#define DREAMVIDEO_NO_PTS	(~(__u64)0)
++
++/* struct dreamvideo_frame flags */
++#define DREAMVIDEO_FRAME_INTERLACED	(1 << 0)
++#define DREAMVIDEO_FRAME_TOP_FIRST	(1 << 1)
++
++/*
++ * A decoded picture. Each plane is a dma-buf in contiguous memory; with
++ * fd[1] = -1 the chroma plane lies in the buffer of fd[0]. YUYV (packed
++ * 4:2:2, the output of the deinterlacer) has one plane: fd[1], offset[1]
++ * and pitch[1] are not used. The kernel keeps the buffers until it hands
++ * the cookie back by DREAMVIDEO_DEQUEUE.
++ */
++struct dreamvideo_frame {
++	__u64 cookie;
++	__u64 pts;		/* 90 kHz, or DREAMVIDEO_NO_PTS */
++	__u32 duration;		/* 90 kHz, 0 if unknown */
++	__u32 fourcc;		/* DRM_FORMAT_NV12, _NV21, _P010 or _YUYV */
++	__u32 width;		/* buffer size in pixels */
++	__u32 height;
++	__s32 fd[2];
++	__u32 offset[2];
++	__u32 pitch[2];
++	__u32 crop_left;	/* visible part; crop_width = 0: all */
++	__u32 crop_top;
++	__u32 crop_width;
++	__u32 crop_height;
++	__u32 flags;		/* DREAMVIDEO_FRAME_* */
++	/* dreamvideo_state.clear_seq the picture belongs to; older ones
++	 * come straight back
++	 */
++	__u32 clear_seq;
++	__u32 reserved[4];
++};
++
++/* the stream as the player sees it, from the decoding service */
++struct dreamvideo_info {
++	__u32 width;
++	__u32 height;
++	__u32 aspect;		/* video_format_t for the player */
++	__u32 aspect_num;	/* display aspect ratio of the picture */
++	__u32 aspect_den;
++	__u32 frame_rate;	/* frames per 1000 s */
++	__s32 progressive;	/* 1, 0, or -1 if unknown */
++	__s32 gamma;		/* Enigma2 gamma event value, -1 if unknown */
++	__u32 reserved[4];
++};
++
++struct dreamvideo_status {
++	__u64 pts;		/* picture on the screen, or DREAMVIDEO_NO_PTS */
++	__u32 queued;		/* waiting for their vsync */
++	__u32 shown;
++	__u32 late;		/* dropped, their vsync had passed */
++	__u32 resyncs;		/* clock started or restarted by the video */
++	__s32 last_error_us;	/* PTS minus clock at the last picture put up */
++	__u32 sync;		/* 1 if the last picture went up by the clock */
++	__u32 reserved[4];
++};
++
++/*
++ * DREAMVIDEO_SERVICE: the caller becomes the decoding service; read() then
++ * returns the transport stream packets, poll() signals POLLIN for them,
++ * POLLPRI on a state change and POLLOUT when DREAMVIDEO_DEQUEUE has a
++ * picture back. Arg: unused.
++ * DREAMVIDEO_FLUSH: drop all queued pictures; arg 1 also takes the one on
++ * the screen down.
++ */
++#define DREAMVIDEO_SERVICE	_IO('o', 0xd8)
++#define DREAMVIDEO_GET_STATE	_IOR('o', 0xd9, struct dreamvideo_state)
++#define DREAMVIDEO_QUEUE	_IOW('o', 0xda, struct dreamvideo_frame)
++#define DREAMVIDEO_DEQUEUE	_IOR('o', 0xdb, __u64)
++#define DREAMVIDEO_SET_INFO	_IOW('o', 0xdc, struct dreamvideo_info)
++#define DREAMVIDEO_FLUSH	_IO('o', 0xdd)
++#define DREAMVIDEO_GET_STATUS	_IOR('o', 0xde, struct dreamvideo_status)
++/* any opener: the picture on the screen, planes as new dma-buf fds */
++#define DREAMVIDEO_GRAB		_IOR('o', 0xdf, struct dreamvideo_frame)
++
++#endif
+diff --git a/include/uapi/linux/dvb/video.h b/include/uapi/linux/dvb/video.h
+index 9910b73..ebbcaa1 100644
+--- a/include/uapi/linux/dvb/video.h
++++ b/include/uapi/linux/dvb/video.h
+@@ -182,6 +182,8 @@ typedef __u16 video_attributes_t;
+ #define VIDEO_SET_STREAMTYPE       _IO('o', 36)
+ #define VIDEO_SET_FORMAT           _IO('o', 37)
+ #define VIDEO_GET_SIZE             _IOR('o', 55, video_size_t)
++/* frames per 1000 s; the number Enigma2 and OE-Alliance use */
++#define VIDEO_GET_FRAME_RATE       _IOR('o', 56, unsigned int)
+ 
+ /**
+  * VIDEO_GET_PTS
+-- 
+2.43.0
+

@@ -1,0 +1,3 @@
+# VIA VL715 USB-SATA bridge of the internal bay: lower the link speed before
+# 60-persistent-storage.rules probes the drive with ata_id and blkid.
+SUBSYSTEM=="block", ACTION=="add", ENV{DEVTYPE}=="disk", ATTR{size}!="0", ATTRS{idVendor}=="2109", ATTRS{idProduct}=="0715", IMPORT{program}="/usr/sbin/gtx-sata-speed $devnode"

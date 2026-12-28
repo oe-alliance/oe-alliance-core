@@ -1,0 +1,84 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:             gbplattform
+# Required-Start:       $volatile
+# Required-Stop:      $volatile
+# Default-Start:        S
+# Default-Stop:        0 6
+# Short-Description:  Start nxServer
+### END INIT INFO
+
+DRV_PATH=/lib/modules/4.1.20-1.9/extra
+
+start_platform() {
+  export B_REFSW_BOXMODE=@BOXMODE@
+  if [ ! -d /sys/module/nexus ]; then
+    insmod "$DRV_PATH/nexus.ko" || return 1
+  fi
+
+  # The IPC socket appears well after the processes start.
+  if ! pidof nxserver >/dev/null; then
+    /usr/bin/nxserver &
+  fi
+  if ! pidof dvb_init >/dev/null; then
+    /usr/bin/dvb_init "$DRV_PATH/dvb.ko" &
+  fi
+}
+
+# S05 can overlap driver initialization with device discovery. Leave first
+# boot, platform updates and the framebuffer wait to the regular S65 entry.
+if [ "${0##*/}" = S05nexus ]; then
+  [ "$1" = start ] && [ ! -d /home/root/platform ] || exit 0
+  [ -x /usr/bin/nxserver ] && [ -x /usr/bin/dvb_init ] || exit 0
+  [ -f "$DRV_PATH/nexus.ko" ] && [ -f "$DRV_PATH/dvb.ko" ] || exit 0
+  grep -q ' /dev devtmpfs ' /proc/mounts || exit 0
+  [ -L /tmp ] && grep -q ' /var/volatile tmpfs ' /proc/mounts || exit 0
+  mkdir -p -m 1777 /var/volatile/tmp /dev/shm || exit 0
+  [ -d /tmp ] && start_platform
+  exit 0
+fi
+
+if [ -e /sys/class/net/sys0 ]; then
+  ifconfig sys0 up
+fi
+
+# An empty or partially unpacked update must not replace a working platform.
+if [ "$1" = start ] && [ -f /home/root/platform/nexus.ko ] && [ -f /home/root/platform/dvb.ko ] &&
+   [ -f /home/root/platform/nxserver ] && [ -f /home/root/platform/dvb_init ]; then
+  echo -n "Updating gigablue-platform-util..."
+  # Keep the staged update for the next boot if installation fails.
+  mkdir -p "$DRV_PATH" /usr/share/platform || exit 1
+  chmod +x /home/root/platform/* || exit 1
+  cp -rf /home/root/platform/* /usr/share/platform/ || exit 1
+  cp -rf /usr/share/platform/*.ko "$DRV_PATH/" || exit 1
+  cp -rf /usr/share/platform/*.so /usr/lib/ || exit 1
+  ln -sf /usr/share/platform/config /usr/bin/config || exit 1
+  ln -sf /usr/share/platform/dvb_init /usr/bin/dvb_init || exit 1
+  ln -sf /usr/share/platform/nxserver /usr/bin/nxserver || exit 1
+  rm -rf /home/root/platform/
+  sync
+  echo -n "gigablue-platform-util updated!"
+fi
+
+case "$1" in
+  start)
+    echo -n "Starting gigablue-platform-util..."
+
+    . /usr/share/platform-framebuffer.sh
+    start_with_framebuffer start_platform || exit 1
+
+    echo -n "gigablue-platform-util is started"
+    ;;
+  stop)
+    ;;
+  restart)
+    "$0" stop || exit 1
+    sleep 1
+    exec "$0" start
+    ;;
+  *)
+    echo "Usage: /etc/init.d/gigablue-platform-util {start|stop|restart}"
+    exit 1
+esac
+
+exit 0

@@ -1,0 +1,357 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 18:00:00 +0000
+Subject: [PATCH] media: meson: amvdec: restart the core under a stalled first
+ VP9 picture
+
+On GXL, a VP9 session that follows a VP9 session with tile columns
+starting at 1920 pixels or more (2160p, or 1440p with eight tile
+columns) stalls on its first picture: the firmware stays in
+VP9_10B_DECODE_SLICE, the stream shift position stops in the first
+kilobytes and the motion vector prediction never writes, until the job
+watch reports it and userspace gives up. A 2160p video with a single
+tile column does not leave the core in that state, a 1080p video with
+four tile columns does not either.
+
+The state survives the core reset, the power-down of the HEVC memories
+and domain, a module reload, minutes of rest and the restart of the
+firmware: the restream of a long 2160p video (forced at 8 MiB for the
+test) stalls the same way at its next key frame. None of the 2048
+registers of the HEVC core differs between a stalling and a good
+session at the start, and loading zeros into the firmware's local
+memory, clearing the IQIT scaling table or the MPP weight table, or
+resetting the whole DOS block does not help either.
+
+A stalled picture clears the state: the session after it decodes. So
+watch the first picture after a start or restream at every job watch
+interval. When the firmware decodes it without progress of the shift
+position over an interval, without a motion vector written, after its
+whole input was fed, restart the core and the firmware once more from
+the VIFIFO that still holds the picture: the stream fetch reads it
+again from the start of the VIFIFO, where the input positions the host
+published begin. The restarted firmware parses the header again, and
+the picture is set up and decoded as before, from a cleared workspace
+and with its loop filter set up again after the core init.
+
+Tested on a Mutant Legend (S905X) with Kodi through v4l2-request: 2160p,
+1440p and 1080p VP9 in all orders of sessions, and 2160p with restreams
+every 8 MiB. Every stalled first picture is restarted within half a
+second and the playback goes on. CRC32 checksums of the NV12 output,
+taken at five pictures up to the 100th after a restart, match those of
+a session without one, in 1080p and 2160p.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/drivers/media/platform/amlogic/amvdec/amvdec.c b/drivers/media/platform/amlogic/amvdec/amvdec.c
+index a87f08e..b7c8053 100644
+--- a/drivers/media/platform/amlogic/amvdec/amvdec.c
++++ b/drivers/media/platform/amlogic/amvdec/amvdec.c
+@@ -195,6 +195,10 @@ static void vdec_job_watch(struct work_struct *work)
+ 		return;
+ 	}
+ 
++	/* Let the codec recover a stall it can identify */
++	if (sess->fmt_out->codec_ops->watch)
++		sess->fmt_out->codec_ops->watch(sess);
++
+ 	if (age > (u64)ms * NSEC_PER_MSEC && (running || src) &&
+ 	    sess->watch_dumped_seq != seq) {
+ 		sess->watch_dumped_seq = seq;
+diff --git a/drivers/media/platform/amlogic/amvdec/amvdec.h b/drivers/media/platform/amlogic/amvdec/amvdec.h
+index 9d179a9..1d9b6fe 100644
+--- a/drivers/media/platform/amlogic/amvdec/amvdec.h
++++ b/drivers/media/platform/amlogic/amvdec/amvdec.h
+@@ -193,6 +193,8 @@ struct amvdec_ops {
+  *	@offset, carries timestamp @ts
+  * @capture_queue: stream codecs: userspace queued a CAPTURE buffer while
+  *	the decoder runs
++ * @watch: optional call at every job watch interval while a job runs, to
++ *	recover a stall the codec can identify
+  */
+ struct amvdec_codec_ops {
+ 	int (*start)(struct amvdec_session *sess);
+@@ -211,6 +213,7 @@ struct amvdec_codec_ops {
+ 	void (*stream_input)(struct amvdec_session *sess, u64 ts, u32 offset);
+ 	void (*capture_queue)(struct amvdec_session *sess,
+ 			      struct vb2_v4l2_buffer *vbuf);
++	void (*watch)(struct amvdec_session *sess);
+ };
+ 
+ /**
+diff --git a/drivers/media/platform/amlogic/amvdec/amvdec_hevc.c b/drivers/media/platform/amlogic/amvdec/amvdec_hevc.c
+index 83a7118..6cb0241 100644
+--- a/drivers/media/platform/amlogic/amvdec/amvdec_hevc.c
++++ b/drivers/media/platform/amlogic/amvdec/amvdec_hevc.c
+@@ -578,6 +578,47 @@ int meson_amvdec_hevc_restream(struct amvdec_session *sess)
+ 	return 0;
+ }
+ 
++/*
++ * Restart the core and its firmware under the first VP9 picture after a
++ * start or restream, which the VIFIFO still holds complete from its start:
++ * the stream fetch reads it again and the published positions stay valid.
++ */
++int meson_amvdec_hevc_replay(struct amvdec_session *sess)
++{
++	struct amvdec_core *core = sess->core;
++	u32 wp = meson_amvdec_read_dos(core, HEVC_STREAM_WR_PTR);
++	int ret;
++
++	ret = amvdec_hevc_stop_armrisc(core);
++	if (ret)
++		return ret;
++	ret = amvdec_hevc_quiesce_reset_locked(core, true);
++	if (ret)
++		return ret;
++
++	amvdec_hevc_stbuf_init(sess);
++
++	ret = amvdec_hevc_load_firmware(sess, sess->fmt_out->firmware_path);
++	if (ret)
++		return ret;
++
++	ret = meson_amvdec_codec_vp9_replay_reinit(sess);
++	if (ret)
++		return ret;
++
++	meson_amvdec_write_dos(core, DOS_SW_RESET3, BIT(12) | BIT(11));
++	meson_amvdec_write_dos(core, DOS_SW_RESET3, 0);
++	meson_amvdec_read_dos(core, DOS_SW_RESET3);
++
++	meson_amvdec_write_dos(core, HEVC_MPSR, 1);
++	usleep_range(10, 20);
++
++	/* Hand the fed picture back to the stream fetch */
++	meson_amvdec_write_dos(core, HEVC_STREAM_WR_PTR, wp);
++	amvdec_hevc_conf_esparser(sess);
++	return 0;
++}
++
+ /*
+  * Without an ESPARSER the host fills the FIFO.  A firmware started before
+  * the first input is there can report it empty and then wait for a host
+diff --git a/drivers/media/platform/amlogic/amvdec/amvdec_hevc.h b/drivers/media/platform/amlogic/amvdec/amvdec_hevc.h
+index 7d7d192..86b00f5 100644
+--- a/drivers/media/platform/amlogic/amvdec/amvdec_hevc.h
++++ b/drivers/media/platform/amlogic/amvdec/amvdec_hevc.h
+@@ -13,6 +13,7 @@
+ extern struct amvdec_ops meson_amvdec_hevc_ops;
+ 
+ int meson_amvdec_hevc_restream(struct amvdec_session *sess);
++int meson_amvdec_hevc_replay(struct amvdec_session *sess);
+ void meson_amvdec_hevc_release(struct amvdec_session *sess);
+ 
+ #endif
+diff --git a/drivers/media/platform/amlogic/amvdec/codec_vp9.c b/drivers/media/platform/amlogic/amvdec/codec_vp9.c
+index b538ed4..13c90a6 100644
+--- a/drivers/media/platform/amlogic/amvdec/codec_vp9.c
++++ b/drivers/media/platform/amlogic/amvdec/codec_vp9.c
+@@ -13,6 +13,7 @@
+ #include "hevc_regs.h"
+ #include "codec_vp9.h"
+ #include "amvdec_helpers.h"
++#include "amvdec_hevc.h"
+ #include "codec_hevc_common.h"
+ 
+ /* HEVC reg mapping */
+@@ -406,6 +407,14 @@ struct codec_vp9 {
+ 	bool request_size, request_parked, request_failed;
+ 	bool restream_pending;
+ 
++	/*
++	 * Stall recovery for the first picture after a core start: the input
++	 * end fed so far and the shift position at the last watch tick.
++	 */
++	u32 fed_end;
++	u32 watch_shift;
++	bool first_pic, replayed, replay_pending;
++
+ 	/* Coded bit depth is 10. */
+ 	int is_10bit;
+ 
+@@ -842,6 +851,29 @@ int meson_amvdec_codec_vp9_restream_reinit(struct amvdec_session *sess)
+ 	meson_amvdec_codec_hevc_setup_decode_head(sess, vp9->is_10bit);
+ 	vp9->request_parked = false;
+ 	vp9->restream_pending = false;
++	vp9->fed_end = 0;
++	vp9->watch_shift = U32_MAX;
++	vp9->first_pic = true;
++	vp9->replayed = false;
++	return 0;
++}
++
++/* See codec_vp9_watch(): the restarted core parses the stalled picture again. */
++int meson_amvdec_codec_vp9_replay_reinit(struct amvdec_session *sess)
++{
++	struct codec_vp9 *vp9 = sess->priv;
++
++	/*
++	 * The stalled attempt left partial line, probability and count data:
++	 * decode from a workspace as clean as at the start of a session.
++	 */
++	memset(vp9->workspace_vaddr, 0, SIZE_WORKSPACE);
++	dma_wmb();
++	codec_vp9_hw_init(sess, vp9);
++	if (meson_amvdec_codec_hevc_setup_buffers(sess, &vp9->common, vp9->is_10bit))
++		return -EIO;
++	meson_amvdec_codec_hevc_setup_decode_head(sess, vp9->is_10bit);
++	vp9->replay_pending = true;
+ 	return 0;
+ }
+ 
+@@ -864,6 +896,8 @@ static int codec_vp9_start(struct amvdec_session *sess)
+ 		goto free_vp9;
+ 
+ 	vp9->request_size = true;
++	vp9->watch_shift = U32_MAX;
++	vp9->first_pic = true;
+ 	codec_vp9_hw_init(sess, vp9);
+ 	dev_dbg(core->dev, "request start size=0 mode=0 origin_shift=%u rpm_bytes=%u\n",
+ 		meson_amvdec_read_dos(core, HEVC_SHIFT_BYTE_COUNT), RPM_BUF_SIZE);
+@@ -1375,13 +1409,13 @@ static void codec_vp9_show_existing_frame(struct codec_vp9 *vp9)
+ 	pr_debug("showing frame %u\n", param->p.frame_to_show_idx);
+ }
+ 
++static void codec_vp9_program_frame(struct amvdec_session *sess);
++
+ static void codec_vp9_process_frame(struct amvdec_session *sess)
+ {
+-	struct amvdec_core *core = sess->core;
+ 	struct codec_vp9 *vp9 = sess->priv;
+ 	union rpm_param *param = &vp9->rpm_param;
+ 	int intra_only;
+-	bool inter;
+ 
+ 	vp9->cur_frame = codec_vp9_get_new_frame(sess);
+ 	if (!vp9->cur_frame) {
+@@ -1425,7 +1459,18 @@ static void codec_vp9_process_frame(struct amvdec_session *sess)
+ 		return;
+ 	}
+ 
+-	inter = param->p.frame_type != KEY_FRAME && !intra_only;
++	codec_vp9_program_frame(sess);
++}
++
++/* Program the core for the current picture and start decoding it. */
++static void codec_vp9_program_frame(struct amvdec_session *sess)
++{
++	struct amvdec_core *core = sess->core;
++	struct codec_vp9 *vp9 = sess->priv;
++	union rpm_param *param = &vp9->rpm_param;
++	int intra_only = param->p.show_frame ? 0 : param->p.intra_only;
++	bool inter = param->p.frame_type != KEY_FRAME && !intra_only;
++
+ 	if (inter)
+ 		codec_vp9_set_mc(sess, vp9);
+ 	if (codec_vp9_set_mpred_mv(core, vp9, inter)) {
+@@ -2310,6 +2355,7 @@ void meson_amvdec_codec_vp9_request_input_ready(struct amvdec_session *sess, u32
+ 	meson_amvdec_trace(sess, AMVDEC_TR_READY, end, vp9->request_parked,
+ 		     meson_amvdec_read_dos(core, VP9_DEC_STATUS_REG));
+ 	mutex_lock(&vp9->lock);
++	vp9->fed_end = end;
+ 	/*
+ 	 * A small picture can be decoded, and the firmware parked at 0x0a,
+ 	 * before the feed worker that submitted it gets here.  The input being
+@@ -2379,6 +2425,7 @@ static irqreturn_t codec_vp9_threaded_isr(struct amvdec_session *sess)
+ 			goto request_fail;
+ 		f->done = 1;
+ 		vp9->frames_num--;
++		vp9->first_pic = false;
+ 		vp9->request_parked = true;
+ 		meson_amvdec_codec_vp9_arm_restream(sess);
+ 		meson_amvdec_trace(sess, AMVDEC_TR_DONE,
+@@ -2418,6 +2465,17 @@ request_fail:
+ 
+ 	pr_debug("ISR: %08X;%08X\n", dec_status, prob_status);
+ 
++	/* The restarted core parsed the stalled picture again: decode it. */
++	if (vp9->replay_pending) {
++		vp9->replay_pending = false;
++		if (!vp9->cur_frame || vp9->cur_frame->done)
++			goto request_fail;
++		/* The core init cleared the loop filter state: set it up again. */
++		codec_vp9_process_lf(vp9);
++		codec_vp9_program_frame(sess);
++		goto unlock;
++	}
++
+ 	if (codec_vp9_adapt_pending(sess, prob_status)) {
+ 		meson_amvdec_abort(sess);
+ 		goto unlock;
+@@ -2462,9 +2520,64 @@ static irqreturn_t codec_vp9_isr(struct amvdec_session *sess)
+ 	return IRQ_WAKE_THREAD;
+ }
+ 
++/*
++ * After a core start or restream, the GXL core can stall for good on its
++ * first picture: firmware in VP9_10B_DECODE_SLICE, stream shift position
++ * frozen, no motion vector written.  It does when the core decoded VP9
++ * pictures with tile columns starting at 1920 pixels or more before its
++ * reset, in the previous session or before the restream: some of its state
++ * survives the resets and the power-down.  A stalled picture clears that
++ * state, so restart the core once more and decode the picture again, which
++ * the VIFIFO still holds.
++ */
++static void codec_vp9_watch(struct amvdec_session *sess)
++{
++	struct amvdec_core *core = sess->core;
++	struct codec_vp9 *vp9 = sess->priv;
++	u32 shift;
++	int ret;
++
++	/* The feed worker holds sess->lock while it touches the stream. */
++	if (!vp9 || !mutex_trylock(&sess->lock))
++		return;
++	mutex_lock(&vp9->lock);
++	if (READ_ONCE(core->cur_sess) != sess || READ_ONCE(sess->should_stop) ||
++	    !vp9->workspace_vaddr || !vp9->first_pic || vp9->replayed ||
++	    vp9->request_failed || vp9->request_parked || !vp9->cur_frame ||
++	    vp9->cur_frame->done || vp9->fed_end != vp9->cur_frame->input_end ||
++	    meson_amvdec_read_dos(core, VP9_DEC_STATUS_REG) != VP9_10B_DECODE_SLICE ||
++	    meson_amvdec_read_dos(core, HEVC_MPRED_MV_WPTR) !=
++	    meson_amvdec_read_dos(core, HEVC_MPRED_MV_WR_START_ADDR)) {
++		vp9->watch_shift = U32_MAX;
++		goto unlock;
++	}
++
++	/* Stalled only without progress over a whole watch interval */
++	shift = meson_amvdec_read_dos(core, HEVC_SHIFT_BYTE_COUNT);
++	if (shift != vp9->watch_shift) {
++		vp9->watch_shift = shift;
++		goto unlock;
++	}
++
++	dev_warn(core->dev, "VP9 first picture stalled at byte %u, restarting the core\n",
++		 shift);
++	vp9->replayed = true;
++	ret = meson_amvdec_hevc_replay(sess);
++	if (ret) {
++		dev_err(core->dev, "VP9 core restart failed (%d)\n", ret);
++		vp9->request_failed = true;
++		meson_amvdec_abort(sess);
++	}
++
++unlock:
++	mutex_unlock(&vp9->lock);
++	mutex_unlock(&sess->lock);
++}
++
+ struct amvdec_codec_ops meson_amvdec_codec_vp9_ops = {
+ 	.start = codec_vp9_start,
+ 	.stop = codec_vp9_stop,
+ 	.isr = codec_vp9_isr,
+ 	.threaded_isr = codec_vp9_threaded_isr,
++	.watch = codec_vp9_watch,
+ };
+diff --git a/drivers/media/platform/amlogic/amvdec/codec_vp9.h b/drivers/media/platform/amlogic/amvdec/codec_vp9.h
+index 6f919fd..b3cbcbb 100644
+--- a/drivers/media/platform/amlogic/amvdec/codec_vp9.h
++++ b/drivers/media/platform/amlogic/amvdec/codec_vp9.h
+@@ -16,5 +16,6 @@ extern struct amvdec_codec_ops meson_amvdec_codec_vp9_ops;
+ void meson_amvdec_codec_vp9_arm_restream(struct amvdec_session *sess);
+ bool meson_amvdec_codec_vp9_restream_pending(struct amvdec_session *sess);
+ int meson_amvdec_codec_vp9_restream_reinit(struct amvdec_session *sess);
++int meson_amvdec_codec_vp9_replay_reinit(struct amvdec_session *sess);
+ 
+ #endif

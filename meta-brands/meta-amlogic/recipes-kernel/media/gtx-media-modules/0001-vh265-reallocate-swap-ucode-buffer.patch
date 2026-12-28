@@ -1,0 +1,35 @@
+From 3d50c63f23f129db15e125e7c5d4d88b26304330 Mon Sep 17 00:00:00 2001
+From: amlx3sd <amlx3sd@localhost>
+Date: Sat, 12 Dec 2026 12:47:25 +0000
+Subject: [PATCH] vh265: reallocate the swap ucode buffer after clearing the
+ MMU config
+
+On 8-bit interlaced HEVC below 4K (e.g. 960x540 50i on Eutelsat 16E)
+the decoder switches to double_write_mode 0x10 and calls
+vh265_clear_mmu_config(). It frees the swap ucode buffer and sets
+mc_cpu_addr to NULL, but keeps swap_size. The reload then skips the
+allocation (it checks !swap_size && !mc_cpu_addr) and memcpy() writes
+the swap ucode to NULL, which crashes the kernel and reboots the box.
+
+Reset swap_size together with mc_cpu_addr so the buffer is allocated
+again.
+---
+ drivers/frame_provider/decoder/h265/vh265.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/frame_provider/decoder/h265/vh265.c b/drivers/frame_provider/decoder/h265/vh265.c
+index 951d27c..cdc794c 100644
+--- a/drivers/frame_provider/decoder/h265/vh265.c
++++ b/drivers/frame_provider/decoder/h265/vh265.c
+@@ -11347,7 +11347,10 @@ static int vh265_clear_mmu_config(struct hevc_state_s *hevc)
+ 			decoder_dma_free_coherent(hevc->mc_cpu_handle,
+ 				hevc->swap_size, hevc->mc_cpu_addr,
+ 				hevc->mc_dma_handle);
+-				hevc->mc_cpu_addr = NULL;
++			hevc->mc_cpu_addr = NULL;
++			/* Reallocate below: a stale swap_size skips the alloc
++			 * and the swap ucode memcpy() writes to NULL. */
++			hevc->swap_size = 0;
+ 		}
+ 	}
+ #endif

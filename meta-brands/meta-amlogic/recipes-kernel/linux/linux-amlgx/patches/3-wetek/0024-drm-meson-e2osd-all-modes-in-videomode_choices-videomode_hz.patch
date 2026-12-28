@@ -1,0 +1,186 @@
+From 803266d72e8f0847156608f085e3750e291ea7a0 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 12:08:30 +0000
+Subject: [PATCH] drm/meson: e2osd: all modes in videomode_choices,
+ videomode_*hz
+
+videomode_choices listed only the modes of the sink. Enigma2 takes it as
+the modes of the box: it offers what is in videomode_edid as well, and
+all of videomode_choices with "show unsupported modes". It reads both
+at its start and when that setting changes, not on a hotplug, so a box
+started on a 1080p sink offered no 2160p on a UHD set even with
+unsupported modes shown. List all modes once a sink answered; without
+one, the SD and HD modes as before.
+
+Enigma2 offers the rate "auto" (24, 50 and 60 Hz) only with a writable
+videomode_24hz, and writes videomode_24hz/_50hz/_60hz for "auto" and
+"multi". Add the three; they store the mode only, Enigma2 matches the
+refresh rate to the content and writes videomode itself.
+---
+ drivers/gpu/drm/meson/meson_e2osd.c | 100 +++++++++++++++++++++++++---
+ 1 file changed, 92 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_e2osd.c b/drivers/gpu/drm/meson/meson_e2osd.c
+index 026b80a..1294ac3 100644
+--- a/drivers/gpu/drm/meson/meson_e2osd.c
++++ b/drivers/gpu/drm/meson/meson_e2osd.c
+@@ -78,6 +78,14 @@ static const char * const e2osd_win_names[WIN_N] = {
+ 	"dst_left", "dst_top", "dst_width", "dst_height",
+ };
+ 
++/* the modes Enigma2 picks for content of 24, 50 and 60 Hz with the rates
++ * "auto" and "multi"; it switches videomode to them itself
++ */
++enum { RATE_24, RATE_50, RATE_60, RATE_N };
++static const char * const e2osd_rate_names[RATE_N] = {
++	"videomode_24hz", "videomode_50hz", "videomode_60hz",
++};
++
+ /* the output modes by their Enigma2 names, as CEA-861 video codes */
+ static const struct {
+ 	const char *name;
+@@ -144,6 +152,8 @@ struct meson_e2osd {
+ 	bool blank;
+ 	/* the OSD window, fb/dst_* */
+ 	u32 win[WIN_N];
++	/* video/videomode_*hz, empty: the current mode */
++	char rate_mode[RATE_N][MODE_NAME_LEN];
+ 	struct proc_dir_entry *stb;
+ };
+ 
+@@ -234,6 +244,16 @@ static void e2osd_probe(struct meson_e2osd *osd)
+ 	mutex_unlock(&dev->mode_config.mutex);
+ }
+ 
++static int e2osd_mode_index(const char *name)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(e2osd_modes); i++)
++		if (!strcmp(name, e2osd_modes[i].name))
++			return i;
++	return -EINVAL;
++}
++
+ /* caller holds osd->lock: the mode for a name; one the sink does not list
+  * is set all the same, the way the vendor drivers do
+  */
+@@ -244,11 +264,9 @@ static int e2osd_find_mode(struct meson_e2osd *osd, const char *name,
+ 	struct drm_display_mode *cea, *s;
+ 	int i;
+ 
+-	for (i = 0; i < ARRAY_SIZE(e2osd_modes); i++)
+-		if (!strcmp(name, e2osd_modes[i].name))
+-			break;
+-	if (i == ARRAY_SIZE(e2osd_modes))
+-		return -EINVAL;
++	i = e2osd_mode_index(name);
++	if (i < 0)
++		return i;
+ 	cea = drm_display_mode_from_cea_vic(dev, e2osd_modes[i].vic);
+ 	if (!cea)
+ 		return -EINVAL;
+@@ -665,10 +683,10 @@ static void e2osd_show_modes(struct seq_file *m, struct meson_e2osd *osd,
+ 		cea = drm_display_mode_from_cea_vic(dev, e2osd_modes[i].vic);
+ 		if (!cea)
+ 			continue;
+-		if (sink)
+-			show = e2osd_sink_mode(osd, cea);
++		if (sink_only)
++			show = sink && e2osd_sink_mode(osd, cea);
+ 		else
+-			show = !sink_only && e2osd_modes[i].sd_hd;
++			show = sink || e2osd_modes[i].sd_hd;
+ 		drm_mode_destroy(dev, cea);
+ 		if (!show)
+ 			continue;
+@@ -689,6 +707,12 @@ static int e2osd_videomode_show(struct seq_file *m, void *v)
+ 	return 0;
+ }
+ 
++/*
++ * All modes of the box once a sink answered, as on the other receivers:
++ * Enigma2 offers what is in videomode_edid as well, and all of these with
++ * "show unsupported modes". It reads both at its start and when that
++ * setting changes, not on a hotplug.
++ */
+ static int e2osd_choices_show(struct seq_file *m, void *v)
+ {
+ 	struct meson_e2osd *osd = m->private;
+@@ -787,6 +811,62 @@ static const struct proc_ops e2osd_videomode_ops = {
+ 	.proc_release = single_release,
+ };
+ 
++static int e2osd_rate_show(struct seq_file *m, void *v)
++{
++	struct meson_e2osd *osd = m->private;
++	const char *name = m->file->f_path.dentry->d_name.name;
++	int i;
++
++	i = match_string(e2osd_rate_names, RATE_N, name);
++	if (i < 0)
++		return -EINVAL;
++	mutex_lock(&osd->lock);
++	seq_printf(m, "%s\n",
++		   osd->rate_mode[i][0] ? osd->rate_mode[i] : osd->mode_name);
++	mutex_unlock(&osd->lock);
++	return 0;
++}
++
++static int e2osd_rate_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, e2osd_rate_show, pde_data(inode));
++}
++
++/* stored only: Enigma2 matches the refresh rate and writes videomode */
++static ssize_t e2osd_rate_write(struct file *file, const char __user *ubuf,
++				size_t len, loff_t *ppos)
++{
++	struct meson_e2osd *osd = pde_data(file_inode(file));
++	const char *entry = file->f_path.dentry->d_name.name;
++	char name[MODE_NAME_LEN];
++	int i;
++
++	i = match_string(e2osd_rate_names, RATE_N, entry);
++	if (i < 0)
++		return -EINVAL;
++	if (!len || len >= sizeof(name))
++		return -EINVAL;
++	if (copy_from_user(name, ubuf, len))
++		return -EFAULT;
++	name[len] = '\0';
++	if (e2osd_mode_index(strim(name)) < 0)
++		return -EINVAL;
++
++	mutex_lock(&osd->lock);
++	strscpy(osd->rate_mode[i], strim(name), MODE_NAME_LEN);
++	mutex_unlock(&osd->lock);
++
++	return len;
++}
++
++static const struct proc_ops e2osd_rate_ops = {
++	.proc_open = e2osd_rate_open,
++	.proc_read = seq_read,
++	.proc_write = e2osd_rate_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
+ static int e2osd_setting_show(struct seq_file *m, void *v)
+ {
+ 	struct e2osd_setting *s = m->private;
+@@ -971,6 +1051,10 @@ static int e2osd_proc_create(struct meson_e2osd *osd)
+ 	    !proc_create_single_data("videomode_preferred", 0444, video,
+ 				     e2osd_preferred_show, osd))
+ 		goto err;
++	for (i = 0; i < RATE_N; i++)
++		if (!proc_create_data(e2osd_rate_names[i], 0644, video,
++				      &e2osd_rate_ops, osd))
++			goto err;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(e2osd_audio); i++) {
+ 		snprintf(name, sizeof(name), "%s_choices", e2osd_audio[i].name);
+-- 
+2.43.0
+

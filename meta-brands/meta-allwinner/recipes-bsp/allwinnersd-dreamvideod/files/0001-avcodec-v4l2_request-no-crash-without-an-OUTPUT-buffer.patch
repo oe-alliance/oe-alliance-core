@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Mon, 7 Dec 2026 13:30:00 +0000
+Subject: [PATCH] avcodec/v4l2_request: no crash without an OUTPUT buffer
+
+When the decoder aborts a session (amvdec on GXBB after a seek in a
+recording: "h264 multi: unexpected status=0x21"), waiting on the next
+OUTPUT buffer fails and pic->output stays NULL. start_frame() returns
+the error, but the H.264 decoder still calls end_frame(), and the slice
+based paths ignored the result of ff_v4l2_request_reset_picture(); both
+then dereferenced the NULL buffer and the decoding service crashed with
+SIGSEGV in v4l2_request_queue_decode().
+
+Return EIO instead, the caller drops the picture and the service starts
+the decoder again when no picture comes.
+
+Upstream-Status: Pending
+---
+diff -ru a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -355,6 +355,10 @@
+ {
+     V4L2RequestContext *ctx = v4l2_request_context(avctx);
+ 
++    // No OUTPUT buffer after a failed wait, e.g. an aborted decoder session
++    if (!pic->output)
++        return AVERROR(EIO);
++
+     // Append data to OUTPUT buffer and ensure there is enough space for padding
+     if (pic->output->bytesused + size + AV_INPUT_BUFFER_PADDING_SIZE <= pic->output->size) {
+         memcpy(pic->output->addr + pic->output->bytesused, data, size);
+@@ -377,6 +381,10 @@
+     uint32_t flags;
+     int ret;
+ 
++    // start_frame() found no OUTPUT buffer, end_frame() is called anyway
++    if (!pic->output)
++        return AVERROR(EIO);
++
+     if (first_slice) {
+         /*
+          * Wait on dequeue of the target CAPTURE buffer. Otherwise V4L2 decoder
+diff -ru a/libavcodec/v4l2_request_h264.c b/libavcodec/v4l2_request_h264.c
+--- a/libavcodec/v4l2_request_h264.c
++++ b/libavcodec/v4l2_request_h264.c
+@@ -374,7 +374,9 @@
+         if (ret)
+             return ret;
+ 
+-        ff_v4l2_request_reset_picture(avctx, &controls->pic);
++        ret = ff_v4l2_request_reset_picture(avctx, &controls->pic);
++        if (ret)
++            return ret;
+         controls->first_slice = 0;
+     }
+ 
+diff -ru a/libavcodec/v4l2_request_hevc.c b/libavcodec/v4l2_request_hevc.c
+--- a/libavcodec/v4l2_request_hevc.c
++++ b/libavcodec/v4l2_request_hevc.c
+@@ -649,7 +649,9 @@
+         if (ret)
+             return ret;
+ 
+-        ff_v4l2_request_reset_picture(avctx, &controls->pic);
++        ret = ff_v4l2_request_reset_picture(avctx, &controls->pic);
++        if (ret)
++            return ret;
+         slice = controls->num_slice_params = 0;
+         controls->num_entry_point_offsets = 0;
+         controls->first_slice = false;

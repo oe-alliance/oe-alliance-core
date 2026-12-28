@@ -1,0 +1,281 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 23:09:33 +0000
+Subject: [PATCH 11/23] amlogic: enigma2: e2cec for the Meson8
+
+There the CEC block sits in the always-on domain, with an interrupt of its own.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/Makefile |   5 +-
+ drivers/amlogic/enigma2/e2cec.c  | 151 +++++++++++++++++++++++--------
+ 2 files changed, 112 insertions(+), 44 deletions(-)
+
+diff --git a/drivers/amlogic/enigma2/Makefile b/drivers/amlogic/enigma2/Makefile
+index ca1933be..9fb9620c 100644
+--- a/drivers/amlogic/enigma2/Makefile
++++ b/drivers/amlogic/enigma2/Makefile
+@@ -3,10 +3,7 @@
+ ccflags-y += -Idrivers/media/dvb-core
+ 
+ obj-$(CONFIG_WETEK_SWDEMUX) += wetek-swdemux.o
+-obj-$(CONFIG_WETEK_E2STB) += e2stb.o e2osd.o dreamvideo.o dreamaudio.o
+-ifeq ($(CONFIG_ARCH_MESON6),y)
+-obj-$(CONFIG_WETEK_E2STB) += e2cec.o
+-endif
++obj-$(CONFIG_WETEK_E2STB) += e2stb.o e2osd.o e2cec.o dreamvideo.o dreamaudio.o
+ 
+ wetek-swdemux-y := swdmx.o vtuner.o csa.o
+ # built-in tuners
+diff --git a/drivers/amlogic/enigma2/e2cec.c b/drivers/amlogic/enigma2/e2cec.c
+index 28cc5deb..771e0ce5 100644
+--- a/drivers/amlogic/enigma2/e2cec.c
++++ b/drivers/amlogic/enigma2/e2cec.c
+@@ -34,11 +34,29 @@
+ #include <linux/amlogic/hdmi_tx/hdmi_info_global.h>
+ #include <linux/amlogic/hdmi_tx/hdmi_tx_module.h>
+ 
+-#define CEC_REG(reg)		(CEC0_BASE_ADDR + (reg))
++#ifdef CONFIG_ARCH_MESON8
++/* the block in the always-on domain, a new output mode does not touch it */
++extern unsigned long aocec_rd_reg(unsigned long addr);
++extern void aocec_wr_reg(unsigned long addr, unsigned long data);
++extern void cec_arbit_bit_time_set(unsigned bit_set, unsigned time_set, unsigned flag);
++#define cec_rd(reg)		aocec_rd_reg(reg)
++#define cec_wr(reg, val)	aocec_wr_reg(reg, val)
++#define CEC_IRQ			INT_AO_CEC
++/* of the interrupt registers: a message has come */
++#define CEC_RX_BIT		(1 << 2)
++#define CEC_INTR_BITS		(7 << 0)
++/* GPIOAO_12, the level of the CEC line */
++#define CEC_LINE_HIGH()		(aml_read_reg32(P_AO_GPIO_I) & (1 << 12))
++#else
++/* the block of the HDMI transmitter */
++#define cec_rd(reg)		hdmi_rd_reg(CEC0_BASE_ADDR + (reg))
++#define cec_wr(reg, val)	hdmi_wr_reg(CEC0_BASE_ADDR + (reg), val)
++#define CEC_IRQ			INT_HDMI_CEC
+ #define CEC_IRQ_BIT		(1 << 23)
+ #define CEC_PIN_BIT		(1 << 25)
+ /* GPIOC_23, the level of the CEC line */
+-#define CEC_LINE_BIT		(1 << 13)
++#define CEC_LINE_HIGH()		(aml_read_reg32(P_PREG_PAD_GPIO2_I) & (1 << 13))
++#endif
+ 
+ #define CEC_MAX_FRAME		16
+ #define CEC_BROADCAST		0xf
+@@ -105,28 +123,91 @@ static u16 e2cec_physical(void)
+ 	return (a->a & 0xf) << 12 | (a->b & 0xf) << 8 | (a->c & 0xf) << 4 | (a->d & 0xf);
+ }
+ 
++#ifdef CONFIG_ARCH_MESON8
++static void e2cec_pins(void)
++{
++	aml_set_reg32_bits(P_AO_RTI_PIN_MUX_REG, 0, 14, 1);	/* AO_PWM_C */
++	aml_set_reg32_bits(P_AO_RTI_PULL_UP_REG, 1, 12, 1);
++	aml_set_reg32_bits(P_AO_RTI_PIN_MUX_REG, 1, 17, 1);	/* AO_CEC */
++}
++
++static void e2cec_reset(void)
++{
++	aml_write_reg32(P_AO_CEC_GEN_CNTL, 1);
++	aml_set_reg32_bits(P_AO_CEC_GEN_CNTL, 1, 1, 1);
++	udelay(10);
++	aml_set_reg32_bits(P_AO_CEC_GEN_CNTL, 0, 0, 1);
++	cec_wr(CEC_TX_CLEAR_BUF, 1);
++	cec_wr(CEC_RX_CLEAR_BUF, 1);
++	cec_wr(CEC_TX_CLEAR_BUF, 0);
++	cec_wr(CEC_RX_CLEAR_BUF, 0);
++	cec_wr(CEC_LOGICAL_ADDR0, 0x10 | cec.logical);
++	/* the quiet time ahead of a frame: 3, 5 and 7 bits */
++	cec_arbit_bit_time_set(3, 0x118, 0);
++	cec_arbit_bit_time_set(5, 0x000, 0);
++	cec_arbit_bit_time_set(7, 0x2aa, 0);
++}
++
++static bool e2cec_lost(void)
++{
++	return cec_rd(CEC_LOGICAL_ADDR0) != (0x10 | cec.logical);
++}
++
++/* the transmitter is polled */
++static void e2cec_irq_enable(bool on)
++{
++	aml_write_reg32(P_AO_CEC_INTR_CLR, CEC_INTR_BITS);
++	aml_set_reg32_bits(P_AO_CEC_INTR_MASKN, on ? CEC_RX_BIT : 0, 0, 3);
++}
++
++static void e2cec_irq_ack(void)
++{
++	aml_write_reg32(P_AO_CEC_INTR_CLR, CEC_INTR_BITS);
++}
++#else
++static void e2cec_pins(void)
++{
++	aml_set_reg32_mask(P_PERIPHS_PIN_MUX_1, CEC_PIN_BIT);
++}
++
+ static void e2cec_reset(void)
+ {
+ 	aml_set_reg32_mask(P_HDMI_CTRL_PORT, 1 << 16);
+ 	hdmi_wr_reg(OTHER_BASE_ADDR + HDMI_OTHER_CTRL0, 0xc);
+-	hdmi_wr_reg(CEC_REG(CEC_TX_CLEAR_BUF), 1);
+-	hdmi_wr_reg(CEC_REG(CEC_RX_CLEAR_BUF), 1);
++	cec_wr(CEC_TX_CLEAR_BUF, 1);
++	cec_wr(CEC_RX_CLEAR_BUF, 1);
+ 	udelay(10);
+-	hdmi_wr_reg(CEC_REG(CEC_TX_CLEAR_BUF), 0);
+-	hdmi_wr_reg(CEC_REG(CEC_RX_CLEAR_BUF), 0);
++	cec_wr(CEC_TX_CLEAR_BUF, 0);
++	cec_wr(CEC_RX_CLEAR_BUF, 0);
+ 	hdmi_wr_reg(OTHER_BASE_ADDR + HDMI_OTHER_CTRL0, 0);
+ 	aml_clr_reg32_mask(P_HDMI_CTRL_PORT, 1 << 16);
+-	hdmi_wr_reg(CEC_REG(CEC_CLOCK_DIV_H), 0x00);
+-	hdmi_wr_reg(CEC_REG(CEC_CLOCK_DIV_L), 0xf0);
+-	hdmi_wr_reg(CEC_REG(CEC_LOGICAL_ADDR0), 0x10 | cec.logical);
++	cec_wr(CEC_CLOCK_DIV_H, 0x00);
++	cec_wr(CEC_CLOCK_DIV_L, 0xf0);
++	cec_wr(CEC_LOGICAL_ADDR0, 0x10 | cec.logical);
+ }
+ 
+ /* a new output mode resets the transmitter and the CEC block with it */
+ static bool e2cec_lost(void)
+ {
+-	return hdmi_rd_reg(CEC_REG(CEC_CLOCK_DIV_L)) != 0xf0 ||
+-	       hdmi_rd_reg(CEC_REG(CEC_LOGICAL_ADDR0)) != (0x10 | cec.logical);
++	return cec_rd(CEC_CLOCK_DIV_L) != 0xf0 ||
++	       cec_rd(CEC_LOGICAL_ADDR0) != (0x10 | cec.logical);
++}
++
++static void e2cec_irq_enable(bool on)
++{
++	aml_set_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_STAT_CLR, CEC_IRQ_BIT);
++	if (on) {
++		aml_clr_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_STAT_CLR, CEC_IRQ_BIT);
++		aml_set_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_MASK, CEC_IRQ_BIT);
++	} else {
++		aml_clr_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_MASK, CEC_IRQ_BIT);
++	}
++}
++
++static void e2cec_irq_ack(void)
++{
+ }
++#endif
+ 
+ static void e2cec_receive(void)
+ {
+@@ -136,23 +217,24 @@ static void e2cec_receive(void)
+ 	u8 header;
+ 
+ 	spin_lock_irqsave(&cec.lock, flags);
+-	status = hdmi_rd_reg(CEC_REG(CEC_RX_MSG_STATUS));
++	status = cec_rd(CEC_RX_MSG_STATUS);
+ 	if (status == RX_BUSY) {
+ 		spin_unlock_irqrestore(&cec.lock, flags);
+ 		return;
+ 	}
+ 	len = 0;
+-	if (status == RX_DONE && hdmi_rd_reg(CEC_REG(CEC_RX_NUM_MSG))) {
+-		len = hdmi_rd_reg(CEC_REG(CEC_RX_MSG_LENGTH)) + 1;
++	if (status == RX_DONE && cec_rd(CEC_RX_NUM_MSG)) {
++		len = cec_rd(CEC_RX_MSG_LENGTH) + 1;
+ 		len = min_t(unsigned int, len, CEC_MAX_FRAME);
+-		header = hdmi_rd_reg(CEC_REG(CEC_RX_MSG_0_HEADER));
++		header = cec_rd(CEC_RX_MSG_0_HEADER);
+ 		msg.address = header >> 4;
+ 		msg.length = len - 1;
+ 		for (i = 0; i < msg.length; i++)
+-			msg.data[i] = hdmi_rd_reg(CEC_REG(CEC_RX_MSG_1_OPCODE) + i);
++			msg.data[i] = cec_rd(CEC_RX_MSG_1_OPCODE + i);
+ 	}
+-	hdmi_wr_reg(CEC_REG(CEC_RX_MSG_CMD), RX_ACK_CURRENT);
+-	hdmi_wr_reg(CEC_REG(CEC_RX_MSG_CMD), RX_NO_OP);
++	cec_wr(CEC_RX_MSG_CMD, RX_ACK_CURRENT);
++	cec_wr(CEC_RX_MSG_CMD, RX_NO_OP);
++	e2cec_irq_ack();
+ 
+ 	/* a header alone only asks whether somebody has the address */
+ 	if (len > 1) {
+@@ -175,17 +257,6 @@ static irqreturn_t e2cec_irq(int irq, void *data)
+ 	return IRQ_HANDLED;
+ }
+ 
+-static void e2cec_irq_enable(bool on)
+-{
+-	aml_set_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_STAT_CLR, CEC_IRQ_BIT);
+-	if (on) {
+-		aml_clr_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_STAT_CLR, CEC_IRQ_BIT);
+-		aml_set_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_MASK, CEC_IRQ_BIT);
+-	} else {
+-		aml_clr_reg32_mask(P_SYS_CPU_0_IRQ_IN1_INTR_MASK, CEC_IRQ_BIT);
+-	}
+-}
+-
+ /* wait until nobody talks: false when the line stays busy */
+ static bool e2cec_quiet(void)
+ {
+@@ -196,8 +267,8 @@ static bool e2cec_quiet(void)
+ 		if (time_after(jiffies, end))
+ 			return false;
+ 		usleep_range(1000, 1200);
+-		if (aml_read_reg32(P_PREG_PAD_GPIO2_I) & CEC_LINE_BIT &&
+-		    hdmi_rd_reg(CEC_REG(CEC_RX_MSG_STATUS)) != RX_BUSY)
++		if (CEC_LINE_HIGH() &&
++		    cec_rd(CEC_RX_MSG_STATUS) != RX_BUSY)
+ 			quiet++;
+ 		else
+ 			quiet = 0;
+@@ -214,20 +285,20 @@ static bool e2cec_transmit(const u8 *frame, unsigned int len)
+ 	if (!e2cec_quiet())
+ 		return false;
+ 	for (i = 0; i < len; i++)
+-		hdmi_wr_reg(CEC_REG(CEC_TX_MSG_0_HEADER) + i, frame[i]);
+-	hdmi_wr_reg(CEC_REG(CEC_TX_MSG_LENGTH), len - 1);
+-	hdmi_wr_reg(CEC_REG(CEC_TX_MSG_CMD), TX_REQ_CURRENT);
++		cec_wr(CEC_TX_MSG_0_HEADER + i, frame[i]);
++	cec_wr(CEC_TX_MSG_LENGTH, len - 1);
++	cec_wr(CEC_TX_MSG_CMD, TX_REQ_CURRENT);
+ 
+ 	msleep(CEC_FRAME_MS(len) - 10);
+ 	end = jiffies + msecs_to_jiffies(CEC_FRAME_MS(len));
+ 	do {
+ 		usleep_range(2000, 3000);
+-		status = hdmi_rd_reg(CEC_REG(CEC_TX_MSG_STATUS));
++		status = cec_rd(CEC_TX_MSG_STATUS);
+ 	} while (status != TX_DONE && status != TX_ERROR && time_before(jiffies, end));
+ 
+ 	if (status != TX_DONE)
+-		hdmi_wr_reg(CEC_REG(CEC_TX_MSG_CMD), TX_ABORT);
+-	hdmi_wr_reg(CEC_REG(CEC_TX_MSG_CMD), TX_NO_OP);
++		cec_wr(CEC_TX_MSG_CMD, TX_ABORT);
++	cec_wr(CEC_TX_MSG_CMD, TX_NO_OP);
+ 	if (debug)
+ 		pr_info("e2cec: to %x: %*ph, status %u\n", frame[0] & 0xf,
+ 			(int)len, frame, status);
+@@ -306,7 +377,7 @@ static int e2cec_open(struct inode *inode, struct file *file)
+ 
+ 	if (test_and_set_bit(0, &cec.in_use))
+ 		return -EBUSY;
+-	ret = request_irq(INT_HDMI_CEC, e2cec_irq, IRQF_SHARED, "hdmi_cec", &cec);
++	ret = request_irq(CEC_IRQ, e2cec_irq, IRQF_SHARED, "hdmi_cec", &cec);
+ 	if (ret) {
+ 		clear_bit(0, &cec.in_use);
+ 		return ret;
+@@ -316,7 +387,7 @@ static int e2cec_open(struct inode *inode, struct file *file)
+ 	cec.left = 0;
+ 
+ 	mutex_lock(&cec.hw);
+-	aml_set_reg32_mask(P_PERIPHS_PIN_MUX_1, CEC_PIN_BIT);
++	e2cec_pins();
+ 	/* the check claims the address, which takes a moment */
+ 	cec.physical = CEC_NO_ADDRESS;
+ 	cec.logical = CEC_BROADCAST;
+@@ -334,7 +405,7 @@ static int e2cec_release(struct inode *inode, struct file *file)
+ 	flush_work(&cec.send);
+ 	cancel_delayed_work_sync(&cec.check);
+ 	e2cec_irq_enable(false);
+-	free_irq(INT_HDMI_CEC, &cec);
++	free_irq(CEC_IRQ, &cec);
+ 	clear_bit(0, &cec.in_use);
+ 	return 0;
+ }

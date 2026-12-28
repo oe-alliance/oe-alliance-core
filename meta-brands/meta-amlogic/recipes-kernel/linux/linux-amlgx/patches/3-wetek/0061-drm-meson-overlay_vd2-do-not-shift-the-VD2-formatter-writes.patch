@@ -1,0 +1,51 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 08:00:00 +0000
+Subject: [PATCH] drm/meson: overlay_vd2: do not shift the VD2 formatter writes
+
+With overlay_vd2 the video plane registers are written with viu_offset
+set to the distance from VD1 to VD2, so VIU_VD1_FMT_CTRL and
+VIU_VD1_FMT_W already land on the VD2 formatter. The two extra writes
+meant for VIU_VD2_FMT_CTRL/W were shifted by the same offset and hit
+0x1aa8 and 0x1aa9. 0x1aa8 is VD2_IF0_GEN_REG3: bits 9:8 of the chroma
+formatter value (0x0e11/0x0a11 for NV12 fields) put VD2 into 10 bit 4:4:4
+mode and the picture turned into noise.
+
+Write the VD2 formatter copies only when VD1 scans out, and without the
+offset.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/gpu/drm/meson/meson_crtc.c
++++ b/drivers/gpu/drm/meson/meson_crtc.c
+@@ -641,15 +641,23 @@
+ 			writel_relaxed(priv->viu.viu_vd1_fmt_ctrl,
+ 					priv->io_base + meson_crtc->viu_offset +
+ 					_REG(VIU_VD1_FMT_CTRL));
+-			writel_relaxed(priv->viu.viu_vd1_fmt_ctrl,
+-					priv->io_base + meson_crtc->viu_offset +
+-					_REG(VIU_VD2_FMT_CTRL));
+ 			writel_relaxed(priv->viu.viu_vd1_fmt_w,
+ 					priv->io_base + meson_crtc->viu_offset +
+ 					_REG(VIU_VD1_FMT_W));
+-			writel_relaxed(priv->viu.viu_vd1_fmt_w,
+-					priv->io_base + meson_crtc->viu_offset +
+-					_REG(VIU_VD2_FMT_W));
++			/*
++			 * With overlay_vd2 the writes above already land on
++			 * the VD2 formatter; shifted once more, these two
++			 * would hit VD2_IF0_GEN_REG3 (0x1aa8, the bit mode of
++			 * VD2) and the register behind it.
++			 */
++			if (!priv->viu.vd2_overlay) {
++				writel_relaxed(priv->viu.viu_vd1_fmt_ctrl,
++					       priv->io_base +
++					       _REG(VIU_VD2_FMT_CTRL));
++				writel_relaxed(priv->viu.viu_vd1_fmt_w,
++					       priv->io_base +
++					       _REG(VIU_VD2_FMT_W));
++			}
+ 
+ 			writel_relaxed(priv->viu.vd1_range_map_y,
+ 					priv->io_base + meson_crtc->viu_offset +

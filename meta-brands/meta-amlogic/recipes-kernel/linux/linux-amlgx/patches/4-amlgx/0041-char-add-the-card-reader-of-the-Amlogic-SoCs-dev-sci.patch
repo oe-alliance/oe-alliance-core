@@ -1,0 +1,924 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 20:48:53 +0000
+Subject: [PATCH 41/42] char: add the card reader of the Amlogic SoCs,
+ /dev/sci0
+
+The ISO 7816 controller, with the interface the readers of Enigma2 boxes have for softcams. After the driver of the vendor kernel and what was learned with the Amiko A3 (Meson6): the interrupt handler clears the events before it empties the FIFO, the answer to a reset comes at 372 clocks a bit whatever was set before, and cards of the inverse convention are turned in software.
+
+The interrupt is GIC_SPI 37: the 69 of the vendor device tree counts from the start of the GIC.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/amlogic/meson-gxl.dtsi |  10 +
+ drivers/char/Kconfig                       |  11 +
+ drivers/char/Makefile                      |   1 +
+ drivers/char/meson-sci.c                   | 804 +++++++++++++++++++++
+ drivers/pinctrl/meson/pinctrl-meson-gxl.c  |  10 +
+ 5 files changed, 836 insertions(+)
+ create mode 100644 drivers/char/meson-sci.c
+
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxl.dtsi b/arch/arm64/boot/dts/amlogic/meson-gxl.dtsi
+index 321f53e..3bd5c97 100644
+--- a/arch/arm64/boot/dts/amlogic/meson-gxl.dtsi
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl.dtsi
+@@ -638,6 +638,16 @@
+ 			};
+ 		};
+ 
++		/* the card reader (ISO 7816) */
++		iso7816_pins: iso7816 {
++			mux {
++				groups = "iso7816_clk",
++				      "iso7816_data";
++				function = "iso7816";
++				bias-pull-up;
++			};
++		};
++
+ 		i2c_c_pins: i2c_c {
+ 			mux {
+ 				groups = "i2c_sck_c",
+diff --git a/drivers/char/Kconfig b/drivers/char/Kconfig
+index 9865227..44fd291 100644
+--- a/drivers/char/Kconfig
++++ b/drivers/char/Kconfig
+@@ -7,6 +7,17 @@ menu "Character devices"
+ 
+ source "drivers/tty/Kconfig"
+ 
++config MESON_SCI
++	tristate "Amlogic Meson card reader (/dev/sci0)"
++	depends on ARCH_MESON || COMPILE_TEST
++	depends on HAS_IOMEM && COMMON_CLK
++	help
++	  The ISO 7816 controller of the Amlogic SoCs with the card reader of
++	  Enigma2 boxes, for softcams.
++
++	  To compile this driver as a module, choose M here: the module will be
++	  called meson-sci.
++
+ config TTY_PRINTK
+ 	tristate "TTY driver to output user messages via printk"
+ 	depends on EXPERT && TTY
+diff --git a/drivers/char/Makefile b/drivers/char/Makefile
+index a46d7bf..bc1e065 100644
+--- a/drivers/char/Makefile
++++ b/drivers/char/Makefile
+@@ -41,3 +41,4 @@ obj-$(CONFIG_PS3_FLASH)		+= ps3flash.o
+ obj-$(CONFIG_XILLYBUS_CLASS)	+= xillybus/
+ obj-$(CONFIG_POWERNV_OP_PANEL)	+= powernv-op-panel.o
+ obj-$(CONFIG_ADI)		+= adi.o
++obj-$(CONFIG_MESON_SCI)		+= meson-sci.o
+diff --git a/drivers/char/meson-sci.c b/drivers/char/meson-sci.c
+new file mode 100644
+index 0000000..2779550
+--- /dev/null
++++ b/drivers/char/meson-sci.c
+@@ -0,0 +1,804 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Card reader of the Amlogic Meson SoCs (S905, S905X/D, S912): the ISO 7816
++ * controller, with the power, the reset and the detection of the card on GPIOs.
++ *
++ * /dev/sci0 is what Enigma2 boxes have for their reader ("internal" for a softcam):
++ * the parameters and the reset by ioctl, the answer to the reset and the data by
++ * read() and write().
++ */
++#include <linux/bitfield.h>
++#include <linux/bitrev.h>
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/kfifo.h>
++#include <linux/log2.h>
++#include <linux/math64.h>
++#include <linux/miscdevice.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/poll.h>
++#include <linux/spinlock.h>
++#include <linux/termios.h>
++#include <linux/uaccess.h>
++
++#define SCI_REG0		0x00
++#define  REG0_ETU_DIVIDER	GENMASK(15, 0)
++#define  REG0_FIRST_ETU		GENMASK(18, 16)
++#define  REG0_ENABLE		BIT(19)
++#define  REG0_RX_THRESHOLD	GENMASK(23, 20)
++#define  REG0_CLK_EN		BIT(24)
++#define  REG0_RST_LEVEL		BIT(26)
++#define  REG0_START_ATR		BIT(27)
++#define  REG0_CARD_DETECT	BIT(30)
++#define  REG0_START_ATR_EN	BIT(31)
++#define SCI_REG1		0x04
++#define  REG1_ATR_FINAL		GENMASK(15, 0)
++#define  REG1_ATR_HOLDOFF	GENMASK(23, 16)
++#define  REG1_ATR_CLK_MUX	GENMASK(26, 24)
++#define  REG1_ATR_HOLDOFF_EN	BIT(27)
++#define SCI_REG2		0x08
++#define  REG2_TX_PARITY		BIT(2)
++#define  REG2_TX_RETRIES	GENMASK(5, 3)
++#define  REG2_TX_REPEAT_DIS	BIT(6)
++#define  REG2_RX_NO_PARITY	BIT(10)
++#define  REG2_CLK_DIVIDER	GENMASK(19, 12)
++#define  REG2_DETECT_FILTER	GENMASK(22, 20)
++#define  REG2_IO_FILTER		GENMASK(25, 23)
++#define  REG2_RESERVED		BIT(29)
++#define SCI_STATUS		0x0c
++#define  STATUS_RX_EMPTY	BIT(20)
++#define  STATUS_TX_EMPTY	BIT(26)
++#define  STATUS_TX_FULL		BIT(27)
++#define SCI_INTR		0x10
++#define  INTR_EVENTS		GENMASK(9, 0)	/* written as one: cleared */
++#define  INTR_RX_MASK		BIT(16)		/* set: enabled */
++#define  INTR_TX_MASK		BIT(17)
++#define SCI_REG5		0x14
++#define  REG5_BWT_BASE		GENMASK(15, 0)
++#define  REG5_CWT_EN		BIT(17)
++#define SCI_REG6		0x18
++#define  REG6_EXTRA_GUARD	GENMASK(7, 0)
++#define  REG6_CWI		GENMASK(11, 8)
++#define  REG6_BGT		GENMASK(19, 12)
++#define  REG6_BWI		GENMASK(23, 20)
++#define SCI_FIFO		0x1c
++
++#define ETU_CLOCK_KHZ		24000	/* the crystal, for the bit rate */
++#define CARD_CLOCK_KHZ		500000	/* fclk_div4, for the clock of the card */
++
++#define DEFAULT_MHZ		4
++#define DEFAULT_ETU		372
++#define DEFAULT_CWI		13
++#define DEFAULT_BWI		4
++#define DEFAULT_BGT		22
++
++#define FIFO_SIZE		1024
++#define ATR_SIZE		33
++
++/* the interface */
++struct sci_parameters {
++	__u8 protocol;		/* 0, 1, or 14 */
++	__u8 reserved[3];
++	__u32 mhz;		/* clock of the card */
++	__u32 etu;		/* clock cycles for a bit */
++	__u32 wwt, cwt, bwt, egt, clock_stop;
++	__u8 check, p, i, u;
++};
++
++#define SCI_RESET		_IOW('s', 1, __u32)
++#define SCI_SET_PARAMETERS	_IOW('s', 4, struct sci_parameters)
++#define SCI_GET_PARAMETERS	_IOW('s', 5, struct sci_parameters)
++#define SCI_CARD_PRESENT	_IOW('s', 8, __u32)
++#define SCI_CARD_ACTIVATED	_IOW('s', 9, __u32)
++#define SCI_DEACTIVATE		_IOW('s', 10, __u32)
++#define SCI_SET_ATR_READY	_IOW('s', 11, __u32)
++#define SCI_GET_ATR_STATUS	_IOW('s', 12, __u32)
++
++struct meson_sci {
++	struct device *dev;
++	void __iomem *regs;
++	struct gpio_desc *power;
++	struct gpio_desc *voltage;	/* set: 5 V */
++	struct gpio_desc *reset;
++	struct gpio_desc *detect;
++	struct miscdevice misc;
++
++	struct mutex lock;		/* of the calls */
++	bool used;
++	bool active;			/* the card has power */
++	struct sci_parameters params;
++	unsigned int cwi, bwi;
++
++	spinlock_t slock;		/* of the registers and what follows */
++	DECLARE_KFIFO(rx, u8, FIFO_SIZE);
++	DECLARE_KFIFO(tx, u8, FIFO_SIZE);
++	wait_queue_head_t rx_wait, tx_wait;
++	bool raw;			/* the start of the answer to a reset */
++	bool inverse;			/* inverse convention */
++
++	u8 atr[ATR_SIZE];
++	unsigned int atr_len, atr_read;
++	int atr_error;
++	bool reset_ok, atr_ready;
++};
++
++static u32 sci_get(struct meson_sci *sci, u32 reg)
++{
++	return readl(sci->regs + reg);
++}
++
++static void sci_put(struct meson_sci *sci, u32 reg, u32 val)
++{
++	writel(val, sci->regs + reg);
++}
++
++static u8 sci_convention(struct meson_sci *sci, u8 byte)
++{
++	return sci->inverse && !sci->raw ? ~bitrev8(byte) : byte;
++}
++
++static bool sci_present(struct meson_sci *sci)
++{
++	if (sci->detect)
++		return gpiod_get_value(sci->detect);
++	return sci_get(sci, SCI_REG0) & REG0_CARD_DETECT;
++}
++
++/* slock held: fetch what the card has sent */
++static bool sci_receive(struct meson_sci *sci)
++{
++	bool any = false;
++
++	while (!(sci_get(sci, SCI_STATUS) & STATUS_RX_EMPTY)) {
++		u8 byte = sci_get(sci, SCI_FIFO);
++
++		kfifo_put(&sci->rx, sci_convention(sci, byte));
++		any = true;
++	}
++	return any;
++}
++
++/* also looks into the controller, in case an interrupt got lost */
++static bool sci_fetch(struct meson_sci *sci)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&sci->slock, flags);
++	if (sci->active)
++		sci_receive(sci);
++	spin_unlock_irqrestore(&sci->slock, flags);
++	return !kfifo_is_empty(&sci->rx);
++}
++
++/* slock held: false when all is sent or in the FIFO of the controller */
++static bool sci_transmit(struct meson_sci *sci)
++{
++	u8 byte;
++
++	while (!(sci_get(sci, SCI_STATUS) & STATUS_TX_FULL)) {
++		if (!kfifo_get(&sci->tx, &byte))
++			return false;
++		sci_put(sci, SCI_FIFO, sci_convention(sci, byte));
++	}
++	return !kfifo_is_empty(&sci->tx);
++}
++
++static irqreturn_t sci_irq(int irq, void *data)
++{
++	struct meson_sci *sci = data;
++	unsigned long flags;
++	bool received;
++	u32 intr;
++
++	spin_lock_irqsave(&sci->slock, flags);
++	intr = sci_get(sci, SCI_INTR);
++	if (!(intr & INTR_EVENTS)) {
++		spin_unlock_irqrestore(&sci->slock, flags);
++		return IRQ_NONE;
++	}
++	/*
++	 * Clear the events first and look at the FIFO then: a byte that comes
++	 * in between is not lost. The receiver tells of data only when its mask
++	 * goes on, so that is off meanwhile.
++	 */
++	intr &= ~INTR_EVENTS;
++	sci_put(sci, SCI_INTR, (intr & ~INTR_RX_MASK) | INTR_EVENTS);
++	received = sci_receive(sci);
++	if (intr & INTR_TX_MASK) {
++		if (!sci_transmit(sci))
++			intr = (intr & ~INTR_TX_MASK) | INTR_RX_MASK;
++		wake_up_interruptible(&sci->tx_wait);
++	}
++	sci_put(sci, SCI_INTR, intr);
++	if (intr & INTR_RX_MASK)
++		received |= sci_receive(sci);
++	if (received)
++		wake_up_interruptible(&sci->rx_wait);
++	spin_unlock_irqrestore(&sci->slock, flags);
++	return IRQ_HANDLED;
++}
++
++static void sci_interrupts(struct meson_sci *sci, u32 mask, u32 on)
++{
++	unsigned long flags;
++	u32 intr;
++
++	spin_lock_irqsave(&sci->slock, flags);
++	intr = sci_get(sci, SCI_INTR) & ~(INTR_EVENTS | mask);
++	sci_put(sci, SCI_INTR, intr | on | INTR_EVENTS);
++	spin_unlock_irqrestore(&sci->slock, flags);
++}
++
++static void sci_clear_fifos(struct meson_sci *sci, bool rx, bool tx)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&sci->slock, flags);
++	if (rx) {
++		if (sci->active)
++			sci_receive(sci);
++		kfifo_reset(&sci->rx);
++	}
++	if (tx)
++		kfifo_reset(&sci->tx);
++	spin_unlock_irqrestore(&sci->slock, flags);
++}
++
++static void sci_timing(struct meson_sci *sci)
++{
++	const struct sci_parameters *p = &sci->params;
++	u32 val;
++
++	val = sci_get(sci, SCI_REG0) & ~REG0_ETU_DIVIDER;
++	sci_put(sci, SCI_REG0, val |
++		FIELD_PREP(REG0_ETU_DIVIDER,
++			   ETU_CLOCK_KHZ * p->etu / (p->mhz * 1000) - 1));
++	/*
++	 * The parity of the bits as they are on the line is odd with the
++	 * inverse convention.
++	 */
++	sci_put(sci, SCI_REG2, REG2_RESERVED | REG2_RX_NO_PARITY |
++		REG2_TX_REPEAT_DIS | FIELD_PREP(REG2_TX_RETRIES, 1) |
++		(sci->inverse ? REG2_TX_PARITY : 0) |
++		FIELD_PREP(REG2_CLK_DIVIDER,
++			   CARD_CLOCK_KHZ / (p->mhz * 1000) - 1) |
++		FIELD_PREP(REG2_DETECT_FILTER, 3) |
++		FIELD_PREP(REG2_IO_FILTER, 3));
++	sci_put(sci, SCI_REG5, FIELD_PREP(REG5_BWT_BASE, 999) | REG5_CWT_EN);
++	sci_put(sci, SCI_REG6, FIELD_PREP(REG6_EXTRA_GUARD, p->egt) |
++		FIELD_PREP(REG6_CWI, sci->cwi) | FIELD_PREP(REG6_BWI, sci->bwi) |
++		FIELD_PREP(REG6_BGT, DEFAULT_BGT - 2));
++}
++
++static void sci_deactivate(struct meson_sci *sci)
++{
++	if (!sci->active)
++		return;
++	gpiod_set_value_cansleep(sci->reset, 1);
++	sci_interrupts(sci, INTR_RX_MASK | INTR_TX_MASK, 0);
++	sci_put(sci, SCI_REG0, (sci_get(sci, SCI_REG0) &
++				~(REG0_CLK_EN | REG0_START_ATR |
++				  REG0_START_ATR_EN | REG0_RST_LEVEL)) |
++		REG0_ENABLE);
++	usleep_range(200, 300);
++	gpiod_set_value_cansleep(sci->power, 0);
++	sci->active = false;
++	sci->reset_ok = false;
++	sci->atr_ready = false;
++	sci_clear_fifos(sci, true, true);
++}
++
++/* power, then the clock; the card stays in reset */
++static void sci_activate(struct meson_sci *sci)
++{
++	gpiod_set_value_cansleep(sci->reset, 1);
++	gpiod_set_value_cansleep(sci->power, 1);
++	usleep_range(2000, 3000);
++	sci_put(sci, SCI_REG0, REG0_ENABLE | FIELD_PREP(REG0_RX_THRESHOLD, 1) |
++		FIELD_PREP(REG0_FIRST_ETU, 5));
++	sci_put(sci, SCI_REG1, FIELD_PREP(REG1_ATR_FINAL, 40000) |
++		FIELD_PREP(REG1_ATR_HOLDOFF, 255) |
++		FIELD_PREP(REG1_ATR_CLK_MUX, 4) | REG1_ATR_HOLDOFF_EN);
++	sci_timing(sci);
++	sci->active = true;
++	sci_put(sci, SCI_REG0, (sci_get(sci, SCI_REG0) & ~REG0_ENABLE) |
++		REG0_CLK_EN);
++	usleep_range(2000, 3000);	/* at least 400 clock cycles */
++}
++
++/* the next bytes of the answer to the reset */
++static int sci_atr_bytes(struct meson_sci *sci, unsigned int count)
++{
++	unsigned int got, tries;
++
++	if (sci->atr_len + count > ATR_SIZE)
++		return -EBADMSG;
++	while (count) {
++		for (tries = 600; !sci_fetch(sci); tries--) {
++			if (!tries)
++				return -ETIMEDOUT;
++			usleep_range(2000, 2500);
++		}
++		got = kfifo_out_spinlocked(&sci->rx, sci->atr + sci->atr_len,
++					   count, &sci->slock);
++		sci->atr_len += got;
++		count -= got;
++	}
++	return 0;
++}
++
++static int sci_read_answer(struct meson_sci *sci)
++{
++	unsigned int history, tail = 0;
++	u8 format;
++	int ret;
++
++	sci->atr_len = 0;
++	ret = sci_atr_bytes(sci, 1);
++	if (ret)
++		return ret;
++	/* the first byte tells how the bits are to be read */
++	if (sci->atr[0] == 0x03) {
++		sci->atr[0] = 0x3f;
++		sci->inverse = true;
++	} else if (sci->atr[0] == 0x3f) {
++		sci->inverse = true;
++	} else if (sci->atr[0] != 0x3b) {
++		return -EBADMSG;
++	}
++	ret = sci_atr_bytes(sci, 1);
++	if (ret)
++		return ret;
++	if (sci->inverse)
++		sci->atr[1] = ~bitrev8(sci->atr[1]);
++	format = sci->atr[1];
++	history = format & 0x0f;
++	for (;;) {
++		unsigned int i, first = sci->atr_len;
++
++		ret = sci_atr_bytes(sci, hweight8(format & 0xf0));
++		if (ret)
++			return ret;
++		for (i = first; sci->inverse && i < sci->atr_len; i++)
++			sci->atr[i] = ~bitrev8(sci->atr[i]);
++		if (!(format & 0x80))
++			break;
++		format = sci->atr[sci->atr_len - 1];
++		if (format & 0x0f)
++			tail = 1;	/* not T=0 only: a check byte follows */
++	}
++	/* a card may leave out the last bytes */
++	{
++		unsigned int i, first = sci->atr_len;
++
++		sci_atr_bytes(sci, history + tail);
++		for (i = first; sci->inverse && i < sci->atr_len; i++)
++			sci->atr[i] = ~bitrev8(sci->atr[i]);
++	}
++	return 0;
++}
++
++static int sci_reset(struct meson_sci *sci)
++{
++	int ret;
++
++	sci_deactivate(sci);
++	if (!sci_present(sci))
++		return -ENODEV;
++	msleep(20);
++
++	/* every card answers with 372 clock cycles for a bit */
++	sci->params.etu = DEFAULT_ETU;
++	sci->params.egt = 0;
++	sci->inverse = false;
++	sci->raw = true;
++	sci_activate(sci);
++	sci_clear_fifos(sci, true, true);
++	sci_put(sci, SCI_REG0, sci_get(sci, SCI_REG0) | REG0_ENABLE |
++		REG0_START_ATR | REG0_START_ATR_EN | REG0_RST_LEVEL);
++	gpiod_set_value_cansleep(sci->reset, 0);
++	sci_interrupts(sci, INTR_TX_MASK, INTR_RX_MASK);
++	ret = sci_read_answer(sci);
++	sci->raw = false;
++	sci_put(sci, SCI_REG0, sci_get(sci, SCI_REG0) &
++		~(REG0_START_ATR | REG0_START_ATR_EN));
++	dev_dbg(sci->dev, "answer to the reset: %d, %u bytes, %s convention\n",
++		ret, sci->atr_len, sci->inverse ? "inverse" : "direct");
++	/*
++	 * The reset itself went well. The caller waits for the answer with
++	 * poll() and tries again when there is none.
++	 */
++	sci->atr_error = ret;
++	sci->atr_read = 0;
++	if (ret) {
++		sci->atr_len = 0;
++	} else {
++		sci_timing(sci);
++		sci->reset_ok = true;
++	}
++	wake_up_interruptible(&sci->rx_wait);
++	return 0;
++}
++
++static int sci_set_parameters(struct meson_sci *sci,
++			      const struct sci_parameters *p)
++{
++	unsigned int cwi = DEFAULT_CWI, bwi = DEFAULT_BWI;
++	u64 blocks;
++
++	/*
++	 * The waiting time for a work byte is the timeout of the caller's
++	 * poll().
++	 */
++	if (p->protocol != 0 && p->protocol != 1 && p->protocol != 14)
++		return -EOPNOTSUPP;
++	if (p->clock_stop || p->check || p->u)
++		return -EOPNOTSUPP;
++	if (p->mhz < DIV_ROUND_UP(CARD_CLOCK_KHZ, 256 * 1000) || p->mhz > 10 ||
++	    p->etu < 8 || p->etu > 4095 || p->egt > 255)
++		return -ERANGE;
++	if (p->protocol == 1 && p->cwt) {
++		if (p->cwt < 12 || p->cwt > 11 + (1 << 15))
++			return -ERANGE;
++		cwi = ilog2(roundup_pow_of_two(p->cwt - 11));
++	}
++	if (p->protocol == 1 && p->bwt) {
++		if (p->bwt < 12)
++			return -ERANGE;
++		blocks = div_u64((u64)(p->bwt - 11) * p->etu + 480 * 372,
++				 960 * 372);
++		if (blocks > 1 << 15)
++			return -ERANGE;
++		bwi = ilog2(roundup_pow_of_two(max_t(u32, blocks, 1)));
++	}
++	sci->params = *p;
++	sci->cwi = cwi;
++	sci->bwi = bwi;
++	if (sci->active)
++		sci_timing(sci);
++	return 0;
++}
++
++static int sci_flush(struct meson_sci *sci, unsigned long which)
++{
++	if (which != TCIFLUSH && which != TCOFLUSH && which != TCIOFLUSH)
++		return -EINVAL;
++	/* what is in the controller cannot be taken back */
++	if (which != TCIFLUSH && sci->active &&
++	    !(sci_get(sci, SCI_STATUS) & STATUS_TX_EMPTY))
++		return -EBUSY;
++	sci_clear_fifos(sci, which != TCOFLUSH, which != TCIFLUSH);
++	if (which != TCOFLUSH)
++		sci->atr_read = sci->atr_len;
++	return 0;
++}
++
++static long sci_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct meson_sci *sci = file->private_data;
++	void __user *user = (void __user *)arg;
++	struct sci_parameters params;
++	bool present;
++	int ret;
++
++	ret = mutex_lock_interruptible(&sci->lock);
++	if (ret)
++		return ret;
++	present = sci_present(sci);
++	if (!present || cmd == SCI_RESET || cmd == SCI_DEACTIVATE) {
++		sci->atr_len = 0;
++		sci->atr_read = 0;
++		sci->atr_error = 0;
++		sci->reset_ok = false;
++		sci->atr_ready = false;
++	}
++	if (!present)
++		sci_deactivate(sci);
++
++	switch (cmd) {
++	case TCFLSH:
++		ret = sci_flush(sci, arg);
++		break;
++	case SCI_CARD_PRESENT:
++		ret = put_user((u32)present, (u32 __user *)user);
++		break;
++	case SCI_CARD_ACTIVATED:
++		ret = put_user((u32)sci->reset_ok, (u32 __user *)user);
++		break;
++	case SCI_SET_PARAMETERS:
++		if (copy_from_user(&params, user, sizeof(params)))
++			ret = -EFAULT;
++		else
++			ret = sci_set_parameters(sci, &params);
++		break;
++	case SCI_GET_PARAMETERS:
++		if (copy_to_user(user, &sci->params, sizeof(params)))
++			ret = -EFAULT;
++		break;
++	case SCI_RESET:
++		ret = sci_reset(sci);
++		break;
++	case SCI_SET_ATR_READY:
++		if (sci->reset_ok)
++			sci->atr_ready = true;
++		else
++			ret = -EIO;
++		break;
++	case SCI_GET_ATR_STATUS:
++		ret = put_user((u32)sci->atr_ready, (u32 __user *)user);
++		break;
++	case SCI_DEACTIVATE:
++		sci_deactivate(sci);
++		break;
++	default:
++		ret = -ENOTTY;
++	}
++	mutex_unlock(&sci->lock);
++	return ret;
++}
++
++static bool sci_readable(struct meson_sci *sci)
++{
++	if (sci->atr_error || sci->atr_read < sci->atr_len)
++		return true;
++	return sci_fetch(sci);
++}
++
++static ssize_t sci_read(struct file *file, char __user *buf, size_t size,
++			loff_t *pos)
++{
++	struct meson_sci *sci = file->private_data;
++	unsigned int count;
++	int ret;
++
++	if (!size)
++		return 0;
++	ret = mutex_lock_interruptible(&sci->lock);
++	if (ret)
++		return ret;
++	while (!sci_readable(sci)) {
++		mutex_unlock(&sci->lock);
++		if (file->f_flags & O_NONBLOCK)
++			return -EAGAIN;
++		if (!sci_present(sci))
++			return -ENODEV;
++		ret = wait_event_interruptible_timeout(sci->rx_wait,
++						       sci_readable(sci), HZ);
++		if (ret < 0)
++			return ret;
++		ret = mutex_lock_interruptible(&sci->lock);
++		if (ret)
++			return ret;
++	}
++	if (sci->atr_error) {
++		ret = sci->atr_error;
++	} else if (sci->atr_read < sci->atr_len) {
++		count = min_t(size_t, size, sci->atr_len - sci->atr_read);
++		if (copy_to_user(buf, sci->atr + sci->atr_read, count)) {
++			ret = -EFAULT;
++		} else {
++			sci->atr_read += count;
++			ret = count;
++		}
++	} else {
++		/* one reader: needs no lock against the interrupt */
++		ret = kfifo_to_user(&sci->rx, buf, size, &count);
++		if (!ret)
++			ret = count;
++	}
++	mutex_unlock(&sci->lock);
++	return ret;
++}
++
++static ssize_t sci_write(struct file *file, const char __user *buf, size_t size,
++			 loff_t *pos)
++{
++	struct meson_sci *sci = file->private_data;
++	unsigned long flags;
++	unsigned int count;
++	int ret;
++
++	if (!size)
++		return 0;
++	ret = mutex_lock_interruptible(&sci->lock);
++	if (ret)
++		return ret;
++	while (kfifo_is_full(&sci->tx)) {
++		mutex_unlock(&sci->lock);
++		if (file->f_flags & O_NONBLOCK)
++			return -EAGAIN;
++		ret = wait_event_interruptible(sci->tx_wait,
++					       !kfifo_is_full(&sci->tx));
++		if (ret)
++			return ret;
++		ret = mutex_lock_interruptible(&sci->lock);
++		if (ret)
++			return ret;
++	}
++	if (!sci->active) {
++		ret = sci_present(sci) ? -EIO : -ENODEV;
++	} else {
++		ret = kfifo_from_user(&sci->tx, buf, size, &count);
++		if (!ret) {
++			ret = count;
++			/* the interrupt goes on with what does not fit */
++			spin_lock_irqsave(&sci->slock, flags);
++			if (sci_transmit(sci))
++				sci_put(sci, SCI_INTR,
++					(sci_get(sci, SCI_INTR) & ~INTR_EVENTS) |
++					INTR_TX_MASK);
++			spin_unlock_irqrestore(&sci->slock, flags);
++		}
++	}
++	mutex_unlock(&sci->lock);
++	return ret;
++}
++
++static __poll_t sci_poll(struct file *file, poll_table *wait)
++{
++	struct meson_sci *sci = file->private_data;
++	__poll_t mask = 0;
++
++	poll_wait(file, &sci->rx_wait, wait);
++	poll_wait(file, &sci->tx_wait, wait);
++	if (sci_readable(sci))
++		mask |= EPOLLIN | EPOLLRDNORM;
++	if (!kfifo_is_full(&sci->tx))
++		mask |= EPOLLOUT | EPOLLWRNORM;
++	if (!sci_present(sci) || sci->atr_error)
++		mask |= EPOLLERR;
++	return mask;
++}
++
++static int sci_open(struct inode *inode, struct file *file)
++{
++	struct meson_sci *sci = container_of(file->private_data,
++					     struct meson_sci, misc);
++	int ret;
++
++	ret = mutex_lock_interruptible(&sci->lock);
++	if (ret)
++		return ret;
++	if (sci->used) {
++		ret = -EBUSY;
++	} else {
++		sci->used = true;
++		sci->params = (struct sci_parameters){
++			.mhz = DEFAULT_MHZ,
++			.etu = DEFAULT_ETU,
++		};
++		sci->cwi = DEFAULT_CWI;
++		sci->bwi = DEFAULT_BWI;
++		sci->atr_len = 0;
++		sci->atr_read = 0;
++		sci->atr_error = 0;
++		file->private_data = sci;
++	}
++	mutex_unlock(&sci->lock);
++	return ret;
++}
++
++static int sci_release(struct inode *inode, struct file *file)
++{
++	struct meson_sci *sci = file->private_data;
++
++	mutex_lock(&sci->lock);
++	sci_deactivate(sci);
++	sci->used = false;
++	mutex_unlock(&sci->lock);
++	return 0;
++}
++
++static const struct file_operations sci_fops = {
++	.owner = THIS_MODULE,
++	.open = sci_open,
++	.release = sci_release,
++	.read = sci_read,
++	.write = sci_write,
++	.poll = sci_poll,
++	.unlocked_ioctl = sci_ioctl,
++	.compat_ioctl = compat_ptr_ioctl,
++};
++
++static int sci_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct meson_sci *sci;
++	struct clk *clk;
++	int irq, ret;
++
++	sci = devm_kzalloc(dev, sizeof(*sci), GFP_KERNEL);
++	if (!sci)
++		return -ENOMEM;
++	sci->dev = dev;
++	mutex_init(&sci->lock);
++	spin_lock_init(&sci->slock);
++	INIT_KFIFO(sci->rx);
++	INIT_KFIFO(sci->tx);
++	init_waitqueue_head(&sci->rx_wait);
++	init_waitqueue_head(&sci->tx_wait);
++
++	sci->regs = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(sci->regs))
++		return PTR_ERR(sci->regs);
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++	clk = devm_clk_get_enabled(dev, NULL);
++	if (IS_ERR(clk))
++		return dev_err_probe(dev, PTR_ERR(clk), "clock\n");
++	sci->power = devm_gpiod_get_optional(dev, "power", GPIOD_OUT_LOW);
++	if (IS_ERR(sci->power))
++		return dev_err_probe(dev, PTR_ERR(sci->power), "power GPIO\n");
++	sci->voltage = devm_gpiod_get_optional(dev, "voltage", GPIOD_OUT_HIGH);
++	if (IS_ERR(sci->voltage))
++		return dev_err_probe(dev, PTR_ERR(sci->voltage),
++				     "voltage GPIO\n");
++	sci->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(sci->reset))
++		return dev_err_probe(dev, PTR_ERR(sci->reset), "reset GPIO\n");
++	sci->detect = devm_gpiod_get_optional(dev, "detect", GPIOD_IN);
++	if (IS_ERR(sci->detect))
++		return dev_err_probe(dev, PTR_ERR(sci->detect),
++				     "detect GPIO\n");
++
++	sci_put(sci, SCI_REG0, 0);
++	sci_put(sci, SCI_INTR, INTR_EVENTS);
++	ret = devm_request_irq(dev, irq, sci_irq, 0, "meson-sci", sci);
++	if (ret)
++		return ret;
++
++	sci->misc.minor = MISC_DYNAMIC_MINOR;
++	sci->misc.name = "sci0";
++	sci->misc.fops = &sci_fops;
++	sci->misc.parent = dev;
++	platform_set_drvdata(pdev, sci);
++	ret = misc_register(&sci->misc);
++	if (ret)
++		return ret;
++	dev_info(dev, "card reader, %s\n",
++		 sci_present(sci) ? "with a card" : "no card");
++	return 0;
++}
++
++static void sci_remove(struct platform_device *pdev)
++{
++	struct meson_sci *sci = platform_get_drvdata(pdev);
++
++	misc_deregister(&sci->misc);
++	sci_deactivate(sci);
++}
++
++static void sci_shutdown(struct platform_device *pdev)
++{
++	struct meson_sci *sci = platform_get_drvdata(pdev);
++
++	gpiod_set_value_cansleep(sci->reset, 1);
++	gpiod_set_value_cansleep(sci->power, 0);
++}
++
++static const struct of_device_id sci_of_match[] = {
++	{ .compatible = "amlogic,meson-gx-sci" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sci_of_match);
++
++static struct platform_driver sci_driver = {
++	.probe = sci_probe,
++	.remove = sci_remove,
++	.shutdown = sci_shutdown,
++	.driver = {
++		.name = "meson-sci",
++		.of_match_table = sci_of_match,
++	},
++};
++module_platform_driver(sci_driver);
++
++MODULE_DESCRIPTION("Amlogic Meson card reader (/dev/sci0)");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/pinctrl/meson/pinctrl-meson-gxl.c b/drivers/pinctrl/meson/pinctrl-meson-gxl.c
+index a75762e..5fd4e42 100644
+--- a/drivers/pinctrl/meson/pinctrl-meson-gxl.c
++++ b/drivers/pinctrl/meson/pinctrl-meson-gxl.c
+@@ -175,6 +175,9 @@ static const unsigned int uart_rx_c_pins[]	= { GPIOX_9 };
+ static const unsigned int uart_cts_c_pins[]	= { GPIOX_10 };
+ static const unsigned int uart_rts_c_pins[]	= { GPIOX_11 };
+ 
++static const unsigned int iso7816_clk_pins[]	= { GPIODV_22 };
++static const unsigned int iso7816_data_pins[]	= { GPIODV_23 };
++
+ static const unsigned int i2c_sck_a_pins[]	= { GPIODV_25 };
+ static const unsigned int i2c_sda_a_pins[]	= { GPIODV_24 };
+ 
+@@ -493,6 +496,8 @@ static const struct meson_pmx_group meson_gxl_periphs_groups[] = {
+ 	GROUP(i2c_sck_b,	1,	12),
+ 	GROUP(i2c_sda_c,	1,	11),
+ 	GROUP(i2c_sck_c,	1,	10),
++	GROUP(iso7816_clk,	2,	18),
++	GROUP(iso7816_data,	2,	17),
+ 	GROUP(pwm_b,		2,	11),
+ 	GROUP(pwm_d,		2,	12),
+ 	GROUP(tsin_a_d0,	2,	4),
+@@ -648,6 +653,10 @@ static const char * const i2c_a_groups[] = {
+ 	"i2c_sck_a", "i2c_sda_a",
+ };
+ 
++static const char * const iso7816_groups[] = {
++	"iso7816_clk", "iso7816_data",
++};
++
+ static const char * const i2c_b_groups[] = {
+ 	"i2c_sck_b", "i2c_sda_b",
+ };
+@@ -783,6 +792,7 @@ static const struct meson_pmx_func meson_gxl_periphs_functions[] = {
+ 	FUNCTION(uart_a),
+ 	FUNCTION(uart_b),
+ 	FUNCTION(uart_c),
++	FUNCTION(iso7816),
+ 	FUNCTION(i2c_a),
+ 	FUNCTION(i2c_b),
+ 	FUNCTION(i2c_c),

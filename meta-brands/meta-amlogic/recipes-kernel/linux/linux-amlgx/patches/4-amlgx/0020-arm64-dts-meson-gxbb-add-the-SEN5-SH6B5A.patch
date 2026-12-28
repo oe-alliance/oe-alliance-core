@@ -1,0 +1,149 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 19 Dec 2026 13:00:00 +0100
+Subject: [PATCH] arm64: dts: meson-gxbb: add the SEN5 SH6B5A
+
+The SEN5 SH6B5A is an S905 (GXBB) box on the P200 reference design with
+1 GiB and a DVB-S2 NIM, Eardatek EDS-11270FNPVA (Availink AVL6211 with
+an Airoha AV2026). As in the CoreELEC device tree gxbb_p200_1G_sen5 the
+demodulator sits on I2C B at 0x0c and GPIOAO_5 resets it.
+
+The DVB part is the one of the WeTek Play 2 with its DVB-S2 NIM: the
+same demux nodes, parallel TS on TSIN A and the wetek,dvb-s frontend
+(AVL6211 at 0x0c, tuner at 0xc4). On the P200 GPIOAO_5 switches the SD
+card I/O between 3.3 V and 1.8 V; here it is the demodulator reset, so
+the card I/O stays at 3.3 V without UHS modes. Everything else stays
+the P200 until a user has tested the box.
+
+Upstream-Status: Inappropriate [oe-alliance specific, untested]
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/arch/arm64/boot/dts/amlogic/Makefile	2026-12-19 11:33:15.842805778 +0000
++++ b/arch/arm64/boot/dts/amlogic/Makefile	2026-12-19 11:33:15.846805823 +0000
+@@ -48,6 +48,7 @@
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-odroidc2-hifishield2.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-p200.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-p201.dtb
++dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-sen5-sh6b5a.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-vega-s95-meta.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-vega-s95-pro.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxbb-vega-s95-telos.dtb
+--- a/arch/arm64/boot/dts/amlogic/meson-gxbb-sen5-sh6b5a.dts	1970-01-01 00:00:00.000000000 +0000
++++ b/arch/arm64/boot/dts/amlogic/meson-gxbb-sen5-sh6b5a.dts	2026-12-19 11:33:38.355062582 +0000
+@@ -0,0 +1,116 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * SEN5 SH6B5A: Amlogic S905 (GXBB) on the P200 reference design, 1 GiB,
++ * DVB-S2 NIM Eardatek EDS-11270FNPVA (Availink AVL6211, Airoha AV2026).
++ *
++ * The demodulator sits on I2C B at 0x0c, its reset on GPIOAO_5 (CoreELEC
++ * gxbb_p200_1G_sen5). The DVB part follows the WeTek Play 2 with its
++ * DVB-S2 NIM (parallel TS on TSIN A); the rest stays the P200 until the
++ * box has been tested.
++ */
++
++/dts-v1/;
++
++#include "meson-gxbb-p200.dts"
++
++/ {
++	compatible = "sen5,sh6b5a", "amlogic,p200", "amlogic,meson-gxbb";
++	model = "SEN5 SH6B5A";
++
++	/*
++	 * GPIOAO_5 switches the SD card I/O between 3.3 V and 1.8 V on the
++	 * P200, here it resets the demodulator: the card I/O stays at 3.3 V.
++	 */
++	vddio_card_3v3: regulator-vddio-card-3v3 {
++		compatible = "regulator-fixed";
++		regulator-name = "VDDIO_CARD";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++	};
++
++	soc {
++		demux: demux {
++			compatible = "amlogic,dmx";
++			interrupts = <GIC_SPI 23 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 5  IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 53 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 19 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 25 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "demux0_irq", "demux1_irq",
++					  "demux2_irq", "dvr0_irq",
++					  "dvr1_irq";
++		};
++	};
++
++	dvb_demux: dvb-demux {
++		compatible = "amlogic,dvb-demux";
++		reg = <0x0 0xc1105800 0x0 0x2000 0x0 0xc1108c40 0x0 0x100>;
++
++		status = "okay";
++		ts0 = "parallel";
++		ts0_control = <0x0>;
++		ts0_invert = <0x0>;
++		pinctrl-names = "p_ts0", "s_ts0";
++		pinctrl-0 = <&dvb_p_ts0_pins>;
++		pinctrl-1 = <&dvb_s_ts0_pins>;
++		dmx = <&demux>;
++
++		clocks = <&clkc CLKID_DEMUX
++			  &clkc CLKID_ASYNC_FIFO
++			  &clkc CLKID_AHB_ARB0
++			  &clkc CLKID_HIU_IFACE>;
++		clock-names = "demux", "asyncfifo",
++			      "ahbarb0", "uparsertop";
++
++		resets = <&reset RESET_DEMUX>,
++			 <&reset RESET_DEMUX_DES>,
++			 <&reset RESET_DEMUX_RESET_0>,
++			 <&reset RESET_DEMUX_RESET_1>,
++			 <&reset RESET_DEMUX_RESET_2>,
++			 <&reset RESET_PERIPHS_ASYNC_0>,
++			 <&reset RESET_PERIPHS_ASYNC_1>;
++		reset-names = "demux_rst", "des_rst", "demux0_rst",
++			      "demux1_rst", "demux2_rst",
++			      "async0_rst", "async1_rst";
++
++		/* AVL6211 at 0x0c with its tuner, as the WeTek DVB-S2 NIM */
++		frontend@0 {
++			compatible = "wetek,dvb-s";
++			i2c-bus = <&i2c_B>;
++			fec-reset-gpios = <&gpio_ao GPIOAO_5 GPIO_ACTIVE_HIGH>;
++		};
++	};
++};
++
++/delete-node/ &vddio_card;
++
++&pinctrl_periphs {
++	dvb_p_ts0_pins: dvb_p_ts0_pins {
++		tsin_a {
++			groups = "tsin_a_d0",
++				 "tsin_a_dp",
++				 "tsin_a_clk",
++				 "tsin_a_sop",
++				 "tsin_a_d_valid";
++			function = "tsin_a";
++		};
++	};
++
++	dvb_s_ts0_pins: dvb_s_ts0_pins {
++		tsin_a {
++			groups = "tsin_a_d0",
++				 "tsin_a_clk",
++				 "tsin_a_sop",
++				 "tsin_a_d_valid";
++			function = "tsin_a";
++		};
++	};
++};
++
++&sd_emmc_b {
++	/delete-property/ sd-uhs-sdr12;
++	/delete-property/ sd-uhs-sdr25;
++	/delete-property/ sd-uhs-sdr50;
++	max-frequency = <50000000>;
++	vqmmc-supply = <&vddio_card_3v3>;
++};

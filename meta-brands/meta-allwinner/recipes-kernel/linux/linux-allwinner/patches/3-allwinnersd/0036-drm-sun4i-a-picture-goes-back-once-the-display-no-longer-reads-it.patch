@@ -1,0 +1,453 @@
+From 1683fb315c5840d7cf695a00db66738e6c26f7eb Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 15:50:37 +0000
+Subject: [PATCH] drm/sun4i: a picture goes back once the display no longer
+ reads it
+
+dreamvideo gave the picture it replaced back to the service one vsync
+after the replacement. On DE33 the register queue takes an update only
+once the previous fetch was consumed; an update that waited (the black
+picture at a zap right after a new picture, a commit of the OSD) went
+out a vsync or more later. The buffer was unmapped from the IOMMU
+while the display still read it: page faults of master 0 at zaps.
+
+sun8i_ext_video counts the states of the layer: written, handed to
+the hardware, fetched (the queue consumed at the vblank, the double
+buffer of the others at the vsync after). dreamvideo keeps the pictures
+off the screen until the state without them is fetched, at most 8
+vsyncs; a release waits up to 4 vsyncs for the layer to go off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_dreamvideo.c |  66 ++++++++++---
+ drivers/gpu/drm/sun4i/sun8i_ext_video.c  | 112 +++++++++++++++++++++--
+ drivers/gpu/drm/sun4i/sun8i_ext_video.h  |  19 +++-
+ drivers/gpu/drm/sun4i/sun8i_mixer.c      |   1 +
+ 4 files changed, 175 insertions(+), 23 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+index 469bac7dd..237769bd7 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
++++ b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+@@ -55,6 +55,10 @@
+ #define READ_CHUNK	(TS_SIZE * 512)
+ /* pictures waiting for their vsync */
+ #define MAX_QUEUED	16
++/* vsyncs a picture off the screen waits at most for the layer state
++ * without it to be fetched
++ */
++#define DV_RETIRE_VSYNCS	8
+ #define MAX_EVENTS	16
+ /* a PTS this far from the clock does not belong to it */
+ #define SYNC_RANGE	(5 * 90000)
+@@ -135,6 +139,9 @@ struct dv_frame {
+ 	struct sg_table *sgt[2];
+ 	/* where the planes start in their dma-bufs, for DREAMVIDEO_GRAB */
+ 	u32 offset[2];
++	/* off the screen: the layer state that replaced it, vsyncs since */
++	u32 gone_state;
++	unsigned int gone_vsyncs;
+ };
+ 
+ struct dreamvideo {
+@@ -177,9 +184,11 @@ struct dreamvideo {
+ 	struct sun8i_ext_video *ev;
+ 	struct list_head queue;
+ 	unsigned int queued;
+-	/* on the screen; replaced at the last vsync, read until the next */
++	/* on the screen; replaced, but read until the hardware has the
++	 * state without them
++	 */
+ 	struct dv_frame *current_frame;
+-	struct dv_frame *retiring;
++	struct list_head retiring;
+ 	unsigned int current_vsyncs;
+ 	/* after a start or a clear: pictures ahead of the clock run slowly */
+ 	bool catch_up;
+@@ -270,16 +279,48 @@ static void dv_drop_queue(struct dreamvideo *dev)
+ 	wake_up_interruptible(&dev->wait);
+ }
+ 
++/*
++ * Caller holds dev->lock, right after the layer was given another state:
++ * the picture on the screen until then is read until the hardware has
++ * fetched that state (the register queue of DE33 may still be busy with
++ * the one before). Back to the service before that, its buffer would go
++ * out of the IOMMU while the display still reads it.
++ */
++static void dv_retire(struct dreamvideo *dev, struct dv_frame *f)
++{
++	f->gone_state = sun8i_ext_video_state(dev->ev);
++	f->gone_vsyncs = 0;
++	list_add_tail(&f->list, &dev->retiring);
++}
++
++/*
++ * Caller holds dev->lock, at the vsync: the pictures the hardware no
++ * longer reads back to the service. True if there were any.
++ */
++static bool dv_retired(struct dreamvideo *dev)
++{
++	struct dv_frame *f, *tmp;
++	bool any = false;
++
++	list_for_each_entry_safe(f, tmp, &dev->retiring, list) {
++		/* a fetch that never comes holds no buffer forever */
++		if (!sun8i_ext_video_fetched(dev->ev, f->gone_state) &&
++		    ++f->gone_vsyncs < DV_RETIRE_VSYNCS)
++			continue;
++		list_move_tail(&f->list, &dev->done);
++		any = true;
++	}
++
++	return any;
++}
++
+ /* caller holds dev->lock: take the picture off the screen, black instead */
+ static void dv_blank(struct dreamvideo *dev)
+ {
+ 	if (!dev->current_frame || !dev->ev)
+ 		return;
+ 	sun8i_ext_video_black(dev->ev);
+-	/* the layer may still be read until the next vsync */
+-	if (dev->retiring)
+-		list_add_tail(&dev->retiring->list, &dev->done);
+-	dev->retiring = dev->current_frame;
++	dv_retire(dev, dev->current_frame);
+ 	dev->current_frame = NULL;
+ 	dev->screen_pts_valid = false;
+ 	wake_up_interruptible(&dev->wait);
+@@ -547,17 +588,13 @@ static void dreamvideo_vsync(void *data, ktime_t now)
+ 	u64 period_ns;
+ 
+ 	spin_lock(&dev->lock);
+-	if (dev->retiring) {
+-		list_add_tail(&dev->retiring->list, &dev->done);
+-		dev->retiring = NULL;
+-		wake = true;
+-	}
+ 	if (dev->current_frame)
+ 		dev->current_vsyncs++;
+ 
+ 	/* the claim has not returned yet */
+ 	if (!dev->ev)
+ 		goto out;
++	wake = dv_retired(dev);
+ 	if (sun8i_ext_video_get_mode(dev->ev, &mode) || !mode.refresh_mhz)
+ 		goto out;
+ 	period_ns = div_u64(1000000000000ULL, mode.refresh_mhz);
+@@ -578,7 +615,7 @@ static void dreamvideo_vsync(void *data, ktime_t now)
+ 			goto out;
+ 		}
+ 		if (dev->current_frame)
+-			dev->retiring = dev->current_frame;
++			dv_retire(dev, dev->current_frame);
+ 		dev->current_frame = f;
+ 		dev->current_vsyncs = 0;
+ 		dev->mode_seq = mode.seq;
+@@ -1003,10 +1040,8 @@ static void dv_service_gone(struct dreamvideo *dev)
+ 	list_splice_tail_init(&dev->done, &frames);
+ 	if (dev->current_frame)
+ 		list_add_tail(&dev->current_frame->list, &frames);
+-	if (dev->retiring)
+-		list_add_tail(&dev->retiring->list, &frames);
++	list_splice_tail_init(&dev->retiring, &frames);
+ 	dev->current_frame = NULL;
+-	dev->retiring = NULL;
+ 	dev->queued = 0;
+ 	dev->screen_pts_valid = false;
+ 	dv_invalidate(dev);
+@@ -2161,6 +2196,7 @@ static int __init dreamvideo_init(void)
+ 	init_waitqueue_head(&dev->room);
+ 	timer_setup(&dev->room_timer, dreamvideo_room_timer, 0);
+ 	INIT_LIST_HEAD(&dev->queue);
++	INIT_LIST_HEAD(&dev->retiring);
+ 	INIT_LIST_HEAD(&dev->done);
+ 	dev->state.play_state = VIDEO_STOPPED;
+ 	dev->state.source = VIDEO_SOURCE_DEMUX;
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ext_video.c b/drivers/gpu/drm/sun4i/sun8i_ext_video.c
+index 24948da96..f57edb3a6 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ext_video.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ext_video.c
+@@ -112,6 +112,17 @@ struct sun8i_ext_video {
+ 	void *black;
+ 	dma_addr_t black_addr;
+ 	struct device *black_dev;
++	/*
++	 * Generations of the layer state, under the ext_lock of the mixer:
++	 * written to the shadows, handed to the hardware (the queue armed
++	 * or the registers written), scanned out. A picture the state
++	 * replaced is read until the hardware scans out that state.
++	 */
++	u32 state_gen;
++	u32 sent_gen;
++	u32 hw_gen;
++	/* without the queue: as sent at the last vsync */
++	u32 vsync_gen;
+ };
+ 
+ /* one display */
+@@ -187,6 +198,9 @@ static bool sun8i_ext_clip(const struct sun8i_ext_mode *mode,
+  */
+ #define EXT_RCQ_WAIT_US	200
+ 
++/* vsyncs a release waits at most for the layer to go off the screen */
++#define EXT_RELEASE_VSYNCS	4
++
+ /* mixer->ext_lock held: copy the registers of the layer to the hardware */
+ static void sun8i_ext_video_apply(struct sun8i_ext_video *ev, bool all)
+ {
+@@ -222,6 +236,7 @@ static void sun8i_ext_video_apply(struct sun8i_ext_video *ev, bool all)
+ 		}
+ 		mixer->ext_apply_pending = false;
+ 		mixer->ext_apply_all = false;
++		ev->sent_gen = ev->state_gen;
+ 		return;
+ 	}
+ 
+@@ -235,6 +250,33 @@ static void sun8i_ext_video_apply(struct sun8i_ext_video *ev, bool all)
+ 	}
+ 	writel(SUN8I_MIXER_GLOBAL_DBUFF_ENABLE,
+ 	       mixer->base + SUN8I_MIXER_GLOBAL_DBUFF);
++	ev->sent_gen = ev->state_gen;
++}
++
++/* mixer->ext_lock held: a new state of the layer in the shadows, to go */
++static void sun8i_ext_video_update(struct sun8i_ext_video *ev, bool all)
++{
++	ev->state_gen++;
++	sun8i_ext_video_apply(ev, all);
++}
++
++/*
++ * mixer->ext_lock held, at the vsync: what the hardware scans out from
++ * now on. DE33 has it once the queue fetch of the last update was
++ * consumed at this vblank; the double buffer of the others latched what
++ * went before the last vsync.
++ */
++static void sun8i_ext_video_scan(struct sun8i_ext_video *ev)
++{
++	struct sun8i_mixer *mixer = ev->mixer;
++
++	if (ev->hw_gen != ev->sent_gen) {
++		if (mixer->cfg->de_type != SUN8I_MIXER_DE33)
++			ev->hw_gen = ev->vsync_gen;
++		else if (sun8i_rdma_wait_atomic(mixer->rdma, EXT_RCQ_WAIT_US))
++			ev->hw_gen = ev->sent_gen;
++	}
++	ev->vsync_gen = ev->sent_gen;
+ }
+ 
+ /* mixer->ext_lock held: the layer, its scaler and its CSC for @g */
+@@ -374,7 +416,7 @@ static void sun8i_ext_video_program(struct sun8i_ext_video *ev)
+ 		if (mixer->ext_pipe.on) {
+ 			mixer->ext_pipe.on = false;
+ 			sun8i_mixer_blend(mixer);
+-			sun8i_ext_video_apply(ev, true);
++			sun8i_ext_video_update(ev, true);
+ 		}
+ 		spin_unlock_irqrestore(&mixer->ext_lock, flags);
+ 		return;
+@@ -420,7 +462,7 @@ static void sun8i_ext_video_program(struct sun8i_ext_video *ev)
+ 			sun8i_mixer_blend(mixer);
+ 		}
+ 		sun50i_afbc_ext_set_addr(layer, fr->addr[0]);
+-		sun8i_ext_video_apply(ev, all);
++		sun8i_ext_video_update(ev, all);
+ 		spin_unlock_irqrestore(&mixer->ext_lock, flags);
+ 		return;
+ 	}
+@@ -494,7 +536,7 @@ static void sun8i_ext_video_program(struct sun8i_ext_video *ev)
+ 				 SUN8I_MIXER_CHAN_VI_LAYER_TOP_LADDR(layer->overlay, i),
+ 				 lower_32_bits(addr[i]));
+ 	}
+-	sun8i_ext_video_apply(ev, all);
++	sun8i_ext_video_update(ev, all);
+ 	spin_unlock_irqrestore(&mixer->ext_lock, flags);
+ }
+ 
+@@ -517,7 +559,7 @@ static void sun8i_ext_video_off(struct sun8i_ext_video *ev)
+ 	sun50i_afbc_disable(ev->layer);
+ 	sun8i_mixer_blend(mixer);
+ 	ev->geom_valid = false;
+-	sun8i_ext_video_apply(ev, true);
++	sun8i_ext_video_update(ev, true);
+ 	spin_unlock_irqrestore(&mixer->ext_lock, flags);
+ }
+ 
+@@ -624,6 +666,8 @@ EXPORT_SYMBOL_GPL(sun8i_ext_video_claim);
+ void sun8i_ext_video_release(struct sun8i_ext_video *ev)
+ {
+ 	struct drm_crtc *crtc;
++	unsigned int i;
++	u32 state;
+ 
+ 	if (IS_ERR_OR_NULL(ev))
+ 		return;
+@@ -631,14 +675,22 @@ void sun8i_ext_video_release(struct sun8i_ext_video *ev)
+ 	mutex_lock(&ev->claim_lock);
+ 	spin_lock_irq(&ev->lock);
+ 	sun8i_ext_video_off(ev);
++	state = READ_ONCE(ev->state_gen);
+ 	ev->ops = NULL;
+ 	ev->data = NULL;
+ 	crtc = ev->crtc;
+ 	ev->crtc = NULL;
+ 	spin_unlock_irq(&ev->lock);
+ 	if (crtc) {
+-		/* the interrupt may be in the callback on another CPU */
+-		drm_crtc_wait_one_vblank(crtc);
++		/*
++		 * The interrupt may be in the callback on another CPU; the
++		 * pictures are read until the layer is off on the screen.
++		 */
++		for (i = 0; i < EXT_RELEASE_VSYNCS; i++) {
++			drm_crtc_wait_one_vblank(crtc);
++			if (sun8i_ext_video_fetched(ev, state))
++				break;
++		}
+ 		drm_crtc_vblank_put(crtc);
+ 	}
+ 	mutex_unlock(&ev->claim_lock);
+@@ -808,6 +860,36 @@ void sun8i_ext_video_black(struct sun8i_ext_video *ev)
+ }
+ EXPORT_SYMBOL_GPL(sun8i_ext_video_black);
+ 
++/**
++ * sun8i_ext_video_state - the generation of the layer state
++ * @ev: from sun8i_ext_video_claim()
++ *
++ * Any context. Taken right after sun8i_ext_video_show(), the state that
++ * shows the new picture and no longer the one before.
++ */
++u32 sun8i_ext_video_state(struct sun8i_ext_video *ev)
++{
++	return READ_ONCE(ev->state_gen);
++}
++EXPORT_SYMBOL_GPL(sun8i_ext_video_state);
++
++/**
++ * sun8i_ext_video_fetched - the hardware scans out @state or a later one
++ * @ev: from sun8i_ext_video_claim()
++ * @state: from sun8i_ext_video_state()
++ *
++ * Any context; changes at the vsyncs. A picture replaced in @state is
++ * free once this is true.
++ */
++bool sun8i_ext_video_fetched(struct sun8i_ext_video *ev, u32 state)
++{
++	if (!READ_ONCE(ev->mixer))
++		return true;
++
++	return (s32)(READ_ONCE(ev->hw_gen) - state) >= 0;
++}
++EXPORT_SYMBOL_GPL(sun8i_ext_video_fetched);
++
+ /**
+  * sun8i_ext_video_set_adjust - set the picture controls of the video layer
+  * @adjust: the controls, clamped to their ranges
+@@ -847,6 +929,9 @@ void sun8i_ext_video_bind(struct sun8i_mixer *mixer, struct drm_device *drm,
+ 		ev->layer = layer;
+ 		ev->mode_valid = false;
+ 		ev->geom_valid = false;
++		ev->sent_gen = ev->state_gen;
++		ev->hw_gen = ev->state_gen;
++		ev->vsync_gen = ev->state_gen;
+ 		spin_unlock_irq(&ev->lock);
+ 		mixer->ext_layer = layer;
+ 		drm_dbg_driver(drm, "VI layer %d for in-kernel video\n",
+@@ -920,6 +1005,12 @@ void sun8i_ext_video_irq(struct sun8i_mixer *mixer)
+ 	void *data;
+ 
+ 	spin_lock(&ev->lock);
++	if (ev->mixer == mixer) {
++		/* first what is on the screen now, for the callback */
++		spin_lock(&mixer->ext_lock);
++		sun8i_ext_video_scan(ev);
++		spin_unlock(&mixer->ext_lock);
++	}
+ 	ops = ev->mixer == mixer ? ev->ops : NULL;
+ 	data = ev->data;
+ 	spin_unlock(&ev->lock);
+@@ -946,6 +1037,15 @@ void sun8i_ext_video_irq(struct sun8i_mixer *mixer)
+ 	spin_unlock(&ev->lock);
+ }
+ 
++/* mixer->ext_lock held: a commit of @mixer took the video shadows along */
++void sun8i_ext_video_sent(struct sun8i_mixer *mixer)
++{
++	struct sun8i_ext_video *ev = &sun8i_ext;
++
++	if (READ_ONCE(ev->mixer) == mixer)
++		ev->sent_gen = ev->state_gen;
++}
++
+ /* the DRM plane of @layer takes no framebuffer: the layer is claimed */
+ bool sun8i_ext_video_owns(struct sun8i_layer *layer)
+ {
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ext_video.h b/drivers/gpu/drm/sun4i/sun8i_ext_video.h
+index 7346eaa6f..e75ea7163 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ext_video.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ext_video.h
+@@ -109,8 +109,10 @@ struct sun8i_ext_adjust {
+  * struct sun8i_ext_video_ops - callbacks of the video source
+  * @vsync: at every vsync, in hard interrupt context, with the time of the
+  *	interrupt; a picture set by sun8i_ext_video_show() from here is
+- *	latched at the next vsync and so shows from the next field on. The
+- *	picture shown before that is free once the following vsync has come.
++ *	latched at the next vsync and so shows from the next field on, unless
++ *	the register queue of DE33 is still busy; then later. The picture it
++ *	replaced is free once sun8i_ext_video_fetched() says so for the state
++ *	sun8i_ext_video_state() gave right after the sun8i_ext_video_show().
+  */
+ struct sun8i_ext_video_ops {
+ 	void (*vsync)(void *data, ktime_t time);
+@@ -127,6 +129,8 @@ int sun8i_ext_video_show(struct sun8i_ext_video *ev,
+ 			 const struct sun8i_ext_frame *frame);
+ void sun8i_ext_video_hide(struct sun8i_ext_video *ev);
+ void sun8i_ext_video_black(struct sun8i_ext_video *ev);
++u32 sun8i_ext_video_state(struct sun8i_ext_video *ev);
++bool sun8i_ext_video_fetched(struct sun8i_ext_video *ev, u32 state);
+ void sun8i_ext_video_set_adjust(const struct sun8i_ext_adjust *adjust);
+ #else
+ static inline struct sun8i_ext_video *
+@@ -158,6 +162,16 @@ static inline void sun8i_ext_video_hide(struct sun8i_ext_video *ev) {}
+ 
+ static inline void sun8i_ext_video_black(struct sun8i_ext_video *ev) {}
+ 
++static inline u32 sun8i_ext_video_state(struct sun8i_ext_video *ev)
++{
++	return 0;
++}
++
++static inline bool sun8i_ext_video_fetched(struct sun8i_ext_video *ev, u32 state)
++{
++	return true;
++}
++
+ static inline void sun8i_ext_video_set_adjust(const struct sun8i_ext_adjust *adjust) {}
+ #endif
+ 
+@@ -168,6 +182,7 @@ void sun8i_ext_video_unbind(struct sun8i_mixer *mixer);
+ void sun8i_ext_video_mode_set(struct sun8i_mixer *mixer,
+ 			      const struct drm_display_mode *mode);
+ void sun8i_ext_video_irq(struct sun8i_mixer *mixer);
++void sun8i_ext_video_sent(struct sun8i_mixer *mixer);
+ bool sun8i_ext_video_owns(struct sun8i_layer *layer);
+ 
+ #endif /* __SUN8I_EXT_VIDEO_H */
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+index aa57b180d..a77b338bd 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -432,6 +432,7 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+ 		/* all dirty shadows went, those of the video too */
+ 		mixer->ext_apply_pending = false;
+ 		mixer->ext_apply_all = false;
++		sun8i_ext_video_sent(mixer);
+ 	}
+ 	WARN_ON(ret);
+ 
+-- 
+2.43.0
+

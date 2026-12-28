@@ -2,6 +2,12 @@ DEPENDS:append:class-target = " upx-native"
 
 UPX_ARGS ?= "--best"
 
+# On 32-bit ARM the stub of upx 4 flushes the caches before it corrects the
+# branches of the unpacked code, and not again after that. Now and then a CPU
+# runs the old branches and the program crashes. Without the filter there is
+# nothing to correct. upx 5 flushes after that, and mips has no filter.
+UPX_ARGS:append:arm = "${@' --no-filter' if (d.getVar('PREFERRED_VERSION_upx-native') or '').startswith('4.') else ''}"
+
 # Ensure sstate separates packages when upx version differs
 do_upx[vardeps] += "PREFERRED_VERSION_upx-native"
 

@@ -1,0 +1,109 @@
+From 2490569cbf6be43f3640c12905f97c36af477c55 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 25 Dec 2026 14:42:50 +0000
+Subject: [PATCH 52/54] wetek: nimdetect: no satellite tuner where there is
+ none
+
+The WeTek Play with DVB-T/T2/C has the AVL6211 on its board, but no tuner to
+it, and got a satellite tuner that never locks. Load the firmware when the
+tuners are looked for, and leave the frontend out when the PLL of the AV2011
+does not lock; it does so without a signal and without a LNB.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/wetek/avl6211.c   | 31 +++++++++++++++++++++++++++++++
+ drivers/amlogic/wetek/avl6211.h   |  1 +
+ drivers/amlogic/wetek/nimdetect.c | 16 +++++++++++++++-
+ 3 files changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/amlogic/wetek/avl6211.c b/drivers/amlogic/wetek/avl6211.c
+index 2ab0153c..90131764 100644
+--- a/drivers/amlogic/wetek/avl6211.c
++++ b/drivers/amlogic/wetek/avl6211.c
+@@ -2508,6 +2508,37 @@ static struct dvb_frontend_ops avl6211_ops = {
+ 	.get_frontend = avl6211_locked_get_frontend,
+ };
+ 
++/*
++ * Some boxes have the demodulator but no tuner to it. The PLL of the tuner
++ * locks without a signal and without the supply of the LNB, so it tells. The
++ * firmware is loaded for that and stays. 0: a tuner, or not known.
++ */
++int avl6211_find_tuner(struct dvb_frontend *fe)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret, i;
++
++	mutex_lock(&state->lock);
++	ret = avl6211_init(fe);
++	if (ret) {
++		/* no firmware for example: that is seen later */
++		mutex_unlock(&state->lock);
++		return 0;
++	}
++	state->frequency = 1500000;
++	state->tuner_lpf = 275;
++	for (i = 0; i < 16; i++) {
++		if (i % 8 == 0)
++			av2011_lock(fe);
++		msleep(10);
++		ret = av2011_tuner_lock_status(fe);
++		if (!ret)
++			break;
++	}
++	mutex_unlock(&state->lock);
++	return ret ? -ENODEV : 0;
++}
++
+ struct dvb_frontend* avl6211_attach(struct i2c_adapter* i2c,
+ 									struct avl6211_config* config,
+ 									int id)
+diff --git a/drivers/amlogic/wetek/avl6211.h b/drivers/amlogic/wetek/avl6211.h
+index 6a7d6331..72c21d52 100644
+--- a/drivers/amlogic/wetek/avl6211.h
++++ b/drivers/amlogic/wetek/avl6211.h
+@@ -152,5 +152,6 @@ struct avl6211_config
+ extern struct dvb_frontend* avl6211_attach(struct i2c_adapter* i2c,
+ 											struct avl6211_config* config,
+ 											int id);
++extern int avl6211_find_tuner(struct dvb_frontend *fe);
+ 
+ #endif
+\ No newline at end of file
+diff --git a/drivers/amlogic/wetek/nimdetect.c b/drivers/amlogic/wetek/nimdetect.c
+index 7017d62e..28a5da88 100644
+--- a/drivers/amlogic/wetek/nimdetect.c
++++ b/drivers/amlogic/wetek/nimdetect.c
+@@ -141,6 +141,20 @@ static struct dvb_frontend *nim_attach_terrestrial(struct i2c_adapter *i2c,
+ 	return NULL;
+ }
+ 
++/* the demodulator is on the board of boxes with DVB-T/T2/C only as well */
++static struct dvb_frontend *nim_attach_satellite(struct i2c_adapter *i2c,
++						 unsigned int bus)
++{
++	struct dvb_frontend *fe = avl6211_attach(i2c, &avl6211cfg, bus);
++
++	if (!fe || !avl6211_find_tuner(fe))
++		return fe;
++	pr_info("wetekplay: %s on I2C bus %u without a tuner, left out\n",
++		fe->ops.info.name, bus);
++	fe->ops.release(fe);
++	return NULL;
++}
++
+ static void nim_found(struct dvb_frontend *fe, unsigned int bus)
+ {
+ 	if (!fe)
+@@ -161,7 +175,7 @@ static void nim_scan(void)
+ 	for (bus = 0; bus < NIM_BUSES; bus++) {
+ 		struct i2c_adapter *i2c = nim_i2c[bus];
+ 
+-		nim_found(avl6211_attach(i2c, &avl6211cfg, bus), bus);
++		nim_found(nim_attach_satellite(i2c, bus), bus);
+ 		nim_found(nim_attach_terrestrial(i2c,
+ 						 cxd2837_attach(i2c,
+ 								&cxd2837cfg),
+-- 
+2.43.0
+

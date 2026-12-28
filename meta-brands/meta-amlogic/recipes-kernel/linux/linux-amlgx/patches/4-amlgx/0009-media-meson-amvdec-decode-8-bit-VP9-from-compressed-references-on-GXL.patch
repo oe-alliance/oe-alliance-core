@@ -1,0 +1,69 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 18:10:00 +0000
+Subject: [PATCH] media: meson: amvdec: decode 8-bit VP9 from compressed
+ references on GXL
+
+With NV12 references, a 2160p VP9 picture takes 25 ms on average on a
+S905X with the HEVC core at 667 MHz (Costa Rica 2160p60 from YouTube,
+in Kodi through v4l2-request), 32 pictures per second with the time
+between them. Kodi drops pictures to keep up with the audio of a 60 Hz
+video, and as VP9 refers to nearly every picture ("Not all references
+are available"), the playback jumps.
+
+The core decodes 10-bit pictures from compressed (FBC) references, and
+writes NV12 as a double write. It can do so for 8-bit pictures as well,
+in its memory saving mode: the motion compensation then reads much less
+and the same 2160p pictures take 17 ms on average, 47 per second. The
+vendor driver decodes 8-bit VP9 from compressed references on GXL too,
+through its frame MMU. Do so on GXL and GXM.
+
+CRC32 checksums of the NV12 output, taken at eleven pictures up to the
+400th of a 1080p video and at seven up to the 100th of a 2160p video,
+match those decoded with NV12 references. The compressed references take CMA:
+2160p VP9 peaks at 455 MiB instead of 299 MiB in Kodi, with its GUI.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/drivers/media/platform/amlogic/amvdec/codec_hevc_common.h b/drivers/media/platform/amlogic/amvdec/codec_hevc_common.h
+index e1b0cb8..06d7fbf 100644
+--- a/drivers/media/platform/amlogic/amvdec/codec_hevc_common.h
++++ b/drivers/media/platform/amlogic/amvdec/codec_hevc_common.h
+@@ -72,19 +72,34 @@ static inline bool codec_hevc_mmu_microcode(const struct amvdec_session *sess)
+ 	return sess->fmt_out->tee_format;
+ }
+ 
++/*
++ * GXL and GXM decode 8-bit VP9 from compressed references too, with NV12 as
++ * a double write: the motion compensation reads less, and a 2160p picture
++ * takes a third less time than with NV12 references.
++ */
++static inline bool codec_hevc_vp9_fbc(const struct amvdec_session *sess,
++				      u32 pixfmt)
++{
++	return sess->core->platform->revision < AMVDEC_REVISION_G12A &&
++	       sess->fmt_out->pixfmt == V4L2_PIX_FMT_VP9_FRAME &&
++	       pixfmt == V4L2_PIX_FMT_NV12M;
++}
++
+ /* Whether framebuffer compression is required. */
+ static inline int codec_hevc_use_fbc(const struct amvdec_session *sess,
+ 				     u32 pixfmt, int is_10bit)
+ {
+ 	return is_10bit || pixfmt == V4L2_PIX_FMT_AM21C ||
+-	       pixfmt == V4L2_PIX_FMT_AM21B || codec_hevc_mmu_microcode(sess);
++	       pixfmt == V4L2_PIX_FMT_AM21B || codec_hevc_mmu_microcode(sess) ||
++	       codec_hevc_vp9_fbc(sess, pixfmt);
+ }
+ 
+ /* Whether decoding writes NV12 output as a double write. */
+ static inline int codec_hevc_use_downsample(const struct amvdec_session *sess,
+ 					    u32 pixfmt, int is_10bit)
+ {
+-	return (is_10bit || codec_hevc_mmu_microcode(sess)) &&
++	return (is_10bit || codec_hevc_mmu_microcode(sess) ||
++		codec_hevc_vp9_fbc(sess, pixfmt)) &&
+ 	       pixfmt == V4L2_PIX_FMT_NV12M;
+ }
+ 

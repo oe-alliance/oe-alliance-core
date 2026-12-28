@@ -71,6 +71,16 @@ wetek_bootscript() {
         "${DEPLOY_DIR_IMAGE}/wetek-boot/$1" "${DEPLOY_DIR_IMAGE}/wetek-boot/bootmenu.bin" "$2"
 }
 
+# Script image for autoscr, for the U-Boot of 2016 in the short form
+# (make-shortscript.py): wetek_scriptimage <script> <output> <name> <address>
+wetek_scriptimage() {
+    if [ "${WETEK_UBOOT_2016}" = "1" ]; then
+        python3 "${DEPLOY_DIR_IMAGE}/wetek-boot/make-shortscript.py" "$1" "$2" "$3" "$4"
+    else
+        mkimage -A arm64 -O linux -T script -C none -n "$3" -d "$1" "$2"
+    fi
+}
+
 fakeroot do_wetek_sdimage() {
     export LC_ALL=C MTOOLS_SKIP_CHECK=1
     rootTar="${IMGDEPLOYDIR}/${IMAGE_NAME}.tar.bz2"
@@ -97,7 +107,13 @@ fakeroot do_wetek_sdimage() {
     # and a failed eMMC start run it from the SD card, it starts the recovery
     sed -e 's/^setenv wetekboot ""$/setenv wetekboot "orm"/' -e '/ STARTUP_ONCE; then /d' boot-sd.cmd > aml_autoscript.cmd
     grep -q '^setenv wetekboot "orm"$' aml_autoscript.cmd
-    mkimage -A arm64 -O linux -T script -C none -n "WeTek recovery" -d aml_autoscript.cmd bootfs/aml_autoscript
+    # loaded to loadaddr of the U-Boot environment
+    wetek_scriptimage aml_autoscript.cmd bootfs/aml_autoscript "WeTek recovery" 0x1080000
+    # the U-Boot of 2016 has no cfgload for boot.ini, it runs the same script
+    # as boot.scr once the recovery has activated it (wetek_sd)
+    if [ "${WETEK_UBOOT_2016}" = "1" ]; then
+        wetek_scriptimage boot-sd.cmd bootfs/boot.scr "WeTek SD boot" 0x22100000
+    fi
     cp "$boot/settings.txt" "$boot/bootmenu.bin" "$boot/splash.bmp" bootfs/
     for slot in $(seq 1 ${WETEK_SD_SLOTS}); do
         wetek_startup "$uuid" /dev/${WETEK_SD_LINUX_DISK}p2 $slot > bootfs/STARTUP_$slot
@@ -153,7 +169,7 @@ END
     mkdir -p "${IMAGEDIR}/emmc"
     wetek_bootscript boot-emmc.cmd.in boot-emmc.cmd
     ! grep -q "@[A-Z_]*@" boot-emmc.cmd
-    mkimage -A arm64 -O linux -T script -C none -n "WeTek eMMC boot" -d boot-emmc.cmd "${IMAGEDIR}/emmc/boot.scr"
+    wetek_scriptimage boot-emmc.cmd "${IMAGEDIR}/emmc/boot.scr" "WeTek eMMC boot" 0x22100000
     cp "$boot/settings.txt" "$boot/bootmenu.bin" "$boot/splash.bmp" "${IMAGEDIR}/emmc/"
     cp ormfs/recovery.img "${IMAGEDIR}/emmc/"
     zip -q -6 "${name}_emmc.zip" "${IMAGEDIR}/${KERNEL_FILE}" "${IMAGEDIR}/${ROOTFS_FILE}" "${IMAGEDIR}/imageversion" "${IMAGEDIR}"/emmc/*

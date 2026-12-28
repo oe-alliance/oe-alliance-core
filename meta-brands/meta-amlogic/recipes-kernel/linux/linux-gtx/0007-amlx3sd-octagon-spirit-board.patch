@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Sun, 13 Dec 2026 23:30:00 +0000
+Subject: [PATCH] arm64: dts: amlx3sd: add the Octagon Spirit
+
+S905X3 with 2 GB like sm1_s905x3_2g, plus its front: an FD650 four digit
+display and a red/blue LED (amlx3sd-fp-led).
+
+---
+diff -Nru a/arch/arm64/boot/dts/amlogic/Makefile b/arch/arm64/boot/dts/amlogic/Makefile
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -69,3 +69,4 @@
+ dtb-y += sm1_s905x3_mecool_k5_amlx3sd.dtb
+ dtb-y += sm1_s905x3_ugoos_x3_pro_4g_1gbit_amlx3sd.dtb
+ dtb-y += sm1_s905x3_beelink_gt1mini2_4g_amlx3sd.dtb
++dtb-y += sm1_s905x3_octagon_spirit_amlx3sd.dtb
+diff -Nru a/arch/arm64/boot/dts/amlogic/sm1_s905x3_octagon_spirit_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/sm1_s905x3_octagon_spirit_amlx3sd.dts
+--- a/arch/arm64/boot/dts/amlogic/sm1_s905x3_octagon_spirit_amlx3sd.dts
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_octagon_spirit_amlx3sd.dts
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Octagon Spirit";
++	compatible = "octagon,spirit", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_octagon_spirit";
++
++	/*
++	 * Front: a four digit FD650 display (clock GPIOAO_10, data GPIOAO_11)
++	 * and a red/blue LED on GPIOAO_6/GPIOAO_4, both lit while the pin is
++	 * high (measured on the box; Android's device tree calls red
++	 * active-low). The generic sys_led is GPIOAO_11, the display data line.
++	 */
++	/delete-node/ gpioleds;
++
++	frontled {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		red-gpios = <&gpio_ao GPIOAO_6 GPIO_ACTIVE_HIGH>;
++		blue-gpios = <&gpio_ao GPIOAO_4 GPIO_ACTIVE_HIGH>;
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++
++	frontdisplay {
++		compatible = "oe-alliance,amlx3sd-fd650";
++		clk-gpios = <&gpio_ao GPIOAO_10 GPIO_ACTIVE_HIGH>;
++		dio-gpios = <&gpio_ao GPIOAO_11 GPIO_ACTIVE_HIGH>;
++	};
++};

@@ -1,0 +1,1246 @@
+diff -ruN a/src/swt6621s-config.h b/src/swt6621s-config.h
+--- a/src/swt6621s-config.h	2026-12-16 15:03:43.441336075 +0000
++++ b/src/swt6621s-config.h	2026-12-16 15:03:43.457336077 +0000
+@@ -17,6 +17,14 @@
+ #error "SWT6621S requires Linux 4.3 or newer"
+ #endif
+ 
++/*
++ * cfg80211 API level. Vendor kernels carry a newer wireless stack than their
++ * version number says: the Amlogic 5.15 (Android GKI) tree has the 6.3 one.
++ */
++#ifndef SKW_CFG80211_VERSION
++#define SKW_CFG80211_VERSION	LINUX_VERSION_CODE
++#endif
++
+ /* Built-in symbols */
+ #define CONFIG_SEEKWAVE_BSP_DRIVERS	1
+ 
+diff -ruN a/src/swt6621s_wifi/Makefile b/src/swt6621s_wifi/Makefile
+--- a/src/swt6621s_wifi/Makefile	2026-12-16 15:03:43.442336075 +0000
++++ b/src/swt6621s_wifi/Makefile	2026-12-16 15:03:43.462336077 +0000
+@@ -7,6 +7,10 @@
+ ccflags-y += -I$(src)/../include
+ ccflags-y += -I$(src)/../include/linux/platform_data
+ 
++ifneq ($(SKW_CFG80211_VERSION),)
++ccflags-y += -DSKW_CFG80211_VERSION='$(SKW_CFG80211_VERSION)'
++endif
++
+ obj-m += swt6621s_wifi.o
+ swt6621s_wifi-objs += skw_core.o
+ swt6621s_wifi-objs += skw_core_dbg.o
+diff -ruN a/src/swt6621s_wifi/skw_cfg80211.c b/src/swt6621s_wifi/skw_cfg80211.c
+--- a/src/swt6621s_wifi/skw_cfg80211.c	2026-12-16 15:03:43.442336075 +0000
++++ b/src/swt6621s_wifi/skw_cfg80211.c	2026-12-16 15:03:43.461336077 +0000
+@@ -126,7 +126,7 @@
+ 		.types = BIT(NL80211_IFTYPE_P2P_GO) |
+ 			 BIT(NL80211_IFTYPE_P2P_CLIENT),
+ 	},
+-#if LINUX_VERSION_CODE <= KERNEL_VERSION(3, 15, 10)
++#if SKW_CFG80211_VERSION <= KERNEL_VERSION(3, 15, 10)
+ 	{
+ 		.max = 1,
+ 		.types = BIT(NL80211_IFTYPE_P2P_DEVICE),
+@@ -145,7 +145,7 @@
+ 			 BIT(NL80211_IFTYPE_P2P_GO) |
+ 			 BIT(NL80211_IFTYPE_P2P_CLIENT),
+ 	},
+-#if LINUX_VERSION_CODE <= KERNEL_VERSION(3, 15, 10)
++#if SKW_CFG80211_VERSION <= KERNEL_VERSION(3, 15, 10)
+ 	{
+ 		.max = 1,
+ 		.types = BIT(NL80211_IFTYPE_P2P_DEVICE),
+@@ -194,7 +194,7 @@
+ 
+ static const struct ieee80211_iface_combination skw_iface_combos[] = {
+ 	{
+-#if LINUX_VERSION_CODE <= KERNEL_VERSION(3, 15, 10)
++#if SKW_CFG80211_VERSION <= KERNEL_VERSION(3, 15, 10)
+ 		.max_interfaces = 4,
+ #else
+ 		.max_interfaces = 3,
+@@ -204,7 +204,7 @@
+ 		.n_limits = ARRAY_SIZE(skw_iface_limits),
+ 	},
+ 	{
+-#if LINUX_VERSION_CODE <= KERNEL_VERSION(3, 15, 10)
++#if SKW_CFG80211_VERSION <= KERNEL_VERSION(3, 15, 10)
+ 		.max_interfaces = 4,
+ #else
+ 		.max_interfaces = 3,
+@@ -366,7 +366,7 @@
+ #undef SKW_CHAN5G
+ 
+ #ifdef CONFIG_SWT6621S_6GHZ
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 4, 0)
+ #define SKW_CHAN6G(_channel, _flags) {                  \
+ 	.band = NL80211_BAND_6GHZ,                      \
+ 	.center_freq = 5950 + (5 * (_channel)),         \
+@@ -466,7 +466,7 @@
+ 
+ #undef SKW_RATETAB_ENT
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 19, 0)
+ static const struct ieee80211_sband_iftype_data skw_he_capa_2ghz = {
+ 	.types_mask = BIT(NL80211_IFTYPE_STATION) | BIT(NL80211_IFTYPE_AP),
+ 	.he_cap = {
+@@ -556,7 +556,7 @@
+ 	.n_channels = ARRAY_SIZE(skw_2ghz_chan),
+ 	.bitrates = skw_g_rates,
+ 	.n_bitrates = skw_g_rates_size,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 19, 0)
+ 	.n_iftype_data = 1,
+ 	.iftype_data = &skw_he_capa_2ghz,
+ #endif
+@@ -567,20 +567,20 @@
+ 	.n_channels = ARRAY_SIZE(skw_5ghz_chan),
+ 	.bitrates = skw_a_rates,
+ 	.n_bitrates = skw_a_rates_size,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 19, 0)
+ 	.n_iftype_data = 1,
+ 	.iftype_data = &skw_he_capa_5ghz,
+ #endif
+ };
+ 
+ #ifdef CONFIG_SWT6621S_6GHZ
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 4, 0)
+ static struct ieee80211_supported_band skw_band_6ghz = {
+ 	.channels = skw_6ghz_chan,
+ 	.n_channels = ARRAY_SIZE(skw_6ghz_chan),
+ 	.bitrates = skw_a_rates,
+ 	.n_bitrates = skw_a_rates_size,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 19, 0)
+ 	.n_iftype_data = 1,
+ 	.iftype_data = &skw_he_capa_5ghz, //TBD:check it
+ #endif
+@@ -674,7 +674,7 @@
+ 	return &iface->wdev;
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0)
+ static struct wireless_dev *skw_cfg80211_add_virtual_intf(struct wiphy *wiphy,
+ 			const char *name, unsigned char name_assign_type,
+ 			enum nl80211_iftype type, struct vif_params *params)
+@@ -684,7 +684,7 @@
+ 	return skw_add_virtual_intf(wiphy, name, name_assign_type,
+ 			type, &flags, params);
+ }
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 1, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 1, 0)
+ static struct wireless_dev *skw_cfg80211_add_virtual_intf(struct wiphy *wiphy,
+ 			const char *name, unsigned char name_assign_type,
+ 			enum nl80211_iftype type, u32 *flags,
+@@ -792,7 +792,7 @@
+ 	return ret;
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0)
+ static int skw_cfg80211_change_intf(struct wiphy *wiphy, struct net_device *dev,
+ 		enum nl80211_iftype type, struct vif_params *params)
+ {
+@@ -1469,7 +1469,7 @@
+ 	skw_chip_dbg(skw->idx, "       * auth type: %d\n", settings->auth_type);
+ 	skw_chip_dbg(skw->idx, "       * akm_suites: %d\n", settings->crypto.n_akm_suites);
+ 
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 13, 0)
++#if SKW_CFG80211_VERSION < KERNEL_VERSION(3, 13, 0)
+ 	dfs_required = settings->radar_required;
+ #else
+ 	dfs_required = skw_compat_cfg80211_chandef_dfs_required(wiphy,
+@@ -1627,13 +1627,13 @@
+ 	memcpy(&iface->sap.cfg.crypto, &settings->crypto,
+ 		sizeof(settings->crypto));
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 11, 0)
+ 	iface->sap.cfg.ht_cap = SKW_KMEMDUP(settings->ht_cap,
+ 				sizeof(*settings->ht_cap), GFP_KERNEL);
+ 	iface->sap.cfg.vht_cap = SKW_KMEMDUP(settings->vht_cap,
+ 				sizeof(*settings->vht_cap), GFP_KERNEL);
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 2, 0)
+ 	iface->sap.ht_required = settings->beacon.ht_required;
+ 	iface->sap.vht_required = settings->beacon.vht_required;
+ #else
+@@ -1641,7 +1641,7 @@
+ 	iface->sap.vht_required = settings->vht_required;
+ #endif
+ 
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0)
++#if SKW_CFG80211_VERSION < KERNEL_VERSION(6, 3, 0)
+ 	iface->sap.cfg.crypto.wep_keys = NULL;
+ #endif
+ 	iface->sap.cfg.crypto.psk = NULL;
+@@ -1787,7 +1787,7 @@
+ 	return 0;
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 7, 0)
+ static int skw_change_beacon(struct wiphy *wiphy, struct net_device *dev,
+ 				struct cfg80211_ap_update *info)
+ #else
+@@ -1800,7 +1800,7 @@
+ 	struct skw_iface *iface = netdev_priv(dev);
+ 	struct skw_beacon_params *param = NULL;
+ 	struct skw_core *skw = wiphy_priv(wiphy);
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0))
++#if (SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 7, 0))
+ 	struct cfg80211_beacon_data *bcn = &(info->beacon);
+ #endif
+ 
+@@ -1933,7 +1933,7 @@
+ }
+ 
+ static int skw_cfg80211_change_station(struct wiphy *wiphy, struct net_device *dev,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 16, 0)
+ 			const u8 *mac,
+ #else
+ 			u8 *mac,
+@@ -2023,14 +2023,14 @@
+ 	return skw_sap_del_sta(wiphy, dev, ctx, subtype, reason);
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 19, 0)
+ static int skw_cfg80211_del_station(struct wiphy *wiphy, struct net_device *dev,
+ 			   struct station_del_parameters *params)
+ {
+ 	return skw_del_station(wiphy, dev, params->mac,
+ 			params->subtype, params->reason_code);
+ }
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 16, 0)
+ static int skw_cfg80211_del_station(struct wiphy *wiphy,
+ 		struct net_device *dev, const u8 *mac)
+ {
+@@ -2103,7 +2103,7 @@
+ }
+ 
+ static int skw_cfg80211_add_station(struct wiphy *wiphy, struct net_device *dev,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 16, 0)
+ 		    const u8 *mac,
+ #else
+ 		    u8 *mac,
+@@ -2121,7 +2121,7 @@
+ 		rate->gi, rate->nss, rate->he_ru);
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 0, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 0, 0)
+ 	switch (rate->bw) {
+ 	case SKW_RATE_INFO_BW_40:
+ 		rinfo->bw = RATE_INFO_BW_40;
+@@ -2131,7 +2131,7 @@
+ 		rinfo->bw = RATE_INFO_BW_80;
+ 		break;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 19, 0)
+ 	case SKW_RATE_INFO_BW_HE_RU:
+ 		rinfo->bw = RATE_INFO_BW_HE_RU;
+ 		rinfo->he_ru_alloc = rate->he_ru;
+@@ -2164,7 +2164,7 @@
+ 
+ 		break;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 19, 0)
+ 	case SKW_RATE_INFO_FLAGS_HE:
+ 		rate->gi = skw_gi_to_nl80211_info_gi(rate->gi);
+ 		rinfo->mcs = rate->mcs_idx;
+@@ -2382,7 +2382,7 @@
+ }
+ 
+ static int skw_cfg80211_get_station(struct wiphy *wiphy, struct net_device *dev,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 16, 0)
+ 			   const u8 *mac,
+ #else
+ 			   u8 *mac,
+@@ -2440,7 +2440,7 @@
+ 
+ static bool is_skw_6ghz_non_psc_chan(struct ieee80211_channel *channel)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 4, 0)
+ 	if (channel->band != NL80211_BAND_6GHZ)
+ 		return false;
+ 
+@@ -2482,7 +2482,7 @@
+ 
+ 	param = (struct skw_scan_param *)buff;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 19, 0)
+ 	if (req->flags & NL80211_SCAN_FLAG_RANDOM_ADDR &&
+ 	    iface->wdev.iftype == NL80211_IFTYPE_STATION) {
+ 		param->flags |= SKW_SCAN_FLAG_RND_MAC;
+@@ -2618,7 +2618,7 @@
+ 
+ static int skw_mbssid_index(struct skw_core *skw, struct cfg80211_bss *bss)
+ {
+-#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0))
++#if (SKW_CFG80211_VERSION < KERNEL_VERSION(5, 1, 0))
+ 	return skw_bss_priv(bss)->bssid_index;
+ #else
+ 	return bss->bssid_index;
+@@ -2628,7 +2628,7 @@
+ static int skw_mbssid_max_indicator(struct skw_core *skw,
+ 				struct cfg80211_bss *bss)
+ {
+-#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0))
++#if (SKW_CFG80211_VERSION < KERNEL_VERSION(5, 1, 0))
+ 	return skw_bss_priv(bss)->max_bssid_indicator;
+ #else
+ 	return bss->max_bssid_indicator;
+@@ -2702,7 +2702,7 @@
+ 		vht_oper = (struct ieee80211_vht_operation *)(vht_ie + 2);
+ 		cc->center_chn2 = 0;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0)
+ 		vht_seg0_idx = vht_oper->center_freq_seg0_idx;
+ 		vht_seg1_idx = vht_oper->center_freq_seg1_idx;
+ #else
+@@ -2898,7 +2898,7 @@
+ 	struct skw_auth_param *params = NULL;
+ 	struct skw_iface *iface = netdev_priv(dev);
+ 	struct skw_core *skw = wiphy_priv(wiphy);
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 10, 0)
+ 	const u8 *auth_data = req->auth_data;
+ 	size_t auth_data_len = req->auth_data_len;
+ #else
+@@ -2922,7 +2922,7 @@
+ 	case NL80211_AUTHTYPE_SAE:
+ 		auth_alg = WLAN_AUTH_SAE;
+ 		break;
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 10, 0)
+ 	case NL80211_AUTHTYPE_FILS_SK:
+ 		auth_alg = WLAN_AUTH_FILS_SK;
+ 		break;
+@@ -3306,7 +3306,7 @@
+ 	bool roaming = false;
+ 	struct skw_iface *iface = netdev_priv(ndev);
+ 	struct skw_bss_cfg *bss = &iface->sta.core.bss;
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 10, 0)
+ 	const u8 *auth_data = req->auth_data;
+ #else
+ 	const u8 *auth_data = req->sae_data;
+@@ -3611,7 +3611,7 @@
+ 			 struct cfg80211_bss *bss)
+ {
+ 	int ret = 0;
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 17, 0)
+ 	bool roaming = false;
+ 	struct skw_iface *iface = netdev_priv(dev);
+ 	struct skw_connect_param *conn = iface->sta.conn;
+@@ -3760,7 +3760,7 @@
+ 	return 0;
+ }
+ 
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0))
++#if (SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0))
+ static int skw_set_cqm_rssi_config(struct wiphy *wiphy, struct net_device *dev,
+ 				s32 rssi_thold, u32 rssi_hyst)
+ {
+@@ -3833,7 +3833,7 @@
+ 	skw_ether_copy(conn->bssid, bssid);
+ 	eth_zero_addr(conn->prev_bssid);
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 7, 0)
+ 	if (req->prev_bssid)
+ 		skw_ether_copy(conn->prev_bssid, req->prev_bssid);
+ #endif
+@@ -3868,7 +3868,7 @@
+ 
+ 	mutex_unlock(&conn->lock);
+ 
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0))
++#if (SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0))
+ 	if (iface->wdev.iftype == NL80211_IFTYPE_STATION) {
+ 		skw_set_cqm_rssi_config(wiphy, ndev, SKW_CQM_DEFAUT_RSSI_THOLD,
+ 					SKW_CQM_DEFAUT_RSSI_HYST);
+@@ -3909,9 +3909,9 @@
+ 
+ static int skw_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 				 struct ieee80211_channel *chan,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 3, 0)
+ 				 unsigned int duration, u64 cookie, const u8 *addr)
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 2, 0)
+ 				 unsigned int duration, u64 *cookie, const u8 *addr)
+ #else
+ 				 unsigned int duration, u64 *cookie)
+@@ -3919,7 +3919,7 @@
+ {
+ 	int ret;
+ 	struct skw_roc_param roc;
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 3, 0)
+ 	u64 tx_cookie = cookie;
+ #else
+ 	u64 tx_cookie = skw_tx_cookie();
+@@ -3930,7 +3930,7 @@
+ 	skw_chip_dbg(skw->idx, "iface: %u, chan: %u, band: %u duration: %d, cookie: %llu\n",
+ 		iface->id, chan->hw_value, chan->band, duration, tx_cookie);
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 2, 0)
+ 	if (addr && !ether_addr_equal(addr, wdev_address(wdev)))
+ 		return -EOPNOTSUPP;
+ #endif
+@@ -3940,7 +3940,7 @@
+ 	roc.band = to_skw_band(chan->band);
+ 	roc.duration = duration;
+ 	roc.cookie = tx_cookie;
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
++#if SKW_CFG80211_VERSION < KERNEL_VERSION(7, 3, 0)
+ 	*cookie = tx_cookie;
+ #endif
+ 	//TBD: define the referenced value
+@@ -4015,7 +4015,7 @@
+ 	}
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 3, 0)
+ static int skw_mgmt_tx_cookie(struct wiphy *wiphy, struct skw_iface *iface,
+ #else
+ int skw_mgmt_tx(struct wiphy *wiphy, struct skw_iface *iface,
+@@ -4026,7 +4026,7 @@
+ {
+ 	int ret, total_len;
+ 	struct skw_mgmt_tx_param *param = NULL;
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 3, 0)
+ 	u64 tx_cookie = *cookie;
+ #else
+ 	u64 tx_cookie = skw_tx_cookie();
+@@ -4081,7 +4081,7 @@
+ 	return ret;
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 3, 0)
+ /* Internal MLME frames have no cfg80211-supplied cookie. */
+ int skw_mgmt_tx(struct wiphy *wiphy, struct skw_iface *iface,
+ 		struct ieee80211_channel *chan, u32 wait, u64 *cookie,
+@@ -4103,7 +4103,7 @@
+ 	if (!ieee80211_is_action(mgmt->frame_control))
+ 		return false;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 1, 0)
+ 	if (buf_len < IEEE80211_MIN_ACTION_SIZE(measurement))
+ #else
+ 	if (buf_len < IEEE80211_MIN_ACTION_SIZE +
+@@ -4114,7 +4114,7 @@
+ 	if (mgmt->u.action.category != SKW_WLAN_CATEGORY_RADIO_MEASUREMENT)
+ 		return false;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 1, 0)
+ 	if (mgmt->u.action.action_code != WLAN_ACTION_SPCT_MSR_RPRT)
+ #else
+ 	if (mgmt->u.action.u.measurement.action_code != WLAN_ACTION_SPCT_MSR_RPRT)
+@@ -4150,7 +4150,7 @@
+ 	if (!skw_cmd_data_len_in_limit(skw, frame_len + sizeof(struct skw_mgmt_tx_param))) {
+ 		if (is_skw_rrm_report(frame, frame_len)) {
+ 			int head_offset = offsetof(struct ieee80211_mgmt,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 1, 0)
+ 					u.action.measurement.element_id);
+ #else
+ 					u.action.u.measurement.element_id);
+@@ -4257,10 +4257,10 @@
+ 	return ret;
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 14, 0)
+ static int skw_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 				struct cfg80211_mgmt_tx_params *params,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 3, 0)
+ 				u64 cookie)
+ #else
+ 				u64 *cookie)
+@@ -4270,7 +4270,7 @@
+ 
+ 	return __skw_cfg80211_mgmt_tx(wiphy, iface, params->chan,
+ 				      params->wait,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 3, 0)
+ 				      &cookie,
+ #else
+ 				      cookie,
+@@ -4357,7 +4357,7 @@
+ 		*pos++ = rate | 0x80;
+ 	}
+ 
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 7, 0)
++#if SKW_CFG80211_VERSION < KERNEL_VERSION(4, 7, 0)
+ 	if (sband->band == IEEE80211_BAND_2GHZ) {
+ #else
+ 	if (sband->band == NL80211_BAND_2GHZ) {
+@@ -4393,7 +4393,7 @@
+ 				mgmt, pos - (u8 *)mgmt, DBM_TO_MBM(-30), GFP_KERNEL);
+ 	}
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 16, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 16, 0)
+ 	// fixme:
+ 	if (params->wep_keys) {
+ 		skw_add_key(wiphy, dev, 0, params->wep_tx_key, true,
+@@ -4430,7 +4430,7 @@
+ 			&params, sizeof(params), NULL, 0);
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 17, 0)
+ /* Linux 6.17 added a radio_idx parameter to set_wiphy_params() (multi-radio
+  * support); this driver is single-radio, so the index is ignored. */
+ static int skw_set_wiphy_params(struct wiphy *wiphy, int radio_idx, u32 changed)
+@@ -4442,7 +4442,7 @@
+ 	struct skw_tlv_conf conf;
+ 	struct skw_core *skw = wiphy_priv(wiphy);
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 17, 0)
+ 	(void)radio_idx;
+ #endif
+ 	skw_chip_dbg(skw->idx, "changed: 0x%x\n", changed);
+@@ -4532,25 +4532,25 @@
+ 	struct skw_core *skw = wiphy_priv(wiphy);
+ 	struct skw_sched_scan_param *params;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0)
+ 	reqid = req->reqid;
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 11, 0)
+ 	relative_rssi_set = req->relative_rssi_set;
+ 	relative_rssi = req->relative_rssi;
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 4, 0)
+ 	n_scan_plans = req->n_scan_plans;
+ 	n_plans_len = n_scan_plans * sizeof(*req->scan_plans);
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 0, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 0, 0)
+ 	delay = req->delay;
+ #endif
+ 
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 15, 0)
++#if SKW_CFG80211_VERSION < KERNEL_VERSION(3, 15, 0)
+ 	min_rssi_thold = req->rssi_thold;
+ #else
+ 	min_rssi_thold = req->min_rssi_thold;
+@@ -4582,7 +4582,7 @@
+ 	params->relative_rssi = relative_rssi;
+ 	params->scan_width = NL80211_BSS_CHAN_WIDTH_20;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 19, 0)
+ 	skw_ether_copy(params->mac_addr, req->mac_addr);
+ 	skw_ether_copy(params->mac_addr_mask, req->mac_addr_mask);
+ #endif
+@@ -4601,11 +4601,11 @@
+ 		memcpy(match_sets[i].ssid, req->match_sets[i].ssid.ssid, 32);
+ 		match_sets[i].ssid_len = req->match_sets[i].ssid.ssid_len;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 15, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 15, 0)
+ 		match_sets[i].rssi_thold = req->match_sets[i].rssi_thold;
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0)
+ 		skw_ether_copy(match_sets[i].bssid, req->match_sets[i].bssid);
+ #endif
+ 	}
+@@ -4620,7 +4620,7 @@
+ 		params->scan_plans_offset = fixed + offset;
+ 		params->scan_plans_len = n_plans_len;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 4, 0)
+ 		memcpy(params->data + offset, req->scan_plans, n_plans_len);
+ #endif
+ 
+@@ -4683,7 +4683,7 @@
+ 			&scan_id, sizeof(scan_id), NULL, 0);
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0)
+ static int skw_cfg80211_sched_scan_stop(struct wiphy *wiphy,
+ 			struct net_device *dev, u64 reqid)
+ {
+@@ -4697,7 +4697,7 @@
+ }
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 8, 0)
+ static void skw_mgmt_frame_register(struct wiphy *wiphy,
+ 				    struct wireless_dev *wdev,
+ 				    struct mgmt_frame_regs *upd)
+@@ -4793,7 +4793,7 @@
+ 	return 0;
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 14, 0)
+ static int skw_set_qos_map(struct wiphy *wiphy, struct net_device *dev,
+ 			    struct cfg80211_qos_map *qos_map)
+ {
+@@ -4820,7 +4820,7 @@
+ }
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 18, 0)
+ static int skw_add_tx_ts(struct wiphy *wiphy, struct net_device *ndev,
+ 			u8 tsid, const u8 *peer, u8 up, u16 admitted_time)
+ {
+@@ -4901,7 +4901,7 @@
+ 
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 16, 0)
+ static int skw_cfg80211_tdls_oper(struct wiphy *wiphy, struct net_device *ndev,
+ 			 const u8 *peer_addr, enum nl80211_tdls_operation oper)
+ {
+@@ -4915,7 +4915,7 @@
+ }
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 19, 0)
+ static int skw_tdls_chn_switch(struct wiphy *wiphy, struct net_device *ndev,
+ 		const u8 *addr, u8 oper_class, struct cfg80211_chan_def *def)
+ {
+@@ -5010,9 +5010,9 @@
+ 			initiator, buf, len);
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0) || \
+-	(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 189) && \
+-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0))
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 5, 0) || \
++	(SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 1, 189) && \
++	 SKW_CFG80211_VERSION < KERNEL_VERSION(6, 2, 0))
+ static int skw_cfg80211_tdls_mgmt(struct wiphy *wiphy, struct net_device *dev,
+ 			     const u8 *peer, int link_id,
+ 			     u8 action_code, u8 dialog_token, u16 status_code,
+@@ -5022,7 +5022,7 @@
+ 	return skw_tdls_mgmt(wiphy, dev, peer, link_id, action_code, dialog_token,
+ 			status_code, peer_capability, initiator, buf, len);
+ }
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 17, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 17, 0)
+ static int skw_cfg80211_tdls_mgmt(struct wiphy *wiphy, struct net_device *dev,
+ 			     const u8 *peer, u8 action_code, u8 dialog_token,
+ 			     u16 status_code, u32 peer_capability,
+@@ -5032,7 +5032,7 @@
+ 			status_code, peer_capability, initiator, buf, len);
+ }
+ 
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 16, 0)
+ static int skw_cfg80211_tdls_mgmt(struct wiphy *wiphy, struct net_device *dev,
+ 			     const u8 *peer, u8 action_code, u8 dialog_token,
+ 			     u16 status_code, u32 peer_capability,
+@@ -5051,7 +5051,7 @@
+ }
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 11, 0)
+ //iw phy5 wowlan enable patterns 28+43:34:-:12 16+33:-:11:ee:12:34:-:88:99
+ static int skw_wow_enable(struct wiphy *wiphy)
+ {
+@@ -5212,9 +5212,9 @@
+ 	struct skw_tlv_conf conf;
+ 	u8 *tcp_off;
+ 	struct skw_core *skw = wiphy_priv(wiphy);
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 6, 0)
+ 	struct timespec64 time;
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 0, 0)
+ 	struct timespec time;
+ #else
+ 	struct timeval time;
+@@ -5240,10 +5240,10 @@
+ 		goto free_tcp_off;
+ 	}
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 6, 0)
+ 	ktime_get_real_ts64(&time);
+ 	ms_sus = time.tv_sec * 1000 + time.tv_nsec / 1000000;
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 0, 0)
+ 	getnstimeofday(&time);
+ 	ms_sus = time.tv_sec * 1000 + time.tv_nsec / 1000000;
+ #else
+@@ -5290,7 +5290,7 @@
+ 		goto send;
+ 	}
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 19, 0)
+ 	if (wow->nd_config)
+ 		skw_cfg80211_sched_scan_start(wiphy, wow->nd_config->dev, wow->nd_config);
+ #endif
+@@ -5384,9 +5384,9 @@
+ 	int ret = 0;
+ 	int ms_rsm;
+ 	struct skw_resume_param ret_resume;
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 6, 0)
+ 	struct timespec64 time;
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 0, 0)
+ 	struct timespec time;
+ #else
+ 	struct timeval time;
+@@ -5401,10 +5401,10 @@
+ 	if (ret)
+ 		skw_chip_warn(skw->idx, "ret: %d\n", ret);
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 6, 0)
+ 	ktime_get_real_ts64(&time);
+ 	ms_rsm = time.tv_sec * 1000 + time.tv_nsec / 1000000;
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 0, 0)
+ 	getnstimeofday(&time);
+ 	ms_rsm = time.tv_sec * 1000 + time.tv_nsec / 1000000;
+ #else
+@@ -5447,7 +5447,7 @@
+ 
+ static void skw_set_wakeup(struct wiphy *wiphy, bool enabled)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 11, 0)
+ 	if (enabled)
+ 		skw_wow_enable(wiphy);
+ 	else
+@@ -5473,7 +5473,7 @@
+ 	skw_chip_dbg(skw->idx, "traced\n");
+ }
+ 
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
++#if SKW_CFG80211_VERSION < KERNEL_VERSION(7, 3, 0)
+ static int skw_probe_client(struct wiphy *wiphy, struct net_device *dev,
+ 			    const u8 *peer, u64 *cookie)
+ {
+@@ -5502,7 +5502,7 @@
+ 
+ static int skw_set_monitor_channel(struct wiphy *wiphy,
+ /* The net_device argument was backported to Linux 6.12.101. */
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 101)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 12, 101)
+ 		struct net_device *dev,
+ #endif
+ 		struct cfg80211_chan_def *chandef)
+@@ -5534,7 +5534,7 @@
+ 	info->noise = sinfo->data.noise;
+ 	info->channel = ieee80211_get_channel(wiphy, freq);
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 0, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 0, 0)
+ 	info->time = sinfo->data.time;
+ 	info->time_busy = sinfo->data.time_busy;
+ 	info->time_ext_busy = sinfo->data.time_ext_busy;
+@@ -5557,7 +5557,7 @@
+ 	return 0;
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 17, 0)
+ static int skw_external_auth(struct wiphy *wiphy, struct net_device *ndev,
+ 		struct cfg80211_external_auth_params *params)
+ {
+@@ -5672,7 +5672,7 @@
+ 	ret = skw_dfs_start_cac(wiphy, dev);
+ 	if (!ret) {
+ 		set_bit(SKW_DFS_FLAG_CAC_MODE, &iface->sap.dfs.flags);
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 7, 0)
+ 		wiphy_delayed_work_queue(wiphy, &iface->sap.dfs.cac_work,
+ 					msecs_to_jiffies(cac_time_ms));
+ #else
+@@ -5684,7 +5684,7 @@
+ 	return ret;
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 7, 0)
+ static int skw_cfg80211_start_radar_detection(struct wiphy *wiphy,
+ 					  struct net_device *dev,
+ 					  struct cfg80211_chan_def *chandef,
+@@ -5692,7 +5692,7 @@
+ {
+     return skw_start_radar_detection(wiphy, dev, chandef, cac_time_ms);
+ }
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 15, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 15, 0)
+ static int skw_cfg80211_start_radar_detection(struct wiphy *wiphy,
+ 			struct net_device *dev,
+ 			struct cfg80211_chan_def *chandef, u32 cac_time_ms)
+@@ -5707,7 +5707,7 @@
+ }
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 12, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 12, 0)
+ static int skw_channel_switch(struct wiphy *wiphy, struct net_device *dev,
+ 				  struct cfg80211_csa_settings *csa)
+ {
+@@ -5775,7 +5775,7 @@
+ #endif
+ 
+ #ifdef __SKW_ANDROID__
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 74)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 15, 74)
+ static int skw_cfg80211_get_key(struct wiphy *wiphy, struct net_device *dev,
+ 		int link_id, u8 key_idx, bool pairwise,
+ 		const u8 *mac_addr, void *cookie,
+@@ -5864,7 +5864,7 @@
+ 
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 41)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 15, 41)
+ static int skw_cfg80211_stop_ap(struct wiphy *wiphy, struct net_device *dev,
+ 			unsigned int link_id)
+ {
+@@ -5879,7 +5879,7 @@
+ 
+ #else /* Linux */
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 1, 0)
+ static int skw_cfg80211_get_key(struct wiphy *wiphy, struct net_device *dev,
+ 		int link_id, u8 key_idx, bool pairwise,
+ 		const u8 *mac_addr, void *cookie,
+@@ -5979,7 +5979,7 @@
+ 
+ #endif /* Linux */
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(7, 1, 0)
+ static int skw_cfg80211_get_key_wdev(struct wiphy *wiphy,
+ 		struct wireless_dev *wdev, int link_id, u8 key_idx, bool pairwise,
+ 		const u8 *addr, void *cookie,
+@@ -6069,7 +6069,7 @@
+ 	.del_virtual_intf = skw_cfg80211_del_virtual_intf,
+ 	.change_virtual_intf = skw_cfg80211_change_intf,
+ 	.scan = skw_scan,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 5, 0)
+ 	.abort_scan = skw_abort_scan,
+ #endif
+ 	.get_key = SKW_CFG80211_NETDEV_OP(skw_cfg80211_get_key),
+@@ -6098,48 +6098,48 @@
+ 	.mgmt_tx = skw_cfg80211_mgmt_tx,
+ 	.sched_scan_start = skw_cfg80211_sched_scan_start,
+ 	.sched_scan_stop = skw_cfg80211_sched_scan_stop,
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0))
++#if (SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 8, 0))
+ 	.update_mgmt_frame_registrations = skw_mgmt_frame_register,
+ #else
+ 	.mgmt_frame_register = skw_mgmt_frame_register,
+ #endif
+ 	.set_power_mgmt = skw_set_power_mgmt,
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0))
++#if (SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0))
+ 	.set_cqm_rssi_config = skw_set_cqm_rssi_config,
+ 	.set_cqm_rssi_range_config = skw_set_cqm_rssi_range_config,
+ #endif
+ 	.start_p2p_device = skw_start_p2p_device,
+ 	.stop_p2p_device = skw_stop_p2p_device,
+ 	.set_mac_acl = skw_set_mac_acl,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 14, 0)
+ 	.set_qos_map = skw_set_qos_map,
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 18, 0)
+ 	.add_tx_ts = skw_add_tx_ts,
+ 	.del_tx_ts = skw_del_tx_ts,
+ #endif
+ 	.tdls_mgmt = skw_cfg80211_tdls_mgmt,
+ 	.tdls_oper = skw_cfg80211_tdls_oper,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 19, 0)
+ 	.tdls_channel_switch = skw_tdls_chn_switch,
+ 	.tdls_cancel_channel_switch = skw_tdls_cancel_chn_switch,
+ #endif
+ 	.suspend = skw_cfg80211_suspend,
+ 	.resume = skw_cfg80211_resume,
+ 	.set_wakeup = skw_set_wakeup,
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
++#if SKW_CFG80211_VERSION < KERNEL_VERSION(7, 3, 0)
+ 	.probe_client = skw_probe_client,
+ #endif
+ 	.dump_survey = skw_dump_survey,
+ 	.set_monitor_channel = skw_set_monitor_channel,
+ 	.change_bss = skw_change_bss,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 17, 0)
+ 	.external_auth = skw_external_auth,
+ #endif
+ 	.update_ft_ies = skw_update_ft_ies,
+ 	.start_radar_detection = skw_cfg80211_start_radar_detection,
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 12, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 12, 0)
+ 	.channel_switch = skw_channel_switch,
+ #endif
+ };
+@@ -6191,7 +6191,7 @@
+ };
+ #endif /* CONFIG_PM */
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 8, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 8, 0)
+ struct skw_iftype_ext_cap iftype_ext_cap[NUM_NL80211_IFTYPES] = {
+ 	{NL80211_IFTYPE_STATION,	{0}, 0},
+ 	{NL80211_IFTYPE_AP,		{0}, 0},
+@@ -6357,11 +6357,11 @@
+ 	wiphy->flags |= WIPHY_FLAG_HAS_REMAIN_ON_CHANNEL;
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 12, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 12, 0)
+ 	wiphy->flags |= WIPHY_FLAG_HAS_CHANNEL_SWITCH;
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 16, 0)
+ 	wiphy->max_num_csa_counters = 2;
+ #endif
+ 
+@@ -6384,7 +6384,7 @@
+ 			  NL80211_FEATURE_FULL_AP_CLIENT_STATE |
+ 			  NL80211_FEATURE_INACTIVITY_TIMER;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 19, 0)
+ 	//wiphy->features |= NL80211_FEATURE_TDLS_CHANNEL_SWITCH;
+ 	wiphy->features |= NL80211_FEATURE_MAC_ON_CREATE;
+ #endif
+@@ -6393,7 +6393,7 @@
+ 	wiphy->features |= SKW_WIPHY_FEATURE_SCAN_RANDOM_MAC;
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 8, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 8, 0)
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_RRM);
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_VHT_IBSS);
+ 
+@@ -6401,7 +6401,7 @@
+ 	skw_setup_wiphy_iftype_ext_cap(wiphy);
+ #endif
+ 
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
++#if (SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 1, 0))
+ 	wiphy->support_mbssid = true;
+ #else
+ 	wiphy->bss_priv_size = sizeof(struct skw_bss_priv);
+@@ -6426,7 +6426,7 @@
+ 	wiphy->extended_capabilities_len = SKW_EXTENDED_CAPA_LEN;
+ 
+ #if defined(CONFIG_PM)
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0))
++#if (SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 11, 0))
+ 	wiphy->wowlan = &skw_wowlan_support;
+ #else
+ 	wiphy->wowlan = skw_wowlan_support;
+@@ -6442,7 +6442,7 @@
+ 		wiphy->bands[NL80211_BAND_5GHZ] = &skw_band_5ghz;
+ 
+ #ifdef CONFIG_SWT6621S_6GHZ
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 4, 0)
+ 		wiphy->bands[NL80211_BAND_6GHZ] = &skw_band_6ghz;
+ #endif
+ #endif
+@@ -6457,7 +6457,7 @@
+ 	wiphy->max_remain_on_channel_duration = 500;
+ 	wiphy->max_sched_scan_ie_len = IEEE80211_MAX_DATA_LEN;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0)
+ 	wiphy->max_sched_scan_reqs = 1;
+ #endif
+ 	wiphy->max_sched_scan_ssids = 10;
+@@ -6470,7 +6470,7 @@
+ 	wiphy->addresses = skw->address;
+ 	wiphy->n_addresses = ARRAY_SIZE(skw->address);
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 15, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 15, 0)
+ 	wiphy->max_ap_assoc_sta = skw->fw.max_num_sta;
+ #endif
+ 
+@@ -6478,9 +6478,9 @@
+ 
+ #ifdef CONFIG_SWT6621S_REGD_SELF_MANAGED
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 0, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 0, 0)
+ 	wiphy->regulatory_flags |= REGULATORY_WIPHY_SELF_MANAGED;
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 14, 0)
+ 	wiphy->regulatory_flags |= REGULATORY_CUSTOM_REG;
+ #else
+ 	wiphy->flags |= WIPHY_FLAG_CUSTOM_REGULATORY;
+diff -ruN a/src/swt6621s_wifi/skw_compat.h b/src/swt6621s_wifi/skw_compat.h
+--- a/src/swt6621s_wifi/skw_compat.h	2026-12-16 15:03:43.442336075 +0000
++++ b/src/swt6621s_wifi/skw_compat.h	2026-12-16 15:03:43.459336077 +0000
+@@ -394,7 +394,7 @@
+ 			struct cfg80211_bss *bss, const u8 *buf, size_t len,
+ 			int uapsd, const u8 *req_ies, size_t req_ies_len)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 7, 0)
+ 	struct cfg80211_rx_assoc_resp_data assoc_resp = {
+ 		.buf = buf,
+ 		.len = len,
+@@ -408,7 +408,7 @@
+ 
+ 	cfg80211_rx_assoc_resp(dev, &assoc_resp);
+ 
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 74)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 15, 74)
+ 	struct cfg80211_rx_assoc_resp assoc_resp = {
+ 		.buf = buf,
+ 		.len = len,
+@@ -421,13 +421,13 @@
+ 	};
+ 
+ 	cfg80211_rx_assoc_resp(dev, &assoc_resp);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 1, 0)
+ 	cfg80211_rx_assoc_resp(dev, bss, buf, len, uapsd, req_ies, req_ies_len);
+ #elif defined SKW_RX_ASSOC_RESP_EXT
+ 	cfg80211_rx_assoc_resp_ext(dev, bss, buf, len, uapsd, req_ies, req_ies_len);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 18, 0)
+ 	cfg80211_rx_assoc_resp(dev, bss, buf, len, uapsd);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 11, 0)
+ 	cfg80211_rx_assoc_resp(dev, bss, buf, len);
+ #else
+ 	mutex_unlock(&dev->ieee80211_ptr->mtx);
+@@ -439,7 +439,7 @@
+ static inline void skw_compat_assoc_failure(struct net_device *dev,
+ 				struct cfg80211_bss *bss, bool timeout)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 74)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 15, 74)
+ 	struct cfg80211_assoc_failure info = {
+ 		.ap_mld_addr = NULL,
+ 		.bss[0] = bss,
+@@ -447,12 +447,12 @@
+ 	};
+ 
+ 	cfg80211_assoc_failure(dev, &info);
+-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 2) || LINUX_VERSION_CODE == KERNEL_VERSION(4, 8, 17))
++#elif (SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 9, 2) || SKW_CFG80211_VERSION == KERNEL_VERSION(4, 8, 17))
+ 	if (timeout)
+ 		cfg80211_assoc_timeout(dev, bss);
+ 	else
+ 		cfg80211_abandon_assoc(dev, bss);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 11, 0)
+ 	cfg80211_assoc_timeout(dev, bss);
+ #else
+ 	mutex_unlock(&dev->ieee80211_ptr->mtx);
+@@ -466,7 +466,7 @@
+ 			size_t req_ie_len, const u8 *resp_ie,
+ 			size_t resp_ie_len, gfp_t gfp)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 41)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 15, 41)
+ 	struct cfg80211_roam_info roam_info = {
+ 		.req_ie = req_ie,
+ 		.req_ie_len = req_ie_len,
+@@ -481,7 +481,7 @@
+ 
+ 	cfg80211_roamed(dev, &roam_info, gfp);
+ 
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0)
+ 	struct cfg80211_roam_info roam_info = {
+ 		.bss = NULL,
+ 		.bssid = bssid,
+@@ -503,11 +503,11 @@
+ static inline void skw_ch_switch_started_notify(struct net_device *dev,
+ 		struct cfg80211_chan_def *chandef, u8 count,  bool quiet)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 74)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 15, 74)
+ 	cfg80211_ch_switch_started_notify(dev, chandef, 0, count, quiet);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 35)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 15, 35)
+ 	cfg80211_ch_switch_started_notify(dev, chandef, count, quiet);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 19, 0)
+ 	cfg80211_ch_switch_started_notify(dev, chandef, count);
+ #else
+ #endif
+@@ -516,9 +516,9 @@
+ static inline void skw_ch_switch_notify(struct net_device *dev,
+ 		struct cfg80211_chan_def *chandef)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 74)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 15, 74)
+ 	cfg80211_ch_switch_notify(dev, chandef, 0);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 41)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 15, 41)
+ 	cfg80211_ch_switch_notify(dev, chandef, 0);
+ #else
+ 	cfg80211_ch_switch_notify(dev, chandef);
+@@ -531,7 +531,7 @@
+ 			struct cfg80211_bss *bss, const u8 *buf, size_t len,
+ 			int uapsd, const u8 *req_ies, size_t req_ies_len)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 7, 0)
+ 	struct cfg80211_rx_assoc_resp_data assoc_resp = {
+ 		.buf = buf,
+ 		.len = len,
+@@ -545,7 +545,7 @@
+ 
+ 	cfg80211_rx_assoc_resp(dev, &assoc_resp);
+ 
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 0, 0)
+ 	struct cfg80211_rx_assoc_resp assoc_resp = {
+ 		.buf = buf,
+ 		.len = len,
+@@ -558,13 +558,13 @@
+ 	};
+ 
+ 	cfg80211_rx_assoc_resp(dev, &assoc_resp);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 1, 0)
+ 	cfg80211_rx_assoc_resp(dev, bss, buf, len, uapsd, req_ies, req_ies_len);
+ #elif defined SKW_RX_ASSOC_RESP_EXT
+ 	cfg80211_rx_assoc_resp_ext(dev, bss, buf, len, uapsd, req_ies, req_ies_len);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 18, 0)
+ 	cfg80211_rx_assoc_resp(dev, bss, buf, len, uapsd);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 11, 0)
+ 	cfg80211_rx_assoc_resp(dev, bss, buf, len);
+ #else
+ 	mutex_unlock(&dev->ieee80211_ptr->mtx);
+@@ -576,7 +576,7 @@
+ static inline void skw_compat_assoc_failure(struct net_device *dev,
+ 				struct cfg80211_bss *bss, bool timeout)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 0, 0)
+ 	struct cfg80211_assoc_failure info = {
+ 		.ap_mld_addr = NULL,
+ 		.bss[0] = bss,
+@@ -584,12 +584,12 @@
+ 	};
+ 
+ 	cfg80211_assoc_failure(dev, &info);
+-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 2) || LINUX_VERSION_CODE == KERNEL_VERSION(4, 8, 17))
++#elif (SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 9, 2) || SKW_CFG80211_VERSION == KERNEL_VERSION(4, 8, 17))
+ 	if (timeout)
+ 		cfg80211_assoc_timeout(dev, bss);
+ 	else
+ 		cfg80211_abandon_assoc(dev, bss);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 11, 0)
+ 	cfg80211_assoc_timeout(dev, bss);
+ #else
+ 	mutex_unlock(&dev->ieee80211_ptr->mtx);
+@@ -603,7 +603,7 @@
+ 			size_t req_ie_len, const u8 *resp_ie,
+ 			size_t resp_ie_len, gfp_t gfp)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 0, 0)
+ 	struct cfg80211_roam_info roam_info = {
+ 		.req_ie = req_ie,
+ 		.req_ie_len = req_ie_len,
+@@ -618,7 +618,7 @@
+ 
+ 	cfg80211_roamed(dev, &roam_info, gfp);
+ 
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(4, 12, 0)
+ 	struct cfg80211_roam_info roam_info = {
+ 		.bss = NULL,
+ 		.bssid = bssid,
+@@ -640,14 +640,14 @@
+ static inline void skw_ch_switch_started_notify(struct net_device *dev,
+ 		struct cfg80211_chan_def *chandef, u8 count,  bool quiet)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0) && \
+-	LINUX_VERSION_CODE < KERNEL_VERSION(6, 9, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 3, 0) && \
++	SKW_CFG80211_VERSION < KERNEL_VERSION(6, 9, 0)
+ 	cfg80211_ch_switch_started_notify(dev, chandef, 0, count, quiet, 0);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 1, 0)
+ 	cfg80211_ch_switch_started_notify(dev, chandef, 0, count, quiet);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 11, 0)
+ 	cfg80211_ch_switch_started_notify(dev, chandef, count, quiet);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(3, 19, 0)
+ 	cfg80211_ch_switch_started_notify(dev, chandef, count);
+ #else
+ #endif
+@@ -656,10 +656,10 @@
+ static inline void skw_ch_switch_notify(struct net_device *dev,
+ 		struct cfg80211_chan_def *chandef)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0) && \
+-	LINUX_VERSION_CODE < KERNEL_VERSION(6, 9, 0)
++#if SKW_CFG80211_VERSION >= KERNEL_VERSION(6, 3, 0) && \
++	SKW_CFG80211_VERSION < KERNEL_VERSION(6, 9, 0)
+ 	cfg80211_ch_switch_notify(dev, chandef, 0, 0);
+-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)
++#elif SKW_CFG80211_VERSION >= KERNEL_VERSION(5, 19, 2)
+ 	cfg80211_ch_switch_notify(dev, chandef, 0);
+ #else
+ 	cfg80211_ch_switch_notify(dev, chandef);

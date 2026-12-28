@@ -8,12 +8,14 @@ require conf/license/license-gplv2.inc
 DEPENDS = "gettext-native"
 
 require conf/python/python3-compileall.inc
+require stein17-skin-plugin.inc
 
 inherit allarch gitpkgv
 
 SRCREV = "${AUTOREV}"
 PV = "1.4+git"
 PKGV = "1.4+git${GITPKGV}"
+PR = "r1"
 
 SRC_URI = "git://github.com/stein17/Skins-for-openATV.git;protocol=https;branch=python3"
 S = "${UNPACKDIR}/${BP}/BundesligaWQHD"

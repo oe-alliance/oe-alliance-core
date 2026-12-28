@@ -9,12 +9,17 @@ SRC_URI = "git://bitbucket.org/majortom/blindscan-s2.git;protocol=http;branch=ma
     file://dvb-api3.patch \
 "
 
-SRC_URI:append:gtmedia-combo = " file://0001-montage-blindscan.patch"
+SRC_URI:append:gtmedia-combo = " file://0001-montage-blindscan.patch \
+    file://0002-montage-use-fft-spectrum-for-candidates.patch \
+    file://0003-montage-fft-adjacent-feeds.patch \
+    "
 
 inherit gitpkgv
 SRCREV = "2989816405c72af5beb5f354809566170a0755af"
 PV = "1+git"
 PKGV = "1+git${GITPKGV}"
+# r1: carrier candidates from the M88RS6060 FFT spectrum (0002, 0003)
+PR:gtmedia-combo = "r1"
 
 do_install () {
 	install -d ${D}/${bindir}

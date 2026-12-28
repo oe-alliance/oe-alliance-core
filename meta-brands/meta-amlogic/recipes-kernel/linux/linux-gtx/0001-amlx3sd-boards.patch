@@ -1,0 +1,285 @@
+From a8af6a2e95c3d1fc5268f5a6b00b4fcf6b5b8409 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Sat, 12 Dec 2026 12:07:51 +0000
+Subject: [PATCH] arm64: dts: amlogic: add the generic S905X3 SD image boards
+ (amlx3sd)
+
+Add the Mecool KM1 and the CoreELEC generic SM1 board files with the
+oe-alliance,amlx3sd compatible. Treat amlx3sd like the GT Combo for the
+Enigma2 framebuffer, DVB and eMMC partition naming.
+---
+ arch/arm64/boot/dts/amlogic/Makefile                 |  9 +++++++++
+ arch/arm64/boot/dts/amlogic/amlx3sd.dtsi             | 40 ++++++++++++++++++++++++++++++++++++++++
+ .../boot/dts/amlogic/sm1_s905x3_2g_1gbit_amlx3sd.dts |  9 +++++++++
+ .../arm64/boot/dts/amlogic/sm1_s905x3_2g_amlx3sd.dts |  9 +++++++++
+ .../boot/dts/amlogic/sm1_s905x3_4g_1gbit_amlx3sd.dts |  9 +++++++++
+ .../arm64/boot/dts/amlogic/sm1_s905x3_4g_amlx3sd.dts |  9 +++++++++
+ .../sm1_s905x3_beelink_gt1mini2_4g_amlx3sd.dts       |  9 +++++++++
+ .../dts/amlogic/sm1_s905x3_mecool_k5_amlx3sd.dts     | 16 ++++++++++++++++
+ .../arm64/boot/dts/amlogic/sm1_s905x3_mecool_km1.dts | 31 ++++++++++++++++++++++++++++++++++++++++
+ .../sm1_s905x3_ugoos_x3_pro_4g_1gbit_amlx3sd.dts     |  9 +++++++++
+ common_drivers/drivers/mmc/host/mmc_partitions.c     |  1 +
+ drivers/platform/gtx-stb-info.c                      |  2 ++
+ include/linux/gtmedia-combo.h                        |  3 ++-
+ 13 files changed, 155 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm64/boot/dts/amlogic/amlx3sd.dtsi
+ create mode 100644 arch/arm64/boot/dts/amlogic/sm1_s905x3_2g_1gbit_amlx3sd.dts
+ create mode 100644 arch/arm64/boot/dts/amlogic/sm1_s905x3_2g_amlx3sd.dts
+ create mode 100644 arch/arm64/boot/dts/amlogic/sm1_s905x3_4g_1gbit_amlx3sd.dts
+ create mode 100644 arch/arm64/boot/dts/amlogic/sm1_s905x3_4g_amlx3sd.dts
+ create mode 100644 arch/arm64/boot/dts/amlogic/sm1_s905x3_beelink_gt1mini2_4g_amlx3sd.dts
+ create mode 100644 arch/arm64/boot/dts/amlogic/sm1_s905x3_mecool_k5_amlx3sd.dts
+ create mode 100644 arch/arm64/boot/dts/amlogic/sm1_s905x3_mecool_km1.dts
+ create mode 100644 arch/arm64/boot/dts/amlogic/sm1_s905x3_ugoos_x3_pro_4g_1gbit_amlx3sd.dts
+
+diff --git a/arch/arm64/boot/dts/amlogic/Makefile b/arch/arm64/boot/dts/amlogic/Makefile
+index a2de2fdf8..f6afacf23 100644
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -60,3 +60,12 @@ dtb-$(CONFIG_ARCH_MESON) += meson-sm1-sei610-android.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-a1-ad401.dtb
+ dtb-y += sm1_s905x3_gtxcombo.dtb
+ dtb-y += sm1_s905x3_gtcombo.dtb
++# OE-Alliance generic S905X3 SD image (amlx3sd)
++dtb-y += sm1_s905x3_mecool_km1.dtb
++dtb-y += sm1_s905x3_2g_amlx3sd.dtb
++dtb-y += sm1_s905x3_2g_1gbit_amlx3sd.dtb
++dtb-y += sm1_s905x3_4g_amlx3sd.dtb
++dtb-y += sm1_s905x3_4g_1gbit_amlx3sd.dtb
++dtb-y += sm1_s905x3_mecool_k5_amlx3sd.dtb
++dtb-y += sm1_s905x3_ugoos_x3_pro_4g_1gbit_amlx3sd.dtb
++dtb-y += sm1_s905x3_beelink_gt1mini2_4g_amlx3sd.dtb
+diff --git a/arch/arm64/boot/dts/amlogic/amlx3sd.dtsi b/arch/arm64/boot/dts/amlogic/amlx3sd.dtsi
+new file mode 100644
+index 000000000..a6d719f1c
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/amlx3sd.dtsi
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/*
++ * OE-Alliance generic S905X3 SD image (amlx3sd).
++ * Include after a CoreELEC sm1_s905x3_* board file.
++ */
++
++/ {
++	aocec {
++		/* The standard CEC driver reads the controller selector as a u32. */
++		ee_cec = <1>;
++	};
++
++	/*
++	 * Hardware demux on every board: Enigma2 feeds USB and network tuners
++	 * (vtuner) into it. Without an internal tuner there is no TS input, so
++	 * the TS1 pins stay free; a board with a tuner sets ts1 again.
++	 */
++	dvb-demux {
++		status = "okay";
++		/delete-property/ ts1;
++		/delete-property/ pinctrl-names;
++		/delete-property/ pinctrl-0;
++	};
++
++	/*
++	 * The Amlogic BL32 is an OP-TEE. The video decoder runs only after a
++	 * trusted application of it has loaded the signed decoder firmware
++	 * (tee-supplicant and amlx3sd-vdec-tee in the image).
++	 */
++	firmware {
++		optee {
++			compatible = "linaro,optee-tz";
++			method = "smc";
++		};
++	};
++};
++
++&demux {
++	status = "okay";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g_1gbit_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g_1gbit_amlx3sd.dts
+new file mode 100644
+index 000000000..370fc542e
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g_1gbit_amlx3sd.dts
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g_1gbit.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Amlogic S905X3 2GB 1Gbit";
++	compatible = "amlogic,sm1-s905x3-2g-1gbit", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_2g_1gbit";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g_amlx3sd.dts
+new file mode 100644
+index 000000000..583c0f8e6
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g_amlx3sd.dts
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Amlogic S905X3 2GB";
++	compatible = "amlogic,sm1-s905x3-2g", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_2g";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sm1_s905x3_4g_1gbit_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/sm1_s905x3_4g_1gbit_amlx3sd.dts
+new file mode 100644
+index 000000000..0a0d5ba05
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_4g_1gbit_amlx3sd.dts
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_4g_1gbit.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Amlogic S905X3 4GB 1Gbit";
++	compatible = "amlogic,sm1-s905x3-4g-1gbit", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_4g_1gbit";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sm1_s905x3_4g_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/sm1_s905x3_4g_amlx3sd.dts
+new file mode 100644
+index 000000000..0d29dbf3c
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_4g_amlx3sd.dts
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_4g.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Amlogic S905X3 4GB";
++	compatible = "amlogic,sm1-s905x3-4g", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_4g";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sm1_s905x3_beelink_gt1mini2_4g_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/sm1_s905x3_beelink_gt1mini2_4g_amlx3sd.dts
+new file mode 100644
+index 000000000..8ff0106ac
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_beelink_gt1mini2_4g_amlx3sd.dts
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_beelink_gt1mini2_4g.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Beelink GT1 Mini 2";
++	compatible = "beelink,gt1-mini-2", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_beelink_gt1mini2_4g";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sm1_s905x3_mecool_k5_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/sm1_s905x3_mecool_k5_amlx3sd.dts
+new file mode 100644
+index 000000000..ef0b34937
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_mecool_k5_amlx3sd.dts
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_mecool_k5.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Mecool K5";
++	compatible = "mecool,k5", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_mecool_k5";
++
++	/* Internal AVL6862 tuner: parallel TS input 1 (amlx3sd.dtsi removes it). */
++	dvb-demux {
++		ts1 = "parallel";
++		pinctrl-names = "p_ts1";
++		pinctrl-0 = <&dvb_p_ts1_pins>;
++	};
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sm1_s905x3_mecool_km1.dts b/arch/arm64/boot/dts/amlogic/sm1_s905x3_mecool_km1.dts
+new file mode 100644
+index 000000000..cbc0c9ea0
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_mecool_km1.dts
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_4g.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Mecool KM1";
++	compatible = "mecool,km1", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_mecool_km1";
++
++	/*
++	 * Front LED: one RGB LED on three PWM outputs, lit while the pin is
++	 * high (measured on the box; Android's device tree calls them
++	 * active-low). The generic sys_led is GPIOAO_11, the red PWM pin.
++	 * amlx3sd_fp_led drives it for Enigma2 (/proc/stb/fp/led_*).
++	 */
++	/delete-node/ gpioleds;
++
++	frontled {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		pinctrl-names = "default";
++		pinctrl-0 = <&pwm_ao_a_pins &pwm_ao_c_pins1 &pwm_f_pins2>;
++		pwms = <&pwm_AO_ab 0 50000 0>, <&pwm_AO_cd 0 50000 0>, <&pwm_ef 1 50000 0>;
++		pwm-names = "red", "green", "blue";
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++};
++
++&pwm_AO_ab {
++	status = "okay";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/sm1_s905x3_ugoos_x3_pro_4g_1gbit_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/sm1_s905x3_ugoos_x3_pro_4g_1gbit_amlx3sd.dts
+new file mode 100644
+index 000000000..26685becd
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_ugoos_x3_pro_4g_1gbit_amlx3sd.dts
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_ugoos_x3_pro_4g_1gbit.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Ugoos X3 Pro";
++	compatible = "ugoos,x3-pro", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_ugoos_x3_pro_4g_1gbit";
++};
+diff --git a/common_drivers/drivers/mmc/host/mmc_partitions.c b/common_drivers/drivers/mmc/host/mmc_partitions.c
+index 2d022606d..c889b8573 100644
+--- a/common_drivers/drivers/mmc/host/mmc_partitions.c
++++ b/common_drivers/drivers/mmc/host/mmc_partitions.c
+@@ -139,6 +139,7 @@ static struct block_device *add_emmc_each_part(struct gendisk *disk, int partno,
+ 	/* Leave /dev/misc available for Enigma2's legacy device links. */
+ 	if (!strcmp(info->volname, "misc") &&
+ 	    (of_machine_is_compatible("gtmedia,gt-combo") ||
++	     of_machine_is_compatible("oe-alliance,amlx3sd") ||
+ 	     (!strcmp(dname, "mmcblk0") && of_machine_is_compatible("gtmedia,gtx-combo"))))
+ 		dev_set_name(pdev, "%sp%d", dname, partno);
+ 	else
+diff --git a/drivers/platform/gtx-stb-info.c b/drivers/platform/gtx-stb-info.c
+index 013d6ab44..d8b993318 100644
+--- a/drivers/platform/gtx-stb-info.c
++++ b/drivers/platform/gtx-stb-info.c
+@@ -19,6 +19,8 @@ static int __init gtx_stb_info_init(void)
+ 		model = "gtcombo";
+ 	else if (of_machine_is_compatible("gtmedia,gtx-combo"))
+ 		model = "gtxcombo";
++	else if (of_machine_is_compatible("oe-alliance,amlx3sd"))
++		model = "amlx3sd";
+ 	else
+ 		return 0;
+ 	stb = proc_mkdir("stb", NULL);
+diff --git a/include/linux/gtmedia-combo.h b/include/linux/gtmedia-combo.h
+index 87531e14f..01692309d 100644
+--- a/include/linux/gtmedia-combo.h
++++ b/include/linux/gtmedia-combo.h
+@@ -7,7 +7,8 @@
+ static inline bool gtmedia_is_combo(void)
+ {
+ 	return of_machine_is_compatible("gtmedia,gt-combo") ||
+-	       of_machine_is_compatible("gtmedia,gtx-combo");
++	       of_machine_is_compatible("gtmedia,gtx-combo") ||
++	       of_machine_is_compatible("oe-alliance,amlx3sd");
+ }
+ 
+ #endif

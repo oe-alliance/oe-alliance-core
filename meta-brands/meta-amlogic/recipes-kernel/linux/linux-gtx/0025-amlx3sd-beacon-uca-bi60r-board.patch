@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Thu, 17 Dec 2026 12:00:00 +0000
+Subject: [PATCH] arm64: dts: amlx3sd: add the Beacon UCA-BI60R
+
+S905X3 DVB-C box with 2 GB like sm1_s905x3_2g. Tuner MxL248 on I2C bus 2
+with the serial TS input 1 (amlx3sd-dvb), WLAN/BT RTL8723DS. Pins from the
+device tree of its Android. The secure monitor and the secure OS keep 36 MB
+from 0x05000000 as in its Android, ramoops has the layout of its Android.
+
+---
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -95,3 +95,4 @@
+ dtb-y += g12a_s905x2_4g_1gbit_amlx3sd.dtb
+ dtb-y += g12a_s905x2_dreamtv_mini_ultrahd_amlx3sd.dtb
+ dtb-y += g12a_s905x2_mecool_km9pro_amlx3sd.dtb
++dtb-y += sm1_s905x3_beacon_bi60r_amlx3sd.dtb
+--- a/arch/arm64/boot/dts/amlogic/sm1_s905x3_beacon_bi60r_amlx3sd.dts
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_beacon_bi60r_amlx3sd.dts
+@@ -0,0 +1,122 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Beacon UCA-BI60R";
++	compatible = "beacon,bi60r", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_beacon_bi60r";
++
++	/* GPIOAO_11 of the generic sys_led is not a LED here. */
++	gpioleds {
++		status = "okay";
++		/delete-node/ sys_led;
++
++		net_red {
++			label = "net_red";
++			gpios = <&gpio GPIOA_14 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		net_green {
++			label = "net_green";
++			gpios = <&gpio GPIOA_15 GPIO_ACTIVE_HIGH>;
++			default-state = "on";
++		};
++
++		remote_led {
++			label = "remote_led";
++			gpios = <&gpio_ao GPIOAO_10 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++			linux,default-trigger = "rc-feedback";
++		};
++	};
++
++	gpio_keypad {
++		key-gpios = <&gpio_ao GPIOAO_4 GPIO_ACTIVE_HIGH>;
++	};
++
++	/*
++	 * DVB-C tuner. The box was built with two: the MxL248 at 0x63 (tuner and
++	 * demodulator in one chip) and, with another board revision, an AVL6762
++	 * at 0x14 with a Rafael R850. Only the first has a driver. Without
++	 * it, no frontend appears.
++	 * GPIOZ_0 switches the supply of an active antenna; it stays off.
++	 */
++	dvb-extern {
++		compatible = "amlogic, dvb-extern";
++		dev_name = "dvb-extern";
++		status = "okay";
++
++		fe_num = <1>;
++		fe0_demod = "mxl248";
++		fe0_i2c_adap_id = <&i2c2>;
++		fe0_demod_i2c_addr = <0x63>;
++		fe0_ts_out_mode = <0>;
++		fe0_ts = <1>;
++		fe0_reset_gpio = <&gpio GPIOZ_1 GPIO_ACTIVE_HIGH>;
++		fe0_reset_value = <0>;
++		/delete-property/ fe0_ant_poweron_value;
++		/delete-property/ fe0_ant_power_gpio;
++		/delete-property/ fe0_tuner0;
++		/delete-property/ fe0_tuner1;
++		/delete-property/ tuner_num;
++		/delete-property/ tuner0_name;
++		/delete-property/ tuner1_name;
++	};
++
++	/* Serial TS input 1 (amlx3sd.dtsi removes it). */
++	dvb-demux {
++		ts1 = "serial";
++		ts1_control = <0x800>;
++		ts1_invert = <0>;
++		pinctrl-names = "s_ts1";
++		pinctrl-0 = <&dvb_s_ts1_pins>;
++	};
++};
++
++&i2c2 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c2_master_pins2>;
++};
++
++&pinctrl_periphs {
++	dvb_s_ts1_pins: dvb_s_ts1_pins {
++		tsin_b {
++			groups = "tsin_b_sop_z",
++				"tsin_b_valid_z",
++				"tsin_b_clk_z",
++				"tsin_b_din0_z";
++			function = "tsin_b";
++		};
++	};
++};
++
++&amhdmitx {
++	vend_data {
++		vendor_name = "Beacon";
++		product_desc = "BI60R";
++	};
++};
++
++/*
++ * Its Android, and CoreELEC 4.9 that starts on this box, keep 0x05000000 to
++ * 0x07400000 for the secure monitor and the secure OS (from 0x05300000,
++ * 32 MB). The generic 4 MB would leave most of that to Linux.
++ */
++&secmon_reserved {
++	size = <0x0 0x2400000>;
++	alloc-ranges = <0x0 0x05000000 0x0 0x2400000>;
++};
++
++/*
++ * The layout of its Android: after a crash under openATV, Android shows the
++ * last kernel log in /sys/fs/pstore.
++ */
++&{/reserved-memory/ramoops@0x07400000} {
++	record-size = <0x8000>;
++	console-size = <0x8000>;
++	ftrace-size = <0x40000>;
++	/delete-property/ pmsg-size;
++};

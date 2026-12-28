@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 09:27:22 +0000
+Subject: [PATCH] Bluetooth: hci_ldisc: no park link state for the Unisoc
+ UWE5622
+
+The BT core of the UWE5622, attached over the ttyBT of its SDIO tty
+driver, claims the park state but fails its initialisation when the
+default link policy asks for it. Add HCI_QUIRK_BROKEN_PARK_LINK_STATUS
+and set it for an H4 controller of unknown manufacturer on a ttyBT, as
+Armbian does for the out-of-tree uwe5622 driver.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/bluetooth/hci_ldisc.c | 5 +++++
+ include/net/bluetooth/hci.h   | 7 +++++++
+ net/bluetooth/hci_sync.c      | 3 ++-
+ 3 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/bluetooth/hci_ldisc.c b/drivers/bluetooth/hci_ldisc.c
+index 697e32122..a9245fdf9 100644
+--- a/drivers/bluetooth/hci_ldisc.c
++++ b/drivers/bluetooth/hci_ldisc.c
+@@ -706,6 +706,11 @@ static int hci_uart_register_dev(struct hci_uart *hu)
+ 	hdev->setup = hci_uart_setup;
+ 	SET_HCIDEV_DEV(hdev, hu->tty->dev);
+ 
++	/* the BT core of the Unisoc UWE5622 (tty-sdio) fails with park */
++	if (hdev->manufacturer == 0xffff && hu->tty->driver &&
++	    !strncmp(hu->tty->driver->name, "ttyBT", 5))
++		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_PARK_LINK_STATUS);
++
+ 	if (test_bit(HCI_UART_RAW_DEVICE, &hu->hdev_flags))
+ 		hci_set_quirk(hdev, HCI_QUIRK_RAW_DEVICE);
+ 
+diff --git a/include/net/bluetooth/hci.h b/include/net/bluetooth/hci.h
+index 1641d879d..b0e973d00 100644
+--- a/include/net/bluetooth/hci.h
++++ b/include/net/bluetooth/hci.h
+@@ -375,6 +375,13 @@ enum {
+ 	 */
+ 	HCI_QUIRK_BROKEN_READ_PAGE_SCAN_TYPE,
+ 
++	/*
++	 * Device declares that it supports the park link state, but it
++	 * really does not and fails to initialize with it in the default
++	 * link policy (Unisoc UWE5622, ttyBT of its tty-sdio driver).
++	 */
++	HCI_QUIRK_BROKEN_PARK_LINK_STATUS,
++
+ 	__HCI_NUM_QUIRKS,
+ };
+ 
+diff --git a/net/bluetooth/hci_sync.c b/net/bluetooth/hci_sync.c
+index a92a81846..1ce8e893f 100644
+--- a/net/bluetooth/hci_sync.c
++++ b/net/bluetooth/hci_sync.c
+@@ -4369,7 +4369,8 @@ static int hci_setup_link_policy_sync(struct hci_dev *hdev)
+ 		link_policy |= HCI_LP_HOLD;
+ 	if (lmp_sniff_capable(hdev))
+ 		link_policy |= HCI_LP_SNIFF;
+-	if (lmp_park_capable(hdev))
++	if (lmp_park_capable(hdev) &&
++	    !hci_test_quirk(hdev, HCI_QUIRK_BROKEN_PARK_LINK_STATUS))
+ 		link_policy |= HCI_LP_PARK;
+ 
+ 	cp.policy = cpu_to_le16(link_policy);
+-- 
+2.43.0
+

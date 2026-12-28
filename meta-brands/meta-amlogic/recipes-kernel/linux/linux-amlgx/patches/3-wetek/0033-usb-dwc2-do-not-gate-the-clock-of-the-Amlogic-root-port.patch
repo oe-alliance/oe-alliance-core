@@ -1,0 +1,27 @@
+From 32c73f926ec2e24c355120413be336ac132e1102 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 19:28:13 +0000
+Subject: [PATCH] usb: dwc2: do not gate the clock of the Amlogic root port
+
+The Amlogic parameters disable the power down modes, so suspending the
+host gates the clock of the root port instead. On the WeTek Play2 (S905)
+the system froze in suspend right after "usb 2-1: reset high-speed USB
+device" and never reached the firmware; with no clock gating it suspends
+and wakes up.
+---
+ drivers/usb/dwc2/params.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/usb/dwc2/params.c b/drivers/usb/dwc2/params.c
+index 091bfcf..97e322a 100644
+--- a/drivers/usb/dwc2/params.c
++++ b/drivers/usb/dwc2/params.c
+@@ -180,6 +180,8 @@ static void dwc2_set_amlogic_params(struct dwc2_hsotg *hsotg)
+ 	p->ahbcfg = GAHBCFG_HBSTLEN_INCR8 <<
+ 		GAHBCFG_HBSTLEN_SHIFT;
+ 	p->power_down = DWC2_POWER_DOWN_PARAM_NONE;
++	/* gating the clock of the root port froze the system in suspend */
++	p->no_clock_gating = true;
+ }
+ 
+ static void dwc2_set_amlogic_g12a_params(struct dwc2_hsotg *hsotg)

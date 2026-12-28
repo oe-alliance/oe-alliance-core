@@ -1,0 +1,96 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Remote control keymap for Enigma2 on allwinnersd, in this order:
+#  1. rc_keymap.toml in the top folder of the SD boot partition (AWSDBOOT): another remote
+#  2. /etc/rc_keymaps/allwinnersd/<profile>.toml: the original remote of the box profile
+#     (allwinnersd.profile= on the kernel command line, from the boot loader of the profile)
+#  3. no keys, all protocols (ir-keytable -t shows the codes)
+# udev passes the event device; "allwinnersd-ir-keymap reload" loads it again.
+#
+# Wakeup from deep standby (power off): the KEY_POWER keys of the keymap in use (1. or 2.)
+# go through allwinnersd_wakeup into the RTC, where they stay until the power is cut, for
+# crust (H6, which knows the original remote anyway) and BL31 (H616); without a keymap
+# they are cleared there.
+
+# NEC frames of the KEY_POWER keys of a keymap, at most four, separated by commas: address,
+# its inverse or a second address byte (NECX), command, inverse command; least significant
+# byte first, as for the standby firmware of Amlogic boxes (amlx3sd-ir-keymap).
+ir_power_frames() {
+	awk -F'"' '
+		{ sub(/\r$/, "") }
+		/^\[\[protocols\]\]/ { protocol = ""; variant = "" }
+		/^protocol[ \t]*=/ { protocol = $2 }
+		/^variant[ \t]*=/ { variant = $2 }
+		/^0x[0-9a-fA-F]+[ \t]*=/ && $2 == "KEY_POWER" && protocol == "nec" {
+			split($0, field, "="); gsub(/[ \t]/, "", field[1])
+			print (variant == "" ? "nec" : variant), field[1]
+		}' "$1" | while read -r variant scan; do
+		scan=$((scan))
+		case "$variant" in
+		nec) address=$((scan >> 8 & 0xff)); second=$((~address & 0xff)) ;;
+		necx) address=$((scan >> 16 & 0xff)); second=$((scan >> 8 & 0xff)) ;;
+		*) continue ;;
+		esac
+		command=$((scan & 0xff))
+		printf '%08x\n' $(((~command & 0xff) << 24 | command << 16 | second << 8 | address))
+	done | head -n 4 | tr '\n' , | sed 's/,$//'
+}
+
+ir_power_keys() {
+	keys=/sys/module/allwinnersd_wakeup/parameters/ir_power_keys
+	[ -e "$keys" ] || /sbin/modprobe allwinnersd_wakeup 2>/dev/null
+	[ -w "$keys" ] || return 0
+	echo "$1" > "$keys" && echo "allwinnersd-ir-keymap: IR power keys for the wakeup: ${1:-none}"
+}
+
+if [ "${1:-}" = reload ]; then
+	set -- $(ls -d /sys/class/rc/rc*/input*/event* 2>/dev/null | head -n 1)
+fi
+rcdir=${1%/input*/event*}
+rc=${rcdir##*/}
+case "$rc" in rc[0-9]*) ;; *) exit 1 ;; esac
+
+profile=
+for arg in $(cat /proc/cmdline); do
+	case "$arg" in allwinnersd.profile=*) profile=${arg#*=} ;; esac
+done
+
+own=/run/allwinnersd-rc_keymap.toml
+rm -f "$own"
+boot=$(blkid -l -t LABEL=AWSDBOOT -o device 2>/dev/null)
+if [ -b "$boot" ]; then
+	mounted=
+	while read -r source target rest; do
+		[ -b "$source" ] && [ "$(readlink -f "$source")" = "$(readlink -f "$boot")" ] && { mounted=$target; break; }
+	done < /proc/mounts
+	if [ -n "$mounted" ]; then
+		cp "$mounted/rc_keymap.toml" "$own" 2>/dev/null
+	else
+		tmp=/run/allwinnersd-boot.$$
+		mkdir -p "$tmp" && mount -t vfat -o ro "$boot" "$tmp" && {
+			cp "$tmp/rc_keymap.toml" "$own" 2>/dev/null
+			umount "$tmp"
+		}
+		rmdir "$tmp" 2>/dev/null
+	fi
+fi
+
+keymap=
+if [ -s "$own" ]; then
+	keymap=$own
+elif [ -n "$profile" ] && [ -s "/etc/rc_keymaps/allwinnersd/$profile.toml" ]; then
+	keymap=/etc/rc_keymaps/allwinnersd/$profile.toml
+fi
+if [ -n "$keymap" ]; then
+	ir_power_keys "$(ir_power_frames "$keymap")"
+else
+	ir_power_keys ""
+fi
+if [ -n "$keymap" ]; then
+	/usr/bin/ir-keytable -s "$rc" -c -w "$keymap" || exit 1
+	echo "allwinnersd-ir-keymap: $rc keymap $keymap"
+else
+	/usr/bin/ir-keytable -s "$rc" -c -p all || exit 1
+	echo "allwinnersd-ir-keymap: $rc no keymap for profile ${profile:-?}, all protocols"
+fi
+exit 0

@@ -25,6 +25,7 @@ RRECOMMENDS:${PN} = " \
     python3-pycurl \
     curl-impersonate \
     "
+RRECOMMENDS:${PN}:remove:openvix = "exteplayer3"
 
 SRCREV = "${AUTOREV}"
 PV = "1.0+git"

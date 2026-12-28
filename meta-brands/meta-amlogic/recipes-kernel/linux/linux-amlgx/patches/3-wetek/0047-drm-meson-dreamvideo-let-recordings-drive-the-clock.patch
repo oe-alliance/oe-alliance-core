@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Mon, 7 Dec 2026 13:00:00 +0000
+Subject: [PATCH] drm/meson: dreamvideo: let recordings drive the clock
+
+Recordings and timeshift play through dvr0, so the video source stays
+VIDEO_SOURCE_DEMUX, but the demux has no PCR for them. Only memory
+sources started the clock with their first picture, held it in a freeze
+and stopped it with a stop or a seek; a recording played without a
+clock, pictures and sound each as they came, out of lip sync.
+
+Do the same for every source. dvb_stc_set(), dvb_stc_hold() and
+dvb_stc_stop() do nothing while the demux owns the clock, so live TV
+with a PCR is unchanged.
+
+Tested on the WeTek Play 2: a recording played through dvr0 with the
+presentation in sync (error 0 to 22 us, before: no sync, the picture
+1.3 s off), the audio service follows the same clock without a
+correction for 25 s after the start.
+---
+diff -ru a/drivers/gpu/drm/meson/meson_dreamvideo.c b/drivers/gpu/drm/meson/meson_dreamvideo.c
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -377,13 +377,16 @@
+  * By the clock, the newest picture whose PTS is due within half a vsync
+  * period goes up and older ones are dropped as late. Without a usable clock
+  * (no PCR yet, trick modes, no PTS) each picture stays up for its duration.
++ *
++ * Without a PCR (a file through the player or a recording through the DVR
++ * device) the pictures start and restart the clock. dvb_stc_set() refuses
++ * while the demux owns the clock.
+  */
+ static struct dv_frame *dv_pick(struct dreamvideo *dev, ktime_t now,
+ 				u64 period_ns)
+ {
+ 	struct dv_frame *f = list_first_entry(&dev->queue, struct dv_frame,
+ 					      list);
+-	bool memory = dev->state.source != VIDEO_SOURCE_DEMUX;
+ 	bool trick = dev->state.fast_forward || dev->state.slow_motion;
+ 	s64 half = dv_ns_to_90k(period_ns) / 2;
+ 	struct dvb_stc_sample stc;
+@@ -400,7 +403,7 @@
+ 	at = ktime_add_us(now, vsync_delay_us);
+ 	ret = dvb_stc_read_at(at, &stc);
+ 	/* a file has no PCR: its first picture starts the clock */
+-	if (ret == -ENODATA && memory && !dvb_stc_set(f->pts)) {
++	if (ret == -ENODATA && !dvb_stc_set(f->pts)) {
+ 		dev->status.resyncs++;
+ 		ret = dvb_stc_read_at(at, &stc);
+ 	}
+@@ -410,7 +413,7 @@
+ 	d = dv_pts_diff(f->pts, stc.stc);
+ 	if (abs(d) > SYNC_RANGE) {
+ 		/* a jump in a file: restart the clock there */
+-		if ((stc.flags & DVB_STC_PCR) || !memory || dvb_stc_set(f->pts))
++		if ((stc.flags & DVB_STC_PCR) || dvb_stc_set(f->pts))
+ 			goto free_run;
+ 		dev->status.resyncs++;
+ 		stc.stc = f->pts;
+@@ -1516,7 +1519,8 @@
+ 		if (arg)
+ 			dv_blank(dev);
+ 		st->clear_seq++;
+-		stop_clock = st->source != VIDEO_SOURCE_DEMUX;
++		/* without effect while the demux owns the clock */
++		stop_clock = true;
+ 		hold = 0;
+ 		wake_up_interruptible(&dev->room);
+ 		break;
+@@ -1527,15 +1531,13 @@
+ 	case VIDEO_FREEZE:
+ 		if (st->play_state == VIDEO_PLAYING) {
+ 			st->play_state = VIDEO_FREEZED;
+-			if (st->source != VIDEO_SOURCE_DEMUX)
+-				hold = 1;
++			hold = 1;
+ 		}
+ 		break;
+ 	case VIDEO_CONTINUE:
+ 		if (st->play_state == VIDEO_FREEZED) {
+ 			st->play_state = VIDEO_PLAYING;
+-			if (st->source != VIDEO_SOURCE_DEMUX)
+-				hold = 0;
++			hold = 0;
+ 		}
+ 		break;
+ 	case VIDEO_SELECT_SOURCE:
+@@ -1566,9 +1568,11 @@
+ 		break;
+ 	case VIDEO_CLEAR_BUFFER:
+ 		dv_clear(dev);
+-		stop_clock = st->source != VIDEO_SOURCE_DEMUX;
++		stop_clock = true;
+ 		spin_unlock_irqrestore(&dev->lock, flags);
+-		/* a seek in a file: the next picture or audio restarts it */
++		/* a seek in a file or recording: the next picture or audio
++		 * restarts it
++		 */
+ 		if (stop_clock) {
+ 			dvb_stc_hold(false);
+ 			dvb_stc_stop();

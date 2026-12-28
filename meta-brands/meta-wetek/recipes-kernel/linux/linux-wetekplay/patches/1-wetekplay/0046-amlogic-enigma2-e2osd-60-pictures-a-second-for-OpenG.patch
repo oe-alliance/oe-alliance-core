@@ -1,0 +1,298 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 20:33:59 +0000
+Subject: [PATCH] amlogic: enigma2: e2osd: 60 pictures a second for OpenGL ES
+ applications
+
+Mali applications turn the page with each picture. They got 24 to 40 of them
+a second, for three reasons:
+
+- Each page was written back from the caches of the CPU first, 7 ms, though
+  the GPU writes to the memory. Only do that for a process that maps the
+  frame buffer for reading as well: the Mali library maps it for writing only
+  and leaves the drawing to the GPU.
+- 15 copies a second for applications that do not say when they have drawn.
+  Leave them out once the application turns the pages.
+- A copy even if the page has the size of the output. Let the display read
+  the page itself.
+
+Now it is 59 at 1080p60, 50 at 1080p50 and 60 at 720p60. The load of the
+kernel at 720p60 goes from 21 to 1 percent.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/e2osd.c | 122 +++++++++++++++++++++++++++-----
+ 1 file changed, 103 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/amlogic/enigma2/e2osd.c b/drivers/amlogic/enigma2/e2osd.c
+index a5e9d0cc..ed05cec1 100644
+--- a/drivers/amlogic/enigma2/e2osd.c
++++ b/drivers/amlogic/enigma2/e2osd.c
+@@ -16,6 +16,9 @@
+  * Enigma2 says when it has drawn (FBIO_BLIT) or turns the page
+  * (FBIOPAN_DISPLAY). For applications that do not, the page is copied again
+  * and again while they have the device open.
++ *
++ * Applications with OpenGL ES turn the page with each picture. If it has the
++ * size of the output, the display shows it without a copy.
+  */
+ #include <linux/dma-direction.h>
+ #include <linux/fb.h>
+@@ -25,6 +28,7 @@
+ #include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/of_fdt.h>
++#include <linux/sched.h>
+ #include <linux/workqueue.h>
+ #include <asm/cacheflush.h>
+ #include <asm/mach/map.h>
+@@ -54,6 +58,9 @@
+ /* the time between two copies for applications that do not ask for one */
+ #define REFRESH_MS	40
+ 
++/* an application that turned the page so many times does it for each picture */
++#define FLIPS		3
++
+ static unsigned int blit_us;
+ module_param(blit_us, uint, 0444);
+ MODULE_PARM_DESC(blit_us, "time the last copy took");
+@@ -72,12 +79,19 @@ static struct {
+ 	size_t size;
+ 	/* the frame buffer, the way the applications see it: cached */
+ 	void *pages;
++	struct fb_info *info;
+ 	ge2d_context_t *ge2d;
+ 	config_para_ex_t config;
+ 	bool on;
+ 	bool manual;
+ 	int users;
+ 	unsigned int front;
++	/* pages turned since the device was opened or the size changed */
++	unsigned int flips;
++	/* the display shows the page of the application itself */
++	bool direct;
++	/* the last process that draws with the CPU */
++	pid_t drawer;
+ 	/* buffers with something else around the window, a bit each */
+ 	unsigned int stale;
+ 	/* the page of Enigma2 */
+@@ -105,19 +119,27 @@ static void e2osd_clear(unsigned int buffer)
+ 	e2osd.stale &= ~BIT(buffer);
+ }
+ 
+-/* lock held: the page of Enigma2 into the buffer not shown */
+-static int e2osd_copy(unsigned int buffer)
++/* lock held: what the CPU has drawn into the page to the memory */
++static void e2osd_clean(void)
+ {
+-	config_para_ex_t *c = &e2osd.config;
+ 	size_t offset = (size_t)e2osd.page * e2osd.stride;
+ 	size_t size = (size_t)e2osd.yres * e2osd.stride;
+-	ktime_t start = ktime_get();
+ 
+-	if (e2osd.stale & BIT(buffer))
+-		e2osd_clear(buffer);
+ 	dmac_map_area(e2osd.pages + offset, size, DMA_TO_DEVICE);
+ 	outer_clean_range(e2osd.page_phys + offset,
+ 			  e2osd.page_phys + offset + size);
++}
++
++/* lock held: the page of Enigma2 into the buffer not shown */
++static int e2osd_copy(unsigned int buffer, bool clean)
++{
++	config_para_ex_t *c = &e2osd.config;
++	ktime_t start = ktime_get();
++
++	if (e2osd.stale & BIT(buffer))
++		e2osd_clear(buffer);
++	if (clean)
++		e2osd_clean();
+ 
+ 	memset(c, 0, sizeof(*c));
+ 	c->src_para.mem_type = CANVAS_TYPE_INVALID;
+@@ -147,27 +169,65 @@ static int e2osd_copy(unsigned int buffer)
+ 	return 0;
+ }
+ 
++/* lock held: the display reads from phys on, starting with line y. At vsync */
++static void e2osd_setup(struct fb_info *info, phys_addr_t phys, unsigned int y,
++			unsigned int lines)
++{
++	struct myfb_dev *fbdev = info->par;
++
++	osd_setup(&fbdev->osd_ctl, 0, y, e2osd.width, e2osd.height,
++		  e2osd.width, lines, 0, 0, e2osd.width - 1, e2osd.height - 1,
++		  phys, fbdev->color, 0);
++}
++
+ /* lock held */
+-static int e2osd_show(void)
++static int e2osd_show(struct fb_info *info, bool clean)
+ {
+ 	unsigned int next = !e2osd.front;
+-	int ret = e2osd_copy(next);
++	int ret = e2osd_copy(next, clean);
+ 
+ 	if (ret)
+ 		return ret;
+ 	/* back at the vsync that shows it: the other buffer is free then */
+-	osd_pan_display_hw(0, next * e2osd.height, 0);
++	if (e2osd.direct)
++		e2osd_setup(info, e2osd.phys, next * e2osd.height,
++			    e2osd.height * 2);
++	else
++		osd_pan_display_hw(0, next * e2osd.height, 0);
++	e2osd.direct = false;
+ 	e2osd.front = next;
+ 	return 0;
+ }
+ 
++/* lock held: can the display show the page of the application? */
++static bool e2osd_fits(void)
++{
++	return !e2osd.manual && e2osd.flips >= FLIPS && !e2osd.x && !e2osd.y &&
++	       e2osd.w == e2osd.width && e2osd.h == e2osd.height &&
++	       e2osd.xres == e2osd.width && e2osd.yres == e2osd.height &&
++	       e2osd.stride == e2osd.width * 4;
++}
++
++/* lock held */
++static void e2osd_show_direct(struct fb_info *info, bool clean)
++{
++	if (clean)
++		e2osd_clean();
++	if (e2osd.direct)
++		osd_pan_display_hw(0, e2osd.page, 0);
++	else
++		e2osd_setup(info, e2osd.page_phys, e2osd.page,
++			    info->var.yres_virtual);
++	e2osd.direct = true;
++}
++
+ static int e2osd_blit(struct fb_info *info)
+ {
+ 	int ret = 0;
+ 
+ 	mutex_lock(&e2osd.lock);
+ 	if (e2osd.on)
+-		ret = e2osd_show();
++		ret = e2osd_show(info, true);
+ 	mutex_unlock(&e2osd.lock);
+ 	return ret;
+ }
+@@ -175,13 +235,20 @@ static int e2osd_blit(struct fb_info *info)
+ /* another page of Enigma2 */
+ static bool e2osd_pan(struct fb_info *info, u32 yoffset)
+ {
+-	bool on;
++	bool on, clean;
+ 
+ 	mutex_lock(&e2osd.lock);
+ 	on = e2osd.on;
+ 	if (on && yoffset + e2osd.yres <= info->var.yres_virtual) {
++		if (e2osd.page != yoffset && e2osd.flips < FLIPS)
++			e2osd.flips++;
+ 		e2osd.page = yoffset;
+-		e2osd_show();
++		/* the GPU writes to the memory, that takes 7 ms for nothing */
++		clean = e2osd.flips < FLIPS || e2osd.drawer == current->tgid;
++		if (e2osd_fits())
++			e2osd_show_direct(info, clean);
++		else
++			e2osd_show(info, clean);
+ 	}
+ 	mutex_unlock(&e2osd.lock);
+ 	return on;
+@@ -190,14 +257,15 @@ static bool e2osd_pan(struct fb_info *info, u32 yoffset)
+ /* lock held: copies on our own? */
+ static bool e2osd_refreshing(void)
+ {
+-	return e2osd.on && e2osd.users > 0 && !e2osd.manual;
++	return e2osd.on && e2osd.users > 0 && !e2osd.manual &&
++	       e2osd.flips < FLIPS;
+ }
+ 
+ static void e2osd_refresh_fn(struct work_struct *work)
+ {
+ 	mutex_lock(&e2osd.lock);
+ 	if (e2osd_refreshing()) {
+-		e2osd_show();
++		e2osd_show(e2osd.info, true);
+ 		schedule_delayed_work(&e2osd_refresh,
+ 				      msecs_to_jiffies(REFRESH_MS));
+ 	}
+@@ -216,6 +284,8 @@ static int e2osd_manual_blit(struct fb_info *info, bool on)
+ {
+ 	mutex_lock(&e2osd.lock);
+ 	e2osd.manual = on;
++	if (e2osd.direct)
++		e2osd_show(info, true);
+ 	e2osd_refresh_check();
+ 	mutex_unlock(&e2osd.lock);
+ 	return 0;
+@@ -228,6 +298,11 @@ static void e2osd_users(struct fb_info *info, int n)
+ 	if (e2osd.users <= 0) {
+ 		e2osd.users = 0;
+ 		e2osd.manual = false;
++		e2osd.drawer = 0;
++		e2osd.flips = 0;
++		/* the next one draws into the page as it likes */
++		if (e2osd.direct)
++			e2osd_show(info, true);
+ 	}
+ 	e2osd_refresh_check();
+ 	mutex_unlock(&e2osd.lock);
+@@ -235,8 +310,16 @@ static void e2osd_users(struct fb_info *info, int n)
+ 
+ static int e2osd_mmap(struct fb_info *info, struct vm_area_struct *vma)
+ {
+-	/* cached: e2osd_copy() writes it back */
+ 	vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
++	if (vma->vm_flags & VM_READ) {
++		/* cached: e2osd_clean() writes it back */
++		mutex_lock(&e2osd.lock);
++		e2osd.drawer = current->tgid;
++		mutex_unlock(&e2osd.lock);
++	} else {
++		/* the Mali library does this and leaves the drawing to the GPU */
++		vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
++	}
+ 	return vm_iomap_memory(vma, info->fix.smem_start, info->fix.smem_len);
+ }
+ 
+@@ -260,6 +343,7 @@ void e2osd_window(struct fb_info *info, unsigned int width,
+ 			info->var.bits_per_pixel, width, height);
+ 
+ 	mutex_lock(&e2osd.lock);
++	e2osd.flips = 0;
+ 	if (on) {
+ 		/* the same screen: draw in the buffer not shown */
+ 		if (e2osd.on && e2osd.width == width && e2osd.height == height)
+@@ -283,16 +367,15 @@ void e2osd_window(struct fb_info *info, unsigned int width,
+ 			      CANVAS_ADDR_NOWRAP, CANVAS_BLKMODE_LINEAR);
+ 		canvas_config(DST_CANVAS, e2osd.phys, width * 4, height * 2,
+ 			      CANVAS_ADDR_NOWRAP, CANVAS_BLKMODE_LINEAR);
+-		on = !e2osd_copy(next);
++		on = !e2osd_copy(next, true);
+ 	}
+ 	if (on) {
+-		osd_setup(&fbdev->osd_ctl, 0, next * height, width, height,
+-			  width, height * 2, 0, 0, width - 1, height - 1,
+-			  e2osd.phys, fbdev->color, 0);
++		e2osd_setup(info, e2osd.phys, next * height, height * 2);
+ 		e2osd.front = next;
+ 	} else if (e2osd.on) {
+ 		osddev_set(fbdev);
+ 	}
++	e2osd.direct = false;
+ 	e2osd.on = on;
+ 	/* lines of both fields or of a whole picture, by the new mode */
+ 	osddev_free_scale_mode(0, 1);
+@@ -329,6 +412,7 @@ int __init e2osd_init(struct fb_info *info,
+ 	e2osd.ge2d = create_ge2d_work_queue();
+ 	if (!e2osd.virt || !e2osd.pages || !e2osd.ge2d)
+ 		return -ENOMEM;
++	e2osd.info = info;
+ 	e2osd_ops.set_par = set_par;
+ 	osd_client = &e2osd_ops;
+ 	return 0;

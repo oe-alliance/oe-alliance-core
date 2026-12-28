@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 13:24:23 +0000
+Subject: [PATCH 46/48] amlogic: hdmitx: take all audio formats of the sink
+
+A receiver may list its formats in several audio data blocks, one format in
+each (Denon): only those of the last block were kept. aud_cap had a zero
+byte in front of each entry but the first.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c        | 16 ++++++++++------
+ drivers/amlogic/hdmi/hdmi_tx/hdmi_tx_edid.c   | 17 +++++++++++------
+ drivers/amlogic/hdmi/hdmi_tx_2/hdmi_tx_edid.c | 17 +++++++++++------
+ drivers/amlogic/hdmi/hdmi_tx_2/hdmi_tx_main.c | 16 ++++++++++------
+ 4 files changed, 42 insertions(+), 24 deletions(-)
+
+diff --git a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
+index 01e5b345..11c27b7a 100755
+--- a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
++++ b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx.c
+@@ -870,20 +870,24 @@ static ssize_t show_aud_cap(struct device * dev, struct device_attribute *attr,
+     const char* aud_sample_size[] = {"ReferToStreamHeader", "16", "20", "24", NULL};
+ 
+     rx_cap_t* pRXCap = &(hdmitx_device.RXCap);
+-    pos += snprintf(buf + pos, PAGE_SIZE, "CodingType, MaxChannels, SamplingFrequency, SampleSize\n");
++    pos += snprintf(buf + pos, PAGE_SIZE - pos, "CodingType, MaxChannels, SamplingFrequency, SampleSize\n");
+     for(i = 0; i< pRXCap->AUD_count; i++) {
+-        pos += snprintf(buf + pos, PAGE_SIZE, "%s, %d ch, ", aud_coding_type[pRXCap->RxAudioCap[i].audio_format_code],
++        pos += snprintf(buf + pos, PAGE_SIZE - pos, "%s, %d ch, ", aud_coding_type[pRXCap->RxAudioCap[i].audio_format_code],
+             pRXCap->RxAudioCap[i].channel_num_max + 1);
+         for(j = 0; j < 7; j++) {
+             if(pRXCap->RxAudioCap[i].freq_cc & (1 << j))
+-                pos += snprintf(buf + pos, PAGE_SIZE, "%s/", aud_sampling_frequency[j+1]);
++                pos += snprintf(buf + pos, PAGE_SIZE - pos, "%s/", aud_sampling_frequency[j+1]);
+         }
+-        pos += snprintf(buf + pos - 1, PAGE_SIZE, " kHz, ");
++        if (buf[pos - 1] == '/')	/* no zero byte in the text */
++            pos--;
++        pos += snprintf(buf + pos, PAGE_SIZE - pos, " kHz, ");
+         for(j = 0; j < 3; j++) {
+             if(pRXCap->RxAudioCap[i].cc3 & (1 << j))
+-                pos += snprintf(buf + pos, PAGE_SIZE, "%s/", aud_sample_size[j+1]);
++                pos += snprintf(buf + pos, PAGE_SIZE - pos, "%s/", aud_sample_size[j+1]);
+         }
+-        pos += snprintf(buf + pos - 1, PAGE_SIZE, " bit\n");
++        if (buf[pos - 1] == '/')
++            pos--;
++        pos += snprintf(buf + pos, PAGE_SIZE - pos, " bit\n");
+     }
+ 
+     return pos;
+diff --git a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx_edid.c b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx_edid.c
+index a2d3c5b9..6a512298 100755
+--- a/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx_edid.c
++++ b/drivers/amlogic/hdmi/hdmi_tx/hdmi_tx_edid.c
+@@ -970,20 +970,25 @@ static int hdmitx_edid_block_parse(hdmitx_dev_t* hdmitx_device, unsigned char *B
+     pRXCap->native_Mode = BlockBuf[3] ;
+ 
+       pRXCap->VIC_count = 0 ;
++    pRXCap->AUD_count = 0;
+     pRXCap->native_VIC = 0xff ;
+     for( offset = 4 ; offset < End ; ){
+         tag = BlockBuf[offset] >> 5 ;
+         count = BlockBuf[offset] & 0x1f ;
+         switch( tag ){
+             case HDMI_EDID_BLOCK_TYPE_AUDIO:
+-                pRXCap->AUD_count = count/3 ;
+                 offset++ ;
+-                for( i = 0 ; i < pRXCap->AUD_count ; i++)
++                /* some receivers have a block for each format */
++                for( i = 0 ; i < count/3 ; i++)
+                 {
+-                    pRXCap->RxAudioCap[i].audio_format_code = (BlockBuf[offset + i * 3]>>3)&0xf;
+-                    pRXCap->RxAudioCap[i].channel_num_max = BlockBuf[offset + i * 3]&0x7;
+-                    pRXCap->RxAudioCap[i].freq_cc = BlockBuf[offset + i * 3 +1]&0x7f;
+-                    pRXCap->RxAudioCap[i].cc3 = BlockBuf[offset + i * 3 + 2]&0x7;
++                    idx = pRXCap->AUD_count;
++                    if (idx >= ARRAY_SIZE(pRXCap->RxAudioCap))
++                        break;
++                    pRXCap->RxAudioCap[idx].audio_format_code = (BlockBuf[offset + i * 3]>>3)&0xf;
++                    pRXCap->RxAudioCap[idx].channel_num_max = BlockBuf[offset + i * 3]&0x7;
++                    pRXCap->RxAudioCap[idx].freq_cc = BlockBuf[offset + i * 3 +1]&0x7f;
++                    pRXCap->RxAudioCap[idx].cc3 = BlockBuf[offset + i * 3 + 2]&0x7;
++                    pRXCap->AUD_count++;
+                 }
+                 offset += count;
+                 break ;
+diff --git a/drivers/amlogic/hdmi/hdmi_tx_2/hdmi_tx_edid.c b/drivers/amlogic/hdmi/hdmi_tx_2/hdmi_tx_edid.c
+index 7e0bb8c2..bc3e0217 100644
+--- a/drivers/amlogic/hdmi/hdmi_tx_2/hdmi_tx_edid.c
++++ b/drivers/amlogic/hdmi/hdmi_tx_2/hdmi_tx_edid.c
+@@ -970,20 +970,25 @@ static int hdmitx_edid_block_parse(hdmitx_dev_t* hdmitx_device, unsigned char *B
+     pRXCap->native_Mode = BlockBuf[3] ;
+ 
+       pRXCap->VIC_count = 0 ;
++    pRXCap->AUD_count = 0;
+     pRXCap->native_VIC = 0xff ;
+     for( offset = 4 ; offset < End ; ){
+         tag = BlockBuf[offset] >> 5 ;
+         count = BlockBuf[offset] & 0x1f ;
+         switch( tag ){
+             case HDMI_EDID_BLOCK_TYPE_AUDIO: 
+-                pRXCap->AUD_count = count/3 ;
+                 offset++ ;
+-                for( i = 0 ; i < pRXCap->AUD_count ; i++)
++                /* some receivers have a block for each format */
++                for( i = 0 ; i < count/3 ; i++)
+                 {
+-                    pRXCap->RxAudioCap[i].audio_format_code = (BlockBuf[offset + i * 3]>>3)&0xf;
+-                    pRXCap->RxAudioCap[i].channel_num_max = BlockBuf[offset + i * 3]&0x7;
+-                    pRXCap->RxAudioCap[i].freq_cc = BlockBuf[offset + i * 3 +1]&0x7f;
+-                    pRXCap->RxAudioCap[i].cc3 = BlockBuf[offset + i * 3 + 2]&0x7;
++                    idx = pRXCap->AUD_count;
++                    if (idx >= ARRAY_SIZE(pRXCap->RxAudioCap))
++                        break;
++                    pRXCap->RxAudioCap[idx].audio_format_code = (BlockBuf[offset + i * 3]>>3)&0xf;
++                    pRXCap->RxAudioCap[idx].channel_num_max = BlockBuf[offset + i * 3]&0x7;
++                    pRXCap->RxAudioCap[idx].freq_cc = BlockBuf[offset + i * 3 +1]&0x7f;
++                    pRXCap->RxAudioCap[idx].cc3 = BlockBuf[offset + i * 3 + 2]&0x7;
++                    pRXCap->AUD_count++;
+                 }
+                 offset += count;
+                 break ;
+diff --git a/drivers/amlogic/hdmi/hdmi_tx_2/hdmi_tx_main.c b/drivers/amlogic/hdmi/hdmi_tx_2/hdmi_tx_main.c
+index 7f24db9b..e1f18232 100644
+--- a/drivers/amlogic/hdmi/hdmi_tx_2/hdmi_tx_main.c
++++ b/drivers/amlogic/hdmi/hdmi_tx_2/hdmi_tx_main.c
+@@ -823,20 +823,24 @@ static ssize_t show_aud_cap(struct device * dev, struct device_attribute *attr,
+     const char* aud_sample_size[] = {"ReferToStreamHeader", "16", "20", "24", NULL};
+ 
+     rx_cap_t* pRXCap = &(hdmitx_device.RXCap);
+-    pos += snprintf(buf + pos, PAGE_SIZE, "CodingType, MaxChannels, SamplingFrequency, SampleSize\n");
++    pos += snprintf(buf + pos, PAGE_SIZE - pos, "CodingType, MaxChannels, SamplingFrequency, SampleSize\n");
+     for(i = 0; i< pRXCap->AUD_count; i++) {
+-        pos += snprintf(buf + pos, PAGE_SIZE, "%s, %d ch, ", aud_coding_type[pRXCap->RxAudioCap[i].audio_format_code],
++        pos += snprintf(buf + pos, PAGE_SIZE - pos, "%s, %d ch, ", aud_coding_type[pRXCap->RxAudioCap[i].audio_format_code],
+             pRXCap->RxAudioCap[i].channel_num_max + 1);
+         for(j = 0; j < 7; j++) {
+             if(pRXCap->RxAudioCap[i].freq_cc & (1 << j))
+-                pos += snprintf(buf + pos, PAGE_SIZE, "%s/", aud_sampling_frequency[j+1]);
++                pos += snprintf(buf + pos, PAGE_SIZE - pos, "%s/", aud_sampling_frequency[j+1]);
+         }
+-        pos += snprintf(buf + pos - 1, PAGE_SIZE, " kHz, ");
++        if (buf[pos - 1] == '/')	/* no zero byte in the text */
++            pos--;
++        pos += snprintf(buf + pos, PAGE_SIZE - pos, " kHz, ");
+         for(j = 0; j < 3; j++) {
+             if(pRXCap->RxAudioCap[i].cc3 & (1 << j))
+-                pos += snprintf(buf + pos, PAGE_SIZE, "%s/", aud_sample_size[j+1]);
++                pos += snprintf(buf + pos, PAGE_SIZE - pos, "%s/", aud_sample_size[j+1]);
+         }
+-        pos += snprintf(buf + pos - 1, PAGE_SIZE, " bit\n");
++        if (buf[pos - 1] == '/')
++            pos--;
++        pos += snprintf(buf + pos, PAGE_SIZE - pos, " bit\n");
+     }
+ 
+     return pos;

@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 19:17:25 +0000
+Subject: [PATCH] media: dvb-usb-v2: dvbsky: queue more and larger bulk buffers
+
+The DVBSky boxes stream the whole transport stream over a bulk endpoint
+into 8 buffers of 4 KiB, 32 KiB in all: about 6 ms of a 45 Mbit/s
+DVB-S2 transponder. When the host resubmits a completed buffer later
+than that, the FIFO of the box overflows and TS packets are lost.
+
+On an Allwinner H6 (Maxytec Infinity Dark) with the schedutil governor,
+the CPU idles at 480 MHz: the S960CI lost 935 of 108544 packets of the
+video PID of RTL HD in 15 s (continuity counter errors on the demux of
+the box itself, BER 0, no TEI). The picture broke up and the audio
+lost two AC3 frames every few seconds. With the performance governor,
+or a minimum clock of 1080 MHz, no packet was lost.
+
+Queue 10 buffers of 32 KiB instead, about 60 ms. dvb-usb-v2 keeps at
+most MAX_NO_URBS_FOR_DATA_STREAM (10) URBs per stream and does not check
+the count: more would overwrite the fields after urb_list in struct
+usb_data_stream, which only shows when the stream is freed. A
+static_assert keeps the count in bounds. 16 buffers of 16 KiB (out of
+bounds, tested before the limit was found) streamed 286720 packets in
+30 s with schedutil at the lowest clock without a continuity error and
+without a gap in the audio; 10 of 32 KiB hold more than that.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/media/usb/dvb-usb-v2/dvbsky.c | 21 ++++++++++++++++-----
+ 1 file changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/usb/dvb-usb-v2/dvbsky.c b/drivers/media/usb/dvb-usb-v2/dvbsky.c
+index ceac0ea..defb360 100644
+--- a/drivers/media/usb/dvb-usb-v2/dvbsky.c
++++ b/drivers/media/usb/dvb-usb-v2/dvbsky.c
+@@ -13,6 +13,17 @@
+ #include "si2157.h"
+ 
+ #define DVBSKY_MSG_DELAY	0/*2000*/
++
++/*
++ * Bulk buffers of the TS endpoint: 10 of 32 KiB hold about 60 ms of a
++ * 45 Mbit/s transponder. 8 of 4 KiB held 6 ms, and a host that resubmits
++ * them later than that (a CPU at its lowest clock) loses packets. dvb-usb-v2
++ * keeps at most MAX_NO_URBS_FOR_DATA_STREAM URBs per stream.
++ */
++#define DVBSKY_URBS		10
++#define DVBSKY_URB_SIZE		32768
++static_assert(DVBSKY_URBS <= MAX_NO_URBS_FOR_DATA_STREAM);
++
+ #define DVBSKY_BUF_LEN	64
+ 
+ static int dvb_usb_dvbsky_disable_rc;
+@@ -644,7 +655,7 @@ static struct dvb_usb_device_properties dvbsky_s960_props = {
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, DVBSKY_URBS, DVBSKY_URB_SIZE),
+ 		}
+ 	}
+ };
+@@ -671,7 +682,7 @@ static struct dvb_usb_device_properties dvbsky_s960c_props = {
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, DVBSKY_URBS, DVBSKY_URB_SIZE),
+ 		}
+ 	}
+ };
+@@ -698,7 +709,7 @@ static struct dvb_usb_device_properties dvbsky_t680c_props = {
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, DVBSKY_URBS, DVBSKY_URB_SIZE),
+ 		}
+ 	}
+ };
+@@ -725,7 +736,7 @@ static struct dvb_usb_device_properties dvbsky_t330_props = {
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, DVBSKY_URBS, DVBSKY_URB_SIZE),
+ 		}
+ 	}
+ };
+@@ -751,7 +762,7 @@ static struct dvb_usb_device_properties mygica_t230c_props = {
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, DVBSKY_URBS, DVBSKY_URB_SIZE),
+ 		}
+ 	}
+ };
+-- 
+2.43.0
+

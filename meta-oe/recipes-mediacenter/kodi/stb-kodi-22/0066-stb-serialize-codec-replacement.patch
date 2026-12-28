@@ -1,0 +1,37 @@
+From: OE-Alliance <oe-alliance@users.noreply.github.com>
+Subject: [PATCH] VideoPlayer: defer STB codec replacement until the old codec closes
+
+Late H.264 extradata in TS recordings can replace the video codec, and so
+does a file started while another one plays. The instances of a libstbplayer
+backend share video0: preopening the replacement lets the old codec's
+VIDEO_STOP/VIDEO_SELECT_SOURCE teardown disable the new decoder. Use the
+existing video-thread deferred creation path for these backends.
+
+Seen on HiSilicon first, and on the first WeTek Play (bcm-dvb) as a black
+picture after a file was started during another one.
+
+Upstream-Status: Inappropriate [STB hardware backend integration]
+
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
+--- a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
+@@ -136,10 +136,16 @@ bool CVideoPlayerVideo::OpenStream(CDVDStreamInfo hint)
+       hint.codecOptions |= CODEC_ALLOW_FALLBACK;
+     }
+ 
+-    std::unique_ptr<CDVDVideoCodec> codec = CDVDFactoryCodec::CreateVideoCodec(hint, m_processInfo);
+-    if (!codec)
++    std::unique_ptr<CDVDVideoCodec> codec;
++    // STB instances share one video channel. Open the replacement on the video
++    // thread after the old codec closes, or its teardown stops the new decoder.
++    if (!m_processInfo.GetVideoDecoderName().starts_with("stbplayer/"))
+     {
+-      CLog::Log(LOGINFO, "CVideoPlayerVideo::OpenStream - could not open video codec");
++      codec = CDVDFactoryCodec::CreateVideoCodec(hint, m_processInfo);
++      if (!codec)
++      {
++        CLog::Log(LOGINFO, "CVideoPlayerVideo::OpenStream - could not open video codec");
++      }
+     }
+ 
+     SendMessage(std::make_shared<CDVDMsgVideoCodecChange>(hint, std::move(codec)), 0);

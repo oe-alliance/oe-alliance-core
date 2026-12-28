@@ -1,0 +1,117 @@
+From: FARES3NZI
+Date: Sat, 26 Dec 2026 05:00:00 +0300
+Subject: [PATCH] media: sc2 demux: share a PID between the feeds of one demux
+
+Enigma2 opens live TV, streams and recordings of one transponder on the same
+demux. The demux gave each packet to the first feed of its PID only, so a
+stream of the channel on TV got no picture and no sound; closing it removed the
+PID for all feeds, so the TV stopped until the next zap.
+
+Give the packet to every feed of the PID, and remove only the entry of the feed
+that is closed.
+
+Copyright 2026 FARES3NZI (this change).
+Signed-off-by: FARES3NZI
+Origin: https://github.com/3bdlios/x5m-images
+Upstream-Status: Inappropriate [vendor driver]
+---
+--- a/common_drivers/drivers/dvb/demux/aml_dmx.c
++++ b/common_drivers/drivers/dvb/demux/aml_dmx.c
+@@ -1725,28 +1725,70 @@
+ 	return 0;
+ }
+ 
++/* no room for len bytes; a feed without a buffer of its own (decoder) never is full */
++static bool dvr_feed_full(struct dmx_ts_feed *feed, int len)
++{
++	struct dmxdev_filter *filter = feed->priv;
++	struct dvb_ringbuffer *buffer;
++	bool full = false;
++
++	if (!filter)
++		return false;
++	spin_lock(&filter->dev->lock);
++	if (filter->params.pes.output != DMX_OUT_DECODER) {
++		if (filter->params.pes.output == DMX_OUT_TAP ||
++		    filter->params.pes.output == DMX_OUT_TSDEMUX_TAP)
++			buffer = &filter->buffer;
++		else
++			buffer = &filter->dev->dvr_buffer;
++		full = !buffer->error && dvb_ringbuffer_free(buffer) < len;
++	}
++	spin_unlock(&filter->dev->lock);
++	return full;
++}
++
++static bool dvr_node_wants(struct pid_node *node, int pid)
++{
++	struct sw_demux_ts_feed *feed = (struct sw_demux_ts_feed *)node->feed;
++
++	return (node->pid == pid || node->pid == 0x2000) && feed && feed->ts_cb &&
++		feed->state == DMX_STATE_GO;
++}
++
++/*
++ * One packet to every feed of this demux that asked for its PID: live TV, a
++ * stream and a recording may share the PID. The input waits only while all of
++ * them are full; one slow reader loses its own packets, not those of the others.
++ */
+ static void dvr_filter_pid(const int pid, struct aml_dmx *demux,
+ 							int req_len,  int *req_ret, u8 *p)
+ {
+ 	struct swdmx_ts_parser *tsp = demux->tsp;
+-	struct pid_node *pos2 = NULL;
+-	struct pid_node *node_pid = NULL;
+-
+-	list_for_each_entry_safe(node_pid, pos2, &demux->pid_head, node) {
+-		if ((node_pid->pid == pid || node_pid->pid == 0x2000) && node_pid->feed &&
+-				 ((struct sw_demux_ts_feed *)node_pid->feed)->ts_cb) {
+-			/*if found dvb-core buff isn't enough, return*/
+-			if (req_len && req_ret) {
+-				*req_ret = check_dmx_filter_buff(node_pid->feed,
+-										tsp->packet_size);
+-				if (*req_ret == 1)
+-					return;
+-			}
+-			((struct sw_demux_ts_feed *)node_pid->feed)->
+-								ts_cb(p, tsp->packet_size,
+-								NULL, 0, node_pid->feed, NULL);
+-			break;
+-		}
++	struct pid_node *node = NULL;
++	bool check = req_len && req_ret;
++	int feeds = 0;
++	int full = 0;
++
++	if (check) {
++		list_for_each_entry(node, &demux->pid_head, node) {
++			if (!dvr_node_wants(node, pid))
++				continue;
++			feeds++;
++			if (dvr_feed_full(node->feed, tsp->packet_size))
++				full++;
++		}
++		*req_ret = feeds && full == feeds;
++		if (*req_ret)
++			return;
++	}
++
++	list_for_each_entry(node, &demux->pid_head, node) {
++		if (!dvr_node_wants(node, pid))
++			continue;
++		if (full && dvr_feed_full(node->feed, tsp->packet_size))
++			continue;
++		((struct sw_demux_ts_feed *)node->feed)->ts_cb(p, tsp->packet_size,
++							       NULL, 0, node->feed, NULL);
+ 	}
+ }
+ 
+@@ -1904,7 +1946,7 @@
+ 	}
+ 
+ 	list_for_each_entry_safe(entry, tmp, &demux->pid_head, node) {
+-		if (feed->format == DVR_FORMAT && entry->pid == feed->pid) {
++		if (feed->format == DVR_FORMAT && entry->feed == ts_feed) {
+ 			list_del(&entry->node);
+ 			kfree(entry);
+ 		}

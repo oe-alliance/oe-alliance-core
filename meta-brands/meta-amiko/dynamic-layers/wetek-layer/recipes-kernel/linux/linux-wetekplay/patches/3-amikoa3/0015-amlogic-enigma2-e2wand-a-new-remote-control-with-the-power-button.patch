@@ -1,0 +1,282 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 16:46:47 +0000
+Subject: [PATCH 15/17] amlogic: enigma2: e2wand: a new remote control with the
+ power button
+
+Three seconds on the button of the box, then GAME on the remote control: for
+those whose remote control does not work any more. The display and the LED tell
+that the receiver waits.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/mach-meson6/include/mach/ir_wake.h |  6 ++
+ drivers/amlogic/enigma2/e2panel.c           | 23 +++++-
+ drivers/amlogic/enigma2/e2stb.h             |  2 +
+ drivers/amlogic/enigma2/e2wand.c            | 88 ++++++++++++++++++++-
+ drivers/amlogic/input/remote/am_remote.c    |  8 +-
+ 5 files changed, 119 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm/mach-meson6/include/mach/ir_wake.h b/arch/arm/mach-meson6/include/mach/ir_wake.h
+index f92d12e0..b30dde3b 100644
+--- a/arch/arm/mach-meson6/include/mach/ir_wake.h
++++ b/arch/arm/mach-meson6/include/mach/ir_wake.h
+@@ -8,6 +8,12 @@
+ void meson6_ir_wake_prepare(void);
+ /* am_remote.c: key code << 16 | custom code of each KEY_POWER */
+ int am_remote_power_codes(u32 *codes, int max);
++
++/*
++ * On a board without an infrared receiver: called in atomic context with what
++ * another chip has sent on its line, ~key << 24 | key << 16 | custom code
++ */
++extern void (*am_remote_line_key)(u32 frame);
+ #else
+ static inline void meson6_ir_wake_prepare(void) { }
+ #endif
+diff --git a/drivers/amlogic/enigma2/e2panel.c b/drivers/amlogic/enigma2/e2panel.c
+index 09d5229c..689eefbf 100644
+--- a/drivers/amlogic/enigma2/e2panel.c
++++ b/drivers/amlogic/enigma2/e2panel.c
+@@ -36,7 +36,8 @@ static SEG7_DEFAULT_MAP(e2panel_map);
+ 
+ static DEFINE_MUTEX(e2panel_lock);
+ static int pin_clk, pin_dio;
+-static u8 digits[DIGITS];
++static u8 digits[DIGITS], notice[DIGITS];
++static bool noticed;
+ static unsigned int powered = 1, brightness = 255;
+ static bool online;
+ 
+@@ -78,7 +79,7 @@ static void update(void)
+ {
+ 	unsigned int i, level;
+ 
+-	if (!powered || !brightness) {
++	if ((!powered || !brightness) && !noticed) {
+ 		command(CMD_SYSTEM, 0);
+ 		return;
+ 	}
+@@ -86,7 +87,23 @@ static void update(void)
+ 	level = (brightness - 1) >> 5;
+ 	command(CMD_SYSTEM, (level == 7 ? 0 : (level + 1) << 4) | 1);
+ 	for (i = 0; i < DIGITS; i++)
+-		command(CMD_DIGIT0 + 2 * i, digits[i]);
++		command(CMD_DIGIT0 + 2 * i, noticed ? notice[i] : digits[i]);
++}
++
++void e2panel_notice(const char *text)
++{
++	int i;
++
++	mutex_lock(&e2panel_lock);
++	noticed = text;
++	for (i = 0; i < DIGITS; i++) {
++		int seg = text && *text ? map_to_seg7(&e2panel_map, *text++) : 0;
++
++		notice[i] = seg > 0 ? seg : 0;
++	}
++	if (online)
++		update();
++	mutex_unlock(&e2panel_lock);
+ }
+ 
+ static ssize_t lcd_write(struct file *file, const char __user *buf,
+diff --git a/drivers/amlogic/enigma2/e2stb.h b/drivers/amlogic/enigma2/e2stb.h
+index c47af208..9fa324e0 100644
+--- a/drivers/amlogic/enigma2/e2stb.h
++++ b/drivers/amlogic/enigma2/e2stb.h
+@@ -17,6 +17,8 @@ void e2stb_video_adjust(int brightness, int contrast, int saturation, int hue);
+ 
+ /* ledtrig-stbfp.c: ~0 while Enigma2 runs, 0 in standby, else it records */
+ u32 stbfp_led_pattern(void);
++/* e2panel.c: up to four characters in place of what Enigma2 shows, NULL: over */
++void e2panel_notice(const char *text);
+ /* does somebody play video on the first decoder? */
+ bool dreamvideo_active(void);
+ 
+diff --git a/drivers/amlogic/enigma2/e2wand.c b/drivers/amlogic/enigma2/e2wand.c
+index 97a4cd01..7da59cb9 100644
+--- a/drivers/amlogic/enigma2/e2wand.c
++++ b/drivers/amlogic/enigma2/e2wand.c
+@@ -9,6 +9,11 @@
+  * control. The mouse stays a mouse, without its wheel: that changes the
+  * channel.
+  *
++ * A new remote control is made known to the receiver with the power button of the
++ * box held down for three seconds, then GAME on the remote control for five. The
++ * display says so, no picture is needed for it. While the button is down the
++ * receiver sends a code of its own on the infrared line.
++ *
+  * The receiver has the red LED in the power button as well. It blinks while
+  * Enigma2 records and is on in standby and deep standby.
+  *
+@@ -27,6 +32,8 @@
+ #include <linux/slab.h>
+ #include <linux/workqueue.h>
+ 
++#include <mach/ir_wake.h>
++
+ #include "e2stb.h"
+ 
+ #define MSG_LEN		32
+@@ -34,6 +41,9 @@
+ #define LED_RED		1
+ #define LED_BLINKS	2
+ #define LED_UNKNOWN	0xff
++#define BUTTON_HELD	0x0f8877	/* three times a second */
++#define PAIR_HELD	9
++#define PAIR_TIME	(60 * HZ)
+ #define REPORT_MOUSE	1
+ #define REPORT_KEYS	2
+ #define KEYS		6
+@@ -48,6 +58,10 @@ struct e2wand {
+ 	u8 *msg;
+ 	u8 led;
+ 	struct notifier_block reboot;
++	struct work_struct pair_start;
++	struct delayed_work pair_end;
++	unsigned long pair_since;
++	bool pairing;
+ 	/* the second one */
+ 	struct input_dev *input;
+ 	u8 pressed[KEYS];
+@@ -167,10 +181,57 @@ static void e2wand_alive(struct work_struct *work)
+ 
+ 	if (e2wand_send(w, 8, 0, 1, 1) == -ENODEV)
+ 		return;
+-	e2wand_set_led(w, e2wand_led());
++	e2wand_set_led(w, w->pairing ? LED_BLINKS : e2wand_led());
+ 	schedule_delayed_work(&w->alive, HZ);
+ }
+ 
++static int e2wand_pair(struct e2wand *w, bool on)
++{
++	int ret = e2wand_send(w, 4, 4, on, 0);
++
++	if (on && ret < 0)
++		return ret;
++	w->pair_since = jiffies;
++	w->pairing = on;
++	e2panel_notice(on ? "PAIr" : NULL);
++	hid_info(w->hdev, "%s\n", on ? "waiting for a new remote control" :
++				      "no longer waiting for a remote control");
++	return ret;
++}
++
++static void e2wand_pair_start(struct work_struct *work)
++{
++	struct e2wand *w = container_of(work, struct e2wand, pair_start);
++
++	if (e2wand_pair(w, true) >= 0)
++		mod_delayed_work(system_wq, &w->pair_end, PAIR_TIME);
++}
++
++static void e2wand_pair_end(struct work_struct *work)
++{
++	struct e2wand *w = container_of(to_delayed_work(work), struct e2wand,
++					pair_end);
++
++	if (w->pairing)
++		e2wand_pair(w, false);
++}
++
++/* the first interface, there is one receiver only */
++static struct e2wand *e2wand_control;
++
++static void e2wand_line_key(u32 frame)
++{
++	struct e2wand *w = ACCESS_ONCE(e2wand_control);
++	static unsigned long last;
++	static int count;
++
++	if ((frame & 0xffffff) != BUTTON_HELD || time_after(jiffies, last + HZ))
++		count = 0;
++	last = jiffies;
++	if ((frame & 0xffffff) == BUTTON_HELD && ++count == PAIR_HELD && w)
++		schedule_work(&w->pair_start);
++}
++
+ /* 1: wait for a new remote control, 0: no longer */
+ static ssize_t pair_store(struct device *dev, struct device_attribute *attr,
+ 			  const char *buf, size_t len)
+@@ -181,9 +242,13 @@ static ssize_t pair_store(struct device *dev, struct device_attribute *attr,
+ 	bool on;
+ 	int ret = strtobool(buf, &on);
+ 
+-	if (!ret)
+-		ret = e2wand_send(w, 4, 4, on, 0);
+-	return ret < 0 ? ret : len;
++	if (ret)
++		return ret;
++	if (on)
++		schedule_work(&w->pair_start);
++	else
++		mod_delayed_work(system_wq, &w->pair_end, 0);
++	return len;
+ }
+ static DEVICE_ATTR(pair, 0200, NULL, pair_store);
+ 
+@@ -247,6 +312,11 @@ static int e2wand_raw_event(struct hid_device *hdev, struct hid_report *report,
+ 	u16 codes[KEYS] = { KEY_RESERVED };
+ 	int i, old;
+ 
++	/* on the first interface: a remote control is there, with its number */
++	if (w->msg && w->pairing && size > 6 && data[0] == 0x10 &&
++	    data[4] == 1 && data[6] & 0x10 &&
++	    time_after(jiffies, w->pair_since + 2 * HZ))
++		mod_delayed_work(system_wq, &w->pair_end, 0);
+ 	if (!w->input)
+ 		return 0;
+ 	if (data[0] == REPORT_MOUSE && size >= 5 && data[4])
+@@ -366,6 +436,10 @@ static int e2wand_probe(struct hid_device *hdev, const struct hid_device_id *id)
+ 		if (device_create_file(&hdev->dev, &dev_attr_pair))
+ 			hid_warn(hdev, "no attribute for the pairing\n");
+ 		w->led = LED_UNKNOWN;
++		INIT_WORK(&w->pair_start, e2wand_pair_start);
++		INIT_DELAYED_WORK(&w->pair_end, e2wand_pair_end);
++		e2wand_control = w;
++		am_remote_line_key = e2wand_line_key;
+ 		w->reboot.notifier_call = e2wand_reboot;
+ 		register_reboot_notifier(&w->reboot);
+ 		schedule_delayed_work(&w->alive, 0);
+@@ -386,6 +460,12 @@ static void e2wand_remove(struct hid_device *hdev)
+ 	struct input_dev *input = w->input;
+ 
+ 	if (w->msg) {
++		am_remote_line_key = NULL;
++		e2wand_control = NULL;
++		cancel_work_sync(&w->pair_start);
++		cancel_delayed_work_sync(&w->pair_end);
++		if (w->pairing)
++			e2panel_notice(NULL);
+ 		unregister_reboot_notifier(&w->reboot);
+ 		device_remove_file(&hdev->dev, &dev_attr_pair);
+ 		cancel_delayed_work_sync(&w->alive);
+diff --git a/drivers/amlogic/input/remote/am_remote.c b/drivers/amlogic/input/remote/am_remote.c
+index b525045f..8b84a4a5 100755
+--- a/drivers/amlogic/input/remote/am_remote.c
++++ b/drivers/amlogic/input/remote/am_remote.c
+@@ -427,6 +427,7 @@ static void remote_fiq_interrupt(void)
+  * another way, here they would count twice.
+  */
+ static bool remote_no_receiver;
++void (*am_remote_line_key)(u32 frame);
+ 
+ static inline int remote_hw_reprot_key(struct remote *remote_data)
+ {
+@@ -440,8 +441,13 @@ static inline int remote_hw_reprot_key(struct remote *remote_data)
+ 	if (!scan_code)
+ 		scan_code = am_remote_read_reg(AM_IR_DEC_FRAME);
+ 	status = am_remote_read_reg(AM_IR_DEC_STATUS);
+-	if (remote_no_receiver)
++	if (remote_no_receiver) {
++		void (*line_key)(u32 frame) = ACCESS_ONCE(am_remote_line_key);
++
++		if (scan_code && line_key)
++			line_key(scan_code);
+ 		return -1;
++	}
+ 	//printk("scan_code:%x\n", scan_code);
+ 	//printk("status:%x\n", status);
+ 	//printk("reg_0:%x\n", am_remote_read_reg(AM_IR_DEC_REG0));

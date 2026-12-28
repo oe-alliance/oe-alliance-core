@@ -46,7 +46,7 @@ MACHINE_EXTRA_RDEPENDS += "linux-firmware-amlogic-vdec"
 KERNEL_MODULE_AUTOLOAD += "meson_demux meson-amvdec lima"
 
 WETEK_GXBB_FEATURES = "alsa usbhost vfat ext2 serial mmc emmc HDMI fb hdmicec cec"
-WETEK_GXBB_FEATURES += "wifi bluetooth skins1080 dvb-c blindscan-dvbs"
+WETEK_GXBB_FEATURES += "wifi bluetooth skins1080 dvb-c"
 # RetroArch on Lima through KMS/GBM: Enigma2 locks its OSD, RetroArch takes
 # the display as DRM master, the E2 OSD client of meson-drm restores it
 WETEK_GXBB_FEATURES += "retrogaming retrogaming-kms"
@@ -54,8 +54,6 @@ WETEK_GXBB_FEATURES += "retrogaming retrogaming-kms"
 WETEK_GXBB_FEATURES += "kodi22"
 PREFERRED_PROVIDER_virtual/kodi = "stb-kodi-wetek"
 PREFERRED_RPROVIDER_virtual-kodi = "stb-kodi-wetek"
-# Blind scan of the AVL6211 (patch 0028) with the Edision tool
-VIRTUAL-RUNTIME_blindscan_dvbs = "wetek-blindscan"
 
 # USB network: the out-of-tree vendor drivers of meta-oe build against
 # STAGING_KERNEL_DIR (an in-tree kernel build) and predate Linux 7.3. They are
@@ -103,8 +101,87 @@ WETEK_IMAGE_CLASS ?= "wetek-sdimage"
 WETEK_KERNEL_LOADADDR = "0x1200000"
 # Raw kernel partition p2 (kernel.bin), the same on SD card and eMMC
 WETEK_KERNEL_PART_MIB = "32"
+# Contiguous memory for the video decoder and the display (cma= of the boot
+# scripts, settings.txt overrides it): HEVC in 2160p needs 1 GB
+WETEK_CMA ?= "1024M"
+# "1": the U-Boot of 2016 without cfgload and with a short limit for scripts
+WETEK_UBOOT_2016 ?= "0"
+# Boot script line of one box
+WETEK_BOOT_SETUP ?= ""
 # Multiboot: the boot partition holds the STARTUP files, Enigma2 picks the
 # slots up from there (docs/RECOVERY.md)
 MACHINE_EXTRA_RDEPENDS += "wetek-multiboot"
 # The SD card image grows its root partition to the card size on the first boot
 MACHINE_EXTRA_RRECOMMENDS += "wetek-resizerootfs"
+
+# eMMC and SD card are system media: Enigma2 hides every mmcblk device from
+# the device manager, formatting and slot creation (a partition table in
+# sector 0 of the eMMC makes the receiver unbootable)
+MTD_BLACK = "mmcblk"
+
+# dwc2 misses device connects on runtime-suspended hubs (USB card readers)
+MACHINE_EXTRA_RDEPENDS += "wetek-usb-power wetek-cpufreq"
+
+# WLAN and Bluetooth over SDIO/UART: firmware and board NVRAM of LibreELEC.
+# brcmfmac loads its vendor part (wcc for these chips) as a module of its own
+MACHINE_EXTRA_RDEPENDS += "wetek-brcmfmac-firmware"
+MACHINE_EXTRA_RRECOMMENDS += "kernel-module-brcmfmac kernel-module-brcmfmac-wcc kernel-module-hci-uart bluez5"
+
+# Bluetooth as on the GTX Combo: wetek-btaddr gives the chip its address,
+# BTDevicesManager pairs remotes and A2DP devices, dreamaudiod plays to
+# bluez-alsa with the audio source bluetooth
+MACHINE_EXTRA_RDEPENDS += "wetek-btaddr"
+MACHINE_EXTRA_RRECOMMENDS += "enigma2-plugin-extensions-btdevicesmanager"
+
+# Enigma2 audio: the dreamaudio decoder device (no DT node, so loaded by
+# name) and the service that decodes for it
+KERNEL_MODULE_AUTOLOAD += "snd-soc-meson-dreamaudio"
+# Enigma2 video: the dreamvideo decoder device, also without a DT node
+KERNEL_MODULE_AUTOLOAD += "meson-dreamvideo"
+# Enigma2 USB tuners and SAT>IP clients: two vtuner devices whose
+# frontends join adapter 0 behind the built-in tuner
+KERNEL_MODULE_AUTOLOAD += "meson_vtuner"
+MACHINE_EXTRA_RRECOMMENDS += "kernel-module-meson-vtuner"
+# DVBSky and other USB tuners with their firmware
+MACHINE_EXTRA_RDEPENDS += "wetek-dvb-usb"
+MACHINE_EXTRA_RDEPENDS += "wetek-dreamaudiod wetek-dreamvideod wetek-rc-keymap wetek-ethaddr"
+# Power LED: Enigma2 front panel patterns (on, blinking while recording, off =
+# red in standby) through ledtrig-stbfp, the blinking switchable in the menu
+KERNEL_MODULE_AUTOLOAD += "ledtrig-stbfp"
+MACHINE_EXTRA_RDEPENDS += "kernel-module-ledtrig-stbfp"
+
+# Deep standby as suspend to RAM, the RTC alarm from /proc/stb/fp/wakeup_time
+# wakes the box for timers (enigma2.sh runs enigma2-deepstandby of wetek-deepstandby)
+MACHINE_EXTRA_RDEPENDS += "wetek-deepstandby"
+
+# Decoders of the infrared protocols, for remotes taught in the recovery
+WETEK_IR_DECODERS = "kernel-module-ir-rc5-decoder kernel-module-ir-rc6-decoder kernel-module-ir-sony-decoder \
+    kernel-module-ir-jvc-decoder kernel-module-ir-sanyo-decoder kernel-module-ir-sharp-decoder \
+    kernel-module-ir-rcmm-decoder kernel-module-ir-xmp-decoder"
+MACHINE_EXTRA_RRECOMMENDS += "${WETEK_IR_DECODERS}"
+
+# Demux (it makes the DVB adapter of the decoder devices, with or without a
+# tuner), IR receiver with NEC decoder and the kernel keymap of the box that
+# wetek-rc-keymap replaces
+MACHINE_EXTRA_RDEPENDS += " \
+    kernel-module-meson-demux \
+    kernel-module-meson-ir kernel-module-ir-nec-decoder kernel-module-${WETEK_RC_KEYMAP} \
+"
+
+# Chromium2 browser and HbbTV as on the GT (prebuilt archives), on Lima
+# through an EGL layer of its own (recipes-browser/chromium2)
+PREFERRED_VERSION_enigma2-plugin-extensions-chromium2 = "1.0+20261112"
+PREFERRED_VERSION_enigma2-plugin-extensions-chromium2-hbbtv = "1.0+20261112"
+
+# Hardware deinterlacer (meson-di, tests T0/T1), GPU, RTC for wakeup
+MACHINE_EXTRA_RRECOMMENDS += "kernel-module-meson-di kernel-module-lima kernel-module-rtc-meson-vrtc"
+
+# GStreamer (servicemp3/serviceapp): dvbmediasink writes to video0 and
+# dreamaudio0 like on the GT. Only the video codecs dreamvideod decodes:
+# on amvdec MPEG-1/2, H.264, HEVC, VC1, in software VP8 and VP9 (the GXBB
+# has no decoder for them; VP9 in software is for YouTube up to 1440p). The
+# audio ones are dreamaudiod's; what neither knows GStreamer decodes to PCM,
+# WMA and ALAC with gst-libav (the ffmpeg libraries are in the image anyway).
+MACHINE_EXTRA_RDEPENDS += "gstreamer1.0-plugin-dvbmediasink"
+MACHINE_EXTRA_RRECOMMENDS += "gstreamer1.0-libav"
+DVBMEDIASINK_CONFIG = "--with-pcm --with-multichannel-pcm --with-eac3 --with-dts --with-truehd --with-aac-loas --with-audio-device=/dev/dvb/adapter0/dreamaudio0 --with-h265 --with-wmv=no --with-vb6=no --with-vb8 --with-vb9 --with-spark=no --with-h263=no"

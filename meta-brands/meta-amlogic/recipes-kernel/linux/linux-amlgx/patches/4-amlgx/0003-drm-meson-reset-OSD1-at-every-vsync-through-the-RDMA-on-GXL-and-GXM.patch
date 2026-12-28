@@ -1,0 +1,214 @@
+From: OE-Alliance <oe-alliance@localhost>
+Subject: [PATCH] drm/meson: reset OSD1 at every vsync through the RDMA on GXL and GXM
+
+On the GXL (S905X) the alpha channel of OSD1 runs behind its colours by
+a few pixels: right edges of an opaque area over a transparent one get a
+dark band, left edges start late. The shift is different after every
+start (4 or 16 output pixels were measured on a Mutant Legend).
+A single OSD1 reset, in the middle of a picture or in the vertical
+blank, does not set it right.
+
+The vendor driver resets OSD1 at every vsync through the RDMA and
+writes its registers again (osd_hw_reset, osd_reg_backup). Do the same
+with the RDMA channel 1 of the driver: after every OSD1 register update
+the list of the reset and of the OSD1 registers is built again, the
+RDMA replays it at every vsync. With the AFBC decoder of the GXM the
+RDMA stays off, as before.
+
+meson_rdma_flush() set the end of the list twice as far as it is: the
+offset counts 32-bit words, not register writes. The RDMA then wrote 0
+to register 0 once for every entry. Count the words.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/gpu/drm/meson/meson_crtc.c
++++ b/drivers/gpu/drm/meson/meson_crtc.c
+@@ -478,6 +478,9 @@
+ 			meson_crtc->vsync_forced = true;
+ 		}
+ 
++		/* GXL/GXM: the reset at every vsync, with these values */
++		meson_viu_osd1_rdma_reset(priv);
++
+ 		priv->viu.osd1_commit = false;
+ 	}
+ 
+--- a/drivers/gpu/drm/meson/meson_drv.c
++++ b/drivers/gpu/drm/meson/meson_drv.c
+@@ -476,6 +476,8 @@
+ exit_afbcd:
+ 	if (priv->afbcd.ops)
+ 		priv->afbcd.ops->exit(priv);
++	if (priv->viu.osd1_rdma)
++		meson_rdma_free(priv);
+ free_canvas_vd1_2:
+ 	meson_canvas_free(priv->canvas, priv->canvas_id_vd1_2);
+ free_canvas_vd1_1:
+@@ -530,6 +532,9 @@
+ 
+ 	if (priv->afbcd.ops)
+ 		priv->afbcd.ops->exit(priv);
++
++	if (priv->viu.osd1_rdma)
++		meson_rdma_free(priv);
+ }
+ 
+ static const struct component_master_ops meson_drv_master_ops = {
+--- a/drivers/gpu/drm/meson/meson_drv.h
++++ b/drivers/gpu/drm/meson/meson_drv.h
+@@ -74,6 +74,8 @@
+ 		bool osd1_commit;
+ 		/* GXL/GXM: reset OSD1 with the next register update */
+ 		bool osd1_reset;
++		/* GXL/GXM: the RDMA resets OSD1 at every vsync */
++		bool osd1_rdma;
+ 		bool osd1_afbcd;
+ 		uint32_t osd1_ctrl_stat;
+ 		uint32_t osd1_ctrl_stat2;
+--- a/drivers/gpu/drm/meson/meson_rdma.c
++++ b/drivers/gpu/drm/meson/meson_rdma.c
+@@ -122,6 +122,15 @@
+ 	writel_relaxed(val, priv->io_base + _REG(reg));
+ }
+ 
++/*
++ * Only add the register to the RDMA buffer: the RDMA writes it when it
++ * replays the buffer, the CPU does not write it now.
++ */
++void meson_rdma_writel_queue(struct meson_drm *priv, uint32_t val, uint32_t reg)
++{
++	meson_rdma_writel(priv, val, reg);
++}
++
+ void meson_rdma_flush(struct meson_drm *priv)
+ {
+ 	meson_rdma_stop(priv);
+@@ -130,8 +139,11 @@
+ 	writel(priv->rdma.addr_dma,
+ 	       priv->io_base + _REG(RDMA_AHB_START_ADDR_1));
+ 
+-	/* Last byte on Channel 1 register writes buffer */
+-	writel(priv->rdma.addr_dma + (priv->rdma.offset * RDMA_DESC_SIZE) - 1,
++	/*
++	 * Last byte on Channel 1 register writes buffer: the offset counts
++	 * 32-bit words, two for each register write.
++	 */
++	writel(priv->rdma.addr_dma + (priv->rdma.offset * sizeof(uint32_t)) - 1,
+ 	       priv->io_base + _REG(RDMA_AHB_END_ADDR_1));
+ 
+ 	/* Trigger Channel 1 on VSYNC event */
+--- a/drivers/gpu/drm/meson/meson_rdma.h
++++ b/drivers/gpu/drm/meson/meson_rdma.h
+@@ -16,6 +16,7 @@
+ void meson_rdma_stop(struct meson_drm *priv);
+ 
+ void meson_rdma_writel_sync(struct meson_drm *priv, uint32_t val, uint32_t reg);
++void meson_rdma_writel_queue(struct meson_drm *priv, uint32_t val, uint32_t reg);
+ void meson_rdma_flush(struct meson_drm *priv);
+ 
+ #endif /* __MESON_RDMA_H */
+--- a/drivers/gpu/drm/meson/meson_viu.c
++++ b/drivers/gpu/drm/meson/meson_viu.c
+@@ -13,6 +13,7 @@
+ 
+ #include "meson_drv.h"
+ #include "meson_viu.h"
++#include "meson_rdma.h"
+ #include "meson_registers.h"
+ 
+ /**
+@@ -338,6 +339,69 @@
+ 	meson_viu_load_matrix(priv);
+ }
+ 
++/*
++ * The OSD1 registers the reset clears and the driver does not keep: those
++ * of the vendor driver's list (osd_reg_backup) and the colour conversion
++ * of the GXL+ OSD path, its enable last. They are copied from the
++ * hardware.
++ */
++static const u32 meson_viu_osd1_saved[] = {
++	VIU_OSD1_TCOLOR_AG0, VIU_OSD1_TCOLOR_AG1,
++	VIU_OSD1_TCOLOR_AG2, VIU_OSD1_TCOLOR_AG3,
++	VIU_OSD1_FIFO_CTRL_STAT,
++	VIU_OSD1_MATRIX_PRE_OFFSET0_1, VIU_OSD1_MATRIX_PRE_OFFSET2,
++	VIU_OSD1_MATRIX_COEF00_01, VIU_OSD1_MATRIX_COEF02_10,
++	VIU_OSD1_MATRIX_COEF11_12, VIU_OSD1_MATRIX_COEF20_21,
++	VIU_OSD1_MATRIX_COEF22_30, VIU_OSD1_MATRIX_COEF31_32,
++	VIU_OSD1_MATRIX_COEF40_41, VIU_OSD1_MATRIX_COLMOD_COEF42,
++	VIU_OSD1_MATRIX_OFFSET0_1, VIU_OSD1_MATRIX_OFFSET2,
++	VIU_OSD1_EOTF_CTL, VIU_OSD1_OETF_CTL,
++	VIU_OSD1_MATRIX_CTRL,
++};
++
++/*
++ * GXL/GXM: the alpha channel of OSD1 can run behind its colours, by a
++ * different number of pixels after every start (the GXL+ alpha bug); one
++ * reset does not set it right for good. The vendor driver resets OSD1 at
++ * every vsync through the RDMA and writes its registers again. Do the
++ * same: after every OSD1 register update, with the values just written.
++ * With the AFBC decoder (GXM) the RDMA stays off.
++ */
++void meson_viu_osd1_rdma_reset(struct meson_drm *priv)
++{
++	unsigned int i;
++
++	if (!priv->viu.osd1_rdma)
++		return;
++
++	meson_rdma_reset(priv);
++	if (priv->viu.osd1_afbcd)
++		return;
++
++	meson_rdma_writel_queue(priv, VIU_SW_RESET_OSD1, VIU_SW_RESET);
++	meson_rdma_writel_queue(priv, 0, VIU_SW_RESET);
++	for (i = 0; i < ARRAY_SIZE(meson_viu_osd1_saved); i++)
++		meson_rdma_writel_queue(priv,
++			readl_relaxed(priv->io_base +
++				      _REG(meson_viu_osd1_saved[i])),
++			meson_viu_osd1_saved[i]);
++	meson_rdma_writel_queue(priv, priv->viu.osd1_ctrl_stat2,
++				VIU_OSD1_CTRL_STAT2);
++	meson_rdma_writel_queue(priv, priv->viu.osd1_blk0_cfg[0],
++				VIU_OSD1_BLK0_CFG_W0);
++	meson_rdma_writel_queue(priv, priv->viu.osd1_blk0_cfg[1],
++				VIU_OSD1_BLK0_CFG_W1);
++	meson_rdma_writel_queue(priv, priv->viu.osd1_blk0_cfg[2],
++				VIU_OSD1_BLK0_CFG_W2);
++	meson_rdma_writel_queue(priv, priv->viu.osd1_blk0_cfg[3],
++				VIU_OSD1_BLK0_CFG_W3);
++	meson_rdma_writel_queue(priv, priv->viu.osd1_blk0_cfg[4],
++				VIU_OSD1_BLK0_CFG_W4);
++	meson_rdma_writel_queue(priv, priv->viu.osd1_ctrl_stat,
++				VIU_OSD1_CTRL_STAT);
++	meson_rdma_flush(priv);
++}
++
+ #define OSD1_MALI_ORDER_ABGR				\
+ 	(FIELD_PREP(VIU_OSD1_MALI_AFBCD_A_REORDER,	\
+ 		    VIU_OSD1_MALI_REORDER_A) |		\
+@@ -510,6 +574,14 @@
+ 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM))
+ 		meson_viu_gxm_disable_osd1_afbc(priv);
+ 
++	/* GXL/GXM: the RDMA for the OSD1 reset at every vsync */
++	if ((meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL) ||
++	     meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM)) &&
++	    !meson_rdma_init(priv)) {
++		meson_rdma_setup(priv);
++		priv->viu.osd1_rdma = true;
++	}
++
+ 	priv->viu.osd1_enabled = false;
+ 	priv->viu.osd1_commit = false;
+ 	priv->viu.osd1_interlace = false;
+--- a/drivers/gpu/drm/meson/meson_viu.h
++++ b/drivers/gpu/drm/meson/meson_viu.h
+@@ -63,6 +63,7 @@
+ #define OSD_PENDING_STAT_CLEAN	BIT(1)
+ 
+ void meson_viu_osd1_reset(struct meson_drm *priv);
++void meson_viu_osd1_rdma_reset(struct meson_drm *priv);
+ void meson_viu_g12a_enable_osd1_afbc(struct meson_drm *priv);
+ void meson_viu_g12a_disable_osd1_afbc(struct meson_drm *priv);
+ void meson_viu_gxm_enable_osd1_afbc(struct meson_drm *priv);

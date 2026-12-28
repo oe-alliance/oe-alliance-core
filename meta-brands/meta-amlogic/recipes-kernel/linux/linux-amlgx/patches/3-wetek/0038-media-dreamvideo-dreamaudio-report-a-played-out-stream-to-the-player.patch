@@ -1,0 +1,130 @@
+From 09d5f83b1901f979b367ed2b483324e000c52610 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 21:23:29 +0000
+Subject: [PATCH] media: dreamvideo, dreamaudio: report a played out stream
+ to the player
+
+At the end of a stream dvbmediasink waits in poll() for POLLIN on the
+video and audio device, the "buffer empty" of the set-top box drivers,
+before it passes the EOS on. dreamvideo and dreamaudio never reported
+it to a player, so GStreamer never reached EOS: at the end of a file
+Enigma2 kept the last picture and showed the movie list only after the
+stop key.
+
+Report POLLIN to a player of a memory source when the buffer is empty
+and, for video, no picture is queued and none came for 200 ms, for
+audio the last write is older than 500 ms, longer than the ALSA buffer
+of dreamaudiod plays.
+---
+ drivers/gpu/drm/meson/meson_dreamvideo.c | 15 +++++++++++++++
+ sound/soc/meson/dreamaudio.c             | 19 +++++++++++++++++++
+ 2 files changed, 34 insertions(+)
+
+diff --git a/drivers/gpu/drm/meson/meson_dreamvideo.c b/drivers/gpu/drm/meson/meson_dreamvideo.c
+index e16fe71..c20bf6a 100644
+--- a/drivers/gpu/drm/meson/meson_dreamvideo.c
++++ b/drivers/gpu/drm/meson/meson_dreamvideo.c
+@@ -62,6 +62,8 @@
+ #define PLAYER_LEAD	(4 * 90000)
+ #define PLAYER_JUMP	(10 * 90000)
+ #define PLAYER_POLL_MS	20
++/* without a new picture for this long a drained player has played out */
++#define PLAYER_DRAIN_MS	200
+ 
+ static bool show_first = true;
+ module_param(show_first, bool, 0644);
+@@ -123,6 +125,8 @@ struct dv_frame {
+ struct dreamvideo {
+ 	struct miscdevice misc;
+ 	spinlock_t lock;
++	/* when the service queued the last picture */
++	unsigned long queue_jiffies;
+ 	struct kfifo fifo;
+ 	/* the service waits here for data, state changes, pictures back */
+ 	wait_queue_head_t wait;
+@@ -675,6 +679,7 @@ static int dreamvideo_queue(struct dreamvideo *dev,
+ 	} else {
+ 		list_add_tail(&f->list, &dev->queue);
+ 		dev->queued++;
++		dev->queue_jiffies = jiffies;
+ 	}
+ 	spin_unlock_irqrestore(&dev->lock, flags);
+ 
+@@ -1188,6 +1193,16 @@ static __poll_t dreamvideo_poll(struct file *file, poll_table *wait)
+ 		spin_lock_irqsave(&dev->lock, flags);
+ 		if (dev->event_count)
+ 			mask |= EPOLLPRI;
++		/*
++		 * Played out, the "buffer empty" a player waits for at the
++		 * end of a stream (dvbmediasink polls for it on EOS): no data
++		 * left, no picture left, and none for a while.
++		 */
++		if (dev->state.source != VIDEO_SOURCE_DEMUX &&
++		    kfifo_is_empty(&dev->fifo) && !dev->queued &&
++		    time_after(jiffies, dev->queue_jiffies +
++			       msecs_to_jiffies(PLAYER_DRAIN_MS)))
++			mask |= EPOLLIN | EPOLLRDNORM;
+ 		spin_unlock_irqrestore(&dev->lock, flags);
+ 		if (dreamvideo_ahead(dev))
+ 			mod_timer(&dev->room_timer, jiffies +
+diff --git a/sound/soc/meson/dreamaudio.c b/sound/soc/meson/dreamaudio.c
+index 9370585..bece27e 100644
+--- a/sound/soc/meson/dreamaudio.c
++++ b/sound/soc/meson/dreamaudio.c
+@@ -44,6 +44,8 @@
+ #define PLAYER_LEAD	(2 * 90000)
+ #define PLAYER_JUMP	(10 * 90000)
+ #define PLAYER_POLL_MS	20
++/* a drained player has played out after this, above the ALSA buffer */
++#define PLAYER_DRAIN_MS	500
+ /* one device per audio decoder of the demux API, DMX_PES_AUDIO0..1 */
+ #define DEVICES		2
+ /*
+@@ -59,6 +61,8 @@ struct dreamaudio {
+ 	char name[16];
+ 	char nodename[32];
+ 	spinlock_t lock;
++	/* when a player wrote last */
++	unsigned long write_jiffies;
+ 	struct kfifo fifo;
+ 	wait_queue_head_t wait;
+ 	struct dreamaudio_state state;
+@@ -480,6 +484,7 @@ static ssize_t dreamaudio_write(struct file *file, const char __user *buf,
+ 		}
+ 		ts[3] = (stuff ? 0x30 : 0x10) | (dev->mem_cc++ & 0x0f);
+ 		kfifo_in(&dev->fifo, ts, TS_SIZE);
++		dev->write_jiffies = jiffies;
+ 		spin_unlock_irqrestore(&dev->lock, flags);
+ 		wake_up_interruptible(&dev->wait);
+ 		done += len;
+@@ -493,6 +498,7 @@ static unsigned int dreamaudio_poll(struct file *file, poll_table *wait)
+ 	struct dreamaudio_file *f = file->private_data;
+ 	struct dreamaudio *dev = f->dev;
+ 	unsigned int mask = 0;
++	unsigned long flags;
+ 
+ 	if (dev->service != file) {
+ 		/* a player waits for room, and for its lead to shrink */
+@@ -503,6 +509,19 @@ static unsigned int dreamaudio_poll(struct file *file, poll_table *wait)
+ 		else if (!READ_ONCE(dev->service) ||
+ 			 kfifo_avail(&dev->fifo) >= TS_SIZE)
+ 			mask |= POLLOUT | POLLWRNORM;
++		/*
++		 * Played out, the "buffer empty" a player waits for at the
++		 * end of a stream (dvbmediasink polls for it on EOS): no data
++		 * left, and the last for longer than the ALSA buffer of the
++		 * service plays.
++		 */
++		spin_lock_irqsave(&dev->lock, flags);
++		if (dev->state.source == AUDIO_SOURCE_MEMORY &&
++		    kfifo_is_empty(&dev->fifo) &&
++		    time_after(jiffies, dev->write_jiffies +
++			       msecs_to_jiffies(PLAYER_DRAIN_MS)))
++			mask |= POLLIN | POLLRDNORM;
++		spin_unlock_irqrestore(&dev->lock, flags);
+ 		return mask;
+ 	}
+ 	poll_wait(file, &dev->wait, wait);
+-- 
+2.43.0
+

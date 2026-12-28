@@ -2,7 +2,7 @@ DESCRIPTION = "Make your Receiver to a MediaCenter"
 require conf/license/license-gplv2.inc
 require conf/python/python3-compileall.inc
 
-RDEPENDS:${PN} = "libshowiframe0 python3-tmdbsimple"
+RDEPENDS:${PN} = "python3-requests"
 
 inherit gittag
 

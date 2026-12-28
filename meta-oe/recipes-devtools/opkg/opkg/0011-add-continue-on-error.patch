@@ -1,0 +1,519 @@
+From: Schimmelreiter <Schimmelreiter@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:00:00 +0100
+Subject: [PATCH] opkg: add --continue-on-error
+
+With libsolv nothing is installed if one of the given packages is unknown or
+can't be resolved. The internal solver installed the others. The new option
+brings this back: packages that can't be installed are reported and skipped,
+and the exit code still shows an error. The default is unchanged.
+
+Upstream-Status: Pending
+Signed-off-by: Schimmelreiter <Schimmelreiter@users.noreply.github.com>
+---
+diff --git a/libopkg/opkg_cmd.c b/libopkg/opkg_cmd.c
+index c2d0f8c..fd7a959 100644
+--- a/libopkg/opkg_cmd.c
++++ b/libopkg/opkg_cmd.c
+@@ -404,6 +404,7 @@ static int opkg_remove_cmd(int argc, char **argv);
+ static int opkg_install_cmd(int argc, char **argv)
+ {
+     int i;
++    int num_pkgs = 0;
+     char *arg;
+     int err = 0;
+     int r;
+@@ -418,12 +419,23 @@ static int opkg_install_cmd(int argc, char **argv)
+ 
+         opkg_msg(DEBUG2, "%s\n", arg);
+         r = opkg_prepare_url_for_install(arg, &argv[i]);
+-        if (r != 0)
+-            return -1;
++        if (r != 0) {
++            if (!opkg_config->continue_on_error)
++                return -1;
++            opkg_msg(ERROR, "Skipping %s.\n", arg);
++            err = -1;
++            continue;
++        }
++        argv[num_pkgs++] = argv[i];
+     }
++    if (num_pkgs == 0 && err)
++        return err;
++
+     pkg_info_preinstall_check();
+ 
+-    err = opkg_solver_install(argc, argv);
++    r = opkg_solver_install(num_pkgs, argv);
++    if (r != 0)
++        err = r;
+ 
+     r = opkg_configure_packages(NULL);
+     if (r != 0)
+diff --git a/libopkg/opkg_conf.c b/libopkg/opkg_conf.c
+index ee9f932..163faff 100644
+--- a/libopkg/opkg_conf.c
++++ b/libopkg/opkg_conf.c
+@@ -87,6 +87,7 @@ static opkg_option_t options[] = {
+     {"verbosity", OPKG_OPT_TYPE_INT, &_conf.verbosity},
+     {"overwrite_no_owner", OPKG_OPT_TYPE_BOOL, &_conf.overwrite_no_owner},
+     {"combine", OPKG_OPT_TYPE_BOOL, &_conf.combine},
++    {"continue_on_error", OPKG_OPT_TYPE_BOOL, &_conf.continue_on_error},
+     {"cache_local_files", OPKG_OPT_TYPE_BOOL, &_conf.cache_local_files},
+     {"verbose_status_file", OPKG_OPT_TYPE_BOOL, &_conf.verbose_status_file},
+     {"compress_list_files", OPKG_OPT_TYPE_BOOL, &_conf.compress_list_files},
+diff --git a/libopkg/opkg_conf.h b/libopkg/opkg_conf.h
+index 63f3437..b395782 100644
+--- a/libopkg/opkg_conf.h
++++ b/libopkg/opkg_conf.h
+@@ -120,6 +120,7 @@ typedef struct opkg_conf {
+     int overwrite_no_owner;
+     int volatile_cache;
+     int combine;
++    int continue_on_error;  /* install what is possible */
+     int cache_local_files;
+     int host_cache_dir;
+     int verbose_status_file;
+diff --git a/libopkg/solvers/libsolv/opkg_solver_libsolv.c b/libopkg/solvers/libsolv/opkg_solver_libsolv.c
+index d152174..b8dd057 100644
+--- a/libopkg/solvers/libsolv/opkg_solver_libsolv.c
++++ b/libopkg/solvers/libsolv/opkg_solver_libsolv.c
+@@ -54,6 +54,7 @@ struct libsolv_solver {
+     Repo *repo_available;
+     Repo *repo_preferred;
+     Repo *repo_to_install;
++    int continue_on_error;
+ };
+ typedef struct libsolv_solver libsolv_solver_t;
+ 
+@@ -79,6 +80,7 @@ static void libsolv_solver_add_job(libsolv_solver_t *libsolv_solver,
+                                    const char *pkg_version,
+                                    version_constraint_t constraint);
+ static int libsolv_solver_solve(libsolv_solver_t *libsolv_solver);
++static int libsolv_solver_solve_partially(libsolv_solver_t *libsolv_solver);
+ 
+ typedef int (*libsolv_solver_action_func_t)(libsolv_solver_t *libsolv_solver);
+ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver);
+@@ -91,6 +93,7 @@ int opkg_solver_install(int num_pkgs, char **pkg_names)
+     version_constraint_t constraint;
+     Dataiterator di;
+     int found_match;
++    int skipped = 0;
+ 
+     libsolv_solver_t *solver = libsolv_solver_new();
+     if (solver == NULL)
+@@ -137,7 +140,9 @@ int opkg_solver_install(int num_pkgs, char **pkg_names)
+             if (!found_match) {
+                 opkg_msg(ERROR, "No candidates to install %s %s!\n", name, version);
+                 err = -1;
+-                goto CLEANUP;
++                if (!opkg_config->continue_on_error)
++                    goto CLEANUP;
++                skipped = 1;
+             }
+         }
+ 
+@@ -147,10 +152,17 @@ int opkg_solver_install(int num_pkgs, char **pkg_names)
+     }
+ 
+     err = libsolv_solver_solve(solver);
++    if (err && opkg_config->continue_on_error) {
++        skipped = 1;
++        err = libsolv_solver_solve_partially(solver);
++    }
+     if (err)
+         goto CLEANUP;
+ 
++    solver->continue_on_error = opkg_config->continue_on_error;
+     err = libsolv_solver_execute_transaction(solver);
++    if (skipped)
++        err = -1;
+ 
+ CLEANUP:
+     libsolv_solver_free(solver);
+@@ -892,6 +904,125 @@ static int libsolv_solver_solve(libsolv_solver_t *libsolv_solver)
+     return problem_count;
+ }
+ 
++/* The status file is written for the other packages. Don't let it request a
++ * skipped package again with every following command. */
++static void libsolv_solver_forget_pkg(pkg_t *pkg)
++{
++    if (pkg->state_status == SS_NOT_INSTALLED) {
++        pkg->state_want = SW_UNKNOWN;
++        pkg->state_flag &= ~SF_PREFER;
++    }
++}
++
++/* Install as many of the requested packages as possible. */
++static int libsolv_solver_solve_partially(libsolv_solver_t *libsolv_solver)
++{
++    Pool *pool = libsolv_solver->pool;
++    Queue *jobs = &libsolv_solver->solver_jobs;
++    int i, err;
++
++    for (i = 0; i < jobs->count; i += 2) {
++        if ((jobs->elements[i] & SOLVER_JOBMASK) == SOLVER_INSTALL)
++            jobs->elements[i] |= SOLVER_WEAK;
++    }
++
++    err = libsolv_solver_solve(libsolv_solver);
++    if (err)
++        return err;
++
++    for (i = 0; i < jobs->count; i += 2) {
++        Id how = jobs->elements[i];
++        Id select = how & SOLVER_SELECTMASK;
++        Id what = jobs->elements[i + 1];
++        Id p, pp;
++        int found = 0;
++
++        if ((how & SOLVER_JOBMASK) != SOLVER_INSTALL)
++            continue;
++
++        FOR_JOB_SELECT(p, pp, select, what) {
++            if (solver_get_decisionlevel(libsolv_solver->solver, p) > 0)
++                found = 1;
++        }
++        if (found)
++            continue;
++
++        if (select == SOLVER_SOLVABLE) {
++            Solvable *solvable = pool_id2solvable(pool, what);
++            pkg_t *pkg = pkg_hash_fetch_by_name_version_arch(
++                    pool_id2str(pool, solvable->name),
++                    pool_id2str(pool, solvable->evr),
++                    pool_id2str(pool, solvable->arch));
++
++            opkg_msg(ERROR, "Skipping %s.\n", pool_id2str(pool, solvable->name));
++            if (pkg)
++                libsolv_solver_forget_pkg(pkg);
++        } else {
++            opkg_msg(ERROR, "Skipping %s.\n", pool_dep2str(pool, what));
++        }
++    }
++
++    return 0;
++}
++
++/* Check if a package needs one that could not be installed before. */
++static int libsolv_solver_needs_failed(libsolv_solver_t *libsolv_solver,
++                                       Id solvable_id, Queue *failed)
++{
++    Pool *pool = libsolv_solver->pool;
++    Queue deps;
++    int i, needs_failed = 0;
++
++    if (!failed->count || opkg_config->force_depends)
++        return 0;
++
++    queue_init(&deps);
++    solvable_lookup_idarray(pool_id2solvable(pool, solvable_id),
++                            SOLVABLE_REQUIRES, &deps);
++    for (i = 0; i < deps.count && !needs_failed; i++) {
++        Id p, pp;
++        int found = 0, found_failed = 0;
++
++        FOR_PROVIDES(p, pp, deps.elements[i]) {
++            int j;
++
++            if (solver_get_decisionlevel(libsolv_solver->solver, p) <= 0)
++                continue;
++            for (j = 0; j < failed->count && failed->elements[j] != p; j++) ;
++            if (j < failed->count)
++                found_failed = 1;
++            else
++                found = 1;
++        }
++        needs_failed = found_failed && !found;
++    }
++    queue_free(&deps);
++
++    return needs_failed;
++}
++
++static int libsolv_solver_install_pkg(libsolv_solver_t *libsolv_solver,
++                                      pkg_t *pkg, pkg_t *old)
++{
++    pkg_state_want_t old_want = SW_UNKNOWN;
++    int err;
++
++    if (!old)
++        old = pkg_hash_fetch_installed_by_name(pkg->name);
++    if (old)
++        old_want = old->state_want;
++
++    err = opkg_install_pkg(pkg, old);
++    if (err && libsolv_solver->continue_on_error
++            && pkg->state_status == SS_NOT_INSTALLED) {
++        libsolv_solver_forget_pkg(pkg);
++        if (old)
++            old->state_want = old_want;
++    }
++
++    return err;
++}
++
+ static void libsolv_solver_free(libsolv_solver_t *libsolv_solver)
+ {
+     if (libsolv_solver->solver)
+@@ -938,7 +1069,8 @@ static int libsolv_solver_transaction_preamble(libsolv_solver_t *libsolv_solver,
+                 opkg_msg(ERROR,
+                          "Failed to download %s. "
+                          "Perhaps you need to run 'opkg update'?\n", pkg->name);
+-                return -1;
++                if (!libsolv_solver->continue_on_error)
++                    return -1;
+             }
+         }
+     }
+@@ -951,7 +1083,9 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
+     int i, ret = 0, err = 0;
+     Transaction *transaction;
+     pkg_vec_t *pkgs;
++    Queue failed;
+ 
++    queue_init(&failed);
+     transaction = solver_create_transaction(libsolv_solver->solver);
+     pkgs = pkg_vec_alloc();
+ 
+@@ -978,6 +1112,16 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
+ 
+             Id decision_rule;
+ 
++            if (requires_download(typeId)
++                    && libsolv_solver_needs_failed(libsolv_solver, stepId, &failed)) {
++                opkg_msg(ERROR, "Skipping %s, a package it depends on could not be installed.\n",
++                         pkg->name);
++                libsolv_solver_forget_pkg(pkg);
++                queue_push(&failed, stepId);
++                err = -1;
++                continue;
++            }
++
+             switch (typeId) {
+             case SOLVER_TRANSACTION_ERASE:
+                 ret = opkg_remove_pkg(pkg);
+@@ -1006,10 +1150,12 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
+                     opkg_message(NOTICE, "Installing %s (%s) on %s\n",
+                                  pkg->name, pkg->version, pkg->dest->name);
+                 }
+-                ret = opkg_install_pkg(pkg, NULL);
++                ret = libsolv_solver_install_pkg(libsolv_solver, pkg, NULL);
+                 if (ret) {
+                     err = -1;
+-                    goto CLEANUP;
++                    if (!libsolv_solver->continue_on_error)
++                        goto CLEANUP;
++                    queue_push(&failed, stepId);
+                 }
+                 break;
+             case SOLVER_TRANSACTION_UPGRADE:
+@@ -1058,10 +1204,12 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
+                     }
+                 }
+ 
+-                ret = opkg_install_pkg(pkg, old);
++                ret = libsolv_solver_install_pkg(libsolv_solver, pkg, old);
+                 if (ret) {
+                     err = -1;
+-                    goto CLEANUP;
++                    if (!libsolv_solver->continue_on_error)
++                        goto CLEANUP;
++                    queue_push(&failed, stepId);
+                 }
+                 break;
+             case SOLVER_TRANSACTION_IGNORE:
+@@ -1072,6 +1220,7 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
+     }
+ 
+ CLEANUP:
++    queue_free(&failed);
+     pkg_vec_free(pkgs);
+     transaction_free(transaction);
+     return err;
+diff --git a/man/opkg.1.in b/man/opkg.1.in
+index 6b89fd5..4276533 100644
+--- a/man/opkg.1.in
++++ b/man/opkg.1.in
+@@ -181,6 +181,13 @@ Register package to be ignored as a recomendee
+ Use the architecture priority package rather than the higher version
+ one if more than one candidate is found.
+ .TP
++\fB\--continue-on-error\fR
++Install as many of the given packages as possible. Packages that are unknown,
++can't be resolved, downloaded or installed are reported and skipped, and so are
++the packages that depend on them. The exit code still shows an error. By
++default nothing is installed if one of the packages is unknown or can't be
++resolved.
++.TP
+ \fB\--combine\fR
+ Combine upgrade and install operations, this may be needed to resolve
+ dependency issues. Only available for the internal solver backend.
+diff --git a/man/opkg.conf.5.in b/man/opkg.conf.5.in
+index 94296e7..29bde4f 100644
+--- a/man/opkg.conf.5.in
++++ b/man/opkg.conf.5.in
+@@ -74,6 +74,10 @@ Performs a signature check against a package. The signature file should be next
+ \fBcheck_signature\fP
+ Performs a signature check against the package index. The signature file should be next to the package index (default is 0)
+ .TP
++\fBcontinue_on_error\fP
++Install as many of the given packages as possible instead of none if one of
++them fails (default is 0).
++.TP
+ \fBcombine\fP
+ Combines upgrade and install operations, this may be needed to resolve dependency issues. Only available for the internal solver backend (default is 0).
+ .TP
+diff --git a/src/opkg.c b/src/opkg.c
+index 6cb8d52..e3aeb23 100644
+--- a/src/opkg.c
++++ b/src/opkg.c
+@@ -67,6 +67,7 @@ enum {
+     ARGS_OPT_HOST_CACHE_DIR,
+     ARGS_OPT_SHORT_DESCRIPTION,
+     ARGS_OPT_FIELDS_FILTER,
++    ARGS_OPT_CONTINUE_ON_ERROR,
+ };
+ 
+ static struct option long_options[] = {
+@@ -75,6 +76,7 @@ static struct option long_options[] = {
+     {"conf-file", 1, 0, 'f'},
+     {"conf", 1, 0, 'f'},
+     {"combine", 0, 0, ARGS_OPT_COMBINE},
++    {"continue-on-error", 0, 0, ARGS_OPT_CONTINUE_ON_ERROR},
+     {"dest", 1, 0, 'd'},
+     {"force-maintainer", 0, 0, ARGS_OPT_FORCE_MAINTAINER},
+     {"force_maintainer", 0, 0, ARGS_OPT_FORCE_MAINTAINER},
+@@ -330,6 +332,9 @@ static int args_parse_stage2(int argc, char *argv[])
+         case ARGS_OPT_FIELDS_FILTER:
+             store_str_arg(&opkg_config->fields_filter, optarg);
+             break;
++        case ARGS_OPT_CONTINUE_ON_ERROR:
++            opkg_config->continue_on_error = 1;
++            break;
+         case ARGS_OPT_COMBINE:
+             opkg_config->combine = 1;
+             break;
+@@ -414,6 +419,8 @@ static void usage()
+     printf("\t--prefer-arch-to-version        Use the architecture priority package rather\n");
+     printf("\t                                than the higher version one if more\n");
+     printf("\t                                than one candidate is found.\n");
++    printf("\t--continue-on-error             Install as many of the given packages as possible\n");
++    printf("\t                                instead of none if one of them fails.\n");
+     printf("\t--combine                       Combine upgrade and install operations, this\n");
+     printf("\t                                may be needed to resolve dependency issues.\n");
+     printf("\t                                Only available for the internal solver backend.\n");
+diff --git a/tests/Makefile b/tests/Makefile
+index 97c295b..4df575d 100644
+--- a/tests/Makefile
++++ b/tests/Makefile
+@@ -45,6 +45,7 @@ REGRESSION_TESTS := core/01_install.py \
+ 		    core/43_add_ignore_recommends.py \
+ 		    core/44_search.py \
+ 		    core/45_install_preexisting.py \
++		    core/46_continue_on_error.py \
+ 		    regress/issue26.py \
+ 		    regress/issue31.py \
+ 		    regress/issue32.py \
+diff --git a/tests/core/46_continue_on_error.py b/tests/core/46_continue_on_error.py
+new file mode 100644
+index 0000000..f4ef6a9
+--- /dev/null
++++ b/tests/core/46_continue_on_error.py
+@@ -0,0 +1,96 @@
++#! /usr/bin/env python3
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# Without --continue-on-error nothing is installed if one of the packages is
++# unknown or can't be resolved. With it, the other packages are installed and
++# the exit code still shows an error.
++#
++
++import os
++import opk, cfg, opkgcl
++
++opk.regress_init()
++
++o = opk.OpkGroup()
++o.add(Package="a", Depends="dep")
++o.add(Package="dep")
++o.add(Package="b")
++o.add(Package="broken", Depends="missing")
++o.add(Package="c1", Conflicts="c2")
++o.add(Package="c2", Conflicts="c1")
++o.add(Package="nofile")
++o.add(Package="needs_nofile", Depends="nofile")
++o.write_opk()
++o.write_list()
++os.unlink("nofile_1.0_all.opk")
++
++opkgcl.update()
++
++
++def install(pkgs, flags=""):
++    return opkgcl.opkgcl("{} install {}".format(flags, pkgs))[0]
++
++
++def check(installed, missing):
++    for p in installed:
++        if not opkgcl.is_installed(p):
++            opk.fail("Package '{}' is not installed.".format(p))
++    for p in missing:
++        if opkgcl.is_installed(p):
++            opk.fail("Package '{}' is installed.".format(p))
++
++
++def cleanup():
++    for p in ("a", "dep", "b", "broken", "c1", "c2", "nofile", "needs_nofile"):
++        if opkgcl.is_installed(p):
++            opkgcl.remove(p, "--force-depends")
++
++
++FLAG = "--continue-on-error"
++
++for bad in ("unknown", "broken"):
++    if not install("a {} b".format(bad)):
++        opk.fail("Install with '{}' reports success.".format(bad))
++    check((), ("a", "dep", "b", bad))
++
++    if not install("a {} b".format(bad), FLAG):
++        opk.fail("Install with '{}' and {} reports success.".format(bad, FLAG))
++    check(("a", "dep", "b"), (bad,))
++    cleanup()
++
++# The same with a local file.
++status, output = opkgcl.opkgcl(FLAG + " install a ./broken_1.0_all.opk b")
++if not status or "Skipping broken" not in output:
++    opk.fail("The local package that can't be resolved is not reported.")
++check(("a", "dep", "b"), ("broken",))
++cleanup()
++if install("b"):
++    opk.fail("A local package that was skipped before is requested again.")
++cleanup()
++
++# Several problems at once.
++if not install("unknown a broken ./missing.opk c1 c2 b", FLAG):
++    opk.fail("Install with several problems reports success.")
++check(("a", "dep", "b"), ("broken",))
++if opkgcl.is_installed("c1") == opkgcl.is_installed("c2"):
++    opk.fail("Exactly one of two conflicting packages should be installed.")
++cleanup()
++
++# A failed download only affects the packages that need it.
++if not install("./needs_nofile_1.0_all.opk a b", FLAG):
++    opk.fail("Install with a failed download reports success.")
++check(("a", "dep", "b"), ("nofile", "needs_nofile"))
++cleanup()
++if install("b"):
++    opk.fail("A package that failed before is requested again.")
++cleanup()
++
++# Nothing left to install.
++if not install("unknown", FLAG):
++    opk.fail("Install of an unknown package reports success.")
++
++# No problem: same result with and without the option.
++if install("a b", FLAG):
++    opk.fail("Install without problems reports an error.")
++check(("a", "dep", "b"), ())
++cleanup()

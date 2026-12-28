@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+# Put a kernel into the raw boot image (linuxkernel) that all slots share.
+# Only slot 1 owns it, as when flashing. Ramdisk and device tree stay.
+from gzip import compress, decompress
+from hashlib import sha1
+from os import fsync
+from os.path import realpath
+from struct import pack, pack_into, unpack_from
+from sys import argv, exit
+
+SIZE = 64 * 1024 * 1024
+DTB_OFFSET = SIZE - 128 * 1024
+PAGE = 2048
+
+
+def pad(data):
+	return data.ljust((len(data) + PAGE - 1) // PAGE * PAGE, b"\0")
+
+
+def digest(kernel, ramdisk):
+	checksum = sha1()
+	for part in (kernel, ramdisk, b""):
+		checksum.update(part)
+		checksum.update(pack("<I", len(part)))
+	return checksum.digest()
+
+
+def unpack(data):
+	try:
+		return decompress(data)
+	except OSError:
+		return b""
+
+
+def main(path, device="/dev/block/by-name/linuxkernel"):
+	with open("/proc/cmdline") as fd:
+		cmdline = fd.read().split()
+	if "kernelpolicy=slot1" not in cmdline:
+		return
+	if "rootsubdir=linuxrootfs1" not in cmdline:
+		print("All slots share the kernel of slot 1, it is updated there.")
+		return
+	device = realpath(device)
+	with open(device, "rb") as source:
+		image = source.read(SIZE)
+	kernelSize, _, ramSize, _, secondSize, _, _, page, version = unpack_from("<9I", image, 8)
+	oldKernel = image[PAGE:PAGE + kernelSize]
+	ramOffset = PAGE + len(pad(oldKernel))
+	ramdisk = image[ramOffset:ramOffset + ramSize]
+	if len(image) != SIZE or image[:8] != b"ANDROID!" or page != PAGE or version or secondSize or b"gtx.slotinit=1" not in image[64:576].split(b"\0", 1)[0].split():
+		exit(f"{device} holds no GTX boot image, nothing written.")
+	with open(path, "rb") as source:
+		kernel = source.read()
+	if kernel[56:60] != b"ARM\x64":
+		exit(f"{path} is no arm64 kernel.")
+	if unpack(oldKernel) == kernel:
+		return
+	packed = compress(kernel, compresslevel=9, mtime=0)
+	header = bytearray(image[:PAGE])
+	pack_into("<I", header, 8, len(packed))
+	header[576:596] = digest(packed, ramdisk)
+	body = bytes(header) + pad(packed) + pad(ramdisk)
+	if len(body) > DTB_OFFSET:
+		exit("The kernel does not fit in front of the device tree.")
+	result = body.ljust(DTB_OFFSET, b"\0") + image[DTB_OFFSET:]
+	with open(device, "r+b") as target:
+		target.write(result)
+		target.flush()
+		fsync(target.fileno())
+	with open(device, "rb") as source:
+		if source.read(SIZE) != result:
+			exit(f"Writing the kernel to {device} failed.")
+	print(f"The kernel is in {device}, it runs after a restart.")
+
+
+if __name__ == "__main__":
+	if len(argv) not in (2, 3):
+		exit(f"Usage: {argv[0]} KERNEL [DEVICE]")
+	main(*argv[1:])

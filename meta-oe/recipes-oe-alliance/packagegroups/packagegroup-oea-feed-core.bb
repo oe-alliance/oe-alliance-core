@@ -28,6 +28,7 @@ RDEPENDS:${PN} = "\
     enigma2-plugin-extensions-bitrate \
     enigma2-plugin-extensions-bouquetcleanup \
     enigma2-plugin-extensions-bouquetmakerxtream \
+    enigma2-plugin-extensions-boxdeck \
     enigma2-plugin-extensions-cacheflush \
     enigma2-plugin-extensions-chefkoch \
     enigma2-plugin-extensions-clevertanken \
@@ -35,6 +36,7 @@ RDEPENDS:${PN} = "\
     enigma2-plugin-extensions-dlnaserver \
     enigma2-plugin-extensions-dreamplex \
     enigma2-plugin-extensions-e2embyclient \
+    enigma2-plugin-extensions-e2games \
     enigma2-plugin-extensions-e2iplayer \
     enigma2-plugin-extensions-e2iplayer-deps \
     enigma2-plugin-extensions-e2piconizer \
@@ -201,6 +203,7 @@ RDEPENDS:${PN} = "\
     python3-futures3 \
     python3-fuzzywuzzy \
     python3-ipaddress \
+    python3-jinja2 \
     python3-js2py \
     python3-mechanize \
     python3-netifaces \
@@ -258,10 +261,17 @@ RDEPENDS:${PN} = "\
     zeroconf \
     zerotier \
     "
+RDEPENDS:${PN}:remove:openbh = "enigma2-plugin-extensions-openmultiboot openmultiboot enigma2-plugin-extensions-webkithbbtv enigma2-plugin-extensions-hbbtv-webkit"
+RDEPENDS:${PN}:remove:openvix = "enigma2-plugin-systemplugins-serviceapp exteplayer3 enigma2-plugin-extensions-openmultiboot openmultiboot enigma2-plugin-extensions-webkithbbtv enigma2-plugin-extensions-hbbtv-webkit"
 
 WIREGUARD_MODULE = "${@bb.utils.contains_any("MACHINE", "gtcombo gtxcombo osmini4k osmio4k osmio4kplus u5pvr", "", "wireguard-module", d)}"
-# WeTek GXBB already provides WireGuard through its mainline kernel.
+# WeTek GXBB and the generic GXL and Allwinner SD images already provide WireGuard through their
+# mainline kernel.
 WIREGUARD_MODULE:wetek-gxbb = ""
+WIREGUARD_MODULE:amlgx = ""
+WIREGUARD_MODULE:allwinnersd = ""
+# Amlogic linux-gtx driver stack (SM1, SC2): WireGuard is built into the kernel tree.
+WIREGUARD_MODULE:gtmedia-combo = ""
 
 # Normal feed packages, independent of STATIC_FEED; OpenATV rollout is gated above.
 RETROGAMING_FEED_PACKAGES = "\

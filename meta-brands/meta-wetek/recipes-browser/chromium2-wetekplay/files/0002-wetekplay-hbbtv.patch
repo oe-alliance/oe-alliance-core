@@ -1,0 +1,377 @@
+First WeTek Play: HbbTV of the 32-bit Chromium, videos in hardware
+
+The identity of the receiver, and the one hardware decoder of the box between
+the service of Enigma2 and the videos of the pages: the service stops while the
+browser has the decoder and comes back with the broadcast of the page.
+
+The video window goes through /proc/stb/vmpeg/0/dst_*, which the driver keeps
+for the next stream, not the axis of the video plane.
+
+Upstream-Status: Inappropriate [for this receiver]
+
+diff -ruN a/bin b/bin
+--- a/bin	2026-10-06 22:00:00.000000000 +0000
++++ b/bin	2026-12-25 07:04:06.482321961 +0000
+@@ -20,4 +20,5 @@
+ 
+ exec /usr/share/netflix/chromium-bin \
+ 	--force-gpu-mem-available-mb=96 \
++	--disable-lcd-text \
+ 	"$@"
+diff -ruN a/plugin/browser.py b/plugin/browser.py
+--- a/plugin/browser.py	2026-10-06 22:00:00.000000000 +0000
++++ b/plugin/browser.py	2026-12-25 06:58:55.895412719 +0000
+@@ -127,10 +127,10 @@
+ 	# historical compatibility model (for example dm8000).
+ 	model = _ua_token(
+ 		_read_file("/proc/stb/info/boxtype") or _read_file("/proc/stb/info/model"),
+-		"DreamNextGen",
++		"wetekplay",
+ 	)
+ 	return (
+-		"Mozilla/5.0 (Linux; aarch64) AppleWebKit/537.36 "
++		"Mozilla/5.0 (Linux; armv7l) AppleWebKit/537.36 "
+ 		"(KHTML, like Gecko) Chrome/131.0.4896.127 Safari/537.36 "
+ 		"HbbTV/1.4.1 (%s; OpenATV; %s; 8.0; ; org.openatv.chromium2; )"
+ 	) % (capabilities, model)
+diff -ruN a/plugin/hbbtv.py b/plugin/hbbtv.py
+--- a/plugin/hbbtv.py	2026-10-06 22:00:00.000000000 +0000
++++ b/plugin/hbbtv.py	2026-12-25 10:58:51.494857552 +0000
+@@ -25,6 +25,7 @@
+ from .debuglog import log, log_exception
+ from .hbbtvchannels import HbbTVChannels
+ from .hbbtvdisplay import HbbTVDisplay
++from .hwvideo import HardwareVideo, resumeBroadcast
+ 
+ CHROMIUM_NATIVE_MEDIA = True
+ 
+@@ -146,6 +147,12 @@
+ 		self._stream_active = False
+ 		self._stream_paused = False
+ 		self._native_media_active = False
++		# The one decoder of the box goes to the browser for a video: the
++		# service stops and comes back when the page shows the broadcast.
++		self._service_stopped = False
++		self._broadcast_wanted = False
++		self._native_media_played = False
++		self.hwvideo = HardwareVideo(self._on_hardware_video_start, self._on_hardware_video_stop)
+ 		self._broadcast_audio_muted = False
+ 		self._teletext_active = False
+ 		self._teletext_url = ""
+@@ -818,6 +825,8 @@
+ 			# and we must keep the browser surface focused and visible.
+ 			log("[OpenHbbTV] broadcast play", "stream", self._stream_active)
+ 			self._native_media_active = False
++			if self._broadcast_instead_of_video():
++				return
+ 			self._cancel_deferred_unset_video_window("broadcast play")
+ 			self._set_broadcast_plane_enabled(True)
+ 			if self._stream_active or self._current_stream_ref:
+@@ -872,6 +881,8 @@
+ 			self._request_restart_application(payload)
+ 		elif cmd == commands.NATIVE_MEDIA_PLAYING:
+ 			self._native_media_active = True
++			self._native_media_played = True
++			self._broadcast_wanted = False
+ 			self._set_broadcast_audio_enabled(False, "native media playing")
+ 		elif cmd == commands.NATIVE_MEDIA_STOPPED:
+ 			self._native_media_active = False
+@@ -884,11 +895,11 @@
+ 		elif cmd == commands.RESTORE_BROADCAST:
+ 			self._restore_broadcast_service()
+ 		elif cmd == commands.SET_CHANNEL:
+-			self.channels.request(payload)
++			self._tune(lambda: self.channels.request(payload))
+ 		elif cmd == commands.PREV_CHANNEL:
+-			self.channels.step(-1)
++			self._tune(lambda: self.channels.step(-1))
+ 		elif cmd == commands.NEXT_CHANNEL:
+-			self.channels.step(1)
++			self._tune(lambda: self.channels.step(1))
+ 		elif cmd == commands.LOG:
+ 			log("[OpenHbbTV][Browser]", payload)
+ 			if payload.startswith("Application.createApplication:"):
+@@ -1805,6 +1816,50 @@
+ 	def _on_hide_request(self):
+ 		log("[OpenHbbTV] hide request")
+ 
++	def _on_hardware_video_start(self):
++		self._service_stopped = True
++		self._broadcast_wanted = False
++		self._native_media_played = False
++		self._broadcast_audio_muted = False
++		if self.session.nav.getCurrentlyPlayingServiceReference():
++			self.session.nav.stopService()
++		self._write_text("/sys/class/video/disable_video", "0")
++
++	def _on_hardware_video_stop(self):
++		if self._broadcast_wanted and not self._closing:
++			self._broadcast_wanted = False
++			self._show_broadcast_again()
++
++	def _broadcast_instead_of_video(self):
++		"""The page shows the broadcast. True while the browser has the decoder."""
++		if not self._service_stopped:
++			return False
++		if self.hwvideo.active:
++			# Some pages show it once more while the video is starting. After
++			# it has played, the page is back at the broadcast for good.
++			self._broadcast_wanted = True
++			if self._native_media_played:
++				self.hwvideo.release(self._show_broadcast_again)
++			return True
++		self._show_broadcast_again()
++		return False
++
++	def _tune(self, callback):
++		def tune():
++			self._service_stopped = False
++			self._broadcast_wanted = False
++			callback()
++		self.hwvideo.release(tune)
++
++	def _show_broadcast_again(self):
++		if self._closing or not self._service_stopped:
++			return
++		log("[Chromium2HbbTV] back to the broadcast after a video")
++		self._broadcast_wanted = False
++		self._service_stopped = False
++		self._restore_broadcast_service()
++		self._set_broadcast_plane_enabled(True)
++
+ 	def _restore_broadcast_service(self):
+ 		ref = self._stream_service or self.lastservice
+ 		if ref:
+@@ -1889,6 +1944,9 @@
+ 
+ 	def _set_broadcast_plane_enabled(self, enabled):
+ 		enabled = bool(enabled)
++		if self.hwvideo.active:
++			# The plane shows the video of the browser.
++			return True
+ 		self._set_broadcast_audio_enabled(
+ 			enabled and not self._native_media_active,
+ 			"broadcast plane %s" % ("enable" if enabled else "disable"),
+@@ -1901,7 +1959,7 @@
+ 
+ 	def _set_broadcast_audio_enabled(self, enabled, reason=""):
+ 		muted = not bool(enabled)
+-		if self._broadcast_audio_muted == muted:
++		if self._broadcast_audio_muted == muted or self._service_stopped:
+ 			return True
+ 
+ 		# Use the running Enigma2 service first. DreamNextGen owns the DVB
+@@ -2032,10 +2090,12 @@
+ 		# Dream One/Two and other Amlogic targets expose the video plane
+ 		# through sysfs, while older Broadcom-style targets use
+ 		# /proc/stb/vmpeg/0/dst_*. Detect this at runtime.
+-		if os.path.exists(self._amlogic_axis_path()):
+-			return "amlogic_axis"
++		# The driver of the first WeTek Play sets the axis itself, from
++		# dst_*, with each new stream.
+ 		if os.path.exists(self._vmpeg_path("dst_left")):
+ 			return "vmpeg_dst"
++		if os.path.exists(self._amlogic_axis_path()):
++			return "amlogic_axis"
+ 		return "none"
+ 
+ 	def _read_proc(self, path):
+@@ -2090,7 +2150,13 @@
+ 		log("[OpenHbbTV] write amlogic video axis", value)
+ 		return self._write_text(self._amlogic_axis_path(), value)
+ 
++	def _write_vmpeg_proc(self, name, value):
++		return self._write_text(self._vmpeg_path(name), "%x" % int(value))
++
+ 	def _write_video_window(self, x, y, w, h):
++		if self.hwvideo.active:
++			# The browser places its video itself.
++			return
+ 		backend = self._video_window_backend()
+ 		log("[OpenHbbTV] write video window", backend, x, y, w, h)
+ 		if backend == "amlogic_axis":
+@@ -2121,11 +2187,17 @@
+ 				scaled_h,
+ 			)
+ 		elif backend == "vmpeg_dst":
+-			self._write_proc(self._vmpeg_path("dst_left"), x)
+-			self._write_proc(self._vmpeg_path("dst_top"), y)
+-			self._write_proc(self._vmpeg_path("dst_width"), w)
+-			self._write_proc(self._vmpeg_path("dst_height"), h)
+-			self._write_proc(self._vmpeg_path("dst_apply"), 1)
++			# hexadecimal, in a grid of 720x576
++			logical_w, logical_h = self._screen_geometry()
++			left = int(x) * 720 // max(1, logical_w)
++			top = int(y) * 576 // max(1, logical_h)
++			right = (int(x) + int(w)) * 720 // max(1, logical_w)
++			bottom = (int(y) + int(h)) * 576 // max(1, logical_h)
++			self._write_vmpeg_proc("dst_left", left)
++			self._write_vmpeg_proc("dst_top", top)
++			self._write_vmpeg_proc("dst_width", right - left)
++			self._write_vmpeg_proc("dst_height", bottom - top)
++			self._write_vmpeg_proc("dst_apply", 1)
+ 		else:
+ 			log("[OpenHbbTV] no supported video-window backend found")
+ 
+@@ -2160,6 +2232,20 @@
+ 			self._on_unset_video_window_request()
+ 		self._saved_video_window = None
+ 
++	def _finish_hardware_video(self):
++		self.hwvideo.close()
++		if self._service_stopped:
++			self._service_stopped = False
++			self._broadcast_audio_muted = False
++		if self._saved_video_window:
++			self._restore_video_window()
++		else:
++			for name in ("dst_left", "dst_top", "dst_width", "dst_height"):
++				self._write_vmpeg_proc(name, 0)
++			self._write_vmpeg_proc("dst_apply", 1)
++		self._restore_broadcast_service()
++		self._set_broadcast_plane_enabled(True)
++
+ 	def onExit(self):
+ 		log("[OpenHbbTV] HbbTVWindow.onExit closing", self._closing)
+ 		if self._closing:
+@@ -2196,8 +2282,12 @@
+ 		self._current_stream_url = None
+ 		self._current_stream_is_live = False
+ 		self._restore_stream_screen_mode()
+-		self._restore_video_window()
+-		self._restore_broadcast_service()
++		if self.hwvideo.active:
++			# The service starts when the browser has let the decoder go. This
++			# window is gone by then.
++			self.hwvideo.release(resumeBroadcast(self.session.nav, self._stream_service or self.lastservice, self.hwvideo), True)
++		else:
++			self._finish_hardware_video()
+ 		# Restoring an absent saved video window uses the normal native-media
+ 		# unset path, which disables the DVB plane. Make broadcast visibility
+ 		# the final exit state so closing HbbTV can never leave live TV black.
+diff -ruN a/plugin/hwvideo.py b/plugin/hwvideo.py
+--- a/plugin/hwvideo.py	1970-01-01 00:00:00.000000000 +0000
++++ b/plugin/hwvideo.py	2026-12-25 10:58:51.494857552 +0000
+@@ -0,0 +1,122 @@
++# The hardware decoder between the live service of Enigma2 and a video of the
++# browser. libchromium_dvb_video.so connects here before it opens the decoder
++# and keeps the connection as long as it has it, so that a browser that is gone
++# gives the decoder back as well.
++
++from os import remove
++
++from enigma import eTimer
++from twisted.internet import reactor
++from twisted.internet.protocol import Factory, Protocol
++
++from .debuglog import log
++
++SOCKET_PATH = "/tmp/chromium2-video.sock"
++# A browser which does not let go: Enigma2 takes the decoder back anyway.
++RELEASE_TIMEOUT_MS = 1500
++
++
++def resumeBroadcast(nav, ref, hwvideo):
++	def resume():
++		log("[Chromium2HbbTV] back to the broadcast after the browser")
++		hwvideo.close()
++		# full screen, as Enigma2 has it without a window for the video
++		for name, value in (("dst_left", 0), ("dst_top", 0), ("dst_width", 0), ("dst_height", 0), ("dst_apply", 1)):
++			writeFile(f"/proc/stb/vmpeg/0/{name}", value)
++		writeFile("/sys/class/video/disable_video", 0)
++		if nav.getCurrentlyPlayingServiceReference():
++			# Something else has started it while the browser had the decoder.
++			nav.stopService()
++		if ref:
++			nav.playService(ref)
++	return resume
++
++
++def writeFile(path, value):
++	try:
++		with open(path, "w") as target:
++			target.write(str(value))
++	except OSError as error:
++		log("[Chromium2HbbTV] write failed", path, error)
++
++
++class HardwareVideoConnection(Protocol):
++	def dataReceived(self, data):
++		if data.startswith(b"video"):
++			self.factory.owner.acquire(self)
++
++	def connectionLost(self, reason):
++		self.factory.owner.released(self)
++
++
++class HardwareVideo:
++	def __init__(self, onStart, onStop):
++		self.onStart = onStart
++		self.onStop = onStop
++		self.connection = None
++		self.whenFree = None
++		self.timer = eTimer()
++		self.timer.callback.append(self.timeout)
++		self.factory = Factory()
++		self.factory.protocol = HardwareVideoConnection
++		self.factory.owner = self
++		self.port = None
++		try:
++			remove(SOCKET_PATH)
++		except OSError:
++			pass
++		try:
++			self.port = reactor.listenUNIX(SOCKET_PATH, self.factory)
++		except Exception as error:
++			log("[Chromium2HbbTV] no socket for the hardware video", error)
++
++	@property
++	def active(self):
++		return self.connection is not None
++
++	def acquire(self, connection):
++		if self.whenFree:  # Enigma2 is about to take the decoder back.
++			connection.transport.loseConnection()
++			return
++		log("[Chromium2HbbTV] hardware video starts")
++		self.connection = connection
++		self.onStart()
++		connection.transport.write(b"ok\n")
++
++	def released(self, connection):
++		if connection is not self.connection:
++			return
++		log("[Chromium2HbbTV] hardware video is over")
++		self.connection = None
++		self.onStop()
++		self.runWhenFree()
++
++	def runWhenFree(self):
++		self.timer.stop()
++		callback, self.whenFree = self.whenFree, None
++		if callback:
++			callback()
++
++	def timeout(self):
++		log("[Chromium2HbbTV] the browser keeps the decoder")
++		self.connection = None
++		self.runWhenFree()
++
++	def release(self, callback, last=False):
++		"""Calls back when the browser has let the decoder go."""
++		if last:  # Nobody is there for the other callbacks any more.
++			self.onStart = self.onStop = lambda: None
++		if not self.active:
++			callback()
++			return
++		self.whenFree = callback
++		self.connection.transport.write(b"stop\n")
++		self.timer.start(RELEASE_TIMEOUT_MS, True)
++
++	def close(self):
++		if self.port is not None:
++			try:
++				self.port.stopListening()
++			except Exception:
++				pass
++			self.port = None

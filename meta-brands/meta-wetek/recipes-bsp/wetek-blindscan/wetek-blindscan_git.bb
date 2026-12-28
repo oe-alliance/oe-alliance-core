@@ -14,7 +14,7 @@ SRCREV = "8db0b15c9acce24471836fc75a253e381dca0cfd"
 
 S = "${UNPACKDIR}/${BP}"
 
-COMPATIBLE_MACHINE = "^(wetekplay2)$"
+COMPATIBLE_MACHINE = "^(wetekplay|wetekplay2)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 do_compile() {

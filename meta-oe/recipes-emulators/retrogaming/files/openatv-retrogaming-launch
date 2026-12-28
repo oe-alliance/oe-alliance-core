@@ -53,6 +53,23 @@ if [ -d /usr/share/libretro/scummvm ]; then
     done
 fi
 
+# The 2048 core saves its memory as it is, 556 bytes on a 32-bit system and 688 on
+# a 64-bit one, and crashes with the save of the other kind. A USB drive may have
+# been in another receiver: put that save aside and take back the own one.
+own_2048_save() {
+    RETRO_2048_SAVE="${RETRO_SAVE_DIR}/2048/2048.srm"
+    case "$(dd if=/usr/bin/retroarch bs=1 skip=4 count=1 2>/dev/null | hexdump -e '1/1 "%d"')" in
+        1) RETRO_2048_OWN=32bit; RETRO_2048_OTHER=64bit; RETRO_2048_SIZE=556 ;;
+        2) RETRO_2048_OWN=64bit; RETRO_2048_OTHER=32bit; RETRO_2048_SIZE=688 ;;
+        *) return 0 ;;
+    esac
+    [ -f "${RETRO_2048_SAVE}" ] || return 0
+    [ "$(wc -c < "${RETRO_2048_SAVE}")" -eq "${RETRO_2048_SIZE}" ] && return 0
+    mv -f "${RETRO_2048_SAVE}" "${RETRO_2048_SAVE}.${RETRO_2048_OTHER}"
+    [ ! -f "${RETRO_2048_SAVE}.${RETRO_2048_OWN}" ] || \
+        mv -f "${RETRO_2048_SAVE}.${RETRO_2048_OWN}" "${RETRO_2048_SAVE}"
+}
+
 RETRO_USER_CONFIG="${RETRO_CONFIG_DIR}/retroarch.cfg"
 RETRO_RUNTIME_CONFIG="${RETRO_CONFIG_DIR}/runtime.cfg"
 RETRO_N64_OPTIONS="${RETRO_CONFIG_DIR}/mupen64plus-next-lowpower.opt"
@@ -93,6 +110,15 @@ fi
         printf 'audio_device = "hw:0,0"\n'
     elif [ -f /usr/share/retrogaming/kms ]; then
         printf 'video_context_driver = "kms"\n'
+        # 1080p where the TV offers it: in 4K the small GPUs of these boxes draw
+        # the RetroArch menu with about 26 pictures a second. RetroArch does not
+        # start with a mode the TV lacks; 0 takes the preferred mode of the TV.
+        # Written in both cases, RetroArch saves the values to retroarch.cfg.
+        if grep -qsx '1920x1080' /sys/class/drm/card*-HDMI-A-*/modes; then
+            printf 'video_fullscreen_x = "1920"\nvideo_fullscreen_y = "1080"\n'
+        else
+            printf 'video_fullscreen_x = "0"\nvideo_fullscreen_y = "0"\n'
+        fi
     else
         printf 'video_context_driver = "fbdev_mali"\n'
     fi
@@ -242,6 +268,35 @@ restore_hisi_display()
     fi
 }
 
+# GTX (SM1, SC2): the video plane under the transparent pixels of a game shows
+# the last DVB frame or, after the service stopped, an empty (green) picture.
+# Switch it off for RetroArch and back on afterwards, as the standalone launcher
+# does; Enigma2 starts this one directly.
+RETRO_GTX_VIDEO_PLANE="/sys/class/video/disable_video"
+RETRO_GTX_VIDEO_STATE=""
+
+prepare_gtx_video_plane()
+{
+    [ -e /sys/class/misc/gtx-player-video0 ] && [ -w "${RETRO_GTX_VIDEO_PLANE}" ] || return 0
+    IFS= read -r RETRO_GTX_VIDEO_STATE < "${RETRO_GTX_VIDEO_PLANE}" || RETRO_GTX_VIDEO_STATE=""
+    case "${RETRO_GTX_VIDEO_STATE}" in
+        0|2)
+            printf '1\n' > "${RETRO_GTX_VIDEO_PLANE}" || RETRO_GTX_VIDEO_STATE=""
+            ;;
+        *)
+            RETRO_GTX_VIDEO_STATE=""
+            ;;
+    esac
+}
+
+restore_gtx_video_plane()
+{
+    if [ -n "${RETRO_GTX_VIDEO_STATE}" ]; then
+        printf '%s\n' "${RETRO_GTX_VIDEO_STATE}" > "${RETRO_GTX_VIDEO_PLANE}" || true
+        RETRO_GTX_VIDEO_STATE=""
+    fi
+}
+
 # NexTV can still report 720p50 after Enigma2's 60-Hz request and the black
 # background handover. Reassert the progressive 60-Hz timing immediately
 # before RetroArch. Bare mode names (e.g. 720p) mean 60 Hz on this driver.
@@ -316,6 +371,7 @@ case "${1:-}" in
     --core)
         case "${2:-}" in
             2048|mrboom)
+                [ "${2:-}" = 2048 ] && own_2048_save
                 [ "$#" -eq 2 ] || {
                     echo "The selected core does not accept content." >&2
                     exit 64
@@ -467,9 +523,10 @@ retro_prepare_log "${RETRO_PLATFORM_LOG}"
 retro_prepare_log "${RETRO_ARCH_LOG}"
 retro_prepare_log "${RETRO_EXIT_LOG}"
 : > "${RETRO_PLATFORM_LOG}"
-trap 'restore_nextv_display; restore_hisi_display' EXIT
+trap 'restore_nextv_display; restore_hisi_display; restore_gtx_video_plane' EXIT
 trap 'exit 143' HUP INT TERM
 prepare_hisi_display
+prepare_gtx_video_plane
 if ! prepare_nextv_display >> "${RETRO_PLATFORM_LOG}" 2>&1; then
     cp "${RETRO_PLATFORM_LOG}" "${RETRO_ARCH_LOG}"
     cat "${RETRO_PLATFORM_LOG}" >&2
@@ -502,5 +559,6 @@ if [ -n "${RETROARCH_MONITOR_PID}" ]; then
 fi
 restore_nextv_display
 restore_hisi_display
+restore_gtx_video_plane
 trap - EXIT HUP INT TERM
 exit "${RETROARCH_RESULT}"

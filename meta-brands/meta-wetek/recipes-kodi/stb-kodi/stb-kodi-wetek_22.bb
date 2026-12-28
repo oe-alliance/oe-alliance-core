@@ -1,7 +1,7 @@
 require recipes-mediacenter/kodi/stb-kodi_${PV}.bb
 
 SUMMARY:append = " for WeTek GXBB receivers"
-COMPATIBLE_MACHINE = "^wetekplay2$"
+COMPATIBLE_MACHINE = "^wetek-gxbb$"
 PROVIDES += "virtual/kodi kodi"
 RPROVIDES:${PN} += "virtual-kodi kodi"
 
@@ -33,4 +33,5 @@ do_install:append() {
         ${D}${datadir}/kodi/system/settings/appliance.xml
 }
 
-PR:append = ".wetek1"
+# wetek2: the GUI in 1080p by default (appliance.xml)
+PR:append = ".wetek2"

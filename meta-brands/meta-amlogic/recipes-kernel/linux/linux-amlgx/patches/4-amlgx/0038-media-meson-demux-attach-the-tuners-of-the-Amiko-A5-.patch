@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 18:26:32 +0000
+Subject: [PATCH 38/39] media: meson-demux: attach the tuners of the Amiko A5
+ Combo
+
+The box was made with different tuners. The chips are looked for at all addresses their straps allow, the frontend has the delivery systems a tuner was found for, and the log has what answers on the bus when something is missing.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../platform/amlogic/meson-demux/Kconfig      |   2 +
+ .../platform/amlogic/meson-demux/aml_dvb.c    | 107 ++++++++++++++++++
+ 2 files changed, 109 insertions(+)
+
+diff --git a/drivers/media/platform/amlogic/meson-demux/Kconfig b/drivers/media/platform/amlogic/meson-demux/Kconfig
+index 286d2b1..152da55 100644
+--- a/drivers/media/platform/amlogic/meson-demux/Kconfig
++++ b/drivers/media/platform/amlogic/meson-demux/Kconfig
+@@ -13,6 +13,8 @@ config DVB_MESON
+ 	select MEDIA_TUNER_R912 if MEDIA_SUBDRV_AUTOSELECT
+ 	select MEDIA_TUNER_AV201X if MEDIA_SUBDRV_AUTOSELECT
+ 	select DVB_M88RS6060 if MEDIA_SUBDRV_AUTOSELECT
++	select DVB_M88DM6000 if MEDIA_SUBDRV_AUTOSELECT
++	select DVB_TS2020 if MEDIA_SUBDRV_AUTOSELECT
+ 	help
+ 	  This is a DVB demux driver for Amlogic.
+ 
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+index 4ac4af8..07923fc 100644
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -39,7 +39,9 @@
+ #include <dvb-frontends/avl6211.h>
+ #include <dvb-frontends/avl6862.h>
+ #include <dvb-frontends/ascot3.h>
++#include <dvb-frontends/m88dm6000.h>
+ #include <dvb-frontends/m88rs6060.h>
++#include <dvb-frontends/ts2020.h>
+ #include <tuners/mxl603.h>
+ #include <tuners/mxl60x_common.h>
+ #include <tuners/mxl608.h>
+@@ -2964,6 +2966,109 @@ static struct dvb_frontend *beoutq_attach_m88rs6060(struct device *dev,
+ 	return fe;
+ }
+ 
++/*
++ * Amiko A5 Combo (Alien5, S905D): sold for years with different tuners. Known
++ * is the Montage M88DM6000 for satellite, antenna and cable with an M88TS2022
++ * and a MaxLinear MxL603 behind its repeater. The addresses depend on straps,
++ * so the chips are looked for. What answers on the bus is in the log when one
++ * is missing: that is what is needed to add another version of the box.
++ */
++static struct mxl603_config mxl603cfg_a5 = {
++	.xtal_freq_hz = MXL603_XTAL_24MHz,
++	.if_freq_hz = MXL603_IF_5MHz,
++	.agc_type = MXL603_AGC_EXTERNAL,
++	.xtal_cap = 31,
++	.gain_level = 11,
++	.if_out_gain_level = 11,
++	.agc_set_point = 66,
++	.single_supply_3_3V = 1,
++};
++
++static void aml_dvb_list_bus(struct device *dev, struct i2c_adapter *i2c,
++			     const char *name)
++{
++	char text[120];
++	int addr, len = 0;
++
++	for (addr = 0x08; addr < 0x78 && len < sizeof(text) - 8; addr++) {
++		u8 reg = 0, val;
++		struct i2c_msg msg[2] = {
++			{ .addr = addr, .buf = &reg, .len = 1 },
++			{ .addr = addr, .flags = I2C_M_RD, .buf = &val, .len = 1 },
++		};
++
++		if (i2c_transfer(i2c, msg, 2) == 2)
++			len += scnprintf(text + len, sizeof(text) - len,
++					 " %02x:%02x", addr, val);
++	}
++	dev_info(dev, "A5: chips on %s (address:register 0):%s\n", name,
++		 len ? text : " none");
++}
++
++static struct dvb_frontend *amiko_attach_a5(struct device *dev,
++					    struct i2c_adapter *i2c,
++					    struct device_node *np)
++{
++	static const u8 sat_addr[] = { 0x61, 0x60, 0x62, 0x63 };
++	struct m88dm6000_config cfg = { };
++	struct dvb_frontend *fe = NULL;
++	struct i2c_adapter *tuners = NULL;
++	struct i2c_client *client = NULL;
++	struct gpio_desc *antenna;
++	bool sat = false;
++	int i, terr;
++
++	antenna = devm_fwnode_gpiod_get(dev, of_fwnode_handle(np),
++					"antenna-power", GPIOD_OUT_LOW,
++					"antenna-power");
++	cfg.fe = &fe;
++	cfg.tuner_i2c = &tuners;
++	cfg.antenna_power = IS_ERR(antenna) ? NULL : antenna;
++	for (i = 0x0c; i <= 0x0f && !client; i++)
++		client = dvb_module_probe("m88dm6000", NULL, i2c, i, &cfg);
++	if (!client || !fe) {
++		dev_err(dev, "A5: no M88DM6000, this version of the box is not known\n");
++		aml_dvb_list_bus(dev, i2c, "the I2C bus");
++		return NULL;
++	}
++
++	terr = 0;
++	for (i = 0x60; i <= 0x63 && !terr; i++) {
++		if (!aml_mxl603_attach(fe, tuners, i, &mxl603cfg_a5))
++			continue;
++		terr = i;
++		m88dm6000_take_tuner(fe, M88DM6000_TUNER_TERR);
++	}
++	for (i = 0; i < ARRAY_SIZE(sat_addr) && !sat; i++) {
++		struct ts2020_config ts2020cfg = {
++			.tuner_address = sat_addr[i],
++			.loop_through = true,
++			.clk_out = TS2020_CLK_OUT_ENABLED,
++			.clk_out_div = 1,
++			.dont_poll = true,
++			.get_agc_pwm = m88dm6000_get_agc_pwm,
++		};
++
++		if (sat_addr[i] == terr)
++			continue;
++		if (!dvb_attach(ts2020_attach, fe, &ts2020cfg, tuners))
++			continue;
++		sat = true;
++		m88dm6000_take_tuner(fe, M88DM6000_TUNER_SAT);
++	}
++	dev_info(dev, "A5 frontend: M88DM6000 at 0x%02x, satellite tuner %s, antenna and cable tuner %s\n",
++		 client->addr, sat ? "TS2020/TS2022" : "unknown",
++		 terr ? "MxL603" : "unknown");
++	if (!sat || !terr)
++		aml_dvb_list_bus(dev, tuners, "the bus of the tuners");
++	if (!sat && !terr) {
++		dvb_module_release(client);
++		return NULL;
++	}
++	m88dm6000_set_delsys(fe, sat, terr);
++	return fe;
++}
++
+ static void aml_dvb_attach_frontends(struct aml_dvb *advb,
+ 				     struct dvb_adapter *padapter)
+ {
+@@ -3075,6 +3180,8 @@ static void aml_dvb_attach_frontends(struct aml_dvb *advb,
+ 			}
+ 		} else if (!strcmp(compat, "gtmedia,gts")) {
+ 			fe = gtmedia_attach_gts(dev, i2c);
++		} else if (!strcmp(compat, "amiko,a5-combo")) {
++			fe = amiko_attach_a5(dev, i2c, child);
+ 		} else if (!strcmp(compat, "beoutq,m88rs6060")) {
+ 			fe = beoutq_attach_m88rs6060(dev, i2c, child);
+ 		} else if (!strcmp(compat, "videostrong,kii-pro-nim")) {

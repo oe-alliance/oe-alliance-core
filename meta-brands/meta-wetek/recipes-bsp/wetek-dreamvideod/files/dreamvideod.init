@@ -4,13 +4,13 @@
 # the player drives the kernel's video decoder device and this service
 # decodes for it on the stateless Amlogic decoder.
 
-PIDFILE=/var/run/dreamvideod.pid
+# Started at S05 for the boot logo: a PID file in /var/run (tmpfs) was gone
+# by the time Kodi stopped the service, the restart loop kept running and
+# took the video plane back from Kodi. /dev is there from the start.
+PIDFILE=/dev/.dreamvideod.pid
 
 case "$1" in
 start)
-	# started before populate-volatile.sh (boot logo): /var/run may not
-	# exist yet
-	mkdir -p "$(readlink -f /var/run)"
 	if [ -f $PIDFILE ]; then
 		grep -qs dreamvideod /proc/$(cat $PIDFILE)/cmdline && exit 0
 		rm -f $PIDFILE
@@ -33,6 +33,12 @@ start)
 stop)
 	[ -f $PIDFILE ] && kill $(cat $PIDFILE) 2>/dev/null
 	rm -f $PIDFILE
+	# a restart loop without a PID file (started by an older script)
+	for p in /proc/[0-9]*; do
+		case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in
+		*"while true"*/usr/bin/dreamvideod*) kill ${p#/proc/} 2>/dev/null ;;
+		esac
+	done
 	start-stop-daemon -K -q -x /usr/bin/dreamvideod
 	;;
 restart)

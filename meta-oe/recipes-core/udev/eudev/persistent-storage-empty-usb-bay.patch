@@ -1,0 +1,24 @@
+From 76dabc79eac484b722926c7fcb3fdebbcb422d88 Mon Sep 17 00:00:00 2001
+From: WXbet <57314510+WXbet@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 08:34:10 +0100
+Subject: [PATCH] rules: no ata_id on an empty USB-SATA bay
+
+An empty USB-SATA bay reports no medium. ata_id on it hangs until the
+SCSI timeout, which stalls the boot by 30 s.
+---
+ rules/60-persistent-storage.rules | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/rules/60-persistent-storage.rules b/rules/60-persistent-storage.rules
+index 8692571..d0feff2 100644
+--- a/rules/60-persistent-storage.rules
++++ b/rules/60-persistent-storage.rules
+@@ -66,7 +66,7 @@ KERNEL=="sd*[!0-9]|sr*", ENV{ID_BUS}=="ata", ENV{ID_ATA_PERIPHERAL_DEVICE_TYPE}=
+ KERNEL=="sd*[!0-9]|sr*", ENV{ID_SERIAL}!="?*", SUBSYSTEMS=="scsi", ATTRS{type}=="5", ATTRS{scsi_level}=="[6-9]*", IMPORT{program}="ata_id --export $devnode"
+ 
+ # Run ata_id on non-removable USB Mass Storage (SATA/PATA disks in enclosures)
+-KERNEL=="sd*[!0-9]|sr*", ENV{ID_SERIAL}!="?*", ATTR{removable}=="0", SUBSYSTEMS=="usb", IMPORT{program}="ata_id --export $devnode"
++KERNEL=="sd*[!0-9]|sr*", ENV{ID_SERIAL}!="?*", ATTR{removable}=="0", ATTR{size}!="0", SUBSYSTEMS=="usb", IMPORT{program}="ata_id --export $devnode"
+ 
+ # Also import properties from usb_id for USB devices
+ KERNEL=="sd*[!0-9]|sr*", SUBSYSTEMS=="usb", IMPORT{builtin}="usb_id"

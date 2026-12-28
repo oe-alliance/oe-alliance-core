@@ -1,0 +1,84 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 16 Dec 2026 20:00:00 +0100
+Subject: [PATCH] media: sc2 demux: take the data written to the dvr device
+
+Enigma2 plays recordings by writing them to the dvr device, the plain DVB way. The
+sc2 demux stayed on its frontend then and dropped the data: no picture and no sound
+(S905Y5, HS86 Pro 16). Switch it to its memory input while a writer has dvr open.
+
+Upstream-Status: Inappropriate [vendor driver]
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/common_drivers/drivers/dvb/demux/aml_dmx.h	2026-12-16 18:43:49.725600827 +0000
++++ b/common_drivers/drivers/dvb/demux/aml_dmx.h	2026-12-16 18:43:49.753600845 +0000
+@@ -88,6 +88,10 @@ struct aml_dmx {
+ 	u8 ts_index;
+ 	int sid;
+ 	int hw_source;
++	/* what a writer on the dvr device replaced, see _dmx_use_memory */
++	int memory_input;
++	int saved_source;
++	int saved_hw_source;
+ 	int input_len;
+ 	unsigned long input_mem;
+ 	unsigned long input_mem_phys;
+--- a/common_drivers/drivers/dvb/demux/aml_dmx.c	2026-12-16 18:43:49.725600827 +0000
++++ b/common_drivers/drivers/dvb/demux/aml_dmx.c	2026-12-16 18:46:19.994677186 +0000
+@@ -2133,6 +2133,39 @@ static struct list_head *_dmx_get_fronte
+ 	return &demux->frontend_list;
+ }
+ 
++static int _dmx_set_input(struct dmx_demux *demux, int source);
++static int _dmx_set_hw_source(struct dmx_demux *dmx, int hw_source);
++
++/*
++ * Software using the plain DVB API (Enigma2) opens the dvr device for writing and
++ * expects the demux to filter that data. It does not know DMX_SET_INPUT and
++ * DMX_SET_HW_SOURCE, and as long as the demux is on a frontend the data is dropped.
++ * A source already set to memory by those ioctls is left alone.
++ */
++static void _dmx_use_memory(struct dmx_demux *dmx, bool on)
++{
++	struct aml_dmx *demux = (struct aml_dmx *)dmx->priv;
++
++	if (on) {
++		if (demux->memory_input || demux->hw_source < FRONTEND_TS0 ||
++		    demux->hw_source > FRONTEND_TS7)
++			return;
++		demux->saved_source = demux->source;
++		demux->saved_hw_source = demux->hw_source;
++		demux->memory_input = 1;
++		if (demux->source == INPUT_DEMOD)
++			_dmx_set_input(dmx, INPUT_LOCAL);
++		_dmx_set_hw_source(dmx, DMA_0 + demux->id);
++	} else if (demux->memory_input) {
++		demux->memory_input = 0;
++		/* not if it was set to something else meanwhile */
++		if (demux->hw_source == DMA_0 + demux->id)
++			_dmx_set_hw_source(dmx, demux->saved_hw_source);
++		if (demux->source == INPUT_LOCAL)
++			_dmx_set_input(dmx, demux->saved_source);
++	}
++}
++
+ static int _dmx_connect_frontend(struct dmx_demux *dmx,
+ 				 struct dmx_frontend *frontend)
+ {
+@@ -2147,6 +2180,8 @@ static int _dmx_connect_frontend(struct
+ 	demux->last_len = 0;
+ 	dmx->frontend = frontend;
+ 	mutex_unlock(demux->pmutex);
++	if (frontend && frontend->source == DMX_MEMORY_FE)
++		_dmx_use_memory(dmx, true);
+ 	return 0;
+ }
+ 
+@@ -2154,6 +2189,8 @@ static int _dmx_disconnect_frontend(stru
+ {
+ 	struct aml_dmx *demux = (struct aml_dmx *)dmx->priv;
+ 
++	if (dmx->frontend && dmx->frontend->source == DMX_MEMORY_FE)
++		_dmx_use_memory(dmx, false);
+ 	mutex_lock(demux->pmutex);
+ 
+ 	dmx->frontend = NULL;

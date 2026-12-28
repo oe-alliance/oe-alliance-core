@@ -1,0 +1,32 @@
+From: meta-wetek <noreply@oe-alliance.org>
+Subject: [PATCH] arm64: dts: meson-gxbb-wetek: run the Bluetooth UART at 2 Mbaud
+
+Without max-speed hci_bcm keeps the UART of the AP6330 (BCM4330B1) at
+its initial 115200 baud. That carries about 90 kbit/s of payload, while
+A2DP with SBC needs some 330 kbit/s: Bluetooth speakers stutter, and the
+firmware download takes five seconds.
+
+Run it at 2 Mbaud like the WeTek Core2 and the other GX boards with a
+Broadcom module, and give it the 32 kHz LPO clock the WLAN side already
+uses.
+
+---
+ arch/arm64/boot/dts/amlogic/meson-gxbb-wetek.dtsi | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek.dtsi b/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek.dtsi
+--- a/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek.dtsi
++++ b/arch/arm64/boot/dts/amlogic/meson-gxbb-wetek.dtsi
+@@ -273,6 +273,9 @@
+ 	bluetooth {
+ 		compatible = "brcm,bcm43438-bt";
+ 		shutdown-gpios = <&gpio GPIOX_20 GPIO_ACTIVE_HIGH>;
++		max-speed = <2000000>;
++		clocks = <&wifi32k>;
++		clock-names = "lpo";
+ 	};
+ };
+ 
+-- 
+2.43.0
+

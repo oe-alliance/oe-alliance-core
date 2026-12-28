@@ -25,10 +25,11 @@ CXXFLAGS += "${@bb.utils.contains_any("DISTRO_NAME", "openatv openspa openvix op
 
 PV = "0.5+git"
 PV:openatv = "0.6+git"
+PV:openbh = "0.6+git"
 PV:openspa = "0.6+git"
 PKGV = "${PV}${GITPKGV}"
 
-PR = "r7"
+PR = "r8"
 
 EXTRA_OECONF = "\
 	BUILD_SYS=${BUILD_SYS} \

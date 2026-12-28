@@ -1,0 +1,215 @@
+From 79c9dafc884fa10ac2bc7ed32ffb455aaae1062c Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 15:09:23 +0000
+Subject: [PATCH 35/35] drm/sun4i: a black picture while the video has none
+
+With YUV output (a 4K TV, YCbCr 4:2:2 deep colour) the screen behind the
+OSD turned green while the video was off: when zapping with the infobar
+or a menu up, and before the first picture. The OSD is then alone on the
+bottom pipe, and its transparent pixels came out as YUV zero on DE33;
+neither the fill colour of the pipe nor the background colour, both
+black in YUV, showed through. With no pipe on, without the OSD, the
+background is black.
+
+The in-kernel video layer now keeps a black NV12 picture (256x144,
+limited range, scaled to the screen) from the first claim to the unbind.
+It shows it from the claim on, and by sun8i_ext_video_black(), which
+dreamvideo calls where it took the picture down. The OSD then always lies
+over an opaque picture, as during playback.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_dreamvideo.c |  4 +-
+ drivers/gpu/drm/sun4i/sun8i_ext_video.c  | 83 +++++++++++++++++++++++-
+ drivers/gpu/drm/sun4i/sun8i_ext_video.h  |  3 +
+ 3 files changed, 87 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+index 9f2296db0..469bac7dd 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
++++ b/drivers/gpu/drm/sun4i/sun4i_dreamvideo.c
+@@ -270,12 +270,12 @@ static void dv_drop_queue(struct dreamvideo *dev)
+ 	wake_up_interruptible(&dev->wait);
+ }
+ 
+-/* caller holds dev->lock: take the picture off the screen */
++/* caller holds dev->lock: take the picture off the screen, black instead */
+ static void dv_blank(struct dreamvideo *dev)
+ {
+ 	if (!dev->current_frame || !dev->ev)
+ 		return;
+-	sun8i_ext_video_hide(dev->ev);
++	sun8i_ext_video_black(dev->ev);
+ 	/* the layer may still be read until the next vsync */
+ 	if (dev->retiring)
+ 		list_add_tail(&dev->retiring->list, &dev->done);
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ext_video.c b/drivers/gpu/drm/sun4i/sun8i_ext_video.c
+index 670c34d46..24948da96 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ext_video.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ext_video.c
+@@ -11,6 +11,7 @@
+  * whole layer, a new picture of the same geometry only its addresses.
+  */
+ 
++#include <linux/dma-mapping.h>
+ #include <linux/export.h>
+ #include <linux/fixp-arith.h>
+ #include <linux/io.h>
+@@ -60,6 +61,15 @@ static bool sun8i_ext_is_afbc(u32 format)
+ 	       format == DRM_FORMAT_YUV420_10BIT;
+ }
+ 
++/*
++ * A black picture for the time without one (zapping, start-up). With the
++ * layer off, the OSD alone on the bottom pipe came out green behind its
++ * transparent pixels with YUV output (DE33). Small; the scaler blows it up.
++ */
++#define EXT_BLACK_W	256
++#define EXT_BLACK_H	144
++#define EXT_BLACK_SIZE	(EXT_BLACK_W * EXT_BLACK_H * 3 / 2)
++
+ /* the geometry a picture is set up for; the addresses may change freely */
+ struct sun8i_ext_geom {
+ 	u32 format;
+@@ -98,6 +108,10 @@ struct sun8i_ext_video {
+ 	/* picture controls; kept while no display is bound */
+ 	struct sun8i_ext_adjust adjust;
+ 	bool adjust_dirty;
++	/* NV12, limited range black; from the first claim to the unbind */
++	void *black;
++	dma_addr_t black_addr;
++	struct device *black_dev;
+ };
+ 
+ /* one display */
+@@ -552,6 +566,27 @@ struct sun8i_ext_video *sun8i_ext_video_claim(const struct sun8i_ext_video_ops *
+ 		ret = -ENODEV;
+ 		goto out;
+ 	}
++	if (!ev->black) {
++		struct device *dma = ev->mixer->ext_dma_dev;
++		dma_addr_t addr;
++		void *p;
++
++		p = dma_alloc_coherent(dma, EXT_BLACK_SIZE, &addr, GFP_KERNEL);
++		if (p && upper_32_bits(addr)) {
++			dma_free_coherent(dma, EXT_BLACK_SIZE, p, addr);
++			p = NULL;
++		}
++		if (p) {
++			memset(p, 16, EXT_BLACK_W * EXT_BLACK_H);
++			memset(p + EXT_BLACK_W * EXT_BLACK_H, 128,
++			       EXT_BLACK_W * EXT_BLACK_H / 2);
++			spin_lock_irq(&ev->lock);
++			ev->black = p;
++			ev->black_addr = addr;
++			ev->black_dev = dma;
++			spin_unlock_irq(&ev->lock);
++		}
++	}
+ 
+ 	plane = &ev->layer->plane;
+ 	drm_modeset_lock_all(ev->drm);
+@@ -571,7 +606,11 @@ struct sun8i_ext_video *sun8i_ext_video_claim(const struct sun8i_ext_video_ops *
+ 	drm_modeset_unlock_all(ev->drm);
+ out:
+ 	mutex_unlock(&ev->claim_lock);
+-	return ret ? ERR_PTR(ret) : ev;
++	if (ret)
++		return ERR_PTR(ret);
++	/* black until the first picture, not the bare OSD */
++	sun8i_ext_video_black(ev);
++	return ev;
+ }
+ EXPORT_SYMBOL_GPL(sun8i_ext_video_claim);
+ 
+@@ -737,6 +776,38 @@ void sun8i_ext_video_hide(struct sun8i_ext_video *ev)
+ }
+ EXPORT_SYMBOL_GPL(sun8i_ext_video_hide);
+ 
++/**
++ * sun8i_ext_video_black - a black picture in place of the last one
++ * @ev: from sun8i_ext_video_claim()
++ *
++ * Any context; latched at the next vsync. Takes the picture off as
++ * sun8i_ext_video_hide() where there is no black picture.
++ */
++void sun8i_ext_video_black(struct sun8i_ext_video *ev)
++{
++	struct sun8i_ext_frame f = {
++		.format = DRM_FORMAT_NV12,
++		.width = EXT_BLACK_W,
++		.height = EXT_BLACK_H,
++		.pitch = { EXT_BLACK_W, EXT_BLACK_W },
++		.field = SUN8I_EXT_FIELD_NONE,
++		.encoding = DRM_COLOR_YCBCR_BT709,
++		.range = DRM_COLOR_YCBCR_LIMITED_RANGE,
++	};
++	unsigned long flags;
++	bool black;
++
++	spin_lock_irqsave(&ev->lock, flags);
++	black = ev->black;
++	f.addr[0] = ev->black_addr;
++	f.addr[1] = ev->black_addr + EXT_BLACK_W * EXT_BLACK_H;
++	spin_unlock_irqrestore(&ev->lock, flags);
++
++	if (!black || sun8i_ext_video_show(ev, &f))
++		sun8i_ext_video_hide(ev);
++}
++EXPORT_SYMBOL_GPL(sun8i_ext_video_black);
++
+ /**
+  * sun8i_ext_video_set_adjust - set the picture controls of the video layer
+  * @adjust: the controls, clamped to their ranges
+@@ -789,9 +860,17 @@ void sun8i_ext_video_unbind(struct sun8i_mixer *mixer)
+ {
+ 	struct sun8i_ext_video *ev = &sun8i_ext;
+ 
++	void *black = NULL;
++	struct device *black_dev = NULL;
++	dma_addr_t black_addr = 0;
++
+ 	mutex_lock(&ev->claim_lock);
+ 	spin_lock_irq(&ev->lock);
+ 	if (ev->mixer == mixer) {
++		black = ev->black;
++		black_addr = ev->black_addr;
++		black_dev = ev->black_dev;
++		ev->black = NULL;
+ 		ev->shown = false;
+ 		ev->ops = NULL;
+ 		ev->data = NULL;
+@@ -802,6 +881,8 @@ void sun8i_ext_video_unbind(struct sun8i_mixer *mixer)
+ 		ev->mode_valid = false;
+ 	}
+ 	spin_unlock_irq(&ev->lock);
++	if (black)
++		dma_free_coherent(black_dev, EXT_BLACK_SIZE, black, black_addr);
+ 	mutex_unlock(&ev->claim_lock);
+ }
+ 
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ext_video.h b/drivers/gpu/drm/sun4i/sun8i_ext_video.h
+index b5f749a0b..7346eaa6f 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ext_video.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ext_video.h
+@@ -126,6 +126,7 @@ int sun8i_ext_video_get_mode(struct sun8i_ext_video *ev,
+ int sun8i_ext_video_show(struct sun8i_ext_video *ev,
+ 			 const struct sun8i_ext_frame *frame);
+ void sun8i_ext_video_hide(struct sun8i_ext_video *ev);
++void sun8i_ext_video_black(struct sun8i_ext_video *ev);
+ void sun8i_ext_video_set_adjust(const struct sun8i_ext_adjust *adjust);
+ #else
+ static inline struct sun8i_ext_video *
+@@ -155,6 +156,8 @@ static inline int sun8i_ext_video_show(struct sun8i_ext_video *ev,
+ 
+ static inline void sun8i_ext_video_hide(struct sun8i_ext_video *ev) {}
+ 
++static inline void sun8i_ext_video_black(struct sun8i_ext_video *ev) {}
++
+ static inline void sun8i_ext_video_set_adjust(const struct sun8i_ext_adjust *adjust) {}
+ #endif
+ 
+-- 
+2.43.0
+

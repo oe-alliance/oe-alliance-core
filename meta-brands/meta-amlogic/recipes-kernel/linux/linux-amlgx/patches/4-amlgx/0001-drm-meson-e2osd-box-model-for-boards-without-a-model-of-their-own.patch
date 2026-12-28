@@ -1,0 +1,50 @@
+From: OE-Alliance <oe-alliance@localhost>
+Subject: [PATCH] drm/meson: e2osd: box model for boards without a model of
+ their own
+
+/proc/stb/info/model and boxtype name the WeTek boxes by their
+compatible and every other board "meson". The generic GXL SD image
+(amlgxlsd) runs on many boards, and Enigma2 tells its SD multiboot by
+the model, as on amlx3sd and amlx4sd.
+
+Take the name for boards the driver does not know from
+CONFIG_DRM_MESON_E2OSD_MODEL, "meson" by default as before.
+---
+ drivers/gpu/drm/meson/Kconfig       | 10 ++++++++++
+ drivers/gpu/drm/meson/meson_e2osd.c |  2 +-
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/meson/Kconfig b/drivers/gpu/drm/meson/Kconfig
+index 73a3af8..9050485 100644
+--- a/drivers/gpu/drm/meson/Kconfig
++++ b/drivers/gpu/drm/meson/Kconfig
+@@ -45,6 +45,16 @@ config DRM_MESON_E2OSD
+ 
+ 	  Say Y only for Enigma2 set-top box images.
+ 
++config DRM_MESON_E2OSD_MODEL
++	string "Box model for boards without a model of their own"
++	depends on DRM_MESON_E2OSD
++	default "meson"
++	help
++	  The model and box type in /proc/stb/info for every board the
++	  driver does not know by its compatible, e.g. the machine name of
++	  an image made for many boards (amlgxlsd). Enigma2 and its plugins
++	  tell the box by it.
++
+ config DRM_MESON_DREAMVIDEO
+ 	tristate "DVB video decoder device for Enigma2 on the Meson video layer"
+ 	depends on DRM_MESON && DVB_CORE && DMA_SHARED_BUFFER
+diff --git a/drivers/gpu/drm/meson/meson_e2osd.c b/drivers/gpu/drm/meson/meson_e2osd.c
+index b6d730e..6bb020c 100644
+--- a/drivers/gpu/drm/meson/meson_e2osd.c
++++ b/drivers/gpu/drm/meson/meson_e2osd.c
+@@ -1298,7 +1298,7 @@ static const char *e2osd_model(void)
+ 	for (i = 0; i < ARRAY_SIZE(models); i++)
+ 		if (of_machine_is_compatible(models[i].compatible))
+ 			return models[i].model;
+-	return "meson";
++	return CONFIG_DRM_MESON_E2OSD_MODEL;
+ }
+ 
+ static const char *e2osd_chipset(struct meson_drm *priv)

@@ -32,6 +32,7 @@ Usage:
 
 The patcher refuses to change anything unless the function's current bytes match
 the known original exactly, so it can't corrupt a different build by accident.
+Exit status 3 means the driver layout is unsupported and no output was written.
 Pure Python 3 standard library.
 """
 from argparse import ArgumentParser, RawDescriptionHelpFormatter
@@ -68,7 +69,8 @@ def find_function(d):
 	# (name,type,flags,addr,offset,size,link,info,align,entsize)
 	symbolTable = next((x for x in sections if x[1] == 2), None)
 	if symbolTable is None:
-		exit('no symbol table in this module (stripped) - cannot locate the function safely')
+		print('No symbol table in this module (stripped) - cannot locate the function safely')
+		exit(3)
 	stringTable = sections[symbolTable[6]]
 	for index in range(symbolTable[5] // 16):
 		nameOffset, value, size, info, other, sectionIndex = unpack_from('<IIIBBH', d, symbolTable[4] + index * 16)
@@ -76,7 +78,8 @@ def find_function(d):
 		if d[nameStart:nameStart + len(FUNC) + 1] == FUNC + b'\x00':
 			section = sections[sectionIndex]
 			return section[4] + value, size, sectionIndex
-	exit(f'function {FUNC.decode()} not found in this module')
+	print(f'Function {FUNC.decode()} not found in this module')
+	exit(3)
 
 
 def words(d, off, n):
@@ -107,7 +110,7 @@ def main():
 	else:
 		print('Function bytes do NOT match a known original, refusing to patch.')
 		print('found :', ' '.join(f'{x:08x}' for x in words(data, offset, min(size // 4, len(ORIGINAL_VALIDATED)))))
-		return 1
+		return 3
 	print('Original code matches the known build: patch can be applied.')
 	if args.check:
 		return 0

@@ -1,0 +1,315 @@
+From 7474a88076f717f44ea5656c16de350252e241ad Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 09:51:33 +0000
+Subject: [PATCH 41/42] media: cedrus: the H.264 encoder on the H616
+
+The video engine of the H616 has the encoder of the H6: addresses in
+units of 256 bytes, sizes in blocks of 8 pixels, a motion vector buffer
+and a classification table. The encoder that Armbian carries for the H616
+and H618 (by Klebiano and Stefan Dej, tested on boards with both) shows
+what it wants beyond that: the deblocking buffer for every picture, the
+size of the coded picture at the first register of the block, and the
+128-bit DDR mode, which the decoder of the H616 does not use.
+
+The scaler of the encoder input takes its ratios in 4.12 fixed point,
+the vertical one in the upper half of the register; the H6 has 8.8 in
+fields of 11 bits. Found with gradients on a Mutant XtreamZ: with the
+layout of the H6 the scaler read a sixteenth of the width.
+
+Give each SoC its own set of encoder quirks, with these four on the H616,
+and register the encoder there. The module parameter enc_quirks still
+replaces them for tests; its default is now -1, as the SoC needs.
+
+Tested on a Mutant XtreamZ: 720p, 1080i and 576i sources, in the same
+size and scaled up and down, and a live 720p50 service transcoded to 720p
+in real time beside the TV picture.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.c   | 11 ++-
+ drivers/staging/media/sunxi/cedrus/cedrus.h   | 16 ++++
+ .../staging/media/sunxi/cedrus/cedrus_enc.c   | 78 +++++++++++--------
+ .../staging/media/sunxi/cedrus/cedrus_hw.c    |  1 +
+ .../staging/media/sunxi/cedrus/cedrus_regs.h  |  6 ++
+ 5 files changed, 78 insertions(+), 34 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
+index 1ca6de108..e737ef444 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
+@@ -867,6 +867,8 @@ static const struct cedrus_variant sun50i_h6_cedrus_variant = {
+ 			  CEDRUS_CAPABILITY_VC1_DEC |
+ 			  CEDRUS_CAPABILITY_H264_ENC,
+ 	.mod_rate	= 648000000,
++	.enc_quirks	= CEDRUS_ENC_QUIRK_MV_BUF |
++			  CEDRUS_ENC_QUIRK_CLASSIFY_BUF,
+ };
+ 
+ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
+@@ -878,9 +880,16 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
+ 			  CEDRUS_CAPABILITY_VP8_DEC |
+ 			  CEDRUS_CAPABILITY_VP9_DEC |
+ 			  CEDRUS_CAPABILITY_VC1_DEC |
+-			  CEDRUS_CAPABILITY_P010_OUT,
++			  CEDRUS_CAPABILITY_P010_OUT |
++			  CEDRUS_CAPABILITY_H264_ENC,
+ 	.mod_rate	= 600000000,
+ 	.ve_mode_ddr	= VE_MODE_DDR_MODE_BW_256,
++	.enc_quirks	= CEDRUS_ENC_QUIRK_MV_BUF |
++			  CEDRUS_ENC_QUIRK_DEBLK_BUF |
++			  CEDRUS_ENC_QUIRK_CLASSIFY_BUF |
++			  CEDRUS_ENC_QUIRK_PIC_SIZE |
++			  CEDRUS_ENC_QUIRK_DDR_128 |
++			  CEDRUS_ENC_QUIRK_RATIO_4_12,
+ };
+ 
+ static const struct of_device_id cedrus_dt_match[] = {
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
+index 8ad74699a..672a977de 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -245,8 +245,23 @@ struct cedrus_variant {
+ 	unsigned int	capabilities;
+ 	unsigned int	mod_rate;
+ 	u32		ve_mode_ddr;
++	unsigned int	enc_quirks;
+ };
+ 
++/* What the H.264 encoder of a SoC needs, see cedrus_enc.c */
++#define CEDRUS_ENC_QUIRK_MV_BUF		BIT(0)	/* buffer at MV_BUF_ADDR */
++#define CEDRUS_ENC_QUIRK_MV_WB		BIT(1)	/* write the vectors back */
++#define CEDRUS_ENC_QUIRK_DEBLK_BUF	BIT(2)	/* buffer at DEBLK_ADDR */
++#define CEDRUS_ENC_QUIRK_LOG		BIT(3)	/* log the buffer addresses */
++#define CEDRUS_ENC_QUIRK_VER1		BIT(4)	/* first generation (V3s) */
++#define CEDRUS_ENC_QUIRK_CLASSIFY_BUF	BIT(5)	/* table at CLASSIFY_ADDR */
++#define CEDRUS_ENC_QUIRK_CLASSIFY	BIT(6)	/* classification as the vendor */
++#define CEDRUS_ENC_QUIRK_ME_UNK12	BIT(7)	/* ME_PARA bit 12 as the vendor */
++#define CEDRUS_ENC_QUIRK_DYNAMIC_ME	BIT(8)	/* dynamic search range */
++#define CEDRUS_ENC_QUIRK_PIC_SIZE	BIT(9)	/* picture size at PIC_SIZE */
++#define CEDRUS_ENC_QUIRK_DDR_128	BIT(10)	/* 128-bit DDR mode, as the H6 */
++#define CEDRUS_ENC_QUIRK_RATIO_4_12	BIT(11)	/* scaler ratios in 4.12 */
++
+ struct cedrus_dev {
+ 	struct v4l2_device	v4l2_dev;
+ 	struct video_device	vfd;
+@@ -269,6 +284,7 @@ struct cedrus_dev {
+ 
+ 	unsigned int		capabilities;
+ 	u32			ve_mode_ddr;
++	unsigned int		enc_quirks;
+ 
+ 	struct delayed_work	watchdog_work;
+ 
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc.c b/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
+index 1bdfd0ff6..794096b6f 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
+@@ -50,26 +50,24 @@
+ #define CEDRUS_ENC_LOG2_MAX_POC_LSB	8
+ 
+ /*
+- * Bring-up switches. The encoder of the H6 is the second generation of the
+- * vendor library: it takes the addresses of its buffers in units of 256
+- * bytes, and the library gives it a motion vector buffer and, from 2048
+- * pixels wide, a deblocking buffer. The V3s takes full addresses.
++ * The encoders of the H6 and the H616 are the second generation of the
++ * vendor library: they take the addresses of their buffers in units of 256
++ * bytes, and the library gives them a motion vector buffer and, from 2048
++ * pixels wide, a deblocking buffer. The H616 needs that one for every
++ * picture. The V3s takes full addresses. Each SoC has its own set of
++ * quirks, the parameter replaces it for tests.
+  */
+-#define CEDRUS_ENC_QUIRK_MV_BUF		BIT(0)	/* buffer at MV_BUF_ADDR */
+-#define CEDRUS_ENC_QUIRK_MV_WB		BIT(1)	/* write the vectors back */
+-#define CEDRUS_ENC_QUIRK_DEBLK_BUF	BIT(2)	/* buffer at DEBLK_ADDR */
+-#define CEDRUS_ENC_QUIRK_LOG		BIT(3)	/* log the buffer addresses */
+-#define CEDRUS_ENC_QUIRK_VER1		BIT(4)	/* first generation (V3s) */
+-#define CEDRUS_ENC_QUIRK_CLASSIFY_BUF	BIT(5)	/* table at CLASSIFY_ADDR */
+-#define CEDRUS_ENC_QUIRK_CLASSIFY	BIT(6)	/* classification as the vendor */
+-#define CEDRUS_ENC_QUIRK_ME_UNK12	BIT(7)	/* ME_PARA bit 12 as the vendor */
+-#define CEDRUS_ENC_QUIRK_DYNAMIC_ME	BIT(8)	/* dynamic search range */
+-
+-static unsigned int enc_quirks = CEDRUS_ENC_QUIRK_MV_BUF |
+-				 CEDRUS_ENC_QUIRK_CLASSIFY_BUF;
+-module_param(enc_quirks, uint, 0644);
++static int enc_quirks = -1;
++module_param(enc_quirks, int, 0644);
+ MODULE_PARM_DESC(enc_quirks,
+-		 "H.264 encoder bring-up: 1 MV buffer, 2 MV write-back, 4 deblocking buffer, 8 log addresses, 16 first generation (full addresses, sizes in macroblocks), 32 classification table, 64 classification, 128 ME bit 12, 256 dynamic ME");
++		 "H.264 encoder bring-up, -1 as the SoC needs (default): 1 MV buffer, 2 MV write-back, 4 deblocking buffer, 8 log addresses, 16 first generation (full addresses, sizes in macroblocks), 32 classification table, 64 classification, 128 ME bit 12, 256 dynamic ME, 512 picture size, 1024 128-bit DDR mode");
++
++static unsigned int cedrus_enc_quirks(struct cedrus_dev *dev)
++{
++	int quirks = READ_ONCE(enc_quirks);
++
++	return quirks < 0 ? dev->enc_quirks : quirks;
++}
+ 
+ /* What the next frame is encoded with, sampled from the controls. */
+ struct cedrus_enc_job {
+@@ -560,10 +558,12 @@ static void cedrus_enc_rc_update(struct cedrus_enc_ctx *enc, u32 bits)
+ static void cedrus_enc_engine_setup(struct cedrus_enc_ctx *enc)
+ {
+ 	struct cedrus_dev *dev = enc->ctx.dev;
+-	u32 mode = dev->ve_mode_ddr ?: VE_MODE_REC_WR_MODE_2MB |
+-				       VE_MODE_DDR_MODE_BW_128;
++	u32 mode = dev->ve_mode_ddr;
+ 	u32 reg;
+ 
++	if (!mode || enc->quirks & CEDRUS_ENC_QUIRK_DDR_128)
++		mode = VE_MODE_REC_WR_MODE_2MB | VE_MODE_DDR_MODE_BW_128;
++
+ 	cedrus_write(dev, VE_MODE, mode | VE_MODE_DISABLED);
+ 
+ 	readl_poll_timeout_atomic(dev->base + VE_RESET, reg,
+@@ -595,7 +595,7 @@ static s64 cedrus_enc_cubic(s64 x)
+ /*
+  * The scaler of the encoder input, as the vendor library sets it up on the
+  * H6: the ratios of source and picture in blocks of 8 pixels, 8.8 fixed
+- * point, then a table of 64 words. The first 32 hold 16 phases of a 4-tap
++ * point (4.12 on the H616), then a table of 64 words. The first 32 hold 16 phases of a 4-tap
+  * cubic filter that widens with the horizontal ratio when the picture
+  * shrinks, the last 32 hold 32 phases of a 2-tap linear one. Each word
+  * holds two taps of 8.8 fixed point, the first in the low half.
+@@ -616,8 +616,13 @@ static void cedrus_enc_scaler_init(struct cedrus_enc_ctx *enc)
+ 
+ 	rx = (src_w * 256 + dst_w / 2) / dst_w;
+ 	ry = (src_h * 256 + dst_h / 2) / dst_h;
+-	enc->scale_ratio = VE_ISP_SCALER_RATIO_X(rx) |
+-			   VE_ISP_SCALER_RATIO_Y(ry);
++	if (enc->quirks & CEDRUS_ENC_QUIRK_RATIO_4_12)
++		enc->scale_ratio =
++			VE_ISP_SCALER_RATIO_4_12_X(DIV_ROUND_CLOSEST(src_w * 4096, dst_w)) |
++			VE_ISP_SCALER_RATIO_4_12_Y(DIV_ROUND_CLOSEST(src_h * 4096, dst_h));
++	else
++		enc->scale_ratio = VE_ISP_SCALER_RATIO_X(rx) |
++				   VE_ISP_SCALER_RATIO_Y(ry);
+ 
+ 	/* An enlarged picture takes the plain kernel. */
+ 	rx = max(rx, 256U);
+@@ -720,6 +725,12 @@ static void cedrus_enc_configure(struct cedrus_enc_ctx *enc,
+ 
+ 	cedrus_write(dev, VE_ENC_AVC_STARTTRIG, 0);
+ 
++	/* The coded picture, in blocks of 8 pixels */
++	if (enc->quirks & CEDRUS_ENC_QUIRK_PIC_SIZE)
++		cedrus_write(dev, VE_ENC_AVC_PIC_SIZE,
++			     VE_ENC_AVC_PIC_SIZE_WIDTH(enc->width_mbs * 2) |
++			     VE_ENC_AVC_PIC_SIZE_HEIGHT(enc->height_mbs * 2));
++
+ 	/* Bitstream */
+ 	cedrus_write(dev, VE_ENC_AVC_STM_BIT_OFFSET, 0);
+ 	cedrus_write(dev, VE_ENC_AVC_STM_START_ADDR, cedrus_enc_addr(enc, addr));
+@@ -1020,7 +1031,7 @@ static int cedrus_enc_alloc(struct cedrus_enc_ctx *enc)
+ 
+ 	enc->width_mbs = w;
+ 	enc->height_mbs = h;
+-	enc->quirks = READ_ONCE(enc_quirks);
++	enc->quirks = cedrus_enc_quirks(enc->ctx.dev);
+ 	cedrus_enc_scaler_init(enc);
+ 
+ 	/*
+@@ -1086,14 +1097,15 @@ static int cedrus_enc_alloc(struct cedrus_enc_ctx *enc)
+ /* Formats */
+ 
+ /* Only engines with a scaler in the input stage take larger sources. */
+-static bool cedrus_enc_can_scale(void)
++static bool cedrus_enc_can_scale(struct cedrus_dev *dev)
+ {
+-	return !(READ_ONCE(enc_quirks) & CEDRUS_ENC_QUIRK_VER1);
++	return !(cedrus_enc_quirks(dev) & CEDRUS_ENC_QUIRK_VER1);
+ }
+ 
+-static void cedrus_enc_prepare_raw(struct v4l2_pix_format *pix)
++static void cedrus_enc_prepare_raw(struct cedrus_dev *dev,
++				   struct v4l2_pix_format *pix)
+ {
+-	bool scale = cedrus_enc_can_scale();
++	bool scale = cedrus_enc_can_scale(dev);
+ 	u32 max_width = scale ? CEDRUS_ENC_MAX_SRC_WIDTH : CEDRUS_ENC_MAX_WIDTH;
+ 	u32 max_height = scale ? CEDRUS_ENC_MAX_SRC_HEIGHT :
+ 				 CEDRUS_ENC_MAX_HEIGHT;
+@@ -1138,7 +1150,7 @@ static void cedrus_enc_prepare_coded(struct cedrus_ctx *ctx,
+ 	u32 height = pix->height;
+ 	u32 min;
+ 
+-	if (!width || !height || !cedrus_enc_can_scale() ||
++	if (!width || !height || !cedrus_enc_can_scale(ctx->dev) ||
+ 	    (width == crop->width && height == crop->height)) {
+ 		width = crop->width;
+ 		height = crop->height;
+@@ -1233,7 +1245,7 @@ static int cedrus_enc_g_fmt_vid_cap(struct file *file, void *priv,
+ static int cedrus_enc_try_fmt_vid_out(struct file *file, void *priv,
+ 				      struct v4l2_format *f)
+ {
+-	cedrus_enc_prepare_raw(&f->fmt.pix);
++	cedrus_enc_prepare_raw(cedrus_file2ctx(file)->dev, &f->fmt.pix);
+ 
+ 	return 0;
+ }
+@@ -1255,7 +1267,7 @@ static int cedrus_enc_s_fmt_vid_out(struct file *file, void *priv,
+ 	if (vb2_is_busy(v4l2_m2m_get_vq(m2m_ctx, f->type)))
+ 		return -EBUSY;
+ 
+-	cedrus_enc_prepare_raw(&f->fmt.pix);
++	cedrus_enc_prepare_raw(ctx->dev, &f->fmt.pix);
+ 	ctx->src_fmt = f->fmt.pix;
+ 
+ 	/* The whole buffer is the source, until a crop says otherwise. */
+@@ -1312,7 +1324,7 @@ static int cedrus_enc_enum_framesizes(struct file *file, void *priv,
+ 	fsize->stepwise.step_width = step;
+ 	fsize->stepwise.min_height = CEDRUS_ENC_MIN_HEIGHT;
+ 	fsize->stepwise.max_height = CEDRUS_ENC_MAX_HEIGHT;
+-	if (step == 2 && cedrus_enc_can_scale()) {
++	if (step == 2 && cedrus_enc_can_scale(cedrus_file2ctx(file)->dev)) {
+ 		fsize->stepwise.max_width = CEDRUS_ENC_MAX_SRC_WIDTH;
+ 		fsize->stepwise.max_height = CEDRUS_ENC_MAX_SRC_HEIGHT;
+ 	}
+@@ -1835,7 +1847,7 @@ static int cedrus_enc_open(struct file *file)
+ 
+ 	ctx->src_fmt.width = 1280;
+ 	ctx->src_fmt.height = 720;
+-	cedrus_enc_prepare_raw(&ctx->src_fmt);
++	cedrus_enc_prepare_raw(dev, &ctx->src_fmt);
+ 	enc->crop.width = ctx->src_fmt.width;
+ 	enc->crop.height = ctx->src_fmt.height;
+ 	cedrus_enc_prepare_coded(ctx, &ctx->dst_fmt);
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+index 5cc559135..1487b55d8 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -360,6 +360,7 @@ int cedrus_hw_probe(struct cedrus_dev *dev)
+ 
+ 	dev->capabilities = variant->capabilities;
+ 	dev->ve_mode_ddr = variant->ve_mode_ddr;
++	dev->enc_quirks = variant->enc_quirks;
+ 
+ 	irq_dec = platform_get_irq(dev->pdev, 0);
+ 	if (irq_dec <= 0)
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
+index 5e6dc2c2b..3eecb76d9 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
+@@ -1075,6 +1075,9 @@
+ #define VE_ISP_SCALER_RATIO			(VE_ENGINE_ENC_ISP + 0x38)
+ #define VE_ISP_SCALER_RATIO_Y(v)		SHIFT_AND_MASK_BITS(v, 22, 12)
+ #define VE_ISP_SCALER_RATIO_X(v)		SHIFT_AND_MASK_BITS(v, 10, 0)
++/* H616: 4.12 fixed point */
++#define VE_ISP_SCALER_RATIO_4_12_Y(v)		SHIFT_AND_MASK_BITS(v, 31, 16)
++#define VE_ISP_SCALER_RATIO_4_12_X(v)		SHIFT_AND_MASK_BITS(v, 15, 0)
+ 
+ /* The filter table: reset the index, then write 64 words to the data */
+ #define VE_ISP_SCALER_COEF_INDEX		(VE_ENGINE_ENC_ISP + 0xe0)
+@@ -1085,6 +1088,9 @@
+ 
+ /* H.264 encoder */
+ 
++#define VE_ENC_AVC_PIC_SIZE			(VE_ENGINE_ENC_H264 + 0x00)
++#define VE_ENC_AVC_PIC_SIZE_WIDTH(v)		SHIFT_AND_MASK_BITS(v, 31, 16)
++#define VE_ENC_AVC_PIC_SIZE_HEIGHT(v)		SHIFT_AND_MASK_BITS(v, 15, 0)
+ #define VE_ENC_AVC_PARA0			(VE_ENGINE_ENC_H264 + 0x04)
+ #define VE_ENC_AVC_PARA0_EPTB_DIS		BIT(31)
+ #define VE_ENC_AVC_PARA0_FRAME_NUM(v)		SHIFT_AND_MASK_BITS(v, 27, 24)
+-- 
+2.43.0
+

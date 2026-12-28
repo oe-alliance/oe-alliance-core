@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 18:44:19 +0000
+Subject: [PATCH] stb: feed the decoder of the first WeTek Play ahead
+
+Kodi handed the pictures over 100 to 400 ms before their time, in bursts. The
+decoder showed 14 of 24 pictures per second and dropped the rest.
+---
+ xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecSTB.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecSTB.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecSTB.cpp
+index 80a61af3859..2f5c4ecb1d8 100644
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecSTB.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecSTB.cpp
+@@ -426,7 +426,11 @@ bool CDVDVideoCodecSTB::Open(CDVDStreamInfo& hints, CDVDCodecOptions& options)
+                           ? static_cast<double>(DVD_TIME_BASE) * hints.fpsscale / hints.fpsrate
+                           : 0.0;
+   m_name = "stbplayer/" + m_session->BackendName();
+-  m_feedAheadPictures = m_session->BackendName() == "dream-aml" ? 48U : 0U;
++  // The decoder behind the DVB device of the first WeTek Play is an Amlogic one
++  // as well: it shows a picture some hundred milliseconds after it got the data
++  // and drops what comes too late.
++  m_feedAheadPictures =
++      m_session->BackendName() == "dream-aml" || m_session->BackendName() == "bcm-dvb" ? 48U : 0U;
+   m_gateStartupPts = clock.kodi_is_clock_master && (m_session->Capabilities().feature_mask &
+                       STBP_FEATURE_STARTUP_PTS_GATE) != 0;
+   m_processInfo.SetVideoDecoderName(m_name, true);

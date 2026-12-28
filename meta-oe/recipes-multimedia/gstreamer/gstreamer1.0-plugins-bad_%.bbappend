@@ -1,5 +1,7 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 
+PR = "r1"
+
 PACKAGE_NO_LOCALE = "1"
 SRC_URI:append = " \
         file://0001-Revert-tsdemux-Limit-the-maximum-PES-payload-size.patch \
@@ -20,6 +22,7 @@ SRC_URI:append = " \
         file://0016-adaptivedemux-switch-to-new-pads-after-a-not-linked-stream.patch \
         file://0017-mpegpsdemux-avs.patch \
         file://0018-hls-one-time-reference-per-discontinuity-sequence.patch \
+        file://0019-tsdemux-keep-the-pcr-observations-valid-over-a-seek.patch \
 "
 
 PACKAGECONFIG:append = " \

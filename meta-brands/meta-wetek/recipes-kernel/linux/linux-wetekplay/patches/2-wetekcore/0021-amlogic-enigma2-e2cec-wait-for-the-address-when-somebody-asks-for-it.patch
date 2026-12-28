@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 02:37:20 +0000
+Subject: [PATCH 21/23] amlogic: enigma2: e2cec: wait for the address when
+ somebody asks for it
+
+The driver looks for a free address after it was opened. libCEC asks for it at
+once and gave up: Kodi told that it could not open the CEC adapter.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/enigma2/e2cec.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/amlogic/enigma2/e2cec.c b/drivers/amlogic/enigma2/e2cec.c
+index a419220e..9063acb7 100644
+--- a/drivers/amlogic/enigma2/e2cec.c
++++ b/drivers/amlogic/enigma2/e2cec.c
+@@ -13,6 +13,7 @@
+  */
+ 
+ #include <linux/cdev.h>
++#include <linux/completion.h>
+ #include <linux/delay.h>
+ #include <linux/fs.h>
+ #include <linux/interrupt.h>
+@@ -135,6 +136,8 @@ struct e2cec {
+ 	struct workqueue_struct *wq;
+ 	struct work_struct send;
+ 	struct delayed_work check;
++	/* the first check since the device was opened */
++	struct completion checked;
+ 	u16 physical;
+ 	u8 logical;
+ 	bool changed;
+@@ -411,6 +414,7 @@ static void e2cec_check(struct work_struct *work)
+ 		e2cec_reset();
+ 	}
+ 	mutex_unlock(&cec.hw);
++	complete_all(&cec.checked);
+ 	/* an interrupt that got lost would block the receiver */
+ 	if (physical != CEC_NO_ADDRESS)
+ 		e2cec_receive();
+@@ -439,6 +443,7 @@ static int e2cec_open(struct inode *inode, struct file *file)
+ 	cec.physical = CEC_NO_ADDRESS;
+ 	cec.logical = CEC_BROADCAST;
+ 	cec.changed = false;
++	INIT_COMPLETION(cec.checked);
+ 	e2cec_reset();
+ 	mutex_unlock(&cec.hw);
+ 	e2cec_irq_enable(true);
+@@ -553,6 +558,9 @@ static long e2cec_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 		mutex_unlock(&cec.read_lock);
+ 		return 0;
+ 	case E2CEC_ADDRESS:
++		/* libCEC asks right after it has opened the device, and only once */
++		if (wait_for_completion_interruptible_timeout(&cec.checked, HZ) < 0)
++			return -ERESTARTSYS;
+ 		cec.changed = false;
+ 		/* no address yet: keep what Enigma2 has */
+ 		if (cec.physical == CEC_NO_ADDRESS)
+@@ -593,6 +601,7 @@ static int __init e2cec_init(void)
+ 	init_waitqueue_head(&cec.wait);
+ 	INIT_KFIFO(cec.rx);
+ 	INIT_KFIFO(cec.tx);
++	init_completion(&cec.checked);
+ 	INIT_WORK(&cec.send, e2cec_send);
+ 	INIT_DELAYED_WORK(&cec.check, e2cec_check);
+ 	cec.wq = create_singlethread_workqueue("e2cec");

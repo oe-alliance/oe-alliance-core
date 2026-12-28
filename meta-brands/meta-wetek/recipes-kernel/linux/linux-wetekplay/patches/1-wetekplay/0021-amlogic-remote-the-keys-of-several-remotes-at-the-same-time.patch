@@ -1,0 +1,266 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 05:30:49 +0000
+Subject: [PATCH 29/48] amlogic: remote: the keys of several remotes at the
+ same time
+
+The receiver knew one custom code, so one remote. Take up to four tables,
+each with the custom code of its remote: the ioctl
+REMOTE_IOC_SET_TABLE_CUSTOMCODE names the code of table 1 and up, the keys
+of a table lie at table << 8 | scan code.
+
+On the way: scan code 0, a key of the WeTek Play remote, was taken for the
+mouse key as long as the table named none. The key that goes up is the one
+that went down, whatever the receiver saw in between. The power key turns
+the TV off by CEC when it is held, not scan code 0x1a, OK on this remote.
+And a name by which Enigma2 knows a remote control from a keyboard.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/input/remote/am_remote.c | 116 ++++++++++++++++++-----
+ drivers/amlogic/input/remote/am_remote.h |   8 ++
+ 2 files changed, 99 insertions(+), 25 deletions(-)
+
+diff --git a/drivers/amlogic/input/remote/am_remote.c b/drivers/amlogic/input/remote/am_remote.c
+index c824efb2..2e64f168 100755
+--- a/drivers/amlogic/input/remote/am_remote.c
++++ b/drivers/amlogic/input/remote/am_remote.c
+@@ -75,18 +75,55 @@ DECLARE_TASKLET_DISABLED(tasklet, remote_tasklet, 0);
+ 
+ static struct remote *gp_remote = NULL;
+ char *remote_log_buf;
+-static __u16 key_map[512];
++static __u16 key_map[REMOTE_TABLES * 256];
++/* the custom codes of the tables, REMOTE_NO_CODE: unused; 0 is in struct remote */
++#define REMOTE_NO_CODE 0xffffffff
++static unsigned int table_code[REMOTE_TABLES] = {
++	[0 ... REMOTE_TABLES - 1] = REMOTE_NO_CODE,
++};
+ static __u16 mouse_map[6];	/*Left Right Up Down + middlewheel up &down */
+ 
+ static bool key_pointer_switch = true;
+-static unsigned int FN_KEY_SCANCODE = 0;
+-static unsigned int LEFT_KEY_SCANCODE = 0;
+-static unsigned int RIGHT_KEY_SCANCODE = 0;
+-static unsigned int UP_KEY_SCANCODE = 0;
+-static unsigned int DOWN_KEY_SCANCODE = 0;
+-static unsigned int OK_KEY_SCANCODE = 0;
+-static unsigned int PAGEUP_KEY_SCANCODE = 0;
+-static unsigned int PAGEDOWN_KEY_SCANCODE = 0;
++/* none until the key table names one: 0 is a key of the WeTek Play remote */
++#define NO_SCANCODE 0xffff
++static unsigned int FN_KEY_SCANCODE = NO_SCANCODE;
++static unsigned int LEFT_KEY_SCANCODE = NO_SCANCODE;
++static unsigned int RIGHT_KEY_SCANCODE = NO_SCANCODE;
++static unsigned int UP_KEY_SCANCODE = NO_SCANCODE;
++static unsigned int DOWN_KEY_SCANCODE = NO_SCANCODE;
++static unsigned int OK_KEY_SCANCODE = NO_SCANCODE;
++static unsigned int PAGEUP_KEY_SCANCODE = NO_SCANCODE;
++static unsigned int PAGEDOWN_KEY_SCANCODE = NO_SCANCODE;
++
++/* the place in key_map of a frame of the NEC decoder, -1: not our remote */
++static int remote_key_index(struct remote *remote_data, unsigned int frame)
++{
++	unsigned int code = frame & 0xffff;
++	int i;
++
++	if (code == remote_data->custom_code)
++		return (frame >> 16) & 0xff;
++	for (i = 1; i < REMOTE_TABLES; i++)
++		if (code == table_code[i])
++			return i << 8 | ((frame >> 16) & 0xff);
++	return -1;
++}
++
++/* the key that is down, its place in key_map, -1: none */
++static int remote_key_down = -1;
++
++static void remote_press_key(struct remote *remote_data, int key_index)
++{
++	remote_key_down = key_index;
++	remote_send_key(remote_data->input, key_index, 1);
++}
++
++static void remote_release_key(struct remote *remote_data)
++{
++	if (remote_key_down >= 0)
++		remote_send_key(remote_data->input, remote_key_down, 0);
++	remote_key_down = -1;
++}
+ 
+ int remote_printk(const char *fmt, ...)
+ {
+@@ -216,7 +253,7 @@ void remote_send_key(struct input_dev *dev, unsigned int scancode, unsigned int
+         }
+ 
+ 	if (remote_mouse_event(dev, scancode, type)) {
+-		if (scancode > ARRAY_SIZE(key_map)) {
++		if (scancode >= ARRAY_SIZE(key_map)) {
+ 			input_dbg("scancode is 0x%04x, out of key mapping.\n", scancode);
+ 			return;
+ 		}
+@@ -268,7 +305,7 @@ static void remote_repeat_sr(unsigned long data)
+ 	status = am_remote_read_reg(AM_IR_DEC_STATUS);
+ 	switch (status & REMOTE_HW_DECODER_STATUS_MASK) {
+ 	case REMOTE_HW_DECODER_STATUS_OK:
+-		remote_send_key(remote_data->input, (remote_data->cur_keycode >> 16) & 0xff, 0);
++		remote_release_key(remote_data);
+ 		repeat_flag = 0;
+ 		break;
+ 	default:
+@@ -279,7 +316,8 @@ static void remote_repeat_sr(unsigned long data)
+ 			timer_period = jiffies + 10;	//timer peroid waiting for a stable state.
+ 		} else {	//repeat key check
+ 			if (remote_data->repeat_enable) {
+-				remote_send_key(remote_data->input, (remote_data->cur_keycode >> 16) & 0xff, 2);
++				if (remote_key_down >= 0)
++					remote_send_key(remote_data->input, remote_key_down, 2);
+ 			}
+ 			timer_period = jiffies + msecs_to_jiffies(remote_data->repeat_peroid);
+ 		}
+@@ -305,7 +343,7 @@ static void remote_timer_sr(unsigned long data)
+ 		remote_data->repeate_flag = 0;
+ 		remote_send_key(remote_data->input, remote_data->last_keycode, 0);
+ 	} else {
+-		remote_send_key(remote_data->input, (remote_data->cur_keycode >> 16) & 0xff, 0);
++		remote_release_key(remote_data);
+ 		repeat_flag = 0;
+ 	}
+ 	if (!(remote_data->work_mode & REMOTE_WORK_MODE_HW)) {
+@@ -352,17 +390,18 @@ static inline int remote_hw_reprot_key(struct remote *remote_data)
+ 	key_hold = -1;
+ 	if (scan_code) {	//key first press
+ 		last_custom_code = scan_code & 0xffff;
+-		if (remote_data->custom_code != last_custom_code) {
++		key_index = remote_key_index(remote_data, scan_code);
++		if (key_index < 0) {
+ 			input_dbg("Wrong custom code is 0x%08x\n", scan_code);
+ 			return -1;
+ 		}
+ 		//add for skyworth remote.
+ 		if (remote_data->work_mode == REMOTE_TOSHIBA_HW) {	//we start  repeat timer for check repeat.
+ 			if (remote_data->repeat_timer.expires > jiffies) {	//release last key.
+-				remote_send_key(remote_data->input, (remote_data->cur_keycode >> 16) & 0xff, 0);
++				remote_release_key(remote_data);
+ 				repeat_flag = 0;
+ 			}
+-			remote_send_key(remote_data->input, (scan_code >> 16) & 0xff, 1);
++			remote_press_key(remote_data, key_index);
+ 			repeat_flag = 1;
+ 			last_scan_code = scan_code;
+ 			remote_data->cur_keycode = last_scan_code;
+@@ -373,37 +412,49 @@ static inline int remote_hw_reprot_key(struct remote *remote_data)
+ 			return 0;
+ 		} else {
+ 			if (remote_data->timer.expires > jiffies) {
+-				remote_send_key(remote_data->input, (remote_data->cur_keycode >> 16) & 0xff, 0);
++				remote_release_key(remote_data);
+ 				repeat_flag = 0;
+ 			}
+-			remote_send_key(remote_data->input, (scan_code >> 16) & 0xff, 1);
++			remote_press_key(remote_data, key_index);
+ 			repeat_flag = 1;
+ 			if (remote_data->repeat_enable) {
+ 				remote_data->repeat_tick = jiffies + msecs_to_jiffies(remote_data->input->rep[REP_DELAY]);
+ 			}
+ 		}
+ 
+-	} else if (scan_code == 0 && status & 0x1) {	//repeate key
++#if defined(CONFIG_AML_HDMI_TX) && defined(CONFIG_ARCH_MESON6)
++		cec_repeat = 10;
++#endif
++	} else if (!(status & 0x1)) {
++		/* neither a key nor a repeat: the timer lets the key go */
++		return -1;
++	} else {	//repeate key
+ 		scan_code = last_scan_code;
+-		if (remote_data->custom_code != last_custom_code) {
++		/* the repeat of another remote's key */
++		if ((scan_code & 0xffff) != last_custom_code) {
++			return -1;
++		}
++		key_index = remote_key_index(remote_data, scan_code);
++		if (key_index < 0) {
+ 			return -1;
+ 		}
+ #ifdef CONFIG_AML_HDMI_TX
+ #ifdef CONFIG_ARCH_MESON6
+ 		//printk("last_scan_code:%x\n", last_scan_code);
+-		if((((scan_code >> 16) & 0xff) == 0x1a) && (!cec_repeat)) {
++		/* the power key, held: the TV off by CEC as well */
++		if((key_map[key_index] == KEY_POWER) && (!cec_repeat)) {
+             extern int rc_long_press_pwr_key;
+             rc_long_press_pwr_key = 1;
+ 		    cec_repeat = 10;
+ 		    mdelay(20);
+ 		}
+-		if(((scan_code >> 16) & 0xff) == 0x1a)
++		if(key_map[key_index] == KEY_POWER)
+ 		    cec_repeat--;
+ #endif
+ #endif
+ 		if (remote_data->repeat_enable) {
+-			if ((remote_data->repeat_tick < jiffies)&&(repeat_flag == 1)) {
+-				remote_send_key(remote_data->input, (scan_code >> 16) & 0xff, 2);
++			if (time_before(remote_data->repeat_tick, jiffies)&&(repeat_flag == 1)&&(key_index == remote_key_down)) {
++				remote_send_key(remote_data->input, key_index, 2);
+ 				remote_data->repeat_tick += msecs_to_jiffies(remote_data->input->rep[REP_PERIOD]);
+ 			}
+ 		} else {
+@@ -673,6 +724,16 @@ static long remote_config_ioctl(struct file *filp, unsigned int cmd, unsigned lo
+ 		for (i = 0; i < ARRAY_SIZE(mouse_map); i++) {
+ 			mouse_map[i] = 0xffff;
+ 		}
++		for (i = 0; i < ARRAY_SIZE(table_code); i++) {
++			table_code[i] = REMOTE_NO_CODE;
++		}
++		break;
++	case REMOTE_IOC_SET_TABLE_CUSTOMCODE:
++		if (!(val >> 16) || (val >> 16) >= ARRAY_SIZE(table_code)) {
++			mutex_unlock(&remote_file_mutex);
++			return -EINVAL;
++		}
++		table_code[val >> 16] = val & 0xffff;
+ 		break;
+ 	case REMOTE_IOC_SET_KEY_MAPPING:
+ 		if ((val >> 16) >= ARRAY_SIZE(key_map)) {
+@@ -830,6 +891,10 @@ static long remote_config_ioctl(struct file *filp, unsigned int cmd, unsigned lo
+         case REMOTE_IOC_SET_PAGEDOWN_KEY_SCANCODE:
+                 PAGEDOWN_KEY_SCANCODE = val;
+                 break;
++
++	default:
++		mutex_unlock(&remote_file_mutex);
++		return -ENOTTY;
+ 	}
+ 	//output result
+ 	switch (cmd) {
+@@ -984,7 +1049,8 @@ static int remote_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	//clear_bit(0,input_dev->keybit);
+-	input_dev->name = "aml_keypad";
++	/* Enigma2 takes what has all keys for a keyboard, but for this name */
++	input_dev->name = "Amlogic remote control";
+ 	input_dev->phys = "keypad/input0";
+ 	//input_dev->cdev.dev = &pdev->dev;
+ 	//input_dev->private = remote;
+diff --git a/drivers/amlogic/input/remote/am_remote.h b/drivers/amlogic/input/remote/am_remote.h
+index cfa2e71f..e2f7aee0 100755
+--- a/drivers/amlogic/input/remote/am_remote.h
++++ b/drivers/amlogic/input/remote/am_remote.h
+@@ -57,6 +57,14 @@
+ #define   REMOTE_IOC_SET_PAGEUP_KEY_SCANCODE _IOW_BAD('I', 137, sizeof(short))
+ #define   REMOTE_IOC_SET_PAGEDOWN_KEY_SCANCODE _IOW_BAD('I', 138, sizeof(short))
+ 
++/*
++ * Several remotes at the same time: the custom code of key table 1 and up as
++ * table << 16 | code. The keys of a table lie at table << 8 | scan code for
++ * REMOTE_IOC_SET_KEY_MAPPING. Table 0 goes by REMOTE_IOC_SET_CUSTOMCODE.
++ */
++#define   REMOTE_IOC_SET_TABLE_CUSTOMCODE    _IOW_BAD('I', 140, sizeof(short))
++#define   REMOTE_TABLES                      4
++
+ #define	REMOTE_HW_DECODER_STATUS_MASK		(0xf<<4)
+ #define	REMOTE_HW_DECODER_STATUS_OK			(0<<4)
+ #define	REMOTE_HW_DECODER_STATUS_TIMEOUT	(1<<4)

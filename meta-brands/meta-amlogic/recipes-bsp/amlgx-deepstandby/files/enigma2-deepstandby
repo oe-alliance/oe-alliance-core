@@ -1,0 +1,104 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+#
+# Deep standby of Enigma2 on the GX boxes (amlgxlsd image).
+#
+# Their boot firmware does not wake them by the remote control (Mutant
+# Legend, Mecool KII Pro and KIII Pro), nor by the timer after a power off,
+# and after a resume from suspend tuner and decoder hang. Instead of powering
+# off, the system keeps running with the picture and the front display off
+# and the LED in its standby colour, until the power key of the remote
+# control or the time of the next timer. Then init starts Enigma2
+# again, which finds /etc/enigma2/.deep and tells a timer wakeup by its
+# wakeup window (timer wakeup mode 1 in enigma.info).
+#
+# enigma2.sh runs this instead of /sbin/halt; a non-zero exit status makes
+# it power the box off.
+
+import os
+import select
+import struct
+import sys
+import time
+
+SETTINGS = "/etc/enigma2/settings"
+BLANK = "/sys/class/graphics/fb0/blank"
+LED = "/proc/stb/fp/led_color"
+DISPLAY = "/proc/stb/lcd/vfd"  # 0 off, 1 on
+EVENT = struct.Struct("llHHi")
+EV_KEY = 1
+POWER_KEYS = (116, 0x164)  # KEY_POWER, KEY_POWER2
+
+
+def read(path):
+	try:
+		with open(path) as f:
+			return f.read().strip()
+	except OSError:
+		return None
+
+
+def write(path, text):
+	try:
+		with open(path, "w") as f:
+			f.write(text)
+	except OSError:
+		pass
+
+
+def wakeup_time():  # config.misc.nextWakeup: shutdown time, wakeup time, ...
+	try:
+		with open(SETTINGS) as f:
+			for line in f:
+				if line.startswith("config.misc.nextWakeup="):
+					return int(line.split("=", 1)[1].split(",")[1])
+	except (OSError, ValueError, IndexError):
+		pass
+	return -1
+
+
+def main():
+	wakeup = wakeup_time()
+	print("[enigma2-deepstandby] waiting for the power key%s" % (
+		" or the timer at %s" % time.ctime(wakeup) if wakeup > time.time() else ""), flush=True)
+	display = read(DISPLAY)
+	write(BLANK, "1")
+	write(LED, "ff0000")
+	write(DISPLAY, "0")
+	devices = []
+	for name in sorted(os.listdir("/dev/input")):
+		if name.startswith("event"):
+			try:
+				devices.append(os.open("/dev/input/" + name, os.O_RDONLY | os.O_NONBLOCK))
+			except OSError:
+				pass
+	reason = None
+	while reason is None:
+		now = time.time()
+		if 0 < wakeup <= now:
+			reason = "timer"
+			break
+		timeout = 60.0  # look at the clock again: it may be set meanwhile
+		if wakeup > 0:
+			timeout = min(timeout, wakeup - now)
+		ready = select.select(devices, [], [], timeout)[0] if devices else time.sleep(timeout) or []
+		for fd in ready:
+			try:
+				data = os.read(fd, EVENT.size * 64)
+			except OSError:
+				continue
+			for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
+				_sec, _usec, type_, code, value = EVENT.unpack_from(data, i)
+				if type_ == EV_KEY and code in POWER_KEYS and value == 1:
+					reason = "power key"
+	for fd in devices:
+		os.close(fd)
+	if display is not None:
+		write(DISPLAY, display)
+	write(BLANK, "0")
+	print("[enigma2-deepstandby] woken by the %s" % reason, flush=True)
+	return 0
+
+
+if __name__ == "__main__":
+	sys.exit(main())

@@ -1,0 +1,181 @@
+From 7f6025661335b5d4e64e50961e541beb9c9ad1b8 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 21:49:15 +0000
+Subject: [PATCH] arm64: dts: amlogic: add the GTMedia GTS and the beoutQ B9S2X
+
+Two S905D boxes on the p231 reference board.
+
+GTMedia GTS: the satellite frontend (Sony demodulator and AV2018 on
+I2C B, reset GPIODV_24, LNB power GPIODV_28), the FD650 front display
+(GPIODV_22/23) and the Bluetooth of the AP6212 on UART A (reset
+GPIOX_17), as in the vendor device tree of the box.
+
+beoutQ B9S2X: the M88RS6060 at 0x69 on I2C B (reset GPIODV_12) and the
+blue power LED on GPIOAO_6 and the Bluetooth of the AP6212 (as on the
+GTS), as in the device tree of the build that runs on the box.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/amlogic/Makefile          |  2 +
+ .../amlogic/meson-gxl-s905d-beoutq-b9s2x.dts  | 67 +++++++++++++++++++
+ .../amlogic/meson-gxl-s905d-gtmedia-gts.dts   | 64 ++++++++++++++++++
+ 3 files changed, 133 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/amlogic/meson-gxl-s905d-beoutq-b9s2x.dts
+ create mode 100644 arch/arm64/boot/dts/amlogic/meson-gxl-s905d-gtmedia-gts.dts
+
+diff --git a/arch/arm64/boot/dts/amlogic/Makefile b/arch/arm64/boot/dts/amlogic/Makefile
+index 634735bb1..4de9be0ac 100644
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -63,6 +63,8 @@ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s805x-p241.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s805y-xiaomi-aquaman.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-gtmedia-gtt2.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-libretech-pc.dtb
++dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-beoutq-b9s2x.dtb
++dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-gtmedia-gts.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-mecool-kii-pro.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-p230.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-p231.dtb
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-beoutq-b9s2x.dts b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-beoutq-b9s2x.dts
+new file mode 100644
+index 000000000..18774afdb
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-beoutq-b9s2x.dts
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * beoutQ B9S2X (S905D): the p231 reference board with a Montage M88RS6060
++ * (demodulator, tuner and LNB control) on I2C B, a blue power LED and an
++ * AP6212 (BCM43430) for WLAN and Bluetooth. Pins as in the device tree of
++ * the build that runs on the box.
++ */
++
++#include <dt-bindings/leds/common.h>
++#include "meson-gxl-s905d-p231.dts"
++
++/ {
++	compatible = "beoutq,b9s2x", "amlogic,p231", "amlogic,s905d",
++		     "amlogic,meson-gxl";
++	model = "beoutQ B9S2X";
++
++	leds {
++		compatible = "gpio-leds";
++
++		led-power {
++			color = <LED_COLOR_ID_BLUE>;
++			function = LED_FUNCTION_POWER;
++			gpios = <&gpio_ao GPIOAO_6 GPIO_ACTIVE_HIGH>;
++			default-state = "on";
++			/* Enigma2 shows standby and recordings on it */
++			linux,default-trigger = "stbfp";
++		};
++	};
++
++	dvb-demux {
++		ts0 = "parallel";
++		ts0_control = <0x0>;
++		ts0_invert = <0x0>;
++		pinctrl-names = "p_ts0";
++		pinctrl-0 = <&dvb_p_ts0_pins>;
++
++		/* M88RS6060 at 0x69, its reset on GPIODV_12 */
++		frontend {
++			compatible = "beoutq,m88rs6060";
++			i2c-bus = <&i2c_B>;
++			demod-address = <0x69>;
++			fec-reset-gpios = <&gpio GPIODV_12 GPIO_ACTIVE_HIGH>;
++		};
++	};
++};
++
++&i2c_B {
++	status = "okay";
++	pinctrl-0 = <&i2c_b_pins>;
++	pinctrl-names = "default";
++};
++
++&uart_A {
++	status = "okay";
++	pinctrl-0 = <&uart_a_pins>, <&uart_a_cts_rts_pins>;
++	pinctrl-names = "default";
++	uart-has-rtscts;
++
++	/* Bluetooth of the AP6212 (BCM43430), reset on GPIOX_17 */
++	bluetooth {
++		compatible = "brcm,bcm43438-bt";
++		shutdown-gpios = <&gpio GPIOX_17 GPIO_ACTIVE_HIGH>;
++		max-speed = <2000000>;
++		clocks = <&wifi32k>;
++		clock-names = "lpo";
++	};
++};
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-gtmedia-gts.dts b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-gtmedia-gts.dts
+new file mode 100644
+index 000000000..f731a2a65
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-gtmedia-gts.dts
+@@ -0,0 +1,64 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * GTMedia GTS (S905D, DVB-S/S2 only): the p231 reference board with a Sony
++ * demodulator and an Airoha AV2018 on I2C B, an FD650 front display and an
++ * AP6212 (BCM43430) for WLAN and Bluetooth. Pins as in the vendor device
++ * tree of the box (gxl_p231_1g, gxl_p231_2g).
++ */
++
++#include "meson-gxl-s905d-p231.dts"
++
++/ {
++	compatible = "gtmedia,gts", "amlogic,p231", "amlogic,s905d",
++		     "amlogic,meson-gxl";
++	model = "GTMedia GTS";
++
++	/* four digits on an FD650: clock GPIODV_22, data GPIODV_23 */
++	front-display {
++		compatible = "oe-alliance,amlx3sd-fd650";
++		clk-gpios = <&gpio GPIODV_22 GPIO_ACTIVE_HIGH>;
++		dio-gpios = <&gpio GPIODV_23 GPIO_ACTIVE_HIGH>;
++	};
++
++	dvb-demux {
++		ts0 = "parallel";
++		ts0_control = <0x0>;
++		ts0_invert = <0x0>;
++		pinctrl-names = "p_ts0";
++		pinctrl-0 = <&dvb_p_ts0_pins>;
++
++		/*
++		 * The Sony demodulator (vendor "cxd28xx") at 0x6c with its
++		 * reset on GPIODV_24, the LNB power ("antenna_power") on
++		 * GPIODV_28.
++		 */
++		frontend {
++			compatible = "gtmedia,gts";
++			i2c-bus = <&i2c_B>;
++			fec-reset-gpios = <&gpio GPIODV_24 GPIO_ACTIVE_HIGH>;
++			power-ctrl-gpios = <&gpio GPIODV_28 GPIO_ACTIVE_HIGH>;
++		};
++	};
++};
++
++&i2c_B {
++	status = "okay";
++	pinctrl-0 = <&i2c_b_pins>;
++	pinctrl-names = "default";
++};
++
++&uart_A {
++	status = "okay";
++	pinctrl-0 = <&uart_a_pins>, <&uart_a_cts_rts_pins>;
++	pinctrl-names = "default";
++	uart-has-rtscts;
++
++	/* Bluetooth of the AP6212 (BCM43430), reset on GPIOX_17 */
++	bluetooth {
++		compatible = "brcm,bcm43438-bt";
++		shutdown-gpios = <&gpio GPIOX_17 GPIO_ACTIVE_HIGH>;
++		max-speed = <2000000>;
++		clocks = <&wifi32k>;
++		clock-names = "lpo";
++	};
++};

@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 10:31:09 +0000
+Subject: [PATCH] sprdwl: leave out the extended capabilities of the host
+
+The UWE5622 firmware (fw_ver 35940) asserts in cmd_tx_rom.c and resets
+the chip as soon as the host hands it an Extended Capabilities element
+for its probe or association requests: it builds that element itself.
+wpa_supplicant always sends one, so WLAN went down in a loop at every
+scan. Leave the element out in sprdwl_set_ie; WPS, P2P and vendor
+elements still go to the firmware.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ unisocwifi/cmdevt.c | 41 +++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 37 insertions(+), 4 deletions(-)
+
+diff --git a/unisocwifi/cmdevt.c b/unisocwifi/cmdevt.c
+index 9aa1d02..558c952 100644
+--- a/unisocwifi/cmdevt.c
++++ b/unisocwifi/cmdevt.c
+@@ -1201,21 +1201,54 @@ int sprdwl_set_rekey_data(struct sprdwl_priv *priv, u8 vif_ctx_id,
+ 	 return sprdwl_cmd_send_recv(priv, msg, CMD_WAIT_TIMEOUT, NULL, NULL);
+ }
+ 
++/*
++ * The UWE5622 firmware (fw_ver 35940) asserts in cmd_tx_rom.c and resets the chip as
++ * soon as the host hands it an Extended Capabilities element for its probe or
++ * association requests: it builds that element itself. wpa_supplicant always sends
++ * one (Android's wificond scans without IEs), so WLAN went down in a loop at every
++ * scan. Leave the element out; the other elements (WPS, P2P, vendor) still go.
++ */
++static bool sprdwl_host_ie_wanted(u8 type, const struct element *elem)
++{
++	return !((type == SPRDWL_IE_PROBE_REQ || type == SPRDWL_IE_ASSOC_REQ) &&
++		 elem->id == WLAN_EID_EXT_CAPABILITY);
++}
++
+ int sprdwl_set_ie(struct sprdwl_priv *priv, u8 vif_ctx_id, u8 type,
+ 		  const u8 *ie, u16 len)
+ {
+ 	struct sprdwl_msg_buf *msg;
+ 	struct sprdwl_cmd_set_ie *p;
+-
+-	msg = sprdwl_cmd_getbuf(priv, sizeof(*p) + len, vif_ctx_id,
++	const struct element *elem;
++	u16 used = 0;
++	u8 *out;
++
++	for_each_element(elem, ie, len)
++		if (sprdwl_host_ie_wanted(type, elem))
++			used += sizeof(*elem) + elem->datalen;
++	/* not a list of elements: as it is */
++	if (!for_each_element_completed(elem, ie, len))
++		used = len;
++
++	msg = sprdwl_cmd_getbuf(priv, sizeof(*p) + used, vif_ctx_id,
+ 				SPRDWL_HEAD_RSP, WIFI_CMD_SET_IE);
+ 	if (!msg)
+ 		return -ENOMEM;
+ 
+ 	p = (struct sprdwl_cmd_set_ie *)msg->data;
+ 	p->type = type;
+-	p->len = len;
+-	memcpy(p->data, ie, len);
++	p->len = used;
++	if (used == len) {
++		memcpy(p->data, ie, len);
++	} else {
++		out = p->data;
++		for_each_element(elem, ie, len) {
++			if (!sprdwl_host_ie_wanted(type, elem))
++				continue;
++			memcpy(out, elem, sizeof(*elem) + elem->datalen);
++			out += sizeof(*elem) + elem->datalen;
++		}
++	}
+ 
+ 	return sprdwl_cmd_send_recv(priv, msg, CMD_WAIT_TIMEOUT, NULL, NULL);
+ }
+-- 
+2.43.0
+

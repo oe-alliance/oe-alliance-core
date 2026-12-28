@@ -74,6 +74,14 @@ static void logMsg(int prio, const char *fmt, ...)
 #define LOG(...) logMsg(LOG_INFO, __VA_ARGS__)
 #define DBG(...) do { if (g_debug) logMsg(LOG_DEBUG, __VA_ARGS__); } while (0)
 
+static std::string readFile(const char *path);
+
+/* software decoded pictures: the injection driver runs the system clock */
+static bool softwareVideo()
+{
+	return readFile("/sys/class/vfm/map").find("dreamframeinject(1)") != std::string::npos;
+}
+
 static std::string readFile(const char *path)
 {
 	std::ifstream f(path);
@@ -455,12 +463,13 @@ public:
 		close();
 	}
 
-	void setSysclock(bool on)
+	/* player: also the start of a media player, which restarts the clocks */
+	void setSysclock(bool on, bool player = true)
 	{
 		if (on == m_sysclock)
 			return;
 		m_sysclock = on;
-		if (on) {
+		if (on && player) {
 			m_pcrOffset = readFile("/proc/stb/pcr_offset");
 			m_autoPcrOffset = readFile("/proc/stb/auto_pcr_offset");
 			writeFile("/sys/class/tsync/pts_audio", "0");
@@ -468,11 +477,13 @@ public:
 			writeFile("/sys/class/tsync/discontinue", "1");
 			writeFile("/proc/stb/pcr_offset", "0x0");
 			writeFile("/proc/stb/auto_pcr_offset", "0x0");
-		} else {
+		} else if (!on) {
 			if (!m_pcrOffset.empty())
 				writeFile("/proc/stb/pcr_offset", m_pcrOffset.c_str());
 			if (!m_autoPcrOffset.empty())
 				writeFile("/proc/stb/auto_pcr_offset", m_autoPcrOffset.c_str());
+			m_pcrOffset.clear();
+			m_autoPcrOffset.clear();
 		}
 
 		if (m_pcm && m_ptsElem)
@@ -1803,11 +1814,13 @@ int main(int argc, char **argv)
 	std::vector<uint8_t> buf(TS_SIZE * 32);
 	/* a restarted service joins a stream that already plays */
 	bool changed = true;
+	bool playerClock = false;
+	int64_t nextClockCheck = 0;
 
 	while (!g_quit) {
 		/* in pause the data stays in the buffer */
 		struct pollfd pfd = {fd, (short)(state.play_state == AUDIO_PAUSED ? POLLPRI : POLLIN | POLLPRI), 0};
-		if (!changed && poll(&pfd, 1, 1000) < 0) {
+		if (!changed && poll(&pfd, 1, 250) < 0) {
 			if (errno == EINTR)
 				continue;
 			break;
@@ -1841,10 +1854,19 @@ int main(int argc, char **argv)
 				bool mosaic = readFile("/proc/stb/video/decodermode").compare(0, 6, "mosaic") == 0;
 				if (mosaic)
 					writeFile("/sys/class/tsync/mode", "0");
-				out.setSysclock(st.source == AUDIO_SOURCE_MEMORY || mosaic);
+				playerClock = st.source == AUDIO_SOURCE_MEMORY || mosaic;
+				out.setSysclock(playerClock || softwareVideo(), playerClock);
 				out.setFree(st.source == AUDIO_SOURCE_MEMORY && !st.av_sync);
 				state = st;
 			}
+		}
+		/* the software path starts after the audio, without an audio event */
+		struct timespec clockNow;
+		clock_gettime(CLOCK_MONOTONIC, &clockNow);
+		int64_t clockMs = (int64_t)clockNow.tv_sec * 1000 + clockNow.tv_nsec / 1000000;
+		if (clockMs >= nextClockCheck) {
+			nextClockCheck = clockMs + 250;
+			out.setSysclock(playerClock || softwareVideo(), playerClock);
 		}
 		/* in pause the data stays in the buffer */
 		if ((pfd.revents & POLLIN) && state.play_state != AUDIO_PAUSED) {

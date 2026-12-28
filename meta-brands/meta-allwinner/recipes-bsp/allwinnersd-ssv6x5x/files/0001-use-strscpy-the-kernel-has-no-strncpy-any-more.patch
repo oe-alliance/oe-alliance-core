@@ -1,0 +1,63 @@
+From 179c26b069d775d437521cbc8a75da9fe004063d Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 17:09:14 +0000
+Subject: [PATCH] use strscpy, the kernel has no strncpy any more
+
+Linux 7.3 removed strncpy(). The three uses copy strings into fixed
+buffers and want them terminated, which is what strscpy() does.
+---
+ hwif/sdio/sdio.c | 4 ++--
+ hwif/usb/usb.c   | 4 ++--
+ smac/init.c      | 4 ++--
+ 3 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/hwif/sdio/sdio.c b/hwif/sdio/sdio.c
+index 3fcee37..8a95db5 100644
+--- a/hwif/sdio/sdio.c
++++ b/hwif/sdio/sdio.c
+@@ -1644,9 +1644,9 @@ static void _read_chip_id (struct ssv6xxx_sdio_glue *glue)
+         }
+     }
+     if (*c != 0) {
+-        strncpy(glue->tmp_data.chip_id, c, SSV6XXX_CHIP_ID_LENGTH);
++        strscpy(glue->tmp_data.chip_id, c, SSV6XXX_CHIP_ID_LENGTH);
+         dev_info(glue->dev, "CHIP ID: %s \n", glue->tmp_data.chip_id);
+-        strncpy(glue->tmp_data.short_chip_id, c, SSV6XXX_CHIP_ID_SHORT_LENGTH);
++        strscpy(glue->tmp_data.short_chip_id, c, SSV6XXX_CHIP_ID_SHORT_LENGTH + 1);
+         glue->tmp_data.short_chip_id[SSV6XXX_CHIP_ID_SHORT_LENGTH] = 0;
+     } else {
+         dev_err(glue->dev, "Failed to read chip ID");
+diff --git a/hwif/usb/usb.c b/hwif/usb/usb.c
+index 0266ccc..5e9c0fc 100644
+--- a/hwif/usb/usb.c
++++ b/hwif/usb/usb.c
+@@ -660,9 +660,9 @@ static void _read_chip_id (struct ssv6xxx_usb_glue *glue)
+         }
+     }
+     if (*c != 0) {
+-        strncpy(glue->tmp_data.chip_id, c, SSV6XXX_CHIP_ID_LENGTH);
++        strscpy(glue->tmp_data.chip_id, c, SSV6XXX_CHIP_ID_LENGTH);
+         dev_info(glue->dev, "CHIP ID: %s \n", glue->tmp_data.chip_id);
+-        strncpy(glue->tmp_data.short_chip_id, c, SSV6XXX_CHIP_ID_SHORT_LENGTH);
++        strscpy(glue->tmp_data.short_chip_id, c, SSV6XXX_CHIP_ID_SHORT_LENGTH + 1);
+         glue->tmp_data.short_chip_id[SSV6XXX_CHIP_ID_SHORT_LENGTH] = 0;
+     } else {
+         dev_err(glue->dev, "Failed to read chip ID");
+diff --git a/smac/init.c b/smac/init.c
+index 106802f..0c787ae 100644
+--- a/smac/init.c
++++ b/smac/init.c
+@@ -820,8 +820,8 @@ static int ssv6xxx_load_firmware(struct ssv_hw *sh)
+     if (sh->cfg.external_firmware_name[0] != 0x00) {
+         dev_dbg(sh->sc->dev, KERN_INFO "Forced to use firmware \"%s\".",
+                sh->cfg.external_firmware_name);
+-        strncpy(firmware_name, sh->cfg.external_firmware_name,
+-                SSV_FIRMWARE_MAX-1);
++        strscpy(firmware_name, sh->cfg.external_firmware_name,
++                SSV_FIRMWARE_MAX);
+     } else {
+         SSV_GET_FW_NAME(sh, firmware_name);
+         dev_dbg(sh->sc->dev, KERN_INFO "Using firmware \"%s\".", firmware_name);
+-- 
+2.43.0
+

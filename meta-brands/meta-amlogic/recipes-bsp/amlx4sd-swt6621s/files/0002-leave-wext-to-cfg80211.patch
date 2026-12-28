@@ -1,0 +1,20 @@
+From: OE-Alliance <oe-alliance@localhost>
+Subject: [PATCH] swt6621s_wifi: leave the wireless extensions to cfg80211
+
+The handlers of the driver are empty: Enigma2 (socketdaemon) got no network name.
+---
+--- a/src/swt6621s_wifi/skw_core.c
++++ b/src/swt6621s_wifi/skw_core.c
+@@ -1196,7 +1196,11 @@
+ 	if (!ndev->tstats)
+ 		return -ENOMEM;
+ 
+-#ifdef CONFIG_WIRELESS_EXT
++	/* skw_iw_handlers() answers the standard requests (name, mode, frequency)
++	 * with success but no data, has none for ESSID, BSSID and rate, and hides
++	 * the working handlers of cfg80211: the user space shows no network name.
++	 */
++#if defined(CONFIG_WIRELESS_EXT) && !defined(CONFIG_CFG80211_WEXT)
+ 	ndev->wireless_handlers = skw_iw_handlers();
+ #endif
+ 

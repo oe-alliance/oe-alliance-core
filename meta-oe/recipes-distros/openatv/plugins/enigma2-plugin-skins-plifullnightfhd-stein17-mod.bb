@@ -6,6 +6,7 @@ SECTION = "skins"
 
 require conf/license/license-gplv2.inc
 require conf/python/python3-compileall.inc
+require stein17-skin-plugin.inc
 
 inherit allarch gitpkgv
 
@@ -15,6 +16,7 @@ COMPATIBLE_MACHINE:openatv = ".*"
 SRCREV = "${AUTOREV}"
 PV = "1.0+git"
 PKGV = "1.0+git${GITPKGV}"
+PR = "r1"
 
 SRC_URI = "git://github.com/stein17/Skins-for-openATV.git;protocol=https;branch=python3"
 S = "${UNPACKDIR}/${BP}/PLi-FullNight-FHD-stein17-Mod"

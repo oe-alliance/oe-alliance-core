@@ -1,0 +1,35 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 23:25:00 +0000
+Subject: [PATCH] arm64: dts: meson-gxl: kii-pro: reserve 640 MiB of CMA
+
+The Mecool KII Pro has 2 GiB like the Mutant Legend. The 384 MiB of CMA
+that every GX board gets are not enough for 2160p video in Kodi: on the
+Legend HEVC Main 10 at 3840x2160 took 496 MiB, VP9 profile 2 at 60 Hz
+479 MiB, with a 1080p GUI. Reserve 640 MiB as there.
+
+Upstream-Status: Inappropriate [oe-specific]
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-kii-pro.dts
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-kii-pro.dts
+@@ -69,6 +69,17 @@
+ 			fec-reset-gpios = <&gpio GPIODV_13 GPIO_ACTIVE_HIGH>;
+ 		};
+ 	};
++
++	/*
++	 * 2160p HEVC and VP9 with 10-bit references take up to 500 MiB of
++	 * CMA in Kodi with a 1080p GUI, a 2160p GUI some 70 MiB more: the box
++	 * has 2 GiB, reserve 640 MiB as on the Mutant Legend.
++	 */
++	reserved-memory {
++		linux,cma {
++			size = <0x0 0x28000000>;
++		};
++	};
+ };
+ 
+ &i2c_B {
+-- 
+2.43.0

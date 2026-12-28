@@ -1,0 +1,64 @@
+From: OE-Alliance <oe-alliance@localhost>
+Subject: [PATCH] wait only for the internal tuners the board has
+
+Virtual frontends were published only after two internal frontends had
+registered their TS port, as on the GT and GTX Combo. A board with one
+internal tuner (Mecool K5) or none (Mecool KM1) never got a USB or
+network tuner. Take the number from fe_num of the enabled dvb-extern
+node; the Combo boards keep waiting for both of theirs.
+---
+diff --git a/gtx_vtuner.c b/gtx_vtuner.c
+index 78c01a6..218adfe 100644
+--- a/gtx_vtuner.c
++++ b/gtx_vtuner.c
+@@ -7,6 +7,7 @@
+ #include <linux/fs.h>
+ #include <linux/miscdevice.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/poll.h>
+ #include <linux/slab.h>
+ #include <linux/uaccess.h>
+@@ -390,6 +391,32 @@ static int prepare_frontend(struct virtual_slot *s, const char __user *arg)
+ 	return 0;
+ }
+ 
++/*
++ * Internal tuners keep the first frontend IDs; virtual frontends follow them.
++ * Their number is fe_num of the enabled "amlogic, dvb-extern" node: two on the
++ * GT and GTX Combo, one on a Mecool K5, none on a box without a tuner.
++ */
++static bool internal_frontends_ready(struct dvb_adapter *adapter)
++{
++	struct device_node *np;
++	u32 count = 0;
++	unsigned int i;
++
++	for_each_compatible_node(np, NULL, "amlogic, dvb-extern") {
++		if (of_device_is_available(np) &&
++		    !of_property_read_u32(np, "fe_num", &count)) {
++			of_node_put(np);
++			break;
++		}
++		count = 0;
++	}
++	count = min_t(u32, count, ARRAY_SIZE(adapter->legacy_frontend_ts));
++	for (i = 0; i < count; i++)
++		if (!READ_ONCE(adapter->legacy_frontend_ts[i]))
++			return false;
++	return true;
++}
++
+ static int publish_frontend(struct virtual_slot *s)
+ {
+ 	struct dvb_adapter *adapter;
+@@ -404,8 +431,7 @@ static int publish_frontend(struct virtual_slot *s)
+ 		if (!adapter)
+ 			return -ENODEV;
+ 		if (adapter->num || !adapter->device ||
+-		    !READ_ONCE(adapter->legacy_frontend_ts[0]) ||
+-		    !READ_ONCE(adapter->legacy_frontend_ts[1])) {
++		    !internal_frontends_ready(adapter)) {
+ 			aml_dvb_put_adapter(adapter);
+ 			return -EAGAIN;
+ 		}

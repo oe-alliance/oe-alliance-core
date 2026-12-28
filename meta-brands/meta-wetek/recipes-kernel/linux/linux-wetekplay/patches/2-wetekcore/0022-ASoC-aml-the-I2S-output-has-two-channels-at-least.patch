@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 03:06:38 +0000
+Subject: [PATCH 22/23] ASoC: aml: the I2S output has two channels at least
+
+The driver only knows two and eight, but a player with one channel got it: at
+twice the speed. ALSA converts it now.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/aml/m6/aml_dai.c     | 4 ++--
+ sound/soc/aml/m8/aml_i2s_dai.c | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/sound/soc/aml/m6/aml_dai.c b/sound/soc/aml/m6/aml_dai.c
+index d807727c..b93e870a 100644
+--- a/sound/soc/aml/m6/aml_dai.c
++++ b/sound/soc/aml/m6/aml_dai.c
+@@ -218,12 +218,12 @@ struct snd_soc_dai_driver aml_dai[] = {
+ 		.suspend = aml_dai_i2s_suspend,
+ 		.resume = aml_dai_i2s_resume,
+ 		.playback = {
+-			.channels_min = 1,
++			.channels_min = 2,
+ 			.channels_max = 8,
+ 			.rates = AML_DAI_I2S_RATES,
+ 			.formats = AML_DAI_I2S_FORMATS,},
+ 		.capture = {
+-			.channels_min = 1,
++			.channels_min = 2,
+ 			.channels_max = 8,
+ 			.rates = AML_DAI_I2S_RATES,
+ 			.formats = AML_DAI_I2S_FORMATS,},
+diff --git a/sound/soc/aml/m8/aml_i2s_dai.c b/sound/soc/aml/m8/aml_i2s_dai.c
+index d9b94bf7..43959141 100755
+--- a/sound/soc/aml/m8/aml_i2s_dai.c
++++ b/sound/soc/aml/m8/aml_i2s_dai.c
+@@ -352,12 +352,12 @@ struct snd_soc_dai_driver aml_i2s_dai[] = {
+ 	 .suspend = aml_dai_i2s_suspend,
+ 	 .resume = aml_dai_i2s_resume,
+ 	 .playback = {
+-		      .channels_min = 1,
++		      .channels_min = 2,
+ 		      .channels_max = 8,
+ 		      .rates = AML_DAI_I2S_RATES,
+ 		      .formats = AML_DAI_I2S_FORMATS,},
+ 	 .capture = {
+-		     .channels_min = 1,
++		     .channels_min = 2,
+ 		     .channels_max = 8,
+ 		     .rates = AML_DAI_I2S_RATES,
+ 		     .formats = AML_DAI_I2S_FORMATS,},

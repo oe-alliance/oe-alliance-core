@@ -1,10 +1,10 @@
 require vuplus-platform-util.inc
 
-SRCDATE = "20261026"
+SRCDATE = "20261222"
 
 KV = "4.1.20"
 
-PR = "r4"
+PR = "r7"
 
 # V3D owns the Nexus libraries copied to /usr/lib by the platform init script.
 # Keep them while the boot-critical platform is installed, even when the last
@@ -26,5 +26,5 @@ do_install:append() {
     install -m 0755 ${UNPACKDIR}/config ${D}/home/root/platform/config
 }
 
-SRC_URI[md5sum] = "b7e5d2421ef06ddcf15203e41f529d30"
-SRC_URI[sha256sum] = "24f34ab13d4c21a87e6191861d13a39264d4fd079e1ab1369d6bb004ec3aaf77"
+SRC_URI[md5sum] = "5ecf4f26bbba51dd845c39cf79abdc92"
+SRC_URI[sha256sum] = "f26687fcfa228e405d50b963d9f76156c4e5bad099ea40777557cffab44e8464"

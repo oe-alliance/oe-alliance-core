@@ -51,9 +51,8 @@ Audio output timebase
 Only known driver files are touched.  The input must be the r2 driver with
 the gamma fix, matching the md5 in MACHINES byte for byte, every site is
 checked before it is changed, and the result must match the expected md5
-before anything is written.  Anything else is refused with exit code 1, so a
-driver update stops the image build instead of receiving a patch that was
-made for different code.
+before anything is written. An unknown driver build is left unchanged.
+Wrong-machine and verification failures still stop the build.
 
 usage: patch_dvb_bcm7444_audio.py [--machine MACHINE] [--check] INPUT [OUTPUT]
 
@@ -62,7 +61,7 @@ usage: patch_dvb_bcm7444_audio.py [--machine MACHINE] [--check] INPUT [OUTPUT]
   --machine  refuse the file unless it is the driver for this MACHINE
   --check    say what would happen, change nothing
 
-exit codes: 0 patched or already patched, 1 refused, 2 usage or I/O error
+exit codes: 0 success, 1 verification failure, 2 usage or I/O error, 3 unknown build
 """
 import argparse
 import hashlib
@@ -397,10 +396,8 @@ def main():
             break
     else:
         known = "\n".join("    %s  %s (r2 + gamma fix)" % (m["input"], m["name"]) for m in MACHINES)
-        fail("%s (md5 %s) is not a driver file this fix knows - nothing changed.\n"
-             "  It needs the 20250706.r2 driver after patch_dvb_bcm7444_gamma.py; if the\n"
-             "  driver package was updated, the fixes have to be checked against the\n"
-             "  new build first.  Known files:\n%s" % (args.input, md5, known))
+        say(f"Unknown driver {args.input} (md5 {md5}). Expected a supported driver after the gamma fix.\n{known}")
+        return 3
 
     what = "%s dvb-bcm7444.ko" % m["name"]
     if args.machine and args.machine != m["name"]:

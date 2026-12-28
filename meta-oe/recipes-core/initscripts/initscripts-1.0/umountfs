@@ -35,7 +35,17 @@ unmount() {
 echo "Unmounting local filesystems..."
 unmount </proc/mounts
 
-mount -o remount,ro /
+# init keeps what was replaced since it started (ld.so.cache, bootmisc.sh writes
+# it anew at every start), and with a deleted file in use the kernel does not
+# make / read-only: let init execute itself anew then
+if ! mount -o remount,ro / 2>/dev/null; then
+	telinit u 2>/dev/null
+	i=0
+	while [ $i -lt 20 ] && ! mount -o remount,ro / 2>/dev/null; do
+		sleep 0.1
+		i=$(($i + 1))
+	done
+fi
 
 # sync to flush pending writes for loop-mounted file system.
 sync

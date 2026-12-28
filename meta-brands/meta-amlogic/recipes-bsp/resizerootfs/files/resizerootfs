@@ -1,0 +1,83 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          resizerootfs
+# Required-Start:    $local_fs
+# Required-Stop:
+# Default-Start:     S
+# Default-Stop:
+# Short-Description: Grow the root file system to the end of the SD card or USB stick once
+### END INIT INFO
+#
+# The image has a small root partition. The first start after flashing grows it to the end of the
+# card or stick, and the mounted ext4 with it. Nothing is done
+# - when it was done before
+# - when the root file system is not ext4 on a partition
+# - on the eMMC: Android or the installer made its partitions
+# - when the table is not an MBR, or another partition lies behind the root partition
+# With slots (root file system in the folder linuxrootfsN) the boot menu sizes the partition and may
+# leave room for other systems. Only the file system is then grown to the size of its partition.
+
+MARKER=/etc/.resizerootfs-done
+# Less free space behind the root partition is not worth a resize (32 MiB)
+MIN_GROW_SECTORS=65536
+# An MBR holds no more (2 TiB)
+MAX_SECTORS=4294967295
+
+[ "${1:-start}" = start ] || exit 0
+[ -e "$MARKER" ] && exit 0
+
+log() {
+	echo "resizerootfs: $*"
+	echo "resizerootfs: $*" > /dev/kmsg 2>/dev/null
+}
+
+finish() {
+	[ -z "$1" ] || log "$1"
+	touch "$MARKER"
+	exit 0
+}
+
+growfs() {
+	resize2fs "/dev/$part" || { log "resize2fs failed, next try at the next start"; exit 1; }
+}
+
+# device number, folder and type of the root file system
+set -- $(awk '$5 == "/" { for (i = 7; i < NF; i++) if ($i == "-") { t = $(i + 1); break } r = $3 " " $4 " " t } END { print r }' /proc/self/mountinfo)
+sys=$(readlink -f "/sys/dev/block/$1")
+folder=$2
+[ "$3" = ext4 ] || finish "the root file system is ${3:-unknown}, not ext4"
+[ -f "$sys/partition" ] || finish "the root file system ($1) is not on a partition"
+
+part=${sys##*/}
+number=$(cat "$sys/partition")
+start=$(cat "$sys/start")
+size=$(cat "$sys/size")
+disk=${sys%/*}
+name=${disk##*/}
+
+[ ! -e "$disk/${name}boot0" ] && [ "$(cat "$disk/device/type" 2>/dev/null)" != MMC ] || finish "/dev/$name is the eMMC, not changed"
+
+if [ "$folder" != / ]; then
+	growfs
+	finish "$part belongs to the boot menu, only the file system was checked"
+fi
+
+sfdisk --dump "/dev/$name" 2>/dev/null | grep -q '^label: dos' || finish "/dev/$name has no MBR partition table, not changed"
+for other in "$disk/$name"*; do
+	[ -f "$other/start" ] || continue
+	[ "$(cat "$other/start")" -le "$start" ] || finish "${other##*/} lies behind $part, not changed"
+done
+
+end=$(cat "$disk/size")
+[ "$end" -le "$MAX_SECTORS" ] || end=$MAX_SECTORS
+new=$((end - start))
+if [ "$new" -ge $((size + MIN_GROW_SECTORS)) ]; then
+	log "growing $part from $((size / 2048)) to $((new / 2048)) MiB, do not unplug the power"
+	echo ",$new" | sfdisk --force --no-reread --no-tell-kernel -N "$number" "/dev/$name" >/dev/null || { log "sfdisk failed"; exit 1; }
+	sync
+	# The disk is in use, the kernel does not read the table again: tell it the new size
+	partx --update --nr "$number" "/dev/$name" || { log "partx failed, next try at the next start"; exit 1; }
+fi
+# Also when the partition was grown by an earlier start that did not finish
+growfs
+finish "$part has $(($(cat "$sys/size") / 2048)) MiB"

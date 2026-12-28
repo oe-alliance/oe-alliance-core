@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 27 Dec 2026 09:00:00 +0100
+Subject: [PATCH] amlx3sd: Beelink GT-King boards
+
+S922X with Android and an OP-TEE: the driver stack of the S905X2 and S905X3, as on the
+ODROID-N2. Board files of CoreELEC, for the first revision of the chip (Android device tree
+g12b_w400_a) and the later one. Not tried on a box yet.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+diff --git a/arch/arm64/boot/dts/amlogic/g12b_s922x_beelink_gt_king_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/g12b_s922x_beelink_gt_king_amlx3sd.dts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/g12b_s922x_beelink_gt_king_amlx3sd.dts
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* Beelink GT-King (later S922X) in the amlx3sd image. */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/g12b_s922x_beelink_gt_king.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Beelink GT-King";
++	compatible = "azw,gt-king", "oe-alliance,amlx3sd", "amlogic, g12b";
++	coreelec-dt-id = "g12b_s922x_beelink_gt_king";
++};
+diff --git a/arch/arm64/boot/dts/amlogic/g12b_s922x_beelink_gt_king_rev_a_amlx3sd.dts b/arch/arm64/boot/dts/amlogic/g12b_s922x_beelink_gt_king_rev_a_amlx3sd.dts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/g12b_s922x_beelink_gt_king_rev_a_amlx3sd.dts
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* Beelink GT-King (first S922X, g12b_w400_a) in the amlx3sd image. */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/g12b_s922x_beelink_gt_king_rev_a.dts"
++#include "amlx3sd.dtsi"
++
++/ {
++	model = "Beelink GT-King";
++	compatible = "azw,gt-king", "oe-alliance,amlx3sd", "amlogic, g12b";
++	coreelec-dt-id = "g12b_s922x_beelink_gt_king_rev_a";
++};

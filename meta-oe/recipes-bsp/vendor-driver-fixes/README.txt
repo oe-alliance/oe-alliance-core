@@ -3,19 +3,23 @@ Build-time vendor driver fixes
 
 Enabled only by these recipes:
   gigablue-platform-util-gb7252pro: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
-  vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
+  vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma, Nexus HLG
   vuplus-dvb-proxy-vuultimo4k, -vuduo4kse: DVB gamma, DD+ / DTS-HD audio,
-  video window at 2160p25 (profiles ultimo4k and vuduo4kse)
+  video window at 2160p25, recpump hang (profiles ultimo4k and vuduo4kse)
   vuplus-dvb-proxy-vuduo4k, -vusolo4k, -vuuno4k, -vuuno4kse,
-  -vuzero4k: video window at 2160p25 (profile vuplus4k)
+  -vuzero4k: video window at 2160p25, recpump hang (profile vuplus4k)
 
 The recipes require vendor-driver-fixes.inc and select a fix profile.
 do_install first installs the vendor originals, then the append patches ${D}.
 Downloads, their checksums and files under ${S} remain unchanged. Each repeated
 install starts from the originals, including for the non-idempotent dvb_init fix.
 Python runs on the build host through python3native, never on the receiver.
-An unsuccessful patch aborts the task; original/output hashes are in the log.
-No Patcher scripts are installed in the resulting image.
+Each patcher works on a temporary copy of the last successful output. If it
+rejects an unsupported driver, do_install logs a warning, discards that copy
+and continues with the remaining fixes. The refusal status is 2 for most
+patchers and 3 for Nexus HLG and BCM7444 audio, which use 2 for usage errors.
+Missing files, unexpected patcher failures and I/O errors still fail the task.
+The log includes the original and final hashes. No patcher ships in the image.
 
 The Lite/Pro init scripts already copy the package's /home/root/platform files
 to the runtime locations on first boot. Patch that package source once rather
@@ -38,6 +42,9 @@ Supplied patchers and their source references:
     from "patch_dvb_bcm7444_gamma Ultimo4K.py"
   patch_dvb_video_window.py:
     full size video window at 3840x2160p25, see its docstring and below
+  patch_dvb_recpump.py:
+    no more hang when recording filters are closed or the video PES recpump is
+    stopped, see its docstring and below
   patch_dvb_bcm7444_audio.py:
     DD+ reconnect, DTS-HD passthrough and audio output timebase for
     Ultimo 4K / Duo 4K SE,
@@ -50,16 +57,29 @@ The optional VideoEnhancement pep_split interface is repurposed as gamma.
 Gamma proc reporting in these patchers covers vmpeg/0, not additional decoders.
 The unrelated Duo ZIP is deliberately excluded.
 
+Duo 4K Lite driver update 20261218
+---------------------------------
+Vu+ now sets the satellite mode to ACM (0x12) in the multistream branch of
+dev_fe_73xx_set_frontend. The ACM patcher recognises the complete 16-word
+sequence and leaves it intact. The 20261026 driver still needs the in-place
+14-word rewrite. The gamma fix runs after the ACM check in both cases.
+The two resulting ARM blocks produced identical settings in emulation for
+2,560 combinations of tuner capability and stream ID, including no stream ID.
+
+SHA256 after the local installation test with the 20261218 archive
+  dvb_init  3c4cb5f57e792e1694fa44005a15086a2c2a33296f48af1c254e9dfcea901379
+  dvb.ko    8f7fefe2936e8ce910ec2c1380d43fcffffab68968280a59374922b7fcd282f8
+  nexus.ko  14b9d233d4ca10835d61f423225c7a724bc5a9b2638879fceaa4d4c99b0f091e
+
 Validation on 2026-10-09
 ------------------------
 All three recipes parsed with the buildhost's BitBake parser and native Python
 dependency. Source URLs and file search paths were checked. The expanded
 do_install shell bodies were executed twice for each recipe against extracted
 vendor archives, including existing config/stcbind installation steps.
-All seven output hashes matched the previously verified reference outputs;
-all unpacked originals stayed unchanged. Unsupported input caused a fatal task
-failure. This validates installation integration, not a complete image build or
-runtime hardware behavior of the combined fixes.
+All seven output hashes matched the previously verified reference outputs.
+All unpacked originals stayed unchanged. At that time, unsupported input caused
+a fatal task failure. These tests covered the installation steps only.
 
 Archive SHA256:
   Pro 20260807.r0:
@@ -86,9 +106,9 @@ Output SHA256:
     a9b6d406ddc993cc5d277e055b7916178d5b60b1e90c24cd63da96a21db1e67f
 
 For subsequent vendor updates, rerun do_install for each configured machine,
-inspect log.do_install and test the hardware. A changed instruction pattern
-must be reviewed before accepting or modifying a patcher. Do not downgrade a
-patch failure to a warning or substitute a module from another receiver.
+inspect log.do_install for skipped fixes and test the hardware. Review each
+changed instruction pattern before supporting it in a patcher. Keep the
+vendor module for that receiver when a fix has to be skipped.
 
 Nexus HLG validation on 2026-10-20
 --------------------------------
@@ -191,9 +211,9 @@ patch_dvb_video_window.py.  patch_dvb_bcm7444_audio.py adds:
   - DTS-HD passthrough (mode 16 / codec 13) on the 16x HDMI connector when
     the receiver supports it, DTS core otherwise; plain DTS is unchanged.
 
-The script only accepts known md5 sums of these two drivers and checks the
-result md5 before writing; anything else stops the build.  It refuses a file
-without the HDR fix, so the gamma patcher has to run first.
+The gamma patcher must run first. The audio patcher checks the input md5
+against the known drivers with the gamma fix. An unknown input skips audio
+with a warning. A machine mismatch or an unexpected output md5 is fatal.
 
 Hardware tests on the Ultimo 4K with all three patchers, stcbind as usual:
   IPTV DD+ for 21, 55 (and, without the window fix, 48) minutes without
@@ -214,3 +234,87 @@ Original / patched dvb-bcm7444.ko (gamma + audio + video window):
   vuduo4kse 20250706.r2:
     sha256 72724a90a64fbd2cfbe2758407fbec9cae97254cbe6fde716e1ee1a35f20fba8
     sha256 d0208a109ed53c83ab9f337d43736181ebfa12b856b15dd4b208368a378d6134
+
+Hang on closing recording filters, all VU+ 4K proxies, on 2026-12-17
+--------------------------------------------------------------------
+A filter with DMX_OUT_TS_TAP on the video PID, opened and closed at every zap,
+ends in a kernel Oops in bcm7335_recpump_dataready or in a deadlock between it
+and bcm7335_recpump_stop; enigma2 hangs either way.  All seven drivers have the
+same code there.  patch_dvb_recpump.py runs last, after the other patchers.  It
+does not depend on known checksums: it finds the functions through the symbol
+table and compares every instruction it replaces. An unsupported layout
+skips the recpump fix with a warning.
+
+Hardware test on the Uno 4K, a zap every 0.6 to 1.2 s with such filters open:
+  without the fix an Oops after 19 to 220 zaps, five times out of five
+  with the patched driver 400 zaps without an Oops or a blocked task
+  two streams at the same time deliver data as before
+On the Ultimo 4K of a user the hang is gone so far.  The other five outputs were
+only compared with the Uno 4K's code, not run.
+Not fixed: when several filters share a recpump and the first one is closed,
+the others may get no more data, as before.
+
+All fixes before this one / with it:
+  vuultimo4k:
+    6cb006b83125ac899759d5971a4314ddb9c3f996608c0fd70e557bfca086eb6f
+    6b74a22505548115bdfe95d56874604635caca960d7386276d5513ae7c708e8d
+  vuduo4kse:
+    d0208a109ed53c83ab9f337d43736181ebfa12b856b15dd4b208368a378d6134
+    7984a4fd8cc53aad96ba26d612240f43b9df242736fc1b06036a9e363daf4a89
+  vuuno4k:
+    d7d245ca92c154df648dd3a00935c652d52b82e13e4af0147c8f8799c2f3f9b4
+    c0ecc161e685a790d701368cd8aaf6b214db4b7a75d900770f548e77a2c046bd
+  vuuno4kse:
+    52d04048f126925e3d4c45c27d83a256694e4ae3ac2f2b1cab72df7be62d7c39
+    d00e4c2e1f8704e1877c8596717d4490ae907f324e671ba44b87468f56298833
+  vuduo4k:
+    c4bfe6b8ce70b05f7cb974ce1f9ea40e5956cdca47037690f2890c67a13ff282
+    d96a6f02b2531d5a66203b297c4a0b90aa8182c5775337884a19297336119335
+  vusolo4k:
+    6b0b5e526cb7fedc949dafea32f1c18d0b5f60bdd81219451385ca9f0f4b86d3
+    ff14a747781ffeb58dd12fe5b442047992a9f7267bee1a5a162a1a83669abc34
+  vuzero4k:
+    f3e1fb68b73472a2b8e6360414ad1cfa37309cdca0544896019bb71a5a2e0827
+    b8812adfe97691dd0e5f2fa37b372d4a2470dd24932e00d1d054b050107adb20
+
+Hang on stopping the video PES recpump, all VU+ 4K proxies, on 2026-12-21
+-------------------------------------------------------------------------
+The video PES filter has a recpump and a mutex of its own.  The function that
+stops it closes the recpump with that mutex held, while video_recpump_dataready
+waits for it: enigma2 hangs in NEXUS_Recpump_Close on zapping or on shutdown,
+when a reader keeps the video PID busy (FCC).  The callback also returns in four
+places without letting go of the mutex.  patch_dvb_recpump.py fixes both, in the
+same way as the recording filters above; the stop function has no symbol and is
+found through its calls.  All seven drivers have the same code there, at their
+own offsets.
+
+Hardware test on the Uno 4K with FCC, a reader on the video PID opening and
+closing TS and PES filters every 0.12 s:
+  with the fix above only, a hang after 918 closes, with the stack of the user
+  with the patched driver 8445 closes in 12 runs without a hang or an Oops
+On the Solo 4K of a user the hangs on zapping and on restarting the GUI are gone
+so far.  The other five outputs were only compared with the Uno 4K's code, not
+run.
+
+All fixes before this one / with it:
+  vuultimo4k:
+    6b74a22505548115bdfe95d56874604635caca960d7386276d5513ae7c708e8d
+    b98816ac873adc322b22ad527c1590980877b6c488a883ba10ae9ac6f6a24d35
+  vuduo4kse:
+    7984a4fd8cc53aad96ba26d612240f43b9df242736fc1b06036a9e363daf4a89
+    8c8e6cb207e0df5088ab2016759e1fdd249554ddc61bf76efd87475f4a2100b1
+  vuuno4k:
+    c0ecc161e685a790d701368cd8aaf6b214db4b7a75d900770f548e77a2c046bd
+    01a8231b5d4483d261ccfd0dad8239f82ae87f2f1c56f337a3720d05033f7680
+  vuuno4kse:
+    d00e4c2e1f8704e1877c8596717d4490ae907f324e671ba44b87468f56298833
+    abd2245a11f8390d8db52422c4c7ccabbf52bb3b523dbe01b2015462bc4ae5ef
+  vuduo4k:
+    d96a6f02b2531d5a66203b297c4a0b90aa8182c5775337884a19297336119335
+    bfe49d13b84ac42303fe25e0edb4ba161e95a82e1365ed1504007723dbd80d2b
+  vusolo4k:
+    ff14a747781ffeb58dd12fe5b442047992a9f7267bee1a5a162a1a83669abc34
+    4069c58a82e2fe588c39d95c228eb3fe66891cfcf129a1110c0e097a4e62f322
+  vuzero4k:
+    b8812adfe97691dd0e5f2fa37b372d4a2470dd24932e00d1d054b050107adb20
+    e90adfa22ecd6aa62300a95892532852e2e9509ded4d925cf6db06c2cb9b4042

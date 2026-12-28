@@ -1,0 +1,32 @@
+# openATV (amlgxlsd) on the ODROID-C2. U-Boot runs boot.scr, made from this file, from the first
+# partition of the card. It starts the boot menu; device tree: dtb.img.
+#
+# This U-Boot does not know Android boot images and cannot calculate. The image writes the addresses
+# of the parts and the kernel arguments as text into the header of the kernel (AMLSD_KERNEL_ENV).
+# The ramdisk moves away first: booti moves the kernel up to the next 2 MiB and over it.
+
+setenv start_kernel 'env import -t @ENVADDR@ 0x100 block_kernel block_ramdisk block_size block_args; cp.b ${block_ramdisk} 0x13000000 ${block_size}; setenv bootargs "console=@CONSOLE@ rdinit=/init ${block_args} ${block_mac}"; booti ${block_kernel} 0x13000000:${block_size} 0x0d000000'
+if test -n "${ethaddr}"; then setenv block_mac "mac=${ethaddr}"; fi
+mmc dev ${devnum}
+
+# LibreELEC or Ubuntu, once: the boot menu has written the command into the last 4 KiB of the kernel
+# partition. They are erased first, so the next start leads to the menu again. If the other system
+# cannot be loaded, openATV starts below. (This U-Boot cannot delete a file.)
+mmc read 0x0e000000 0x@KERNEL_LAST@ 8
+env import -t 0x0e000000 0x1000 system_name system_boot
+if test -n "${system_name}"; then
+	mw.b 0x0e001000 0 0x1000
+	if mmc write 0x0e001000 0x@KERNEL_LAST@ 8; then echo "openATV: starting ${system_name}"; run system_boot; fi
+fi
+
+# kernel partition (updates go there), then the copy on this partition
+echo "openATV: starting the boot menu from mmc ${devnum}"
+load mmc ${devnum}:1 0x0d000000 dtb.img
+mmc dev ${devnum}
+mmc read @LOADADDR@ 0x@KERNEL_START@ 0x@KERNEL_COUNT@
+run start_kernel
+
+echo "openATV: second try with the copy of the kernel"
+load mmc ${devnum}:1 0x0d000000 dtb.img
+load mmc ${devnum}:1 @LOADADDR@ amlx3sd/kernel.img
+run start_kernel

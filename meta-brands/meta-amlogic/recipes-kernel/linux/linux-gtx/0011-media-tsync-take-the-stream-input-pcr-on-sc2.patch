@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Mon, 14 Dec 2026 22:00:00 +0000
+Subject: [PATCH] media: tsync: take the stream_input PCR on SC2 without a demux PCR
+
+On SC2 and later tsync reads the PCR from the SC2 demux only. The USB and
+network tuners of gtx_vtuner feed their transport stream by software and
+report its PCR through stream_input, as on SM1: tsync found no PCR, the
+audio played as it came (about a second before the picture) and the video
+ran on its own clock. Take the stream_input PCR when there is one.
+---
+--- a/common_drivers/drivers/media/frame_sync/tsync.c
++++ b/common_drivers/drivers/media/frame_sync/tsync.c
+@@ -531,9 +531,21 @@
+ 	add_timer(&tsync_state_switch_timer);
+ }
+ 
++/* The SC2 demux only sees the tuners routed to it. The stream_input PCR
++ * comes with the transport streams fed by software (the USB and network
++ * tuners of gtx_vtuner): take it when the SC2 demux has none.
++ */
++static u32 tsync_file_pcr(void)
++{
++	if (!tsdemux_pcrscr_valid_cb || !tsdemux_pcrscr_get_cb ||
++	    !tsdemux_pcrscr_valid_cb())
++		return 0;
++	return tsdemux_pcrscr_get_cb();
++}
++
+ u8 tsync_get_demux_pcrscr_valid_for_newarch(void)
+ {
+-	return demux_pcrscr_valid;
++	return demux_pcrscr_valid || tsync_file_pcr() != 0;
+ }
+ EXPORT_SYMBOL(tsync_get_demux_pcrscr_valid_for_newarch);
+ 
+@@ -590,8 +602,11 @@
+ void tsync_get_demux_pcr_for_newarch(void)
+ {
+ 	u64 pcr_u64 = -1;
++	u32 file_pcr = tsync_file_pcr();
+ 
+-	if (amldemux_pcrscr_get_cb)
++	if (file_pcr)
++		pcr_u64 = file_pcr;
++	else if (amldemux_pcrscr_get_cb)
+ 		amldemux_pcrscr_get_cb(demux_info.demux_device_id,
+ 			demux_info.index, &pcr_u64);
+ 	demux_pcrscr = pcr_u64;
+@@ -606,7 +621,7 @@
+ 	u8 ret = 0;
+ 
+ 	if (new_arch) {
+-		if (!demux_pcrscr_valid) {
++		if (!tsync_get_demux_pcrscr_valid_for_newarch()) {
+ 			*pcr = 0;
+ 			return 0;
+ 		}
+@@ -637,7 +652,7 @@
+ 	u8 ret = 0;
+ 
+ 	if (new_arch) {
+-		if (!demux_pcrscr_valid) {
++		if (!tsync_get_demux_pcrscr_valid_for_newarch()) {
+ 			*first_pcr = 0;
+ 			return 0;
+ 		}

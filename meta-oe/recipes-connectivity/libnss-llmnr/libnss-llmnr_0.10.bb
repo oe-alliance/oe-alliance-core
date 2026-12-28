@@ -1,5 +1,5 @@
 SUMMARY = "Name Service Switch module for Link-local Multicast Name Resolution (LLMNR)"
-HOMEPAGE = "https://github.com/jmaggard10/nss-llmnr"
+HOMEPAGE = "https://github.com/oe-mirrors/nss-llmnr"
 SECTION = "libs"
 
 LICENSE = "LGPL-2.1-or-later"
@@ -11,7 +11,7 @@ SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
 
-SRC_URI = "git://github.com/jmaggard10/nss-llmnr.git;protocol=https;branch=master"
+SRC_URI = "git://github.com/oe-mirrors/nss-llmnr.git;protocol=https;branch=master"
 
 EXTRA_OECONF = "--libdir=${base_libdir} --disable-lynx"
 

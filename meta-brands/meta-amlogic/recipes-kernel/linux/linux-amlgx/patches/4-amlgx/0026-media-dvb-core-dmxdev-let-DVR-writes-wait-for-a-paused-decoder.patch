@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 19:53:41 +0000
+Subject: [PATCH] media: dvb-core: dmxdev: let DVR writes wait for a paused
+ decoder
+
+Enigma2 pauses timeshift and recordings by freezing the decoders only,
+its writer keeps writing to the DVR device and blocks there, as on the
+receivers with a hardware demux. A DVR write gave up after 1 s without
+room and let dvb_demux drop the data: every 2 s of a pause a chunk of
+the stream was lost ("a decoder takes no data, DVR data is lost"), and
+the picture broke up where the playback continued.
+
+Wait as long as a running decoder holds its data back. The wait still
+ends with a signal, which Enigma2 uses to stop, pause and seek its
+writer, or EAGAIN with O_NONBLOCK; dreamvideo and dreamaudio without a
+running service report no limit. After a second the room is checked
+every 50 ms instead of every 5 ms.
+
+The same change as for the Allwinner image, whose dmxdev carries the
+same DVR code: tested there on the Maxytec Infinity Dark (H6) with RTL
+HD through a USB tuner, timeshift paused for 15 s; before, four chunks
+were lost and the picture broke up after the pause.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/media/dvb-core/dmxdev.c | 22 ++++++++++++++--------
+ 1 file changed, 14 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/media/dvb-core/dmxdev.c b/drivers/media/dvb-core/dmxdev.c
+index da3e7c0..88ee6d6 100644
+--- a/drivers/media/dvb-core/dmxdev.c
++++ b/drivers/media/dvb-core/dmxdev.c
+@@ -417,9 +417,14 @@ static int dvb_dvr_release(struct inode *inode, struct file *file)
+ 
+ /* DVR writes go to the demux in chunks, each once the decoders have room */
+ #define DVR_WRITE_CHUNK		(188 * 256)
++/*
++ * The writer waits as long as a decoder holds its data back: a paused
++ * decoder takes nothing until the player continues. It polls for room every
++ * 5 ms, after a second every 50 ms.
++ */
+ #define DVR_ROOM_POLL_MS	5
+-/* a decoder that takes nothing for this long loses data as before */
+-#define DVR_ROOM_MAX_MS		1000
++#define DVR_ROOM_SLOW_MS	50
++#define DVR_ROOM_SLOW_AFTER_MS	1000
+ 
+ /* caller holds dmxdev->mutex: the decoders fed by this demux take @len */
+ static bool dvb_dvr_av_room(struct dmxdev *dmxdev, size_t len)
+@@ -473,21 +478,22 @@ static ssize_t dvb_dvr_write(struct file *file, const char __user *buf,
+ 			ret = -ENODEV;
+ 			break;
+ 		}
+-		if (waited < DVR_ROOM_MAX_MS && !dvb_dvr_av_room(dmxdev, len)) {
++		if (!dvb_dvr_av_room(dmxdev, len)) {
++			unsigned int poll = waited < DVR_ROOM_SLOW_AFTER_MS ?
++					    DVR_ROOM_POLL_MS : DVR_ROOM_SLOW_MS;
++
+ 			mutex_unlock(&dmxdev->mutex);
+ 			if (file->f_flags & O_NONBLOCK) {
+ 				ret = -EAGAIN;
+ 				break;
+ 			}
+ 			/* the player stops and pauses its writer by a signal */
+-			if (schedule_timeout_interruptible(
+-				msecs_to_jiffies(DVR_ROOM_POLL_MS))) {
++			if (schedule_timeout_interruptible(msecs_to_jiffies(poll))) {
+ 				ret = -EINTR;
+ 				break;
+ 			}
+-			waited += DVR_ROOM_POLL_MS;
+-			if (waited >= DVR_ROOM_MAX_MS)
+-				pr_warn_ratelimited("dvb_dvr: a decoder takes no data, DVR data is lost\n");
++			if (waited < DVR_ROOM_SLOW_AFTER_MS)
++				waited += poll;
+ 			continue;
+ 		}
+ 		ret = dmxdev->demux->write(dmxdev->demux, buf + done, len);
+-- 
+2.43.0
+

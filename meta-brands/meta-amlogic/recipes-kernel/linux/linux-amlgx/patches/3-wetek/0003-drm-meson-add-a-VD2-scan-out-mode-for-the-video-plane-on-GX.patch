@@ -1,0 +1,136 @@
+From 406a1d15d5e4f9f5ebe5067c4129604031d756c7 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sat, 5 Dec 2026 21:02:05 +0000
+Subject: [PATCH] drm/meson: add a VD2 scan-out mode for the video plane on GX
+
+On GXBB the deinterlacer post stage reads the current field through the
+VD1 read MIF, so VD1 cannot scan out video while it runs. Add the module
+parameter overlay_vd2 for the GX family: the video plane then uses VD2.
+
+- All VD1_IF0_* and VIU_VD1_FMT_* registers have their VD2 counterpart
+  at +0x20, so the VD1 register writes of the vsync handler are
+  redirected to VD2 through viu_offset and VD1 is left alone.
+- VD2 goes into the preblend (preblend enable, VD2 alpha 0x1ff) with the
+  full preblend window, so it passes the VPP scaler like VD1 does; the
+  scaled preblend output reaches the postblend through the VD1 postblend
+  switch. VD1 preblend stays off.
+- Plane and CRTC disable also clear the VD2 preblend bits.
+
+AFBC (GXM) still targets VD1 and is not supported in this mode.
+Not yet tested on hardware.
+---
+ drivers/gpu/drm/meson/meson_crtc.c    | 45 +++++++++++++++++++++++++++
+ drivers/gpu/drm/meson/meson_drv.h     |  2 ++
+ drivers/gpu/drm/meson/meson_overlay.c |  7 ++++-
+ 3 files changed, 53 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_crtc.c b/drivers/gpu/drm/meson/meson_crtc.c
+index 196d551..21758bf 100644
+--- a/drivers/gpu/drm/meson/meson_crtc.c
++++ b/drivers/gpu/drm/meson/meson_crtc.c
+@@ -31,6 +31,21 @@
+ #define MESON_G12A_VIU_OFFSET	0x5ec0
+ #define MESON_S4_VIU_OFFSET	0xb6c0
+ #define MESON_S4_VD2_OFFSET	0xb840
++/* GX: the VD2 read MIF and formatter registers follow VD1's at +0x20 */
++#define MESON_GX_VD2_OFFSET	(_REG(VD2_IF0_GEN_REG) - _REG(VD1_IF0_GEN_REG))
++
++#define VPP_VD2_ALPHA_MASK	GENMASK(26, 18)
++#define VPP_VD2_ALPHA(a)	FIELD_PREP(VPP_VD2_ALPHA_MASK, a)
++
++/*
++ * On GXBB the deinterlacer post stage reads through the VD1 read MIF, so
++ * VD1 cannot scan out while it runs. With overlay_vd2 the video plane uses
++ * VD2 through the preblend (and so through the VPP scaler) instead, and the
++ * driver leaves the VD1 registers alone.
++ */
++static bool overlay_vd2;
++module_param(overlay_vd2, bool, 0444);
++MODULE_PARM_DESC(overlay_vd2, "GX: scan out the video plane through VD2, leaving VD1 to the deinterlacer");
+ #define MESON_S4_AFBC_OFFSET	0xb580
+ 
+ /* CRTC definition */
+@@ -196,6 +211,9 @@ static void meson_crtc_atomic_disable(struct drm_crtc *crtc,
+ 	writel_bits_relaxed(VPP_OSD1_POSTBLEND | VPP_VD1_POSTBLEND |
+ 			    VPP_VD1_PREBLEND | VPP_POSTBLEND_ENABLE, 0,
+ 			    priv->io_base + _REG(VPP_MISC));
++	if (priv->viu.vd2_overlay)
++		writel_bits_relaxed(VPP_VD2_PREBLEND | VPP_PREBLEND_ENABLE, 0,
++				    priv->io_base + _REG(VPP_MISC));
+ 
+ 	if (crtc->state->event && !crtc->state->active) {
+ 		spin_lock_irq(&crtc->dev->event_lock);
+@@ -305,6 +323,26 @@ static void meson_crtc_enable_vd1(struct meson_drm *priv)
+ 			    priv->io_base + _REG(VIU_MISC_CTRL0));
+ }
+ 
++static void meson_crtc_enable_vd2(struct meson_drm *priv)
++{
++	/*
++	 * VD2 takes the VD1 window of the preblend; the scaled preblend output
++	 * reaches the postblend through the VD1 postblend switch.
++	 */
++	writel_relaxed(FIELD_PREP(GENMASK(11, 0), 4095),
++		       priv->io_base + _REG(VPP_BLEND_VD2_H_START_END));
++	writel_relaxed(FIELD_PREP(GENMASK(11, 0), 2303),
++		       priv->io_base + _REG(VPP_BLEND_VD2_V_START_END));
++
++	writel_bits_relaxed(VPP_VD1_PREBLEND | VPP_VD2_PREBLEND |
++			    VPP_PREBLEND_ENABLE | VPP_VD2_ALPHA_MASK |
++			    VPP_VD1_POSTBLEND | VPP_COLOR_MNG_ENABLE,
++			    VPP_VD2_PREBLEND | VPP_PREBLEND_ENABLE |
++			    VPP_VD2_ALPHA(0x1ff) | VPP_VD1_POSTBLEND |
++			    VPP_COLOR_MNG_ENABLE,
++			    priv->io_base + _REG(VPP_MISC));
++}
++
+ static void meson_g12a_crtc_enable_vd1(struct meson_drm *priv)
+ {
+ 	u32 misc = 0;
+@@ -791,6 +829,13 @@ int meson_crtc_create(struct meson_drm *priv)
+ 	} else {
+ 		meson_crtc->enable_osd1 = meson_crtc_enable_osd1;
+ 		meson_crtc->enable_vd1 = meson_crtc_enable_vd1;
++		if (overlay_vd2) {
++			/* the VD1 register writes land on VD2 */
++			meson_crtc->viu_offset = MESON_GX_VD2_OFFSET;
++			meson_crtc->enable_vd1 = meson_crtc_enable_vd2;
++			priv->viu.vd2_overlay = true;
++			dev_info(priv->drm->dev, "video plane on VD2\n");
++		}
+ 		if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM)) {
+ 			meson_crtc->enable_osd1_afbc =
+ 					meson_viu_gxm_enable_osd1_afbc;
+diff --git a/drivers/gpu/drm/meson/meson_drv.h b/drivers/gpu/drm/meson/meson_drv.h
+index 0333106..a50fea8 100644
+--- a/drivers/gpu/drm/meson/meson_drv.h
++++ b/drivers/gpu/drm/meson/meson_drv.h
+@@ -99,6 +99,8 @@ struct meson_drm {
+ 
+ 		bool vd1_enabled;
+ 		bool vd1_commit;
++		/* GX: the video plane is scanned out through VD2 */
++		bool vd2_overlay;
+ 		bool vd1_afbc;
+ 		bool vd1_10bit;
+ 		unsigned int vd1_planes;
+diff --git a/drivers/gpu/drm/meson/meson_overlay.c b/drivers/gpu/drm/meson/meson_overlay.c
+index 8f8dde4..4ce3a87 100644
+--- a/drivers/gpu/drm/meson/meson_overlay.c
++++ b/drivers/gpu/drm/meson/meson_overlay.c
+@@ -758,9 +758,14 @@ static void meson_overlay_atomic_disable(struct drm_plane *plane,
+ 		writel_relaxed(0, priv->io_base + _REG(VD2_BLEND_SRC_CTRL));
+ 		writel_relaxed(0, priv->io_base + _REG(VD1_IF0_GEN_REG + 0x17b0));
+ 		writel_relaxed(0, priv->io_base + _REG(VD2_IF0_GEN_REG + 0x17b0));
+-	} else
++	} else if (priv->viu.vd2_overlay) {
++		writel_bits_relaxed(VPP_VD1_POSTBLEND | VPP_VD2_PREBLEND |
++				    VPP_PREBLEND_ENABLE, 0,
++				    priv->io_base + _REG(VPP_MISC));
++	} else {
+ 		writel_bits_relaxed(VPP_VD1_POSTBLEND | VPP_VD1_PREBLEND, 0,
+ 				    priv->io_base + _REG(VPP_MISC));
++	}
+ 
+ }
+ 

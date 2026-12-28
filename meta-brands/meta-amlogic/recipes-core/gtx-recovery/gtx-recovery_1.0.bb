@@ -34,7 +34,7 @@ do_install:append:gtcombo() {
     install -Dm0755 ${S}/c20-init.sh ${D}${base_sbindir}/gtcombo-recovery-init
     install -Dm0755 ${S}/recovery-network.sh ${D}${base_sbindir}/gtx-rescue-network
     install -d ${D}${libdir}/gtcombo-orm
-    for module in c20recovery c20bootorder c20install recovery backupspace bootenv emmcinstall rawkernel rescueimage slotimage storage; do
+    for module in c20recovery c20bootorder c20install recovery backupspace bootenv emmcinstall gtxuboot rawkernel rescueimage slotimage storage; do
         install -m 0644 ${S}/$module.py ${D}${libdir}/gtcombo-orm/
     done
 }

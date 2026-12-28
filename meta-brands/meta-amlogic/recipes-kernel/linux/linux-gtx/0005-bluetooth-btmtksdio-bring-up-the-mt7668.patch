@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Sun, 13 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Bluetooth: btmtksdio: bring up the MT7668
+
+The Mecool KM1 (S905X3, generic SD image amlx3sd) carries a MediaTek
+MT7668 WLAN/Bluetooth module on SDIO. Three things kept its Bluetooth
+down with this driver:
+
+- The receive path rewrites the WMT event id 0xe4 to HCI_EV_VENDOR
+  before it hands the event on, but then compares the id it read before
+  the rewrite with HCI_EV_VENDOR. A waiting WMT command was never woken
+  up: "Execution of wmt command timed out" on the first command.
+
+- The function query answers 0x408 while Bluetooth is off and 0x40c
+  while it is on. Only 0x404 counted as on, so on a second open the
+  driver enabled Bluetooth again, the firmware did not answer and the
+  device was lost until the module was powered off.
+
+- The controller lists LE Set Default PHY as supported (octet 35, bit 5)
+  and then rejects it as an unknown command. The core fails the whole
+  init on that. Clear the bit in the Read Local Supported Commands
+  reply.
+
+With these the firmware loads (mediatek/mt7668pr2h.bin), hci0 comes up
+(LMP 4.2), survives down/up and streams A2DP to a speaker.
+
+---
+ drivers/bluetooth/btmtksdio.c | 24 ++++++++++++++++++++----
+ 1 file changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/bluetooth/btmtksdio.c b/drivers/bluetooth/btmtksdio.c
+--- a/drivers/bluetooth/btmtksdio.c
++++ b/drivers/bluetooth/btmtksdio.c
+@@ -238,10 +238,11 @@
+ 		break;
+ 	case MTK_WMT_FUNC_CTRL:
+ 		wmt_evt_funcc = (struct btmtk_hci_wmt_evt_funcc *)wmt_evt;
+-		if (be16_to_cpu(wmt_evt_funcc->status) == 0x404)
+-			status = BTMTK_WMT_ON_DONE;
+-		else if (be16_to_cpu(wmt_evt_funcc->status) == 0x420)
++		/* The MT7668 adds bit 3: 0x408 off, 0x40c on */
++		if (be16_to_cpu(wmt_evt_funcc->status) == 0x420)
+ 			status = BTMTK_WMT_ON_PROGRESS;
++		else if ((be16_to_cpu(wmt_evt_funcc->status) & 0x404) == 0x404)
++			status = BTMTK_WMT_ON_DONE;
+ 		else
+ 			status = BTMTK_WMT_ON_UNDONE;
+ 		break;
+@@ -341,6 +342,20 @@
+ 	if (hdr->evt == 0xe4)
+ 		hdr->evt = HCI_EV_VENDOR;
+ 
++	/* The MT7668 lists LE Set Default PHY as supported but rejects it,
++	 * and the core then fails the whole init: hide it.
++	 */
++	if (evt == HCI_EV_CMD_COMPLETE &&
++	    skb->len >= HCI_EVENT_HDR_SIZE + sizeof(struct hci_ev_cmd_complete) +
++			sizeof(struct hci_rp_read_local_commands)) {
++		struct hci_ev_cmd_complete *cc = (void *)(skb->data + HCI_EVENT_HDR_SIZE);
++		struct hci_rp_read_local_commands *rp = (void *)(cc + 1);
++
++		if (__le16_to_cpu(cc->opcode) == HCI_OP_READ_LOCAL_COMMANDS &&
++		    !rp->status)
++			rp->commands[35] &= ~0x20;
++	}
++
+ 	/* When someone waits for the WMT event, the skb is being cloned
+ 	 * and being processed the events from there then.
+ 	 */
+@@ -356,7 +371,8 @@
+ 	if (err < 0)
+ 		goto err_free_skb;
+ 
+-	if (evt == HCI_EV_VENDOR) {
++	/* evt still holds the id the device sent: 0xe4 for a WMT event */
++	if (evt == 0xe4) {
+ 		if (test_and_clear_bit(BTMTKSDIO_TX_WAIT_VND_EVT,
+ 				       &bdev->tx_state)) {
+ 			/* Barrier to sync with other CPUs */
+-- 
+2.43.0

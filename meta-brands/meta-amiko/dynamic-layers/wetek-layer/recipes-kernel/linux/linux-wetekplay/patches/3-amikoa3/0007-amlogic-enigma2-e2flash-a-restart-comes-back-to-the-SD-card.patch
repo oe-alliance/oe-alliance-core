@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 13:28:19 +0000
+Subject: [PATCH 07/17] amlogic: enigma2: e2flash: a restart comes back to the
+ SD card
+
+The U-Boot of the Amiko A3 starts Android as long as its environment is the one
+of the vendor, after a restart of Enigma2 as well. Give it the reason "update"
+then, for that it loads recovery.img from the SD card.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/plat-meson/power.c       |  6 ++++-
+ drivers/amlogic/enigma2/e2flash.c | 38 +++++++++++++++++++++++++++++++
+ 2 files changed, 43 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/plat-meson/power.c b/arch/arm/plat-meson/power.c
+index 80d03fe6..bc745edb 100644
+--- a/arch/arm/plat-meson/power.c
++++ b/arch/arm/plat-meson/power.c
+@@ -39,9 +39,13 @@
+  *
+  */
+ static int reboot_flag=0;
++
++/* what the boot loader is told when nobody gives a reason for the restart */
++u32 meson_plain_restart = MESON_NORMAL_BOOT;
++
+ void meson_common_restart(char mode,const char *cmd)
+ {
+-    u32 reboot_reason = MESON_NORMAL_BOOT;
++    u32 reboot_reason = meson_plain_restart;
+     if (cmd) {
+         if (strcmp(cmd, "charging_reboot") == 0)
+             reboot_reason = MESON_CHARGING_REBOOT;
+diff --git a/drivers/amlogic/enigma2/e2flash.c b/drivers/amlogic/enigma2/e2flash.c
+index a1c99a8f..a285f6d5 100644
+--- a/drivers/amlogic/enigma2/e2flash.c
++++ b/drivers/amlogic/enigma2/e2flash.c
+@@ -6,6 +6,10 @@
+  * Only the environment of the U-Boot can be reached, as an MTD device: a slip
+  * in the boot loader next to it would be the end of the box.
+  *
++ * With its environment as it comes this U-Boot starts Android from its NAND,
++ * also after a restart of Enigma2. For the reason "update" it takes the SD card,
++ * so that is what a restart is until the card is the one to start for good.
++ *
+  * The vendor keeps the MAC address of the box encrypted in the chip. In place
+  * of it the network driver gets one made of the unique number of the chip.
+  */
+@@ -17,11 +21,19 @@
+ #include <linux/mtd/mtd.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/reboot.h>
+ #include <linux/slab.h>
++#include <linux/workqueue.h>
+ #include <linux/amlogic/aml_gpio_consumer.h>
+ 
+ #define OWNER		"e2flash"
+ #define PAGE_LEN	256
++
++/* what sdboot puts into the environment for a start from the SD card */
++#define SDBOOT		"openatv_sdboot="
++
++extern u32 meson_plain_restart;
++
+ #define SECTOR_LEN	4096
+ 
+ #define CMD_WRITE_ENABLE	0x06
+@@ -47,6 +59,7 @@ struct e2flash {
+ 	int pin[PINS];
+ 	u32 start;
+ 	u8 status[2];
++	struct work_struct look;
+ };
+ 
+ static struct e2flash *e2flash;
+@@ -181,6 +194,26 @@ static int e2flash_read(struct mtd_info *mtd, loff_t from, size_t len,
+ 	return 0;
+ }
+ 
++/* does the U-Boot take the SD card by itself? */
++static void e2flash_look(struct work_struct *work)
++{
++	struct e2flash *f = container_of(work, struct e2flash, look);
++	size_t len, at;
++	bool found = false;
++	char *env = kzalloc(f->mtd.size + 1, GFP_KERNEL);
++
++	if (!env)
++		return;
++	/* behind the checksum "name=value" with a 0 each, an empty one at last */
++	e2flash_read(&f->mtd, 0, f->mtd.size, &len, env);
++	for (at = 4; at < len && env[at] && !found; at += strlen(env + at) + 1)
++		found = !strncmp(env + at, SDBOOT, strlen(SDBOOT));
++	kfree(env);
++	meson_plain_restart = found ? MESON_NORMAL_BOOT : MESON_UPDATE_REBOOT;
++	dev_info(f->dev, "the box starts from %s after power on\n",
++		 found ? "the SD card" : "its flash");
++}
++
+ static int e2flash_write(struct mtd_info *mtd, loff_t to, size_t len,
+ 			 size_t *retlen, const u_char *buf)
+ {
+@@ -204,6 +237,7 @@ static int e2flash_write(struct mtd_info *mtd, loff_t to, size_t len,
+ 	}
+ 	e2flash_unlock(f, false);
+ 	mutex_unlock(&f->lock);
++	schedule_work(&f->look);
+ 	return ret;
+ }
+ 
+@@ -268,6 +302,7 @@ static int e2flash_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 	f->dev = &pdev->dev;
+ 	mutex_init(&f->lock);
++	INIT_WORK(&f->look, e2flash_look);
+ 	platform_set_drvdata(pdev, f);
+ 	if (of_property_read_u32_array(pdev->dev.of_node, "environment", reg, 2))
+ 		return -EINVAL;
+@@ -360,6 +395,9 @@ static int __init e2flash_mtd_init(void)
+ 
+ 	if (!e2flash)
+ 		return 0;
++	/* until it has looked: a restart into the menu with the question */
++	meson_plain_restart = MESON_UPDATE_REBOOT;
++	schedule_work(&e2flash->look);
+ 	ret = mtd_device_register(&e2flash->mtd, NULL, 0);
+ 	if (ret)
+ 		dev_err(e2flash->dev, "no MTD device: %d\n", ret);

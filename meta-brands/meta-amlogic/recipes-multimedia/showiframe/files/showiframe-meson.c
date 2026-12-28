@@ -15,6 +15,23 @@ static int set_value(int fd, uint32_t cmd, uint32_t value)
 	return ioctl(fd, AMSTREAM_IOC_SET, &arg);
 }
 
+#define FIRST_FRAME_NOSYNC "/sys/class/video/show_first_frame_nosync"
+
+/* returns the previous value, or 0 if it cannot be read */
+static char first_frame_nosync(char value)
+{
+	char old = '0';
+	int fd = open(FIRST_FRAME_NOSYNC, O_RDWR | O_CLOEXEC);
+	if (fd < 0)
+		return old;
+	if (pread(fd, &old, 1, 0) != 1 || old != '1')
+		old = '0';
+	if (pwrite(fd, &value, 1, 0) != 1)
+		perror(FIRST_FRAME_NOSYNC);
+	close(fd);
+	return old;
+}
+
 static int display(const AVCodecParameters *codec, const AVPacket *packet)
 {
 	int avc = codec->codec_id == AV_CODEC_ID_H264;
@@ -25,6 +42,8 @@ static int display(const AVCodecParameters *codec, const AVPacket *packet)
 	if (fd < 0)
 		return -1;
 	int result = -1;
+	// After playback the sync clock can be seconds behind: the picture would never be due.
+	char nosync = first_frame_nosync('1');
 	if (set_value(fd, 0x105, avc ? VFORMAT_H264 : VFORMAT_MPEG12) < 0 ||
 	    ioctl(fd, AMSTREAM_IOC_SYSINFO, &info) < 0 ||
 	    set_value(fd, 0x174, FRAME_BASE_PATH_TUNNEL_MODE) < 0 || set_value(fd, 0x111, 0) < 0)
@@ -61,6 +80,7 @@ done:
 	if (result)
 		perror("showiframe: Meson decoder");
 	close(fd);
+	first_frame_nosync(nosync);
 	return result;
 }
 

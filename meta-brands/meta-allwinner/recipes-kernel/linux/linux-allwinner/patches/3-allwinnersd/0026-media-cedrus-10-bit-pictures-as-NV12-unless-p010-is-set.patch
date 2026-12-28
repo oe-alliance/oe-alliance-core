@@ -1,0 +1,60 @@
+From 7aa3b15eed14742816f2b44a8aa93bc6d1b01c3a Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Tue, 22 Dec 2026 11:51:09 +0000
+Subject: [PATCH] media: cedrus: 10-bit pictures as NV12 unless p010 is set
+
+For P010 the engine writes the 8-bit reconstruction for the references
+and the P010 picture besides, 40 MB for a picture in 4K instead of 15,
+and the display reads twice as much as with NV12. With 10-bit H.265 in
+4K at 50 pictures a second (UHD1) that was more than the memory of the
+H616 gives: the pictures came later and later, the player dropped
+pictures to catch up and the references went missing.
+
+Offer P010 only when the parameter p010 is set
+(/sys/module/sunxi_cedrus/parameters/p010, read when a reader sets its
+formats). A reader that knows no AFBC then falls back to NV12, the
+upper 8 bits as on the H6; the video layer of Enigma2 shows 8 bits
+anyway.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../staging/media/sunxi/cedrus/cedrus_video.c    | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+index 6e73d7d36..2edbea088 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+@@ -132,6 +132,19 @@ static struct cedrus_format cedrus_formats[] = {
+ 
+ #define CEDRUS_FORMATS_COUNT	ARRAY_SIZE(cedrus_formats)
+ 
++/*
++ * P010 output of 10-bit pictures (H616). The engine then writes the 8-bit
++ * reconstruction for the references and the P010 picture besides: more
++ * than twice the memory traffic of NV12, and the display reads twice as
++ * much as well. With 10-bit H.265 in 4K at 50 pictures a second that was
++ * more than the memory of the H616 gives, the pictures came too late. Off,
++ * a reader that knows no AFBC gets NV12 (the upper 8 bits, as on the H6).
++ * Read when a reader sets its formats: a change applies to the next stream.
++ */
++static bool cedrus_p010;
++module_param_named(p010, cedrus_p010, bool, 0644);
++MODULE_PARM_DESC(p010, "offer P010 for 10-bit pictures (default: off, NV12)");
++
+ static bool cedrus_format_is_valid(struct cedrus_ctx *ctx,
+ 				   const struct cedrus_format *fmt,
+ 				   u32 directions)
+@@ -140,6 +153,9 @@ static bool cedrus_format_is_valid(struct cedrus_ctx *ctx,
+ 	    !(fmt->directions & directions))
+ 		return false;
+ 
++	if (fmt->pixelformat == V4L2_PIX_FMT_P010 && !cedrus_p010)
++		return false;
++
+ 	if (fmt->depth && fmt->depth != ctx->bit_depth)
+ 		return false;
+ 
+-- 
+2.43.0
+

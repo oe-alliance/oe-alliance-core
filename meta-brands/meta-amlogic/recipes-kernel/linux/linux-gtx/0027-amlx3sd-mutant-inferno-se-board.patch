@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Sun, 20 Dec 2026 12:00:00 +0000
+Subject: [PATCH] arm64: dts: amlx3sd: add the Mutant Inferno SE
+
+S905X3 IPTV box with 2 GB like sm1_s905x3_2g, without a tuner, WLAN/BT
+MT7668. HT1628 front display (four digits, colon, power, LAN and WLAN) on
+GPIOAO_6..8 as in its Android. Its BL31 does not answer the SMC that picks
+one of the four OPP tables of the reference board, so cpufreq got no table:
+one table as in its Android, 100 MHz to 1.704 GHz. ramoops has the layout of
+its Android. Tested from the SD card on 20.12.2026.
+
+---
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -96,3 +96,4 @@
+ dtb-y += g12a_s905x2_dreamtv_mini_ultrahd_amlx3sd.dtb
+ dtb-y += g12a_s905x2_mecool_km9pro_amlx3sd.dtb
+ dtb-y += sm1_s905x3_beacon_bi60r_amlx3sd.dtb
++dtb-y += sm1_s905x3_mutant_inferno_se_amlx3sd.dtb
+--- a/arch/arm64/boot/dts/amlogic/sm1_s905x3_mutant_inferno_se_amlx3sd.dts
++++ b/arch/arm64/boot/dts/amlogic/sm1_s905x3_mutant_inferno_se_amlx3sd.dts
+@@ -0,0 +1,129 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sm1_s905x3_2g.dts"
++#include "amlx3sd.dtsi"
++
++/*
++ * Mutant Inferno SE: S905X3 IPTV box with 2 GB like sm1_s905x3_2g, 100 Mbit
++ * Ethernet (internal PHY), WLAN/BT MT7668 (SDIO, power GPIOX_6, BT GPIOX_17)
++ * as on the reference board. No tuner: the "dvb" node of its Android (an
++ * AVL6762 on I2C 3) is a leftover of the board template, its Android has no
++ * driver for it and its TS pins collide with the front display.
++ */
++/ {
++	model = "Mutant Inferno SE";
++	compatible = "mutant,inferno-se", "oe-alliance,amlx3sd", "amlogic, g12a";
++	coreelec-dt-id = "sm1_s905x3_mutant_inferno_se";
++
++	/*
++	 * HT1628 type like the Mutant Legend: four digits, colon, power, LAN and
++	 * WLAN. Pins from the "cyx-vfd" node of its Android. The symbol bits
++	 * are those of the Legend.
++	 */
++	front-display {
++		compatible = "oe-alliance,amlx3sd-ht1628";
++		clk-gpios = <&gpio_ao GPIOAO_7 GPIO_ACTIVE_HIGH>;
++		dio-gpios = <&gpio_ao GPIOAO_8 GPIO_ACTIVE_HIGH>;
++		stb-gpios = <&gpio_ao GPIOAO_6 GPIO_ACTIVE_HIGH>;
++		colon-bits = <0x10>;
++		power-bits = <0x04>;
++		lan-bits = <0x08>;
++		wifi-bits = <0x60>;
++	};
++};
++
++&amhdmitx {
++	vend_data {
++		vendor_name = "Mutant";
++		product_desc = "Inferno SE";
++	};
++};
++
++/*
++ * The secure monitor keeps the generic 4 MB: its Android reserves the same,
++ * its secure OS node is disabled, and its U-Boot sets 4 MB anyway.
++ *
++ * Its BL31 does not answer the SMC that picks one of the four OPP tables of
++ * the reference board (meson-cpufreq: init_opp_table failed, -19, no
++ * cpufreq). Its Android has a single table: the same here, 100 MHz to
++ * 1.704 GHz with the voltages of its Android (tested on the box under
++ * openATV, 20.12.2026).
++ */
++/ {
++	inferno_cpu_opp_table: inferno-cpu-opp-table {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp00 {
++			opp-hz = /bits/ 64 <100000000>;
++			opp-microvolt = <730000>;
++		};
++		opp01 {
++			opp-hz = /bits/ 64 <250000000>;
++			opp-microvolt = <730000>;
++		};
++		opp02 {
++			opp-hz = /bits/ 64 <500000000>;
++			opp-microvolt = <730000>;
++		};
++		/* 666666666 as on the reference board: 667000000 fails with -EIO */
++		opp03 {
++			opp-hz = /bits/ 64 <666666666>;
++			opp-microvolt = <750000>;
++		};
++		opp04 {
++			opp-hz = /bits/ 64 <1000000000>;
++			opp-microvolt = <770000>;
++		};
++		opp05 {
++			opp-hz = /bits/ 64 <1200000000>;
++			opp-microvolt = <780000>;
++		};
++		opp06 {
++			opp-hz = /bits/ 64 <1404000000>;
++			opp-microvolt = <790000>;
++		};
++		opp07 {
++			opp-hz = /bits/ 64 <1500000000>;
++			opp-microvolt = <800000>;
++		};
++		opp08 {
++			opp-hz = /bits/ 64 <1608000000>;
++			opp-microvolt = <810000>;
++		};
++		opp09 {
++			opp-hz = /bits/ 64 <1704000000>;
++			opp-microvolt = <850000>;
++		};
++	};
++};
++
++&CPU0 {
++	/delete-property/ multi_tables_available;
++	operating-points-v2 = <&inferno_cpu_opp_table>;
++};
++
++&CPU1 {
++	/delete-property/ multi_tables_available;
++	operating-points-v2 = <&inferno_cpu_opp_table>;
++};
++
++&CPU2 {
++	/delete-property/ multi_tables_available;
++	operating-points-v2 = <&inferno_cpu_opp_table>;
++};
++
++&CPU3 {
++	/delete-property/ multi_tables_available;
++	operating-points-v2 = <&inferno_cpu_opp_table>;
++};
++
++/*
++ * The layout of its Android: after a crash under openATV, Android shows the
++ * last kernel log in /sys/fs/pstore.
++ */
++&{/reserved-memory/ramoops@0x07400000} {
++	record-size = <0x8000>;
++	console-size = <0x8000>;
++	ftrace-size = <0x40000>;
++	/delete-property/ pmsg-size;
++};

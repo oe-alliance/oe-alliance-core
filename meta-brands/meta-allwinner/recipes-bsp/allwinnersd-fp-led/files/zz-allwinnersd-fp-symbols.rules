@@ -1,0 +1,9 @@
+# Symbols of the front display (allwinnersd-fp-symbols): HDMI follows the
+# hotplug events of the DRM device, PVR the disks, BT the Bluetooth
+# connections; all three are set when the display driver binds.
+# Named to come after automount.rules: its mount.sh has mounted /media/hdd
+# (or unmounted it) when the PVR symbol is set.
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ACTION=="add|change", RUN+="/usr/sbin/allwinnersd-fp-symbols hdmi"
+SUBSYSTEM=="block", KERNEL=="sd[a-z]*", ACTION=="add|remove", RUN+="/usr/sbin/allwinnersd-fp-symbols pvr %k"
+SUBSYSTEM=="bluetooth", KERNEL=="hci[0-9]*:*", ACTION=="add|remove", RUN+="/usr/sbin/allwinnersd-fp-symbols bt %k"
+SUBSYSTEM=="platform", DRIVER=="amlx3sd-fd650", ACTION=="bind", RUN+="/usr/sbin/allwinnersd-fp-symbols"

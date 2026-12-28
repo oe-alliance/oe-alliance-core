@@ -1,0 +1,764 @@
+From b9a00dc8158d45a0e563ff2163afdf492b2fc903 Mon Sep 17 00:00:00 2001
+From: meta-wetek <noreply@oe-alliance.org>
+Date: Sun, 6 Dec 2026 18:00:08 +0000
+Subject: [PATCH] media: dvb-frontends: avl6211: blind scan via
+ /proc/stb/frontend
+
+The AVL6211 firmware has a blind scan mode: given a window of the IF
+band the AV2011 sees at once, it reports frequency, symbol rate and
+standard of the carriers in it. Expose it the way Edision boxes do, so
+the Enigma2 Blindscan plugin and the unchanged Edision blindscan tool
+work:
+
+  /proc/stb/frontend/N/bs_ctrl  write "start stop min_sr max_sr" (kHz,
+                                Sym/s) to start, "0" to stop; read
+                                "running progress count"
+  /proc/stb/frontend/N/bs_info  one line per carrier in the Edision
+                                format
+
+A kernel thread walks the band in 64 MHz windows 10 MHz apart, as the
+vendor driver did: the firmware does not report every carrier in every
+window, and with the start of the next window it suggests (20.7 MHz
+further) some get lost. Carriers seen in several windows are merged.
+A full band takes about 140 s.
+
+The scan only fills in the standard (DVB-S or DVB-S2); code rate and
+modulation stay 0 in scan mode, so they are reported as FEC_AUTO and
+QPSK and found when the carrier is tuned. The frequency is the IF the
+tuner saw; the LNB LO offset is the tool's business.
+
+While a scan runs, set_frontend and the read_* calls do nothing, so
+Enigma2 cannot retune the demod under the firmware; tone, voltage and
+DiSEqC still pass, the caller selects the band before it starts.
+
+Sequence and registers follow the Availink SDK (IBlindScan.c,
+IBlindscanAPI.c).
+---
+ drivers/media/dvb-frontends/avl6211.c     | 636 +++++++++++++++++++++-
+ drivers/media/dvb-frontends/avl6211_reg.h |  16 +
+ 2 files changed, 641 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/media/dvb-frontends/avl6211.c b/drivers/media/dvb-frontends/avl6211.c
+index f4c63d7..40001a9 100644
+--- a/drivers/media/dvb-frontends/avl6211.c
++++ b/drivers/media/dvb-frontends/avl6211.c
+@@ -13,6 +13,11 @@
+ #include <linux/init.h>
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
++#include <linux/kthread.h>
++#include <linux/mutex.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/uaccess.h>
+ #include <linux/version.h>
+ 
+ #include "media/dvb_frontend.h"
+@@ -37,6 +42,36 @@ const struct avl6211_pllconf pll_conf[] = {
+ const unsigned short pll_array_size =
+ 	sizeof(pll_conf) / sizeof(struct avl6211_pllconf);
+ 
++/* a carrier the blind scan found */
++struct avl6211_bs_carrier {
++	u32 frequency;		/* tuner input, kHz */
++	u32 symbol_rate;	/* symbols/s */
++	u32 flags;		/* CI_FLAG_* of the firmware */
++};
++
++#define AVL6211_BS_MAX		512
++#define AVL6211_BS_WINDOW	64000	/* kHz the tuner sees at once */
++#define AVL6211_BS_STEP		10000	/* kHz between windows */
++#define AVL6211_BS_LPF		340	/* tuner filter, symbol rate in 100 kHz */
++
++/*
++ * Blind scan in /proc/stb/frontend/<n>/bs_ctrl and bs_info, as the
++ * Availink drivers of Edision have it (their blindscan tool reads it).
++ */
++struct avl6211_bs {
++	struct mutex ctrl;		/* start and stop */
++	struct task_struct *thread;	/* until stopped, also when done */
++	bool running;
++	u32 start, stop;		/* kHz */
++	u32 min_symbol_rate, max_symbol_rate;
++	int progress;
++	int index;
++	int count;
++	struct avl6211_bs_carrier *carrier;
++	struct proc_dir_entry *dir;
++	struct proc_dir_entry *parent;	/* stb/frontend, if made here */
++};
++
+ struct avl6211_state {
+ 	struct i2c_adapter *i2c;
+ 	struct avl6211_config *config;
+@@ -57,6 +92,10 @@ struct avl6211_state {
+ 
+ 	bool boot;
+ 	bool gpio_on;
++
++	/* orders the chip between the frontend and the blind scan thread */
++	struct mutex lock;
++	struct avl6211_bs bs;
+ };
+ 
+ struct avl6211_diseqc_tx_status {
+@@ -1997,9 +2036,575 @@ err:
+ 	return ret;
+ }
+ 
++/* blind scan: a pass over one window of the tuner input; state->lock held */
++
++/* back to reception after a pass */
++static int avl6211_bs_leave(struct avl6211_state *state, u16 lock_window)
++{
++	int ret;
++
++	ret = avl6211_i2c_write16(state, rc_functional_mode_addr, 0);
++	ret = ret ?: avl6211_i2c_write16(state, rc_dmd_lock_window_addr,
++					 lock_window);
++	ret = ret ?: avl6211_i2c_write16(state, rc_iq_mode_addr, 0);
++	ret = ret ?: avl6211_i2c_write16(state,
++				rc_blind_scan_tuner_spectrum_inversion_addr,
++				state->config->tuner_spectrum);
++	state->locked = 0;
++	return ret;
++}
++
++/*
++ * Blind scan mode, the tuner on the middle of @start..@stop (kHz) with its
++ * widest filter, then OP_RX_BLIND_SCAN. Returns the carrier table of the
++ * firmware in @found (up to 120).
++ */
++static int avl6211_bs_pass(struct avl6211_state *state, u32 start, u32 stop,
++			   struct avl6211_bs_carrier *found, int *count)
++{
++	struct avl6211_bs *bs = &state->bs;
++	struct dvb_frontend *fe = &state->frontend;
++	u32 center = (start + stop) / 2;
++	u16 spectrum = state->config->tuner_spectrum;
++	u16 lock_window, progress = 0, n, offset;
++	u32 addr;
++	int i, ret, cnt;
++
++	*count = 0;
++	ret = avl6211_i2c_read16(state, rc_dmd_lock_window_addr, &lock_window);
++	if (ret)
++		return ret;
++	ret = avl6211_i2c_write16(state, rc_functional_mode_addr, 1);
++	ret = ret ?: avl6211_i2c_write16(state, rc_dmd_lock_window_addr, 0);
++	ret = ret ?: avl6211_i2c_write16(state, rc_iq_mode_addr, 0);
++	ret = ret ?: avl6211_i2c_write16(state,
++				rc_blind_scan_tuner_spectrum_inversion_addr,
++				spectrum);
++	if (ret)
++		goto leave;
++
++	state->frequency = center;
++	state->tuner_lpf = AVL6211_BS_LPF;
++	ret = av2011_lock(fe);
++	if (ret)
++		goto leave;
++	msleep(50);
++	for (cnt = 0; cnt < 10; cnt++) {
++		ret = av2011_tuner_lock_status(fe);
++		if (!ret)
++			break;
++		msleep(10);
++	}
++	if (ret)
++		goto leave;
++
++	ret = avl6211_i2c_write16(state, rc_blind_scan_reset_addr, 1);
++	ret = ret ?: avl6211_i2c_write16(state, rc_tuner_LPF_100kHz_addr,
++					 AVL6211_BS_LPF);
++	ret = ret ?: avl6211_i2c_write16(state, rc_tuner_frequency_100kHz_addr,
++					 center / 100);
++	/* the firmware wants a little room around the symbol rates */
++	ret = ret ?: avl6211_i2c_write16(state,
++				rc_blind_scan_min_sym_rate_kHz_addr,
++				bs->min_symbol_rate / 1000 - 200);
++	ret = ret ?: avl6211_i2c_write16(state,
++				rc_blind_scan_max_sym_rate_kHz_addr,
++				bs->max_symbol_rate / 1000 + 200);
++	ret = ret ?: avl6211_i2c_write16(state,
++				rc_blind_scan_start_freq_100kHz_addr,
++				start / 100);
++	ret = ret ?: avl6211_i2c_write16(state,
++				rc_blind_scan_end_freq_100kHz_addr, stop / 100);
++	ret = ret ?: avl6211_send_op(OP_RX_BLIND_SCAN, state);
++	if (ret)
++		goto leave;
++
++	/* a pass takes well under a second, a few at low symbol rates */
++	for (cnt = 0; cnt < 400; cnt++) {
++		msleep(50);
++		ret = avl6211_i2c_read16(state, rs_blind_scan_progress_addr,
++					 &progress);
++		if (ret || progress == 100)
++			break;
++		if (kthread_should_stop()) {
++			/* the firmware stops at the end of its current step */
++			avl6211_send_op(OP_RX_HALT, state);
++			for (cnt = 0; cnt < 100; cnt++) {
++				if (!avl6211_get_op_status(state))
++					break;
++				msleep(20);
++			}
++			ret = -EINTR;
++			goto leave;
++		}
++	}
++	if (!ret && progress != 100)
++		ret = -ETIMEDOUT;
++	if (ret)
++		goto leave;
++
++	ret = avl6211_i2c_read16(state, rs_blind_scan_channel_count_addr, &n);
++	ret = ret ?: avl6211_i2c_read16(state,
++				rc_blind_scan_channel_info_offset_addr,
++				&offset);
++	if (ret)
++		goto leave;
++	dev_dbg(&state->i2c->dev, "bs: %u-%u kHz: %u carriers\n", start, stop,
++		n);
++
++	n = min_t(u16, n, 120);
++	addr = sharemem_addr + offset;
++	for (i = 0; i < n && !ret; i++, addr += 12) {
++		ret = avl6211_i2c_read32(state, addr, &found[i].frequency);
++		ret = ret ?: avl6211_i2c_read32(state, addr + 4,
++						&found[i].symbol_rate);
++		ret = ret ?: avl6211_i2c_read32(state, addr + 8,
++						&found[i].flags);
++		dev_dbg(&state->i2c->dev, "bs:   %u kHz %u S/s flags %#x\n",
++			found[i].frequency, found[i].symbol_rate,
++			found[i].flags);
++	}
++	if (!ret)
++		*count = n;
++leave:
++	if (avl6211_bs_leave(state, lock_window) && !ret)
++		ret = -EIO;
++	return ret;
++}
++
++/*
++ * The firmware reports frequency and symbol rate a little off: round as
++ * the Availink reference does, the symbol rate to 10 kS/s above 5 MS/s
++ * when close, else to 1 kS/s, and the frequency to 1 MHz.
++ */
++static void avl6211_bs_round(struct avl6211_bs_carrier *c)
++{
++	u32 sr = c->symbol_rate;
++	u32 off = sr % 10000 > 5000 ? 10000 - sr % 10000 : sr % 10000;
++
++	if ((sr > 10000000 && off < 3500) || (sr > 5000000 && off < 2000))
++		sr = sr % 10000 < 5000 ? sr - off : sr + off;
++	off = sr % 1000 > 500 ? 1000 - sr % 1000 : sr % 1000;
++	if (sr < 5000000 && off < 500)
++		sr = sr % 1000 < 500 ? sr - off : sr + off;
++	c->symbol_rate = sr / 1000 * 1000;
++	c->frequency = (c->frequency + 500) / 1000 * 1000;
++}
++
++/* keep a carrier unless an earlier pass saw it (closer than 1.2 x SR) */
++static void avl6211_bs_add(struct avl6211_bs *bs, struct avl6211_bs_carrier *c)
++{
++	int i;
++
++	avl6211_bs_round(c);
++	if (c->symbol_rate + 200000 < bs->min_symbol_rate ||
++	    c->symbol_rate > bs->max_symbol_rate + 200000)
++		return;
++	for (i = 0; i < bs->count; i++) {
++		const struct avl6211_bs_carrier *k = &bs->carrier[i];
++		u32 d = abs_diff(c->frequency, k->frequency);
++
++		if ((u64)d * 833 < min(c->symbol_rate, k->symbol_rate))
++			return;
++	}
++	if (bs->count < AVL6211_BS_MAX) {
++		bs->carrier[bs->count] = *c;
++		/* count after the entry: bs_info reads without a lock */
++		smp_store_release(&bs->count, bs->count + 1);
++	}
++}
++
++static int avl6211_bs_thread(void *data)
++{
++	struct avl6211_state *state = data;
++	struct avl6211_bs *bs = &state->bs;
++	struct avl6211_bs_carrier *found;
++	u32 pos = bs->start, stop;
++	int i, n, ret;
++
++	found = kmalloc_array(120, sizeof(*found), GFP_KERNEL);
++	/*
++	 * Overlapping windows 10 MHz apart, as the vendor driver did: the
++	 * firmware does not report every carrier in every window, and with
++	 * the start of the next window it suggests (20.7 MHz further) some
++	 * get lost.
++	 */
++	while (found && !kthread_should_stop()) {
++		stop = min(pos + AVL6211_BS_WINDOW, bs->stop);
++		mutex_lock(&state->lock);
++		ret = avl6211_bs_pass(state, pos, stop, found, &n);
++		mutex_unlock(&state->lock);
++		if (ret == -EINTR)
++			break;
++		if (ret)
++			dev_warn(&state->i2c->dev,
++				 "blind scan %u-%u kHz failed: %d\n", pos, stop,
++				 ret);
++		for (i = 0; i < n; i++)
++			avl6211_bs_add(bs, &found[i]);
++		if (stop >= bs->stop)
++			break;
++		pos += AVL6211_BS_STEP;
++		WRITE_ONCE(bs->progress, (u64)(stop - bs->start) * 100 /
++					 (bs->stop - bs->start));
++	}
++	kfree(found);
++	WRITE_ONCE(bs->progress, 100);
++	WRITE_ONCE(bs->running, false);
++
++	/* bs_ctrl or the release stops the thread */
++	set_current_state(TASK_INTERRUPTIBLE);
++	while (!kthread_should_stop()) {
++		schedule();
++		set_current_state(TASK_INTERRUPTIBLE);
++	}
++	__set_current_state(TASK_RUNNING);
++	return 0;
++}
++
++/* bs->ctrl held */
++static void avl6211_bs_stop(struct avl6211_bs *bs)
++{
++	if (bs->thread) {
++		kthread_stop(bs->thread);
++		bs->thread = NULL;
++	}
++	WRITE_ONCE(bs->running, false);
++}
++
++static int avl6211_bs_ctrl_show(struct seq_file *m, void *v)
++{
++	struct avl6211_state *state = m->private;
++	struct avl6211_bs *bs = &state->bs;
++
++	/* pairs with the release in avl6211_bs_add() */
++	seq_printf(m, "%d %d %d \n", READ_ONCE(bs->running),
++		   smp_load_acquire(&bs->count), READ_ONCE(bs->progress));
++	return 0;
++}
++
++static int avl6211_bs_ctrl_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, avl6211_bs_ctrl_show, pde_data(inode));
++}
++
++/* "1 start_MHz stop_MHz min_MSps max_MSps" starts, "0 ..." stops */
++static ssize_t avl6211_bs_ctrl_write(struct file *file, const char __user *buf,
++				     size_t count, loff_t *ppos)
++{
++	struct avl6211_state *state = pde_data(file_inode(file));
++	struct avl6211_bs *bs = &state->bs;
++	struct task_struct *thread;
++	u32 val[5];
++	ssize_t ret = count;
++	char *p;
++
++	p = memdup_user_nul(buf, count);
++	if (IS_ERR(p))
++		return PTR_ERR(p);
++	if (sscanf(p, "%u%u%u%u%u", &val[0], &val[1], &val[2], &val[3],
++		   &val[4]) != 5) {
++		kfree(p);
++		return -EINVAL;
++	}
++	kfree(p);
++
++	if (val[0] && (val[1] < 950 || val[2] > 2150 || val[1] >= val[2] ||
++		       val[3] < 1 || val[4] > 60 || val[3] > val[4]))
++		return -EINVAL;
++
++	mutex_lock(&bs->ctrl);
++	if (!val[0]) {
++		avl6211_bs_stop(bs);
++	} else if (bs->running) {
++		ret = -EBUSY;
++	} else if (!state->boot) {
++		ret = -EAGAIN;	/* the frontend was never opened */
++	} else {
++		avl6211_bs_stop(bs);
++		bs->start = val[1] * 1000;
++		bs->stop = val[2] * 1000;
++		bs->min_symbol_rate = val[3] * 1000000;
++		bs->max_symbol_rate = min(val[4], 45U) * 1000000;
++		bs->progress = 0;
++		bs->index = 0;
++		bs->count = 0;
++		WRITE_ONCE(bs->running, true);
++		thread = kthread_run(avl6211_bs_thread, state, "avl6211-bs");
++		if (IS_ERR(thread)) {
++			WRITE_ONCE(bs->running, false);
++			ret = PTR_ERR(thread);
++		} else {
++			bs->thread = thread;
++		}
++	}
++	mutex_unlock(&bs->ctrl);
++	return ret;
++}
++
++static const struct proc_ops avl6211_bs_ctrl_ops = {
++	.proc_open = avl6211_bs_ctrl_open,
++	.proc_read = seq_read,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++	.proc_write = avl6211_bs_ctrl_write,
++};
++
++/*
++ * "index frequency symbol_rate delsys inversion pilot fec modulation
++ *  rolloff pls_mode is_id pls_code t2mi_plp_id t2mi_pid"
++ *
++ * The scan only fills in the standard of a carrier; code rate and
++ * modulation stay empty (QPSK 1/2) and are found by the demodulator
++ * when the carrier is tuned in automatic mode.
++ */
++static int avl6211_bs_info_show(struct seq_file *m, void *v)
++{
++	struct avl6211_state *state = m->private;
++	struct avl6211_bs *bs = &state->bs;
++	struct avl6211_bs_carrier c = {};
++	int index = READ_ONCE(bs->index);
++	u32 standard, delsys;
++
++	/* pairs with the release in avl6211_bs_add() */
++	if (index < smp_load_acquire(&bs->count))
++		c = bs->carrier[index];
++	standard = (c.flags & CI_FLAG_DVBS2_BIT_MASK) >> CI_FLAG_DVBS2_BIT;
++	/* undecided: the demodulator finds the standard itself when tuning */
++	delsys = standard == 0 ? SYS_DVBS : SYS_DVBS2;
++
++	seq_printf(m, "%d %u %u %d %d %d %d %d %d %d %d %d %d %d \n",
++		   index, c.frequency, c.symbol_rate, delsys, INVERSION_AUTO,
++		   PILOT_AUTO, FEC_AUTO, QPSK, ROLLOFF_AUTO, 1, -1, 0, -1,
++		   0x1000);
++	return 0;
++}
++
++static int avl6211_bs_info_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, avl6211_bs_info_show, pde_data(inode));
++}
++
++static ssize_t avl6211_bs_info_write(struct file *file, const char __user *buf,
++				     size_t count, loff_t *ppos)
++{
++	struct avl6211_state *state = pde_data(file_inode(file));
++	struct avl6211_bs *bs = &state->bs;
++	int val, ret;
++
++	ret = kstrtoint_from_user(buf, count, 10, &val);
++	if (ret)
++		return ret;
++	/* pairs with the release in avl6211_bs_add() */
++	if (val < 0 || val >= smp_load_acquire(&bs->count))
++		return -EINVAL;
++	WRITE_ONCE(bs->index, val);
++	return count;
++}
++
++static const struct proc_ops avl6211_bs_info_ops = {
++	.proc_open = avl6211_bs_info_open,
++	.proc_read = seq_read,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++	.proc_write = avl6211_bs_info_write,
++};
++
++/*
++ * /proc/stb/frontend/<n>, n the number of the frontend device as in
++ * /proc/bus/nim_sockets. Made at the first init, when the frontend is
++ * registered and the Enigma2 OSD has made /proc/stb.
++ */
++static void avl6211_bs_proc(struct avl6211_state *state)
++{
++	struct avl6211_bs *bs = &state->bs;
++	struct dvb_device *dvbdev;
++	char name[32];
++	int id = -1;
++
++	if (bs->dir || !state->frontend.dvb)
++		return;
++	list_for_each_entry(dvbdev, &state->frontend.dvb->device_list,
++			    list_head)
++		if (dvbdev->type == DVB_DEVICE_FRONTEND &&
++		    dvbdev->priv == &state->frontend)
++			id = dvbdev->id;
++	if (id < 0)
++		return;
++
++	bs->parent = proc_mkdir("stb/frontend", NULL);	/* NULL if it exists */
++	snprintf(name, sizeof(name), "stb/frontend/%d", id);
++	bs->dir = proc_mkdir(name, NULL);
++	if (!bs->dir ||
++	    !proc_create_data("bs_ctrl", 0644, bs->dir, &avl6211_bs_ctrl_ops,
++			      state) ||
++	    !proc_create_data("bs_info", 0644, bs->dir, &avl6211_bs_info_ops,
++			      state)) {
++		proc_remove(bs->dir);
++		proc_remove(bs->parent);
++		bs->dir = NULL;
++		bs->parent = NULL;
++		dev_warn(&state->i2c->dev, "no blind scan in /proc/%s\n", name);
++	}
++}
++
++/*
++ * Frontend operations under the chip lock. While a blind scan runs they
++ * leave the demodulator alone: no lock, no statistics. LNB voltage, tone
++ * and DiSEqC still work; Enigma2 sets them before the scan.
++ */
++static int avl6211_locked_init(struct dvb_frontend *fe)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret;
++
++	mutex_lock(&state->lock);
++	ret = avl6211_init(fe);
++	mutex_unlock(&state->lock);
++	if (!ret)
++		avl6211_bs_proc(state);
++	return ret;
++}
++
++static int avl6211_locked_read_status(struct dvb_frontend *fe,
++				      enum fe_status *status)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret = 0;
++
++	*status = 0;
++	mutex_lock(&state->lock);
++	if (!READ_ONCE(state->bs.running))
++		ret = avl6211_read_status(fe, status);
++	mutex_unlock(&state->lock);
++	return ret;
++}
++
++static int avl6211_locked_read_ber(struct dvb_frontend *fe, u32 *ber)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret = 0;
++
++	*ber = 0;
++	mutex_lock(&state->lock);
++	if (!READ_ONCE(state->bs.running))
++		ret = avl6211_read_ber(fe, ber);
++	mutex_unlock(&state->lock);
++	return ret;
++}
++
++static int avl6211_locked_read_signal_strength(struct dvb_frontend *fe,
++					       u16 *strength)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret = 0;
++
++	*strength = 0;
++	mutex_lock(&state->lock);
++	if (!READ_ONCE(state->bs.running))
++		ret = avl6211_read_signal_strength(fe, strength);
++	mutex_unlock(&state->lock);
++	return ret;
++}
++
++static int avl6211_locked_read_snr(struct dvb_frontend *fe, u16 *snr)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret = 0;
++
++	*snr = 0;
++	mutex_lock(&state->lock);
++	if (!READ_ONCE(state->bs.running))
++		ret = avl6211_read_snr(fe, snr);
++	mutex_unlock(&state->lock);
++	return ret;
++}
++
++static int avl6211_locked_set_tone(struct dvb_frontend *fe,
++				   enum fe_sec_tone_mode tone)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret;
++
++	mutex_lock(&state->lock);
++	ret = avl6211_set_tone(fe, tone);
++	mutex_unlock(&state->lock);
++	return ret;
++}
++
++static int avl6211_locked_set_voltage(struct dvb_frontend *fe,
++				      enum fe_sec_voltage voltage)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret;
++
++	mutex_lock(&state->lock);
++	ret = avl6211_set_voltage(fe, voltage);
++	mutex_unlock(&state->lock);
++	return ret;
++}
++
++static int avl6211_locked_send_diseqc_msg(struct dvb_frontend *fe,
++					  struct dvb_diseqc_master_cmd *cmd)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret;
++
++	mutex_lock(&state->lock);
++	ret = avl6211_send_diseqc_msg(fe, cmd);
++	mutex_unlock(&state->lock);
++	return ret;
++}
++
++static int avl6211_locked_diseqc_send_burst(struct dvb_frontend *fe,
++					    enum fe_sec_mini_cmd burst)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret;
++
++	mutex_lock(&state->lock);
++	ret = avl6211_diseqc_send_burst(fe, burst);
++	mutex_unlock(&state->lock);
++	return ret;
++}
++
++static int avl6211_locked_set_frontend(struct dvb_frontend *fe)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret = 0;
++
++	mutex_lock(&state->lock);
++	if (!READ_ONCE(state->bs.running))
++		ret = avl6211_set_frontend(fe);
++	mutex_unlock(&state->lock);
++	return ret;
++}
++
++static int avl6211_locked_get_frontend(struct dvb_frontend *fe,
++				       struct dtv_frontend_properties *p)
++{
++	struct avl6211_state *state = fe->demodulator_priv;
++	int ret = 0;
++
++	mutex_lock(&state->lock);
++	if (!READ_ONCE(state->bs.running))
++		ret = avl6211_get_frontend(fe, p);
++	mutex_unlock(&state->lock);
++	return ret;
++}
++
+ static void avl6211_release(struct dvb_frontend *fe)
+ {
+ 	struct avl6211_state *state = fe->demodulator_priv;
++	struct avl6211_bs *bs = &state->bs;
++
++	/* proc_remove() waits for readers and writers of the entries */
++	proc_remove(bs->dir);
++	proc_remove(bs->parent);
++	mutex_lock(&bs->ctrl);
++	avl6211_bs_stop(bs);
++	mutex_unlock(&bs->ctrl);
++	kfree(bs->carrier);
+ 	kfree(state);
+ }
+ 
+@@ -2018,19 +2623,19 @@ static struct dvb_frontend_ops avl6211_ops = {
+ 			  FE_CAN_FEC_8_9 | FE_CAN_FEC_AUTO | FE_CAN_QPSK |
+ 			  FE_CAN_RECOVER | FE_CAN_2G_MODULATION },
+ 
+-	.init = avl6211_init,
++	.init = avl6211_locked_init,
+ 	.release = avl6211_release,
+-	.read_status = avl6211_read_status,
+-	.read_ber = avl6211_read_ber,
+-	.read_signal_strength = avl6211_read_signal_strength,
+-	.read_snr = avl6211_read_snr,
++	.read_status = avl6211_locked_read_status,
++	.read_ber = avl6211_locked_read_ber,
++	.read_signal_strength = avl6211_locked_read_signal_strength,
++	.read_snr = avl6211_locked_read_snr,
+ 	.read_ucblocks = avl6211_read_ucblocks,
+-	.set_tone = avl6211_set_tone,
+-	.set_voltage = avl6211_set_voltage,
+-	.diseqc_send_master_cmd = avl6211_send_diseqc_msg,
+-	.diseqc_send_burst = avl6211_diseqc_send_burst,
+-	.set_frontend = avl6211_set_frontend,
+-	.get_frontend = avl6211_get_frontend,
++	.set_tone = avl6211_locked_set_tone,
++	.set_voltage = avl6211_locked_set_voltage,
++	.diseqc_send_master_cmd = avl6211_locked_send_diseqc_msg,
++	.diseqc_send_burst = avl6211_locked_diseqc_send_burst,
++	.set_frontend = avl6211_locked_set_frontend,
++	.get_frontend = avl6211_locked_get_frontend,
+ };
+ 
+ struct dvb_frontend *avl6211_attach(struct i2c_adapter *i2c,
+@@ -2051,6 +2656,14 @@ struct dvb_frontend *avl6211_attach(struct i2c_adapter *i2c,
+ 	state->config = config;
+ 	state->i2c = i2c;
+ 	state->demod_id = id;
++	mutex_init(&state->lock);
++	mutex_init(&state->bs.ctrl);
++	state->bs.carrier = kcalloc(AVL6211_BS_MAX, sizeof(*state->bs.carrier),
++				    GFP_KERNEL);
++	if (!state->bs.carrier) {
++		ret = -ENOMEM;
++		goto err2;
++	}
+ 
+ 	ret = avl6211_i2c_read32(state, rs_cust_chip_id_addr, &ChipID);
+ 	if (ret || ChipID != 0x0000000F)
+@@ -2065,6 +2678,7 @@ struct dvb_frontend *avl6211_attach(struct i2c_adapter *i2c,
+ 	return &state->frontend;
+ 
+ err2:
++	kfree(state->bs.carrier);
+ 	kfree(state);
+ err1:
+ 	dev_dbg(&i2c->dev, "%s: failed=%d\n", __func__, ret);
+diff --git a/drivers/media/dvb-frontends/avl6211_reg.h b/drivers/media/dvb-frontends/avl6211_reg.h
+index 8d06b93..c16d085 100644
+--- a/drivers/media/dvb-frontends/avl6211_reg.h
++++ b/drivers/media/dvb-frontends/avl6211_reg.h
+@@ -70,6 +70,22 @@
+ #define	rc_lock_mode_addr				(rx_config_addr + 0x20a)
+ #define	rc_blind_scan_tuner_spectrum_inversion_addr	(rx_config_addr + 0x220)
+ 
++/* blind scan: configuration, status and carrier table of the firmware */
++#define sharemem_addr					(0x000008d8 + 0x0)
++#define rc_dmd_lock_window_addr				0x00002642
++#define	rc_tuner_frequency_100kHz_addr			(rx_config_addr + 0x1b2)
++#define	rc_tuner_LPF_100kHz_addr			(rx_config_addr + 0x1b4)
++#define	rc_blind_scan_start_freq_100kHz_addr		(rx_config_addr + 0x1be)
++#define	rc_blind_scan_end_freq_100kHz_addr		(rx_config_addr + 0x1c0)
++#define	rc_blind_scan_min_sym_rate_kHz_addr		(rx_config_addr + 0x1c2)
++#define	rc_blind_scan_max_sym_rate_kHz_addr		(rx_config_addr + 0x1c4)
++#define	rc_blind_scan_channel_info_offset_addr		(rx_config_addr + 0x1c6)
++#define	rc_functional_mode_addr				(rx_config_addr + 0x20c)
++#define	rc_blind_scan_reset_addr			(rx_config_addr + 0x20e)
++#define	rs_blind_scan_channel_count_addr		(rx_state_addr + 0x17a)
++#define	rs_blind_scan_progress_addr			(rx_state_addr + 0x17c)
++#define	rs_blind_scan_error_code_addr			(rx_state_addr + 0x17e)
++
+ #define diseqc_tx_cntrl_addr				0x00700000
+ #define diseqc_tone_frac_n_addr				0x00700004
+ #define diseqc_tone_frac_d_addr				0x00700008
+-- 
+2.43.0
+

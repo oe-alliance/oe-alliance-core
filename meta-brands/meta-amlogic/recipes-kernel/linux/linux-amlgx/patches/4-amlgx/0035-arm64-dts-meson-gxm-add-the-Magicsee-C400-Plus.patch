@@ -1,0 +1,151 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 07:50:00 +0000
+Subject: [PATCH] arm64: dts: meson-gxm: add the Magicsee C400 Plus
+
+An S912 box with the tuner of the Mecool KIII Pro (AVL6862, R848). With
+the device tree of the KIII Pro it starts, but the demodulator does not
+answer: here it is on I2C C (GPIODV_18, GPIODV_19), its reset on GPIOZ_2
+and its power on GPIOAO_6, as in gxm_q201_3g_c400_plus of CoreELEC.
+
+It is a Q201 with the internal PHY; the RGMII of the KIII Pro left the
+DMA without a clock ("Failed to reset the dma"). The QCA9377 failed at
+SDR104 with CRC errors and gets 50 MHz.
+
+Upstream-Status: Inappropriate [oe-alliance specific, untested]
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -85,6 +85,7 @@
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxlx-s905l-p271.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxm-gt1-ultimate.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxm-khadas-vim2.dtb
++dtb-$(CONFIG_ARCH_MESON) += meson-gxm-magicsee-c400-plus.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxm-mecool-kiii-pro.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxm-minix-neo-u9h.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxm-nexbox-a1.dtb
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/meson-gxm-magicsee-c400-plus.dts
+@@ -0,0 +1,121 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Magicsee C400 Plus: Amlogic S912 (GXM) on the Q201 reference design, 3 GiB,
++ * 100 Mbit Ethernet, DVB-S/S2/T/T2/C (Availink AVL6862, Rafael R848), WLAN
++ * and Bluetooth of a Qualcomm QCA9377, display with an FD655.
++ *
++ * A sister of the Mecool KIII Pro, but the tuner is wired in another way:
++ * I2C, reset and power as in gxm_q201_3g_c400_plus of CoreELEC, the display
++ * as in its vfd.conf.
++ */
++
++/dts-v1/;
++
++#include "meson-gxm.dtsi"
++#include "meson-gx-p23x-q20x.dtsi"
++#include <dt-bindings/input/input.h>
++
++/ {
++	compatible = "magicsee,c400-plus", "amlogic,q201", "amlogic,s912",
++		     "amlogic,meson-gxm";
++	model = "Magicsee C400 Plus";
++
++	memory@0 {
++		device_type = "memory";
++		reg = <0x0 0x0 0x0 0xc0000000>;
++	};
++
++	gpio-keys-polled {
++		compatible = "gpio-keys-polled";
++		poll-interval = <100>;
++
++		button {
++			label = "power";
++			linux,code = <KEY_POWER>;
++			gpios = <&gpio_ao GPIOAO_2 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	/* as on the KIII Pro: high blue, low red */
++	front-led {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		blue-gpios = <&gpio_ao GPIOAO_9 GPIO_ACTIVE_HIGH>;
++		off-color = <0xff0000>;
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++
++	/*
++	 * FD655: its digits 2 to 5 (HH MM) are at the addresses of the four of
++	 * an FD650, digit 1 (colon and symbols) is not used.
++	 */
++	front-display {
++		compatible = "oe-alliance,amlx3sd-fd650";
++		clk-gpios = <&gpio GPIODV_16 GPIO_ACTIVE_HIGH>;
++		dio-gpios = <&gpio GPIODV_17 GPIO_ACTIVE_HIGH>;
++	};
++
++	dvb-demux {
++		ts0 = "parallel";
++		ts0_control = <0x0>;
++		ts0_invert = <0x0>;
++		pinctrl-names = "p_ts0";
++		pinctrl-0 = <&dvb_p_ts0_pins>;
++
++		frontend {
++			compatible = "videostrong,avl6862-r848";
++			i2c-bus = <&i2c_C>;
++			fec-reset-gpios = <&gpio GPIOZ_2 GPIO_ACTIVE_HIGH>;
++			/* on when low */
++			power-ctrl-gpios = <&gpio_ao GPIOAO_6 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	/* as on the KIII Pro, for 2160p with 10-bit references */
++	reserved-memory {
++		linux,cma {
++			size = <0x0 0x28000000>;
++		};
++	};
++};
++
++&i2c_C {
++	status = "okay";
++	pinctrl-0 = <&i2c_c_dv18_pins>;
++	pinctrl-names = "default";
++	clock-frequency = <100000>;
++};
++
++/* only the internal PHY: with the RGMII of the KIII Pro the DMA had no clock */
++&ethmac {
++	phy-mode = "rmii";
++	phy-handle = <&internal_phy>;
++};
++
++/*
++ * QCA9377 (0271:0701). At SDR104 its first transfers failed with CRC errors
++ * (-84) on a box of this kind.
++ */
++&sd_emmc_a {
++	/delete-property/ sd-uhs-sdr50;
++	/delete-property/ sd-uhs-sdr104;
++	max-frequency = <50000000>;
++
++	sdio: wifi@1 {
++		reg = <1>;
++	};
++};
++
++&uart_A {
++	status = "okay";
++	pinctrl-0 = <&uart_a_pins>, <&uart_a_cts_rts_pins>;
++	pinctrl-names = "default";
++	uart-has-rtscts;
++
++	bluetooth {
++		compatible = "qcom,qca9377-bt";
++		enable-gpios = <&gpio GPIOX_17 GPIO_ACTIVE_HIGH>;
++		max-speed = <2000000>;
++		clocks = <&wifi32k>;
++	};
++};

@@ -1,0 +1,15 @@
+# Maxytec Infinity Dark: H6, AXP805 on r_i2c (PL0/PL1), 32.768 kHz crystal at the RTC.
+# Wakes from power off on the power key of the original remote (NEC frame of address
+# 0x00, command 0x14) and on the frames in RTC registers 4-7 (taught remotes,
+# allwinnersd-wakeup), and on the RTC alarm. The PMIC stays on so crust can watch them.
+# The RTC has no battery: a reboot resets only the SoC, so it keeps its time and registers.
+CONFIG_PLATFORM_H6=y
+CONFIG_CIR=y
+CONFIG_CIR_PROTO_NEC_FRAME=y
+CONFIG_CIR_WAKE_CODE=0xeb14ff00
+CONFIG_CIR_WAKE_CODES_RTC=y
+CONFIG_I2C_PINS_PL0_PL1=y
+CONFIG_MFD_AXP20X=y
+# CONFIG_PMIC_SHUTDOWN is not set
+# CONFIG_PMIC_REBOOT is not set
+# CONFIG_SERIAL is not set

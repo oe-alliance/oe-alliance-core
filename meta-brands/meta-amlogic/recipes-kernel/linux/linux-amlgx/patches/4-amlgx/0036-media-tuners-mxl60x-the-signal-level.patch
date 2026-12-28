@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 26 Dec 2026 18:26:32 +0000
+Subject: [PATCH 36/39] media: tuners: mxl60x: the signal level
+
+The received power in steps of 0.25 dBm, for demodulators without a level of their own.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/tuners/mxl60x_common.c | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/drivers/media/tuners/mxl60x_common.c b/drivers/media/tuners/mxl60x_common.c
+index 639d8b3..f392055 100644
+--- a/drivers/media/tuners/mxl60x_common.c
++++ b/drivers/media/tuners/mxl60x_common.c
+@@ -991,6 +991,29 @@ static void mxl60x_release(struct dvb_frontend *fe)
+ 	kfree(state);
+ }
+ 
++/* 0 to 0xffff for -100 to -20 dBm */
++static int mxl60x_get_rf_strength(struct dvb_frontend *fe, u16 *strength)
++{
++	struct mxl60x_state *state = fe->tuner_priv;
++	int ret, level;
++	u8 low, high;
++
++	*strength = 0;
++	if (fe->ops.i2c_gate_ctrl)
++		fe->ops.i2c_gate_ctrl(fe, 1);
++	ret = mxl60x_read_reg(state, 0x1D, &low);
++	if (!ret)
++		ret = mxl60x_read_reg(state, 0x1E, &high);
++	if (fe->ops.i2c_gate_ctrl)
++		fe->ops.i2c_gate_ctrl(fe, 0);
++	if (ret)
++		return ret;
++	/* in steps of 0.25 dBm */
++	level = sign_extend32((high & 0x03) << 8 | low, 9);
++	*strength = clamp((level + 400) * 0xffff / 320, 0, 0xffff);
++	return 0;
++}
++
+ static const struct dvb_tuner_ops mxl60x_tuner_ops = {
+ 	.info = {
+ 		.name = "MxL60x Common",
+@@ -1006,6 +1029,7 @@ static const struct dvb_tuner_ops mxl60x_tuner_ops = {
+ 	.get_bandwidth     = mxl60x_get_bandwidth,
+ 	.release           = mxl60x_release,
+ 	.get_if_frequency  = mxl60x_get_if_frequency,
++	.get_rf_strength   = mxl60x_get_rf_strength,
+ };
+ 
+ static int mxl60x_get_chip_id(struct mxl60x_state *state)

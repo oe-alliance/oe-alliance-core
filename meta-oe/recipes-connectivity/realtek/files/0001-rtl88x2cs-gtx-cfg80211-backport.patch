@@ -1,0 +1,30 @@
+Subject: [PATCH] rtl88x2cs: use the GTX kernel wireless backports
+
+The GTX 5.15 vendor tree carries cfg80211 from Linux 6.3 (link-aware ops,
+puncturing argument for channel switches). Follow that API in the cfg80211
+glue only; it is detected by IEEE80211_MLD_MAX_NUM_LINKS.
+
+Upstream-Status: Inappropriate [pinned vendor kernel API]
+
+diff --git a/os_dep/linux/ioctl_cfg80211.c b/os_dep/linux/ioctl_cfg80211.c
+index 456fa02..0c42274 100644
+--- a/os_dep/linux/ioctl_cfg80211.c
++++ b/os_dep/linux/ioctl_cfg80211.c
+@@ -45,6 +45,17 @@
+ 
+ #include <rtw_wifi_regd.h>
+ 
++/*
++ * Vendor kernels (Amlogic Linux 5.15) carry cfg80211 backported from Linux 6.3:
++ * MLO links, link_id in the key/channel ops and punct_bitmap in the channel switch
++ * notifications. Match its API in this file only; the rest of the driver keeps
++ * following the real kernel version.
++ */
++#if defined(IEEE80211_MLD_MAX_NUM_LINKS) && (LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0))
++#undef LINUX_VERSION_CODE
++#define LINUX_VERSION_CODE KERNEL_VERSION(6, 3, 0)
++#endif
++
+ #define RTW_MAX_MGMT_TX_CNT (8)
+ #define RTW_MAX_MGMT_TX_MS_GAS (500)
+ 

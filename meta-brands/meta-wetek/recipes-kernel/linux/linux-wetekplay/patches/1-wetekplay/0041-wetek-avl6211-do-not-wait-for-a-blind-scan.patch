@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 16:41:23 +0000
+Subject: [PATCH] wetek: avl6211: do not wait for a blind scan
+
+The scan holds the lock of the frontend for a whole window, that is seconds.
+A scan on the tuner of the running channel, or one that goes on because its
+program was killed, blocked the main loop of Enigma2 in read_status until it
+was over. Answer at once while a scan runs.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/amlogic/wetek/avl6211.c | 52 +++++++++++++++++++++------------
+ 1 file changed, 34 insertions(+), 18 deletions(-)
+
+diff --git a/drivers/amlogic/wetek/avl6211.c b/drivers/amlogic/wetek/avl6211.c
+index ea3aa6ae..2ab0153c 100644
+--- a/drivers/amlogic/wetek/avl6211.c
++++ b/drivers/amlogic/wetek/avl6211.c
+@@ -2320,6 +2320,22 @@ static int avl6211_locked_init(struct dvb_frontend *fe)
+ 	return ret;
+ }
+ 
++/*
++ * A blind scan holds the lock for a whole window, that is seconds. Enigma2
++ * reads the status from its main loop and stood still when the scan was on a
++ * tuner it uses: do not wait for the lock then.
++ */
++static bool avl6211_lock(struct avl6211_state *state)
++{
++	if (READ_ONCE(state->bs.running))
++		return false;
++	mutex_lock(&state->lock);
++	if (!READ_ONCE(state->bs.running))
++		return true;
++	mutex_unlock(&state->lock);
++	return false;
++}
++
+ static int avl6211_locked_read_status(struct dvb_frontend *fe,
+ 				      enum fe_status *status)
+ {
+@@ -2327,10 +2343,10 @@ static int avl6211_locked_read_status(struct dvb_frontend *fe,
+ 	int ret = 0;
+ 
+ 	*status = 0;
+-	mutex_lock(&state->lock);
+-	if (!READ_ONCE(state->bs.running))
++	if (avl6211_lock(state)) {
+ 		ret = avl6211_read_status(fe, status);
+-	mutex_unlock(&state->lock);
++		mutex_unlock(&state->lock);
++	}
+ 	return ret;
+ }
+ 
+@@ -2340,10 +2356,10 @@ static int avl6211_locked_read_ber(struct dvb_frontend *fe, u32 *ber)
+ 	int ret = 0;
+ 
+ 	*ber = 0;
+-	mutex_lock(&state->lock);
+-	if (!READ_ONCE(state->bs.running))
++	if (avl6211_lock(state)) {
+ 		ret = avl6211_read_ber(fe, ber);
+-	mutex_unlock(&state->lock);
++		mutex_unlock(&state->lock);
++	}
+ 	return ret;
+ }
+ 
+@@ -2354,10 +2370,10 @@ static int avl6211_locked_read_signal_strength(struct dvb_frontend *fe,
+ 	int ret = 0;
+ 
+ 	*strength = 0;
+-	mutex_lock(&state->lock);
+-	if (!READ_ONCE(state->bs.running))
++	if (avl6211_lock(state)) {
+ 		ret = avl6211_read_signal_strength(fe, strength);
+-	mutex_unlock(&state->lock);
++		mutex_unlock(&state->lock);
++	}
+ 	return ret;
+ }
+ 
+@@ -2367,10 +2383,10 @@ static int avl6211_locked_read_snr(struct dvb_frontend *fe, u16 *snr)
+ 	int ret = 0;
+ 
+ 	*snr = 0;
+-	mutex_lock(&state->lock);
+-	if (!READ_ONCE(state->bs.running))
++	if (avl6211_lock(state)) {
+ 		ret = avl6211_read_snr(fe, snr);
+-	mutex_unlock(&state->lock);
++		mutex_unlock(&state->lock);
++	}
+ 	return ret;
+ }
+ 
+@@ -2427,10 +2443,10 @@ static int avl6211_locked_set_frontend(struct dvb_frontend *fe)
+ 	struct avl6211_state *state = fe->demodulator_priv;
+ 	int ret = 0;
+ 
+-	mutex_lock(&state->lock);
+-	if (!READ_ONCE(state->bs.running))
++	if (avl6211_lock(state)) {
+ 		ret = avl6211_set_frontend(fe);
+-	mutex_unlock(&state->lock);
++		mutex_unlock(&state->lock);
++	}
+ 	return ret;
+ }
+ 
+@@ -2439,10 +2455,10 @@ static int avl6211_locked_get_frontend(struct dvb_frontend *fe)
+ 	struct avl6211_state *state = fe->demodulator_priv;
+ 	int ret = 0;
+ 
+-	mutex_lock(&state->lock);
+-	if (!READ_ONCE(state->bs.running))
++	if (avl6211_lock(state)) {
+ 		ret = avl6211_get_frontend(fe);
+-	mutex_unlock(&state->lock);
++		mutex_unlock(&state->lock);
++	}
+ 	return ret;
+ }
+ 

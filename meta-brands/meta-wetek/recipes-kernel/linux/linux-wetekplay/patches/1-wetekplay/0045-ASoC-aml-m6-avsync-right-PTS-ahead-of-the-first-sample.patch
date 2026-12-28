@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 24 Dec 2026 18:23:21 +0000
+Subject: [PATCH] ASoC: aml: m6: avsync: right PTS ahead of the first sample
+
+The PTS of the output is that of the last mapped frame plus the way to the
+frame the hardware plays. That way is negative while the mapped frame is still
+in the buffer, that is most of the time. The positions are unsigned long: with
+32 bits the difference became 4294967296 frames less something, a PTS a day
+off, on the 64-bit boxes this comes from it is right.
+
+Kodi takes the PTS for the delay of its audio. It believed to have more than an
+hour of audio in the queue and sent no more until the buffer had run empty,
+twice a second.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/aml/m6/aml_avsync.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/aml/m6/aml_avsync.c b/sound/soc/aml/m6/aml_avsync.c
+index 6a9bbb42..8654d008 100644
+--- a/sound/soc/aml/m6/aml_avsync.c
++++ b/sound/soc/aml/m6/aml_avsync.c
+@@ -343,8 +343,10 @@ int aml_avsync_get_pts(struct aml_avsync *s, u64 *pts)
+ 	substream = s->substream;
+ 	if (s->started && s->mapped && s->rate && substream &&
+ 	    substream->runtime) {
+-		frames = (s64)(substream->runtime->status->hw_ptr -
+-			       s->map_frame);
++		/* negative while the mapped frame is not played yet: signed
++		 * at the size of the positions, which is 32 bits here */
++		frames = (snd_pcm_sframes_t)(substream->runtime->status->hw_ptr -
++					     s->map_frame);
+ 		*pts = (s->map_pts + div_s64(frames * 90000, s->rate)) &
+ 			0x1ffffffffULL;
+ 		ret = 0;

@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 15:11:12 +0000
+Subject: [PATCH] drm/meson: e2osd: copy the shadow on FBIO_BLIT (manual
+ blitting)
+
+Enigma2 draws its OSD into the cached shadow of fb0, and deferred I/O
+copies the pages it wrote to the scanout buffer 20 ms after the first
+write. A redraw that takes longer than that showed step by step: the
+fill of a list or window came on screen before what is drawn on it.
+
+Enigma2 already asks for manual blitting, as the drivers of set-top
+boxes offer it: it calls FBIO_SET_MANUAL_BLIT when it opens fb0 and
+FBIO_BLIT when a redraw is done. Take both. FBIO_BLIT copies the pages
+written since the last copy at once, so each redraw goes on screen in
+one go. While manual blitting is on, the deferred I/O timer stays at
+half a second, for a writer that misses a blit; it is back at 20 ms
+when manual blitting is turned off, or when the process that turned it
+on closes fb0.
+
+The same change as for the sun4i e2osd of the Allwinner image.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/meson/meson_e2osd.c | 43 ++++++++++++++++++++++++++++-
+ 1 file changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_e2osd.c b/drivers/gpu/drm/meson/meson_e2osd.c
+index b6d730e..5b3191a 100644
+--- a/drivers/gpu/drm/meson/meson_e2osd.c
++++ b/drivers/gpu/drm/meson/meson_e2osd.c
+@@ -18,7 +18,8 @@
+  * write-combined, where such reads are slow, and each step of a redraw
+  * (clear, then the picture) showed. It draws into a cached shadow copy
+  * instead; deferred I/O copies the pages it wrote to the scanout buffer
+- * once per E2OSD_DEFIO_DELAY, with the steps of a redraw in one go.
++ * when Enigma2 calls FBIO_BLIT at the end of a redraw (manual blitting),
++ * else once per E2OSD_DEFIO_DELAY, with the steps of a redraw in one go.
+  *
+  * It also creates /proc/stb with what belongs to the box and its outputs
+  * rather than to a decoder: info, video/videomode*, the OSD window
+@@ -78,6 +79,18 @@ MODULE_PARM_DESC(e2osd, "fbdev OSD and /proc/stb for Enigma2 instead of the gene
+ #define OSD_PAGES	2
+ /* deferred I/O: from the first write to a page until the copy */
+ #define E2OSD_DEFIO_DELAY	(HZ / 50)
++
++/*
++ * FBIO_SET_MANUAL_BLIT and FBIO_BLIT, as the drivers of set-top boxes have
++ * them: Enigma2 turns manual blitting on when it opens fb0 and calls
++ * FBIO_BLIT when a redraw is done. The pages it wrote go to the scanout
++ * buffer then, in one go, rather than every E2OSD_DEFIO_DELAY with what was
++ * drawn so far (a fill showed before what is drawn on it). The timer stays,
++ * at E2OSD_MANUAL_DELAY, for a writer that misses a blit.
++ */
++#define FBIO_SET_MANUAL_BLIT	_IOW('F', 0x21, __u8)
++#define FBIO_BLIT		0x22
++#define E2OSD_MANUAL_DELAY	(HZ / 2)
+ #define MODE_NAME_LEN	16
+ 
+ /*
+@@ -200,6 +213,8 @@ struct meson_e2osd {
+ 	/* the scanout buffer went out as a dma-buf, to this process */
+ 	bool exported;
+ 	pid_t exporter;
++	/* this process turned manual blitting on, 0: none */
++	pid_t blitter;
+ 	/* the OSD window, fb/dst_* */
+ 	u32 win[WIN_N];
+ 	/* video/videomode_*hz, empty: the current mode */
+@@ -669,6 +684,17 @@ static void e2osd_restore(struct meson_e2osd *osd)
+ 	osd->exported = false;
+ }
+ 
++/* caller holds osd->lock */
++static void e2osd_set_manual_blit(struct meson_e2osd *osd, bool on)
++{
++	struct fb_info *info = osd->info;
++
++	osd->blitter = on ? task_tgid_nr(current) : 0;
++	osd->defio.delay = on ? E2OSD_MANUAL_DELAY : E2OSD_DEFIO_DELAY;
++	if (!on)
++		flush_delayed_work(&info->deferred_work);
++}
++
+ static int e2osd_fb_release(struct fb_info *info, int user)
+ {
+ 	struct meson_e2osd *osd = info->par;
+@@ -676,6 +702,9 @@ static int e2osd_fb_release(struct fb_info *info, int user)
+ 	mutex_lock(&osd->lock);
+ 	if (osd->exported && osd->exporter == task_tgid_nr(current))
+ 		e2osd_restore(osd);
++	/* it ended without turning manual blitting off */
++	if (osd->blitter == task_tgid_nr(current))
++		e2osd_set_manual_blit(osd, false);
+ 	mutex_unlock(&osd->lock);
+ 
+ 	return 0;
+@@ -793,12 +822,24 @@ static int e2osd_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ 			  unsigned long arg)
+ {
+ 	struct meson_e2osd *osd = info->par;
++	u8 on;
+ 
+ 	switch (cmd) {
+ 	case FBIO_WAITFORVSYNC:
+ 		return drm_crtc_wait_one_vblank(osd->priv->crtc);
+ 	case FBIO_E2OSD_GET_DMABUF:
+ 		return e2osd_get_dmabuf(osd, (void __user *)arg);
++	case FBIO_SET_MANUAL_BLIT:
++		if (get_user(on, (u8 __user *)arg))
++			return -EFAULT;
++		mutex_lock(&osd->lock);
++		e2osd_set_manual_blit(osd, on);
++		mutex_unlock(&osd->lock);
++		return 0;
++	case FBIO_BLIT:
++		/* the pages written since the last copy */
++		flush_delayed_work(&info->deferred_work);
++		return 0;
+ 	default:
+ 		return -ENOTTY;
+ 	}
+-- 
+2.43.0
+

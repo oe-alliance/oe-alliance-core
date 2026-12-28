@@ -1,0 +1,112 @@
+From 6edc990dfe3fbd4d4ac61c71600439125eb39e48 Mon Sep 17 00:00:00 2001
+From: OE-Alliance <oe-alliance@localhost>
+Date: Mon, 14 Dec 2026 13:21:40 +0000
+Subject: [PATCH] arm64: dts: amlx4sd: add the Octagon Spirit Pro Max
+
+Four digit display (clock GPIOD_10, data GPIOD_11) and front LED (GPIOD_4)
+as in the Android device tree; S/PDIF out on GPIOH_4.
+---
+ arch/arm64/boot/dts/amlogic/Makefile          |  1 +
+ ..._s905x4_octagon_spirit_pro_max_amlx4sd.dts | 57 +++++++++++++++++++
+ 2 files changed, 58 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/amlogic/sc2_s905x4_octagon_spirit_pro_max_amlx4sd.dts
+
+diff --git a/arch/arm64/boot/dts/amlogic/Makefile b/arch/arm64/boot/dts/amlogic/Makefile
+index 0f149b1df..3b44bd88f 100644
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -76,3 +76,4 @@ dtb-y += sc2_s905x4_2g_amlx4sd.dtb
+ dtb-y += sc2_s905x4_2g_1gbit_amlx4sd.dtb
+ dtb-y += sc2_s905x4_4g_amlx4sd.dtb
+ dtb-y += sc2_s905x4_4g_1gbit_amlx4sd.dtb
++dtb-y += sc2_s905x4_octagon_spirit_pro_max_amlx4sd.dtb
+diff --git a/arch/arm64/boot/dts/amlogic/sc2_s905x4_octagon_spirit_pro_max_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/sc2_s905x4_octagon_spirit_pro_max_amlx4sd.dts
+new file mode 100644
+index 000000000..c0ed8a675
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/sc2_s905x4_octagon_spirit_pro_max_amlx4sd.dts
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/sc2_s905x4_4g_1gbit.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Octagon Spirit Pro Max";
++	compatible = "octagon,spirit-pro-max", "oe-alliance,amlx4sd", "amlogic, sc2";
++	coreelec-dt-id = "sc2_s905x4_octagon_spirit_pro_max";
++
++	/*
++	 * Front, from the Android device tree (keyled: gpio_clk GPIOD_10,
++	 * gpio_sda GPIOD_11, gpio_fp_led GPIOD_4): a four digit display on a
++	 * two wire controller and a front LED. Colour and level of the LED are
++	 * not measured yet.
++	 */
++	frontled {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		/* One two-colour LED: GPIOD_4 high blue, low red (no off). */
++		blue-gpios = <&gpio GPIOD_4 GPIO_ACTIVE_HIGH>;
++		off-color = <0xff0000>;
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++
++	frontdisplay {
++		compatible = "oe-alliance,amlx3sd-fd650";
++		clk-gpios = <&gpio GPIOD_10 GPIO_ACTIVE_HIGH>;
++		dio-gpios = <&gpio GPIOD_11 GPIO_ACTIVE_HIGH>;
++	};
++
++	/* The reference board's system LED sits on GPIOD_11, the display data line here. */
++	gpioleds {
++		status = "disabled";
++	};
++};
++
++/* S/PDIF out and its mute pin are on GPIOH_4 (Android), not on GPIOD_10. */
++&spdifout {
++	mux {
++		groups = "spdif_out_h";
++	};
++};
++
++&spdifout_a_mute {
++	mux {
++		groups = "GPIOH_4";
++	};
++};
++
++/*
++ * Ethernet: Motorcomm YT8521 on RGMII, the generic PHY driver binds. The PHY gives
++ * the RX clock delay (strapping, as in Android). The reference cali_val 0x80000
++ * adds a second RX delay in the MAC: link up, but no frame is received.
++ * internal_phy stays 2 (external PHY): without it the driver takes the internal
++ * PHY path and the kernel hangs. mc_val 0x1621 from Android crashes this kernel.
++ */
++&ethmac {
++	cali_val = <0>;
++};
++
++/*
++ * CPU frequency: with multi_tables_available the driver asks the BL31 for the
++ * table of the chip, and the BL31 of this box returns no usable index: the OPP
++ * table fails and the CPU stays at the 1512 MHz of the bootloader. Take the
++ * first table (100 to 2004 MHz), the one with the highest voltages of the four.
++ */
++&CPU0 {
++	/delete-property/ multi_tables_available;
++};
++
++&CPU1 {
++	/delete-property/ multi_tables_available;
++};
++
++&CPU2 {
++	/delete-property/ multi_tables_available;
++};
++
++&CPU3 {
++	/delete-property/ multi_tables_available;
++};
+-- 
+2.43.0
+

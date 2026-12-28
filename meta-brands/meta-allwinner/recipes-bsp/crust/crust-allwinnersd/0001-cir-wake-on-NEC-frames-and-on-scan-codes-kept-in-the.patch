@@ -1,0 +1,146 @@
+From 07d37e829a74cc46cadf807fabe2ba15f2bb34e1 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sun, 20 Dec 2026 21:08:09 +0000
+Subject: [PATCH 1/2] cir: wake on NEC frames and on scan codes kept in the RTC
+
+Set-top boxes wake from power off on the power key of their original
+remote and on keys of remotes the user has taught later, as the standby
+firmware of Amlogic SoCs does.
+
+CIR_PROTO_NEC_FRAME compares the whole 32-bit NEC frame (address, its
+inverse or a second address byte, command, inverse command; the byte
+received first in the lowest bits), the frame the IR decoders of Amlogic
+SoCs report. It covers NEC and extended NEC with one format and drops
+frames whose command is not followed by its inverse.
+
+CIR_WAKE_CODES_RTC also wakes on the scan codes in the general purpose
+registers 4 to 7 of the RTC. They keep their value while the board has
+power, so the boot loader or Linux can put the power keys of a taught
+remote there. Registers 2 and 3 stay with the debug steps.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/cir/Kconfig  | 19 +++++++++++++++++++
+ drivers/cir/Makefile |  1 +
+ drivers/cir/cir.c    | 23 ++++++++++++++++++++++-
+ drivers/cir/nec.c    | 11 ++++++++---
+ 4 files changed, 50 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/cir/Kconfig b/drivers/cir/Kconfig
+index e34cad4..8b37764 100644
+--- a/drivers/cir/Kconfig
++++ b/drivers/cir/Kconfig
+@@ -26,6 +26,16 @@ config CIR_PROTO_NECX
+ 	help
+ 		Select this if your remote speaks extended NEC.
+ 
++config CIR_PROTO_NEC_FRAME
++	bool "NEC, 32-bit frame"
++	help
++		Select this if your remote speaks NEC or extended NEC and
++		the scan code for wakeup is the whole frame: the address,
++		its inverse or a second address byte, the command and its
++		inverse, the byte received first in the lowest bits. Frames
++		whose command is not followed by its inverse are ignored.
++		The IR decoders of Amlogic SoCs report this frame.
++
+ config CIR_PROTO_RC6
+ 	bool "RC6"
+ 	help
+@@ -42,6 +52,15 @@ config CIR_WAKE_CODE
+ 
+ 		The default value will work with an RC6 MCE remote controller.
+ 
++config CIR_WAKE_CODES_RTC
++	bool "More scan codes for wakeup in the RTC"
++	help
++		Also wake the system on the scan codes in the general
++		purpose registers 4 to 7 of the RTC, which keep their value
++		while the board has power. The boot loader or Linux puts
++		them there, for example the power key of a remote the user
++		has taught. A register holding 0 is ignored.
++
+ config CIR_CLK_RATE
+ 	int
+ 	default 125000 if CIR_USE_OSC24M # 24 MHz divided by 192
+diff --git a/drivers/cir/Makefile b/drivers/cir/Makefile
+index 85a79a2..9cb6866 100644
+--- a/drivers/cir/Makefile
++++ b/drivers/cir/Makefile
+@@ -7,6 +7,7 @@ obj-y += cir.o
+ 
+ obj-$(CONFIG_CIR_PROTO_NEC)  += nec.o
+ obj-$(CONFIG_CIR_PROTO_NECX) += nec.o
++obj-$(CONFIG_CIR_PROTO_NEC_FRAME) += nec.o
+ obj-$(CONFIG_CIR_PROTO_RC6)  += rc6.o
+ 
+ obj-y += sunxi-cir.o
+diff --git a/drivers/cir/cir.c b/drivers/cir/cir.c
+index 9dd92be..6095c25 100644
+--- a/drivers/cir/cir.c
++++ b/drivers/cir/cir.c
+@@ -5,7 +5,15 @@
+ 
+ #include <cir.h>
+ #include <device.h>
++#include <mmio.h>
++#include <stdbool.h>
+ #include <cir/sunxi-cir.h>
++#include <platform/devices.h>
++
++/* General purpose registers of the RTC; crust uses 2 and 3 for debugging. */
++#define RTC_GP_DATA_REG(n)    (DEV_RTC + 0x0100 + 0x4 * (n))
++#define FIRST_WAKE_CODE_REG   4
++#define LAST_WAKE_CODE_REG    7
+ 
+ const struct device *
+ cir_get(void)
+@@ -16,5 +24,18 @@ cir_get(void)
+ uint32_t
+ cir_poll(const struct device *dev)
+ {
+-	return sunxi_cir_poll(dev) == CONFIG_CIR_WAKE_CODE;
++	uint32_t code = sunxi_cir_poll(dev);
++
++	if (!code)
++		return false;
++	if (code == CONFIG_CIR_WAKE_CODE)
++		return true;
++	if (CONFIG(CIR_WAKE_CODES_RTC)) {
++		for (int i = FIRST_WAKE_CODE_REG; i <= LAST_WAKE_CODE_REG; ++i) {
++			if (mmio_read_32(RTC_GP_DATA_REG(i)) == code)
++				return true;
++		}
++	}
++
++	return false;
+ }
+diff --git a/drivers/cir/nec.c b/drivers/cir/nec.c
+index 92bdd5e..2addd83 100644
+--- a/drivers/cir/nec.c
++++ b/drivers/cir/nec.c
+@@ -84,8 +84,13 @@ cir_decode(struct cir_dec_ctx *ctx)
+ 		if (!EQ_MARGIN(counter, NEC_DATA_M, NEC_HALF_MARGIN))
+ 			break;
+ 		if (ctx->bits == NUM_DATA_BITS) {
+-			/* Would be nice to check if inverted values match. */
+-			if (CONFIG(CIR_PROTO_NECX)) {
++			if (CONFIG(CIR_PROTO_NEC_FRAME)) {
++				/* The command is followed by its inverse. */
++				if ((((ctx->buffer >> 24) ^ (ctx->buffer >> 16)) &
++				     0xff) == 0xff)
++					ret = ctx->buffer;
++			} else if (CONFIG(CIR_PROTO_NECX)) {
++				/* Would be nice to check the inverted values. */
+ 				ret = ((ctx->buffer << 16) & GENMASK(23, 16)) |
+ 				      (ctx->buffer & GENMASK(15, 8)) |
+ 				      ((ctx->buffer >> 16) & GENMASK(7, 0));
+@@ -93,7 +98,7 @@ cir_decode(struct cir_dec_ctx *ctx)
+ 				ret = ((ctx->buffer << 8) & GENMASK(15, 8)) |
+ 				      ((ctx->buffer >> 16) & GENMASK(7, 0));
+ 			}
+-			debug("NEC code %06x", ret);
++			debug("NEC code %08x", ret);
+ 		} else {
+ 			ctx->state = NEC_DATA;
+ 		}

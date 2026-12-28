@@ -1,0 +1,137 @@
+From 3630c290ca2e71d496dc8488ab6ea310491f7eb3 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 28 Dec 2026 11:26:12 +0000
+Subject: [PATCH] arm64: dts: meson-gxl: add the Mecool KI Pro
+
+The Mecool KI Pro (Videostrong K1 Pro) has the S905D of the KII Pro, but
+Gigabit Ethernet with an RTL8211F and an AP6255 for WLAN and Bluetooth:
+with the device tree of the KII Pro it has no Ethernet, which that box
+takes from the PHY in the SoC.
+
+CoreELEC runs it on the p230 reference board and adds the tuner of the
+KIII Pro (gxl_p230_k1_pro, gxm_q200_k3_pro): AVL6862 at 0x14 on I2C B,
+parallel TS on TS input A, demod reset GPIODV_13. The p230 has the pins
+of the q200, the base of the KIII Pro, for Ethernet, WLAN, Bluetooth, the
+SD card and the power key.
+
+Not tested on the box. Taken from the KII Pro and the KIII Pro: the
+Rafael R848 as the tuner, as in the open driver for this wiring on Linux
+3.14 (afl1/dvb_tv-aml), and the LED on GPIOAO_9. The R848 driver attaches
+without asking the chip: no lock at all would point to an R912, which
+the KII Pro with the S905 has ("videostrong,kii-pro-nim").
+
+Upstream-Status: Inappropriate [oe-specific]
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/amlogic/Makefile          |  1 +
+ .../amlogic/meson-gxl-s905d-mecool-ki-pro.dts | 85 +++++++++++++++++++
+ 2 files changed, 86 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-ki-pro.dts
+
+diff --git a/arch/arm64/boot/dts/amlogic/Makefile b/arch/arm64/boot/dts/amlogic/Makefile
+index e4fd118..57e2a2e 100644
+--- a/arch/arm64/boot/dts/amlogic/Makefile
++++ b/arch/arm64/boot/dts/amlogic/Makefile
+@@ -67,6 +67,7 @@ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-libretech-pc.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-amiko-a5-combo.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-beoutq-b9s2x.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-gtmedia-gts.dtb
++dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-mecool-ki-pro.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-mecool-kii-pro.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-p230.dtb
+ dtb-$(CONFIG_ARCH_MESON) += meson-gxl-s905d-p231.dtb
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-ki-pro.dts b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-ki-pro.dts
+new file mode 100644
+index 0000000..b094cb9
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-ki-pro.dts
+@@ -0,0 +1,85 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Mecool KI Pro (Videostrong K1 Pro, S905D, 2 GB DDR4): the p230 reference
++ * board with its Gigabit PHY (RTL8211F), the DVB-S2/T2/C tuner of the Mecool
++ * KII Pro and an AP6255 (BCM43455) for WLAN and Bluetooth. CoreELEC runs the
++ * box on the p230 as well (gxl_p230_k1_pro).
++ */
++
++#include "meson-gxl-s905d-p230.dts"
++
++/ {
++	compatible = "videostrong,gxl-ki-pro", "amlogic,p230",
++		     "amlogic,s905d", "amlogic,meson-gxl";
++	model = "MeCool KI Pro";
++
++	/*
++	 * One two-colour LED, blue while the box runs and red in standby.
++	 * GPIOAO_9 is the pin of the KII Pro and the KIII Pro, not checked on
++	 * a KI Pro.
++	 */
++	front-led {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		blue-gpios = <&gpio_ao GPIOAO_9 GPIO_ACTIVE_HIGH>;
++		off-color = <0xff0000>;
++		/* until Enigma2 sets its own */
++		default-color = <0x0000ff>;
++	};
++
++	/*
++	 * Built-in DVB-S/S2/T/T2/C tuner: Availink AVL6862 at 0x14 on I2C B,
++	 * parallel TS on TS input A, demod reset GPIODV_13; GPIODV_14 (antenna
++	 * power) stays off. CoreELEC has the same wiring for the KI Pro and
++	 * the KIII Pro. The Rafael R848 is taken from these two boxes, not
++	 * checked on a KI Pro.
++	 */
++	dvb-demux {
++		ts0 = "parallel";
++		ts0_control = <0x0>;
++		ts0_invert = <0x0>;
++		pinctrl-names = "p_ts0";
++		pinctrl-0 = <&dvb_p_ts0_pins>;
++
++		frontend {
++			compatible = "videostrong,avl6862-r848";
++			i2c-bus = <&i2c_B>;
++			fec-reset-gpios = <&gpio GPIODV_13 GPIO_ACTIVE_HIGH>;
++		};
++	};
++
++	/*
++	 * 2160p HEVC and VP9 with 10-bit references take up to 500 MiB of
++	 * CMA in Kodi: reserve 640 MiB as on the Mecool KII Pro.
++	 */
++	reserved-memory {
++		linux,cma {
++			size = <0x0 0x28000000>;
++		};
++	};
++};
++
++&i2c_B {
++	status = "okay";
++	pinctrl-0 = <&i2c_b_pins>;
++	pinctrl-names = "default";
++};
++
++&sdio {
++	compatible = "brcm,bcm4329-fmac";
++};
++
++&uart_A {
++	status = "okay";
++	pinctrl-0 = <&uart_a_pins>, <&uart_a_cts_rts_pins>;
++	pinctrl-names = "default";
++	uart-has-rtscts;
++
++	/* Bluetooth of the AP6255 (BCM4345C0), reset on GPIOX_17 */
++	bluetooth {
++		compatible = "brcm,bcm43438-bt";
++		shutdown-gpios = <&gpio GPIOX_17 GPIO_ACTIVE_HIGH>;
++		max-speed = <2000000>;
++		clocks = <&wifi32k>;
++		clock-names = "lpo";
++	};
++};
+-- 
+2.43.0
+

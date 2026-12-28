@@ -1,0 +1,52 @@
+From 40e9f6d507edf2a1c114ad1ebede1eb2190d2221 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 23 Dec 2026 09:53:39 +0000
+Subject: [PATCH 42/42] arm64: dts: allwinner: xtreamz: the deinterlacer past
+ the IOMMU
+
+The video engine of the Mutant XtreamZ bypasses the IOMMU and takes
+contiguous buffers only. Its H.264 encoder also takes the pictures of the
+deinterlacer, when an interlaced service is transcoded. The deinterlacer
+was behind the IOMMU, so its pictures were scattered in memory and the
+encoder could not import them.
+
+Let the deinterlacer (master 1) bypass the IOMMU, too: its buffers then
+come from the same CMA area as those of the video engine. The display
+engine shows contiguous buffers as before.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../boot/dts/allwinner/sun50i-h616-mutant-xtreamz.dts | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h616-mutant-xtreamz.dts b/arch/arm64/boot/dts/allwinner/sun50i-h616-mutant-xtreamz.dts
+index 942410379..00ca82d83 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h616-mutant-xtreamz.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h616-mutant-xtreamz.dts
+@@ -237,11 +237,12 @@ &i2c3 {
+ /*
+  * The video engine (masters 2 and 3) misses the TLB of the IOMMU on every
+  * second access: 10-bit H.265 in 4K went at 39 pictures a second through
+- * it, at 47 to 50 without it. The display engine and the deinterlacer
+- * stay behind the IOMMU.
++ * it, at 47 to 50 without it. The deinterlacer (master 1) goes with it: the
++ * H.264 encoder takes its pictures, which must be contiguous then. The
++ * display engine stays behind the IOMMU.
+  */
+ &iommu {
+-	allwinner,bypass-masters = <0x0c>;
++	allwinner,bypass-masters = <0x0e>;
+ };
+ 
+ /* Android s_cir0 on PH10 */
+@@ -413,3 +414,7 @@ &usbphy {
+ &{/soc/video-codec@1c0e000} {
+ 	/delete-property/ iommus;
+ };
++
++&deinterlace {
++	/delete-property/ iommus;
++};
+-- 
+2.43.0
+

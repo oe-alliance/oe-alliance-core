@@ -1,0 +1,39 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 18 Dec 2026 07:00:00 +0000
+Subject: [PATCH] clk: meson: gxbb: keep the VPU interrupt clock on
+
+vpu_intr (HHI_GCLK_MPEG2 bit 25) gates the interrupts of the VPU, the
+vsync interrupt of the video output among them. meson-drm does not claim
+it; it stays on only because the gate is CLK_IGNORE_UNUSED. The
+deinterlacer enables and disables it around its runtime PM, and its first
+runtime suspend closed the gate: the vsync interrupt stopped, the video
+decoders lost their pacing and the picture froze until the bit was set
+again by hand.
+
+Mark the gate CLK_IS_CRITICAL, as the comment above the gates suggests
+for clocks that must not be turned off.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/clk/meson/gxbb.c
++++ b/drivers/clk/meson/gxbb.c
+@@ -2805,7 +2805,13 @@
+ static GXBB_PCLK(gxbb_dvin,		HHI_GCLK_MPEG2, 12, CLK_IGNORE_UNUSED);
+ static GXBB_PCLK(gxbb_uart2,		HHI_GCLK_MPEG2, 15, CLK_IGNORE_UNUSED);
+ static GXBB_PCLK(gxbb_sar_adc,		HHI_GCLK_MPEG2, 22, CLK_IGNORE_UNUSED);
+-static GXBB_PCLK(gxbb_vpu_intr,		HHI_GCLK_MPEG2, 25, CLK_IGNORE_UNUSED);
++/*
++ * vpu_intr gates the interrupts of the VPU, the vsync interrupt of the video
++ * output among them. meson-drm does not claim it, so the first other user
++ * that disables it (the deinterlacer at runtime suspend) stops the vsync
++ * interrupt and the picture freezes. Keep it on.
++ */
++static GXBB_PCLK(gxbb_vpu_intr,		HHI_GCLK_MPEG2, 25, CLK_IS_CRITICAL);
+ static GXBB_PCLK(gxbb_sec_ahb_ahb3_bridge, HHI_GCLK_MPEG2, 26, CLK_IGNORE_UNUSED);
+ static GXBB_PCLK(gxbb_clk81_a53,	HHI_GCLK_MPEG2, 29, CLK_IGNORE_UNUSED);
+ 
+-- 
+2.43.0
+

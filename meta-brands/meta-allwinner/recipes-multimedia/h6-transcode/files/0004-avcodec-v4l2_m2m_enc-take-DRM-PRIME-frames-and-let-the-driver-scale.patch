@@ -1,0 +1,501 @@
+From fa7d770d00ca8ca8458198ca7e0414d8ac16b230 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 21 Dec 2026 18:03:50 +0000
+Subject: [PATCH] avcodec/v4l2_m2m_enc: take DRM PRIME frames and let the
+ driver scale
+
+DRM PRIME frames, as the V4L2 request decoders and the V4L2 deinterlacer
+give them, go to the encoder as DMA-BUFs: no copy into mmapped buffers.
+The output format and the buffers are set up at the first frame from its
+layout. A decoder that pads its pictures to whole macroblocks hands them
+on as they are, the crop selection leaves the padding out. Each output
+buffer holds a reference to its frame until the driver gives it back,
+and takes the same DMA-BUF again where it can, so the driver need not
+map it anew.
+
+The options out_width and out_height set the size of the coded picture
+where the driver can scale. The codec context then gets the size the
+driver codes and the sample aspect ratio that results, which an H.264
+encoder writes into the VUI.
+
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libavcodec/v4l2_buffers.c |  42 +++++++++
+ libavcodec/v4l2_buffers.h |  16 ++++
+ libavcodec/v4l2_context.c | 174 +++++++++++++++++++++++++++++++++++++-
+ libavcodec/v4l2_context.h |   6 ++
+ libavcodec/v4l2_m2m.h     |   4 +
+ libavcodec/v4l2_m2m_enc.c |  60 +++++++++++--
+ 6 files changed, 295 insertions(+), 7 deletions(-)
+
+diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
+index 7e3c7a4efc..1bae744c40 100644
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -29,6 +29,7 @@
+ #include <poll.h>
+ #include "libavcodec/avcodec.h"
+ #include "libavutil/attributes.h"
++#include "libavutil/hwcontext_drm.h"
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/refstruct.h"
+ #include "v4l2_context.h"
+@@ -438,6 +439,47 @@ int ff_v4l2_buffer_avframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
+     return v4l2_buffer_swframe_to_buf(frame, out);
+ }
+ 
++int ff_v4l2_buffer_drmframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
++{
++    const AVDRMFrameDescriptor *desc = (const AVDRMFrameDescriptor *)frame->data[0];
++    const AVDRMObjectDescriptor *obj = &desc->objects[0];
++    const V4L2Context *ctx = out->context;
++    unsigned int used = V4L2_TYPE_IS_MULTIPLANAR(ctx->type) ?
++                        ctx->format.fmt.pix_mp.plane_fmt[0].sizeimage :
++                        ctx->format.fmt.pix.sizeimage;
++
++    /*
++     * The picture fills the buffer up to the size of the format; a decoder
++     * may keep more after it (the HEVC decoder of Cedrus does), and with a
++     * single plane the driver takes no more than the picture.
++     */
++    if (!used || used > obj->size)
++        used = obj->size;
++
++    av_frame_free(&out->dmabuf_frame);
++    out->dmabuf_frame = av_frame_clone(frame);
++    if (!out->dmabuf_frame)
++        return AVERROR(ENOMEM);
++
++    v4l2_set_pts(out, frame->pts);
++
++    out->buf.memory = V4L2_MEMORY_DMABUF;
++    if (V4L2_TYPE_IS_MULTIPLANAR(out->buf.type)) {
++        memset(&out->planes[0], 0, sizeof(out->planes[0]));
++        out->planes[0].m.fd      = obj->fd;
++        out->planes[0].length    = obj->size;
++        out->planes[0].bytesused = used;
++        out->buf.m.planes = out->planes;
++        out->buf.length   = 1;
++    } else {
++        out->buf.m.fd      = obj->fd;
++        out->buf.length    = obj->size;
++        out->buf.bytesused = used;
++    }
++
++    return 0;
++}
++
+ int ff_v4l2_buffer_buf_to_avframe(AVFrame *frame, V4L2Buffer *avbuf)
+ {
+     int ret;
+diff --git a/libavcodec/v4l2_buffers.h b/libavcodec/v4l2_buffers.h
+index e35b161309..d31e349b44 100644
+--- a/libavcodec/v4l2_buffers.h
++++ b/libavcodec/v4l2_buffers.h
+@@ -66,6 +66,10 @@ typedef struct V4L2Buffer {
+     int flags;
+     enum V4L2Buffer_status status;
+ 
++    /* the DRM PRIME frame whose buffer the driver reads, held until the
++     * output buffer comes back */
++    AVFrame *dmabuf_frame;
++
+ } V4L2Buffer;
+ 
+ /**
+@@ -111,6 +115,18 @@ int ff_v4l2_buffer_avpkt_to_buf(const AVPacket *pkt, V4L2Buffer *out);
+  */
+ int ff_v4l2_buffer_avframe_to_buf(const AVFrame *frame, V4L2Buffer *out);
+ 
++/**
++ * Hands the DMA-BUF of a DRM PRIME frame to an output buffer of a context
++ * that takes DMA-BUFs (V4L2Context.dmabuf). The buffer holds a reference
++ * to the frame until the driver gives it back.
++ *
++ * @param[in] frame A DRM PRIME frame of one object
++ * @param[in] out The V4L2Buffer to fill
++ *
++ * @returns 0 in case of success, a negative AVERROR code otherwise
++ */
++int ff_v4l2_buffer_drmframe_to_buf(const AVFrame *frame, V4L2Buffer *out);
++
+ /**
+  * Initializes a V4L2Buffer
+  *
+diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index be1df3785b..006bab03f7 100644
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -27,6 +27,8 @@
+ #include <unistd.h>
+ #include <fcntl.h>
+ #include <poll.h>
++#include <drm_fourcc.h>
++#include "libavutil/hwcontext_drm.h"
+ #include "libavutil/mem.h"
+ #include "libavcodec/avcodec.h"
+ #include "decode.h"
+@@ -377,7 +379,7 @@ start:
+ 
+ dequeue:
+         memset(&buf, 0, sizeof(buf));
+-        buf.memory = V4L2_MEMORY_MMAP;
++        buf.memory = ctx->dmabuf ? V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP;
+         buf.type = ctx->type;
+         if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
+             memset(planes, 0, sizeof(planes));
+@@ -412,6 +414,8 @@ dequeue:
+         avbuf = &ctx->buffers[buf.index];
+         avbuf->status = V4L2BUF_AVAILABLE;
+         avbuf->buf = buf;
++        if (V4L2_TYPE_IS_OUTPUT(ctx->type))
++            av_frame_free(&avbuf->dmabuf_frame);
+         if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
+             memcpy(avbuf->planes, planes, sizeof(planes));
+             avbuf->buf.m.planes = avbuf->planes;
+@@ -444,7 +448,7 @@ static V4L2Buffer* v4l2_getfree_v4l2buf(V4L2Context *ctx)
+ static int v4l2_release_buffers(V4L2Context* ctx)
+ {
+     struct v4l2_requestbuffers req = {
+-        .memory = V4L2_MEMORY_MMAP,
++        .memory = ctx->dmabuf ? V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP,
+         .type = ctx->type,
+         .count = 0, /* 0 -> unmaps buffers from the driver */
+     };
+@@ -453,6 +457,8 @@ static int v4l2_release_buffers(V4L2Context* ctx)
+     for (i = 0; i < ctx->num_buffers; i++) {
+         V4L2Buffer *buffer = &ctx->buffers[i];
+ 
++        av_frame_free(&buffer->dmabuf_frame);
++
+         for (j = 0; j < buffer->num_planes; j++) {
+             struct V4L2Plane_info *p = &buffer->plane_info[j];
+             if (p->mm_addr && p->length)
+@@ -574,6 +580,142 @@ int ff_v4l2_context_set_status(V4L2Context* ctx, uint32_t cmd)
+     return 0;
+ }
+ 
++/*
++ * Set the format of a context that takes DMA-BUFs from the layout of a
++ * DRM PRIME frame, then request the buffers. The frame is NV12 in one
++ * buffer, the chroma plane after whole rows: the format gets the rows of
++ * the buffer, the crop the rows of the picture.
++ */
++static int v4l2_init_dmabuf(V4L2Context *ctx, const AVFrame *frame)
++{
++    V4L2m2mContext *s = ctx_to_m2mctx(ctx);
++    const AVDRMFrameDescriptor *desc = (const AVDRMFrameDescriptor *)frame->data[0];
++    const AVDRMLayerDescriptor *layer = &desc->layers[0];
++    struct v4l2_selection sel = {
++        .type = V4L2_BUF_TYPE_VIDEO_OUTPUT,
++        .target = V4L2_SEL_TGT_CROP,
++        .r = { 0, 0, frame->width, frame->height },
++    };
++    struct v4l2_requestbuffers req = { 0 };
++    struct v4l2_format *fmt = &ctx->format;
++    int pitch, rows, i;
++
++    if (desc->nb_objects != 1 || desc->nb_layers != 1 ||
++        layer->format != DRM_FORMAT_NV12 || layer->nb_planes != 2 ||
++        desc->objects[0].format_modifier != DRM_FORMAT_MOD_LINEAR ||
++        layer->planes[0].offset || layer->planes[0].pitch <= 0 ||
++        layer->planes[1].pitch != layer->planes[0].pitch ||
++        layer->planes[1].offset % layer->planes[0].pitch ||
++        layer->planes[1].offset / layer->planes[0].pitch < frame->height) {
++        av_log(logger(ctx), AV_LOG_ERROR, "%s takes linear NV12 in one buffer, "
++               "the chroma plane after whole rows\n", ctx->name);
++        return AVERROR(EINVAL);
++    }
++    pitch = layer->planes[0].pitch;
++    rows  = layer->planes[1].offset / pitch;
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
++        fmt->fmt.pix_mp.width       = frame->width;
++        fmt->fmt.pix_mp.height      = rows;
++        fmt->fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12;
++        fmt->fmt.pix_mp.num_planes  = 1;
++        fmt->fmt.pix_mp.plane_fmt[0].bytesperline = pitch;
++        fmt->fmt.pix_mp.plane_fmt[0].sizeimage    = 0;
++    } else {
++        fmt->fmt.pix.width        = frame->width;
++        fmt->fmt.pix.height       = rows;
++        fmt->fmt.pix.pixelformat  = V4L2_PIX_FMT_NV12;
++        fmt->fmt.pix.bytesperline = pitch;
++        fmt->fmt.pix.sizeimage    = 0;
++    }
++    if (ioctl(s->fd, VIDIOC_S_FMT, fmt) < 0) {
++        av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_S_FMT: %s\n", ctx->name, strerror(errno));
++        return AVERROR(errno);
++    }
++    if ((V4L2_TYPE_IS_MULTIPLANAR(ctx->type) ?
++         fmt->fmt.pix_mp.plane_fmt[0].bytesperline : fmt->fmt.pix.bytesperline) != pitch ||
++        v4l2_get_height(fmt) != rows || v4l2_get_width(fmt) != frame->width) {
++        av_log(logger(ctx), AV_LOG_ERROR, "%s does not take %dx%d with %d rows of %d bytes\n",
++               ctx->name, frame->width, frame->height, rows, pitch);
++        return AVERROR(EINVAL);
++    }
++    if (rows != frame->height && ioctl(s->fd, VIDIOC_S_SELECTION, &sel) < 0) {
++        av_log(logger(ctx), AV_LOG_ERROR, "%s crop %dx%d: %s\n", ctx->name,
++               frame->width, frame->height, strerror(errno));
++        return AVERROR(errno);
++    }
++
++    req.count  = ctx->num_buffers;
++    req.memory = V4L2_MEMORY_DMABUF;
++    req.type   = ctx->type;
++    if (ioctl(s->fd, VIDIOC_REQBUFS, &req) < 0) {
++        av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_REQBUFS: %s\n", ctx->name, strerror(errno));
++        return AVERROR(errno);
++    }
++
++    ctx->buffers = av_calloc(req.count, sizeof(*ctx->buffers));
++    if (!ctx->buffers)
++        return AVERROR(ENOMEM);
++    ctx->num_buffers = req.count;
++
++    for (i = 0; i < ctx->num_buffers; i++) {
++        V4L2Buffer *avbuf = &ctx->buffers[i];
++
++        avbuf->context    = ctx;
++        avbuf->buf.memory = V4L2_MEMORY_DMABUF;
++        avbuf->buf.type   = ctx->type;
++        avbuf->buf.index  = i;
++        avbuf->num_planes = 1;
++        avbuf->plane_info[0].bytesperline = pitch;
++        avbuf->status     = V4L2BUF_AVAILABLE;
++        if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
++            avbuf->buf.m.planes = avbuf->planes;
++            avbuf->buf.length   = 1;
++            avbuf->planes[0].m.fd = -1;
++        } else
++            avbuf->buf.m.fd = -1;
++    }
++
++    av_log(logger(ctx), AV_LOG_VERBOSE, "%s: %d DMA-BUF buffers for %dx%d, %d rows of %d bytes\n",
++           ctx->name, ctx->num_buffers, frame->width, frame->height, rows, pitch);
++
++    return 0;
++}
++
++/* The buffers keep the size and the layout of the first frame. */
++static int v4l2_dmabuf_layout_kept(V4L2Context *ctx, const AVFrame *frame)
++{
++    const AVDRMFrameDescriptor *desc = (const AVDRMFrameDescriptor *)frame->data[0];
++    const AVDRMLayerDescriptor *layer = &desc->layers[0];
++    int pitch = ctx->buffers[0].plane_info[0].bytesperline;
++
++    return frame->width == v4l2_get_width(&ctx->format) &&
++           desc->nb_objects == 1 && layer->nb_planes == 2 &&
++           layer->planes[0].offset == 0 && layer->planes[0].pitch == pitch &&
++           layer->planes[1].offset == (ptrdiff_t)pitch * v4l2_get_height(&ctx->format);
++}
++
++/*
++ * A free buffer for the DMA-BUF of a frame: the one that took it last if
++ * it is free, so the driver need not map it again.
++ */
++static V4L2Buffer *v4l2_getfree_dmabuf(V4L2Context *ctx, const AVFrame *frame)
++{
++    const AVDRMFrameDescriptor *desc = (const AVDRMFrameDescriptor *)frame->data[0];
++    V4L2Buffer *avbuf = v4l2_getfree_v4l2buf(ctx);
++    int i;
++
++    for (i = 0; avbuf && i < ctx->num_buffers; i++) {
++        V4L2Buffer *b = &ctx->buffers[i];
++        int fd = V4L2_TYPE_IS_MULTIPLANAR(ctx->type) ? b->planes[0].m.fd : b->buf.m.fd;
++
++        if (b->status == V4L2BUF_AVAILABLE && fd == desc->objects[0].fd)
++            return b;
++    }
++
++    return avbuf;
++}
++
+ int ff_v4l2_context_enqueue_frame(V4L2Context* ctx, const AVFrame* frame)
+ {
+     V4L2m2mContext *s = ctx_to_m2mctx(ctx);
+@@ -588,6 +730,30 @@ int ff_v4l2_context_enqueue_frame(V4L2Context* ctx, const AVFrame* frame)
+         return 0;
+     }
+ 
++    if (ctx->dmabuf) {
++        if (frame->format != AV_PIX_FMT_DRM_PRIME) {
++            av_log(logger(ctx), AV_LOG_ERROR, "%s takes DRM PRIME frames only\n", ctx->name);
++            return AVERROR(EINVAL);
++        }
++        if (!ctx->buffers) {
++            ret = v4l2_init_dmabuf(ctx, frame);
++            if (ret)
++                return ret;
++        } else if (!v4l2_dmabuf_layout_kept(ctx, frame)) {
++            av_log(logger(ctx), AV_LOG_ERROR, "%s: the layout of the frames changed\n", ctx->name);
++            return AVERROR(EINVAL);
++        }
++        avbuf = v4l2_getfree_dmabuf(ctx, frame);
++        if (!avbuf)
++            return AVERROR(EAGAIN);
++
++        ret = ff_v4l2_buffer_drmframe_to_buf(frame, avbuf);
++        if (ret)
++            return ret;
++
++        return ff_v4l2_buffer_enqueue(avbuf);
++    }
++
+     avbuf = v4l2_getfree_v4l2buf(ctx);
+     if (!avbuf)
+         return AVERROR(EAGAIN);
+@@ -725,6 +891,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+     if (ret)
+         av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_G_FMT failed\n", ctx->name);
+ 
++    /* the buffers follow the layout of the first frame */
++    if (ctx->dmabuf)
++        return 0;
++
+     memset(&req, 0, sizeof(req));
+     req.count = ctx->num_buffers;
+     req.memory = V4L2_MEMORY_MMAP;
+diff --git a/libavcodec/v4l2_context.h b/libavcodec/v4l2_context.h
+index fdd5cf5284..5f2c083956 100644
+--- a/libavcodec/v4l2_context.h
++++ b/libavcodec/v4l2_context.h
+@@ -93,6 +93,12 @@ typedef struct V4L2Context {
+      */
+     int done;
+ 
++    /**
++     * The output buffers take the DMA-BUFs of DRM PRIME frames. The format
++     * and the buffers are set up at the first frame, from its layout.
++     */
++    int dmabuf;
++
+ } V4L2Context;
+ 
+ /**
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index 4ba33dc335..df41fec961 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -75,6 +75,10 @@ typedef struct V4L2m2mPriv {
+ 
+     int num_output_buffers;
+     int num_capture_buffers;
++
++    /* encoder: size of the coded picture, when the driver scales */
++    int out_width;
++    int out_height;
+ } V4L2m2mPriv;
+ 
+ /**
+diff --git a/libavcodec/v4l2_m2m_enc.c b/libavcodec/v4l2_m2m_enc.c
+index 247cf59433..77bc1d7a2d 100644
+--- a/libavcodec/v4l2_m2m_enc.c
++++ b/libavcodec/v4l2_m2m_enc.c
+@@ -29,6 +29,7 @@
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/pixfmt.h"
+ #include "libavutil/opt.h"
++#include "libavutil/rational.h"
+ #include "codec_internal.h"
+ #include "profiles.h"
+ #include "v4l2_context.h"
+@@ -213,6 +214,16 @@ static int v4l2_prepare_encoder(V4L2m2mContext *s)
+             else
+                 v4l2_set_ext_ctrl(s, MPEG_CID(H264_PROFILE), val, "h264 profile", 1);
+         }
++        if (avctx->sample_aspect_ratio.num > 0 && avctx->sample_aspect_ratio.den > 0 &&
++            avctx->sample_aspect_ratio.num != avctx->sample_aspect_ratio.den) {
++            v4l2_set_ext_ctrl(s, MPEG_CID(H264_VUI_SAR_ENABLE), 1, "vui sar", 0);
++            v4l2_set_ext_ctrl(s, MPEG_CID(H264_VUI_SAR_IDC),
++                              MPEG_VIDEO(H264_VUI_SAR_IDC_EXTENDED), "vui sar idc", 0);
++            v4l2_set_ext_ctrl(s, MPEG_CID(H264_VUI_EXT_SAR_WIDTH),
++                              avctx->sample_aspect_ratio.num, "vui sar width", 0);
++            v4l2_set_ext_ctrl(s, MPEG_CID(H264_VUI_EXT_SAR_HEIGHT),
++                              avctx->sample_aspect_ratio.den, "vui sar height", 0);
++        }
+         qmin_cid = MPEG_CID(H264_MIN_QP);
+         qmax_cid = MPEG_CID(H264_MAX_QP);
+         qmin = 0;
+@@ -373,13 +384,21 @@ static av_cold int v4l2_encode_init(AVCodecContext *avctx)
+     capture = &s->capture;
+     output  = &s->output;
+ 
+-    /* common settings output/capture */
+-    output->height = capture->height = avctx->height;
+-    output->width = capture->width = avctx->width;
++    /* the frames, and the coded picture, which a driver that scales may
++     * make of another size */
++    output->height = avctx->height;
++    output->width  = avctx->width;
++    capture->width  = priv->out_width  ? priv->out_width  : avctx->width;
++    capture->height = priv->out_height ? priv->out_height : avctx->height;
+ 
+-    /* output context */
++    /* output context: DRM PRIME frames go to the driver as DMA-BUFs */
+     output->av_codec_id = AV_CODEC_ID_RAWVIDEO;
+     output->av_pix_fmt = avctx->pix_fmt;
++    if (avctx->pix_fmt == AV_PIX_FMT_DRM_PRIME) {
++        output->av_pix_fmt = avctx->sw_pix_fmt != AV_PIX_FMT_NONE ?
++                             avctx->sw_pix_fmt : AV_PIX_FMT_NV12;
++        output->dmabuf = 1;
++    }
+ 
+     /* capture context */
+     capture->av_codec_id = avctx->codec_id;
+@@ -398,12 +417,39 @@ static av_cold int v4l2_encode_init(AVCodecContext *avctx)
+         v4l2_fmt_output = output->format.fmt.pix.pixelformat;
+ 
+     pix_fmt_output = ff_v4l2_format_v4l2_to_avfmt(v4l2_fmt_output, AV_CODEC_ID_RAWVIDEO);
+-    if (pix_fmt_output != avctx->pix_fmt) {
++    if (pix_fmt_output != output->av_pix_fmt) {
+         const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(pix_fmt_output);
+         av_log(avctx, AV_LOG_ERROR, "Encoder requires %s pixel format.\n", desc->name);
+         return AVERROR(EINVAL);
+     }
+ 
++    /* the size the driver codes, and the pixel aspect it makes */
++    if (priv->out_width || priv->out_height) {
++        int w = V4L2_TYPE_IS_MULTIPLANAR(capture->type) ?
++                capture->format.fmt.pix_mp.width : capture->format.fmt.pix.width;
++        int h = V4L2_TYPE_IS_MULTIPLANAR(capture->type) ?
++                capture->format.fmt.pix_mp.height : capture->format.fmt.pix.height;
++
++        if (w <= 0 || h <= 0) {
++            av_log(avctx, AV_LOG_ERROR, "driver gives no picture size\n");
++            return AVERROR(EINVAL);
++        }
++        if (w != avctx->width || h != avctx->height) {
++            AVRational sar = avctx->sample_aspect_ratio;
++
++            if (sar.num <= 0 || sar.den <= 0)
++                sar = (AVRational){ 1, 1 };
++            av_reduce(&avctx->sample_aspect_ratio.num, &avctx->sample_aspect_ratio.den,
++                      (int64_t)sar.num * avctx->width * h,
++                      (int64_t)sar.den * avctx->height * w, 65535);
++            av_log(avctx, AV_LOG_VERBOSE, "driver scales %dx%d to %dx%d, sample aspect %d:%d\n",
++                   avctx->width, avctx->height, w, h,
++                   avctx->sample_aspect_ratio.num, avctx->sample_aspect_ratio.den);
++            avctx->width  = w;
++            avctx->height = h;
++        }
++    }
++
+     return v4l2_prepare_encoder(s);
+ }
+ 
+@@ -428,6 +474,10 @@ static const AVOption mpeg4_options[] = {
+ 
+ static const AVOption options[] = {
+     V4L_M2M_CAPTURE_OPTS,
++    { "out_width", "Width of the coded picture, if the driver scales (0: the frame width)",
++        OFFSET(out_width), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 16384, FLAGS },
++    { "out_height", "Height of the coded picture, if the driver scales (0: the frame height)",
++        OFFSET(out_height), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 16384, FLAGS },
+     { NULL },
+ };
+ 
+-- 
+2.43.0
+

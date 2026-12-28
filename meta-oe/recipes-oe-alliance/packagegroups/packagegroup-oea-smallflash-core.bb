@@ -68,6 +68,8 @@ RRECOMMENDS:${PN} = "\
     ${GST_BAD_OPUS} \
     "
 
+RRECOMMENDS:${PN}:remove:openvix = "enigma2-plugin-systemplugins-servicehisilicon"
+
 GST_BASE_RDEPS = "\
     gstreamer1.0-plugins-base-alsa \
     gstreamer1.0-plugins-base-app \
