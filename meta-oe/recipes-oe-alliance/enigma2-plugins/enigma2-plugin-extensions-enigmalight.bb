@@ -1,163 +1,77 @@
-DESCRIPTION = "An Ambilight clone for broadcom based linux receivers."
-HOMEPAGE = "https://github.com/oe-mirrors/enigmalight"
+DESCRIPTION = "Ambient light behind the TV, in the colors of the picture"
+HOMEPAGE = "https://github.com/oe-alliance-plugins/EnigmaLight"
 LICENSE = "GPL-3.0-only"
-LIC_FILES_CHKSUM = "file://LICENSE;md5=156f94b2a67a05ad45ff99bec65b2c81"
-
-DEPENDS = "libusb1"
-RRECOMMENDS:${PN} = "python3-cheetah libusb1 kernel-module-cdc-acm kernel-module-ftdi-sio kernel-module-usbserial kernel-module-ch341"
-
-inherit gitpkgv
-SRCREV = "${AUTOREV}"
-PV = "1.42+git"
-PKGV = "1.42+git${GITPKGV}"
-PR = "r12"
-
-SRC_URI = "git://github.com/oe-mirrors/enigmalight.git;protocol=https;branch=python3"
-
-inherit autotools-brokensep pkgconfig
-
-do_install:append() {
-    cd ${S}
-    install -d ${D}${libdir}/enigma2/python/Plugins/Extensions
-    cp -R ${S}/python/plugin/EnigmaLight ${D}${libdir}/enigma2/python/Plugins/Extensions
-
-    install -d ${D}/home/elight-addons
-    cp -R ${S}/elight-addons/config_samples ${D}/home/elight-addons
-
-    install -d ${D}/home/elight-addons/profiles_empty
-    cp ${S}/python/plugin/EnigmaLight/profiles/* ${D}/home/elight-addons/profiles_empty
-
-    install -d ${D}/home/elight-addons/wifilight
-    cp -R ${S}/elight-addons/wifilight ${D}/home/elight-addons/
-    cp -R ${S}/elight-addons/config_samples ${D}/home/elight-addons/wifilight
-}
+LIC_FILES_CHKSUM = "file://../LICENSE.txt;md5=1ebbd3e34237af26da5dc08a4e440464"
 
 require conf/python/python3-compileall.inc
 
-FILES:${PN} += "${libdir}/enigma2/python/Plugins/Extensions/EnigmaLight/ \
-                /home/elight-addons"
+DEPENDS = "autoconf-native automake-native libtool-native pkgconfig-native libusb1"
 
-pkg_preinst:${PN}() {
-#/bin/sh
+RDEPENDS:${PN} = "python3-core python3-crypt python3-ctypes python3-json python3-netclient python3-threading python3-twisted-web"
+# grab delivers the picture, the modules are for the controllers at USB
+RRECOMMENDS:${PN} = "aio-grab kernel-module-cdc-acm kernel-module-ch341 kernel-module-cp210x kernel-module-ftdi-sio kernel-module-pl2303 kernel-module-usbserial"
 
-FILE=/etc/enigmalight.conf
-FILE2=/usr/lib/enigma2/python/Plugins/Extensions/EnigmaLight/profiles/custom_0.profile
+inherit gittag
 
-mkdir -p /home/elight-addons > /dev/null
-mkdir -p /home/elight-addons/profiles > /dev/null
+S = "${UNPACKDIR}/${BP}/src"
 
-echo ""
-echo "Check if enigmalight is running..."
-echo ""
+SRCREV = "${AUTOREV}"
+PV = "git"
+PKGV = "V${GITPKGVTAG}"
 
-EPID=`pidof enigmalight|head -n1`
+inherit setuptools3-openplugins pkgconfig
 
-if [ ${EPID} ]; then
-	echo "enigmalight: running with PID ${EPID}, Exit..."
-	kill -9 ${EPID} 2>/dev/null
-else
-	echo "enigmalight: not running"
-fi
+SRC_URI = "git://github.com/oe-alliance-plugins/EnigmaLight.git;protocol=https;branch=main"
 
-rm -rf /usr/bin/enigmalight 2>/dev/null
-rm -rf /usr/bin/elighttalk 2>/dev/null
-rm -rf /usr/bin/elightprefix 2>/dev/null
+FILES:${PN} += "${bindir} /home/elight-addons"
 
-echo "Checking for $FILE..."
-if [ -f $FILE ]; then
-	echo "File $FILE exists"
-	cp -f /etc/enigmalight.conf /home/elight-addons/enigmalight.conf
-	echo "Backup created in /home/elight-addons"
-else
-   echo "File $FILE does not exist in /etc/"
-fi
-
-echo "Create backups from profiles..."
-if [ -f $FILE2 ]; then
-	echo "Profiles found, backup created in /home/elight-addons/profiles"
-	cp -f /usr/lib/enigma2/python/Plugins/Extensions/EnigmaLight/profiles/*.profile /home/elight-addons/profiles/
-else
-	echo "No profiles found..."
-fi
-
-echo "Checking for an older version of EnigmaLight..."
-if [ -d /usr/lib/enigma2/python/Plugins/Extensions/EnigmaLight ]
-then
-	rm -rf /usr/lib/enigma2/python/Plugins/Extensions/EnigmaLight > /dev/null 2>&1
-	echo "An older version of EnigmaLight was found and removed"
-else
-	echo "EnigmaLight was not found in the system"
-	echo "Proceeding to installation..."
-fi
+do_configure:append() {
+    cd ${S}
+    autoreconf -fi
+    ./configure \
+        --build=${BUILD_SYS} \
+        --host=${HOST_SYS} \
+        --target=${TARGET_SYS} \
+        --prefix=${prefix} \
+        --exec_prefix=${exec_prefix} \
+        --bindir=${bindir} \
+        --sbindir=${sbindir} \
+        --libdir=${libdir} \
+        --includedir=${includedir}
 }
 
-pkg_postinst:${PN}() {
+do_compile:append() {
+    oe_runmake -C ${S}
+}
+
+do_install:append() {
+    oe_runmake -C ${S} DESTDIR=${D} install
+}
+
+pkg_preinst:${PN}() {
 #!/bin/sh
-
-FILE=/home/elight-addons/enigmalight.conf
-FILE2=/home/elight-addons/profiles/custom_0.profile
-
-if [ -f $FILE ];
-then
-   mv /home/elight-addons/enigmalight.conf /etc/enigmalight.conf
-   echo "- Config enigmalight.conf restored from backup..."
-fi
-
-if [ -f $FILE2 ];
-then
-   cd /
-   rm -rf /usr/lib/enigma2/python/Plugins/Extensions/EnigmaLight/profiles/*.profile 1>/dev/null
-   cp -r /home/elight-addons/profiles /usr/lib/enigma2/python/Plugins/Extensions/EnigmaLight 1>/dev/null
-   echo "- Profiles restored from backup..."
-else
-   cd /
-   mkdir -p /usr/lib/enigma2/python/Plugins/Extensions/EnigmaLight/profiles/ 1>/dev/null
-   cp -f /home/elight-addons/profiles_empty/*.profile /usr/lib/enigma2/python/Plugins/Extensions/EnigmaLight/profiles/ 1>/dev/null
-   echo "- Added profiles..."
-fi
-
-echo ">>> Configuring EnigmaLight..."
-
-sleep 1
-echo
-echo
-echo "####################  EnigmaLight installed... ####################"
-echo
-echo "                  You can now use the Plugin."
-echo "          Please RESTART Enigma2 to activate the GUI."
-echo "         don't forget to create a configuration file :)"
-echo
-echo
-echo ">>> For samplefiles look in /home/elight-addons/config_samples <<<"
-echo
-echo "###################################################################"
-echo
+[ -n "$D" ] && exit 0
+killall -9 enigmalight 2>/dev/null || true
+# The packages 1.42+git kept the own color profiles in the folder of the plugin
+OLD=${libdir}/enigma2/python/Plugins/Extensions/EnigmaLight/profiles
+OWN=/etc/enigma2/enigmalight
+for FILE in $OLD/custom_*.profile; do
+    [ -f "$FILE" ] || continue
+    NAME=$(basename "$FILE")
+    if [ ! -f "$OWN/$NAME" ] && ! cmp -s "$FILE" "/home/elight-addons/profiles_empty/$NAME"; then
+        mkdir -p $OWN
+        cp "$FILE" "$OWN/$NAME"
+    fi
+done
+exit 0
 }
 
 pkg_postrm:${PN}() {
-
 #!/bin/sh
-echo ""
-echo "Check if enigmalight is running..."
-echo ""
-DPID=`pidof enigmalight|head -n1`
-
-if [ ${DPID} ]; then
-	echo "enigmalight: running with PID ${DPID}, Exit..."
-	kill -9 ${DPID} 2>/dev/null
-else
-	echo "enigmalight: not running"
-fi
-
-echo ""
-
-rm -rf /usr/bin/enigmalight 2>/dev/null
-rm -rf /usr/bin/elighttalk 2>/dev/null
-rm -rf /usr/bin/elightprefix 2>/dev/null
-rm -rf /usr/lib/enigma2/python/Plugins/Extensions/EnigmaLight 2>/dev/null
-rm -rf /home/elight-addons 2>/dev/null
-
-echo ""
+[ -n "$D" ] && exit 0
+[ "$1" = "upgrade" ] && exit 0
+killall -9 enigmalight 2>/dev/null || true
+rm -rf ${libdir}/enigma2/python/Plugins/Extensions/EnigmaLight
+rm -rf /home/elight-addons
+exit 0
 }
-
-do_populate_sysroot[noexec] = "1"
