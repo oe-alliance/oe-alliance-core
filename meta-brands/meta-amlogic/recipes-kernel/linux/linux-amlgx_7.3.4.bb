@@ -15,7 +15,8 @@ COMPATIBLE_MACHINE = "^amlgx$"
 #     about 2 s faster (0028)
 # r2: GTMedia GTS (cxd2841er + AV2018) and beoutQ B9S2X (M88RS6060), device trees (0029-0032)
 # r4: SEN5 SH6B5A with its pins, Ferguson Ariva 4K (0034), Magicsee C400 Plus (0035)
-PR = "r6"
+# r7: Mecool KI Pro (0047)
+PR = "r7"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -140,6 +141,7 @@ SRC_URI += "file://patches/4-amlgx/0001-drm-meson-e2osd-box-model-for-boards-wit
             file://patches/4-amlgx/0044-media-meson-di-GX-switch-the-clock-of-the-deinterlacer-on.patch \
             file://patches/4-amlgx/0045-media-meson-amvdec-hevc-skip-a-damaged-picture-and-g.patch \
             file://patches/4-amlgx/0046-usb-dwc2-Amlogic-serve-the-interrupt-on-the-last-CPU.patch \
+            file://patches/4-amlgx/0047-arm64-dts-meson-gxl-add-the-Mecool-KI-Pro.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"
