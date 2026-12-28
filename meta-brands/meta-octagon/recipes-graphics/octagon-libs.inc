@@ -8,7 +8,7 @@ PACKAGE_ARCH = "${MACHINEBUILD}"
 RDEPENDS:${PN} = "curl"
 
 PV = "${SRCDATE}"
-PR = "r1"
+PR = "r2"
 
 inherit lib_package
 
@@ -30,6 +30,15 @@ do_compile() {
 do_install() {
 	install -d ${D}${libdir}
 	install -m 0755 ${S}/*.so ${D}${libdir}/
+
+	# the FFPlayer of enigma2 (TrueHD passthrough) looks in ${libdir}/hisilicon,
+	# where the other HiSilicon brands have these libraries
+	install -d ${D}${libdir}/hisilicon
+	for lib in libhi_common.so libhi_msp.so libHA.AUDIO.TRUEHDPASSTHROUGH.decode.so; do
+		if [ -e ${D}${libdir}/$lib ]; then
+			ln -sf ../$lib ${D}${libdir}/hisilicon/$lib
+		fi
+	done
 }
 
 do_package_qa() {
