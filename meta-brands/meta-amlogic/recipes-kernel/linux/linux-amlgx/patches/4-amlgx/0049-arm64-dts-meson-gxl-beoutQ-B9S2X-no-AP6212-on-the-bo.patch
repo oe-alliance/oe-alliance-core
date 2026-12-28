@@ -1,0 +1,54 @@
+From 0c6810f3ef37422aa9c49d6ad7ed8b1509265165 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 28 Dec 2026 12:42:52 +0000
+Subject: [PATCH 49/49] arm64: dts: meson-gxl: beoutQ B9S2X: no AP6212 on the
+ board
+
+The box has a Realtek RTL8189 on SDIO, not the AP6212 of the GTMedia
+GTS: remove the Bluetooth node.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../amlogic/meson-gxl-s905d-beoutq-b9s2x.dts  | 22 +++----------------
+ 1 file changed, 3 insertions(+), 19 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-beoutq-b9s2x.dts b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-beoutq-b9s2x.dts
+index 18774afdb..2026828bd 100644
+--- a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-beoutq-b9s2x.dts
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-beoutq-b9s2x.dts
+@@ -1,9 +1,9 @@
+ // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+ /*
+  * beoutQ B9S2X (S905D): the p231 reference board with a Montage M88RS6060
+- * (demodulator, tuner and LNB control) on I2C B, a blue power LED and an
+- * AP6212 (BCM43430) for WLAN and Bluetooth. Pins as in the device tree of
+- * the build that runs on the box.
++ * (demodulator, tuner and LNB control) on I2C B, a blue power LED and a
++ * Realtek RTL8189 on SDIO for WLAN (no Bluetooth). Pins as in the device
++ * tree of the build that runs on the box.
+  */
+ 
+ #include <dt-bindings/leds/common.h>
+@@ -49,19 +49,3 @@ &i2c_B {
+ 	pinctrl-0 = <&i2c_b_pins>;
+ 	pinctrl-names = "default";
+ };
+-
+-&uart_A {
+-	status = "okay";
+-	pinctrl-0 = <&uart_a_pins>, <&uart_a_cts_rts_pins>;
+-	pinctrl-names = "default";
+-	uart-has-rtscts;
+-
+-	/* Bluetooth of the AP6212 (BCM43430), reset on GPIOX_17 */
+-	bluetooth {
+-		compatible = "brcm,bcm43438-bt";
+-		shutdown-gpios = <&gpio GPIOX_17 GPIO_ACTIVE_HIGH>;
+-		max-speed = <2000000>;
+-		clocks = <&wifi32k>;
+-		clock-names = "lpo";
+-	};
+-};
+-- 
+2.43.0
+

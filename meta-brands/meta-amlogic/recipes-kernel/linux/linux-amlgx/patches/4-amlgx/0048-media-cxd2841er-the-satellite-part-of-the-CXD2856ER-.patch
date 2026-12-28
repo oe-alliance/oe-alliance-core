@@ -1,0 +1,456 @@
+From 90d407e380a658bf8058e831ae5cbbc7f95d7cf8 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Mon, 28 Dec 2026 12:42:52 +0000
+Subject: [PATCH 48/49] media: cxd2841er: the satellite part of the CXD2856ER,
+ GTMedia GTS
+
+The Sony demodulator of the GTMedia GTS reports the chip ID 0x90: it is
+a CXD2856ER (the ID in the cxd2878 driver), which cxd2841er refused.
+
+Its power-up, clocks and ADC differ from the CXD2841ER. They are taken
+from the ISDB-S path of px4_drv (github.com/nns779/px4_drv, GPL-2.0) and
+from the cxd2878 driver; the satellite demodulator behind them has the
+registers of the CXD2841ER (mode, symbol rate, lock, C/N). SLV-T and the
+tuner behind the repeater answer after the power-up only, so it runs in
+the attach function already.
+
+Not known for sure: the crystal (24 MHz by default, module parameter
+cxd2856_xtal) and the DVB-S/S2 demodulator parameters (those of the
+CXD2841ER, cxd2856_s2_params=0 leaves the ones of the chip). The carrier
+offset is not used on this chip, its scale is not known.
+
+DVB-S and DVB-S2 are two demod modes, which were set when leaving sleep
+only: go through sleep when the delivery system changes. This is for
+every chip of the driver.
+
+meson-demux names the chip it found and lists the I2C devices when the
+AV2018 does not answer.
+
+Compile tested only.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../amlogic/meson-gxl-s905d-gtmedia-gts.dts   |   4 +-
+ drivers/media/dvb-frontends/cxd2841er.c       | 227 ++++++++++++++++--
+ drivers/media/dvb-frontends/cxd2841er_priv.h  |   1 +
+ .../platform/amlogic/meson-demux/aml_dvb.c    |  18 +-
+ 4 files changed, 220 insertions(+), 30 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-gtmedia-gts.dts b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-gtmedia-gts.dts
+index f731a2a65..96e761490 100644
+--- a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-gtmedia-gts.dts
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-gtmedia-gts.dts
+@@ -1,8 +1,8 @@
+ // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+ /*
+  * GTMedia GTS (S905D, DVB-S/S2 only): the p231 reference board with a Sony
+- * demodulator and an Airoha AV2018 on I2C B, an FD650 front display and an
+- * AP6212 (BCM43430) for WLAN and Bluetooth. Pins as in the vendor device
++ * CXD2856ER and an Airoha AV2018 on I2C B, an FD650 front display and an
++ * AP6212 (BCM43430 A0) for WLAN and Bluetooth. Pins as in the vendor device
+  * tree of the box (gxl_p231_1g, gxl_p231_2g).
+  */
+ 
+diff --git a/drivers/media/dvb-frontends/cxd2841er.c b/drivers/media/dvb-frontends/cxd2841er.c
+index 593107f42..ab35df12a 100644
+--- a/drivers/media/dvb-frontends/cxd2841er.c
++++ b/drivers/media/dvb-frontends/cxd2841er.c
+@@ -41,6 +41,19 @@ enum sony_dvbc_constellation_t {
+ 	SONY_DVBC_CONSTELLATION_256QAM
+ };
+ 
++/*
++ * CXD2856ER (satellite only): the crystal can not be read from the chip, and
++ * the DVB-S/S2 demodulator parameters are the ones of the CXD2841ER.
++ */
++static int cxd2856_xtal = 1;
++module_param(cxd2856_xtal, int, 0644);
++MODULE_PARM_DESC(cxd2856_xtal,
++		 "CXD2856ER crystal: 0 16 MHz, 1 24 MHz (default), 2 32 MHz");
++static bool cxd2856_s2_params = true;
++module_param(cxd2856_s2_params, bool, 0644);
++MODULE_PARM_DESC(cxd2856_s2_params,
++		 "CXD2856ER: write the DVB-S/S2 parameters of the CXD2841ER (default on)");
++
+ enum cxd2841er_state {
+ 	STATE_SHUTDOWN = 0,
+ 	STATE_SLEEP_S,
+@@ -61,6 +74,7 @@ struct cxd2841er_priv {
+ 	enum fe_caps caps;
+ 	u32				flags;
+ 	unsigned long			stats_time;
++	u8				chip_id;
+ };
+ 
+ static const struct cxd2841er_cnr_data s_cn_data[] = {
+@@ -378,6 +392,151 @@ static int cxd2841er_dvbs2_set_symbol_rate(struct cxd2841er_priv *priv,
+ static void cxd2841er_set_ts_clock_mode(struct cxd2841er_priv *priv,
+ 					u8 system);
+ 
++/* the DVB-S/S2 demodulator parameters, the same for every tune */
++static void cxd2841er_write_s2_params(struct cxd2841er_priv *priv)
++{
++	static const u8 ab98[] = { 0x07, 0x3b, 0x08, 0xc5 };
++	static const u8 aba8[] = { 0x05, 0x80, 0x0a, 0x80 };
++	static const u8 abc3[] = { 0x0c, 0xcc };
++
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0xa3);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0xac, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0xab);
++	cxd2841er_write_regs(priv, I2C_SLVT, 0x98, ab98, sizeof(ab98));
++	cxd2841er_write_regs(priv, I2C_SLVT, 0xa8, aba8, sizeof(aba8));
++	cxd2841er_write_regs(priv, I2C_SLVT, 0xc3, abc3, sizeof(abc3));
++}
++
++/*
++ * CXD2856ER: power-up, clocks and ADC differ from the CXD2841ER, they are the
++ * ones of the ISDB-S path of px4_drv (github.com/nns779/px4_drv, GPL-2.0) and
++ * of the CXD2878 family. The satellite demodulator behind them has the
++ * registers of the CXD2841ER: mode, symbol rate, lock and C/N.
++ */
++static int cxd2856er_shutdown_to_sleep_s(struct cxd2841er_priv *priv)
++{
++	u8 id = 0;
++
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x00, 0x00);
++	/* reset, ADC off, no demod mode */
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x10, 0x01);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x18, 0x01);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x28, 0x13);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x17, 0x01);
++	/* crystal oscillator and clock mode */
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x1d, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x14, clamp(cxd2856_xtal, 0, 2));
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x1c, 0x03);
++	usleep_range(4000, 5000);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x50, 0x00);
++	usleep_range(1000, 2000);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x10, 0x00);
++	usleep_range(1000, 2000);
++	/* the I2C bus of the tuner */
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x00, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x1a, 0x01);
++	usleep_range(2000, 3000);
++
++	/* SLV-T answers from here on only */
++	if (cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0x00) ||
++	    cxd2841er_read_reg(priv, I2C_SLVT, 0xfd, &id)) {
++		dev_err(&priv->i2c->dev,
++			"%s(): the CXD2856ER does not start (cxd2856_xtal=%d)\n",
++			__func__, cxd2856_xtal);
++		return -EIO;
++	}
++	/* TS output: serial or parallel */
++	cxd2841er_set_reg_bits(priv, I2C_SLVT, 0xc4,
++		((priv->flags & CXD2841ER_TS_SERIAL) ? 0x80 : 0x00), 0x80);
++	/* enable DSQOUT and DSQIN */
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x80, 0x1f);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x9c, 0x40);
++	priv->state = STATE_SLEEP_S;
++	return 0;
++}
++
++static void cxd2856er_set_ts_clock_mode(struct cxd2841er_priv *priv)
++{
++	bool serial = priv->flags & CXD2841ER_TS_SERIAL;
++
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0x00);
++	/* TS rate control on, TS input on */
++	cxd2841er_set_reg_bits(priv, I2C_SLVT, 0xd3, 0x00, 0x01);
++	cxd2841er_set_reg_bits(priv, I2C_SLVT, 0xde, 0x00, 0x01);
++	cxd2841er_set_reg_bits(priv, I2C_SLVT, 0xda, 0x00, 0x01);
++	if (serial) {
++		cxd2841er_set_reg_bits(priv, I2C_SLVT, 0xc4, 0x01, 0x03);
++		cxd2841er_set_reg_bits(priv, I2C_SLVT, 0xd1, 0x01, 0x03);
++	}
++	cxd2841er_write_reg(priv, I2C_SLVT, 0xd9, 0x08);
++	/* TS interface clock: off, select, on */
++	cxd2841er_set_reg_bits(priv, I2C_SLVT, 0x32, 0x00, 0x01);
++	cxd2841er_set_reg_bits(priv, I2C_SLVT, 0x33, serial ? 0x00 : 0x01,
++			       0x03);
++	cxd2841er_set_reg_bits(priv, I2C_SLVT, 0x32, 0x01, 0x01);
++}
++
++static int cxd2856er_sleep_s_to_active_s(struct cxd2841er_priv *priv,
++					 u8 system, u32 symbol_rate)
++{
++	int ret;
++
++	cxd2856er_set_ts_clock_mode(priv);
++	/* demod mode: DVB-S or DVB-S2, no auto detection */
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x00, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x17,
++			    system == SYS_DVBS2 ? 0x0b : 0x0a);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x2d, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0xa9, 0x00);
++	/* demod clock, ADC */
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x2c, 0x01);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x28, 0x31);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x4b, 0x31);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x6a, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x18, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x20, 0x01);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0xae);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x30, 0x00);
++	if (cxd2856_s2_params)
++		cxd2841er_write_s2_params(priv);
++	ret = cxd2841er_dvbs2_set_symbol_rate(priv, symbol_rate);
++	if (ret)
++		return ret;
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0xa0);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0xd7, 0x00);
++	/* TS pins on */
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0x00);
++	cxd2841er_set_reg_bits(priv, I2C_SLVT, 0x80, 0x10, 0x1f);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x81, 0x00);
++	priv->state = STATE_ACTIVE_S;
++	return 0;
++}
++
++static int cxd2856er_active_s_to_sleep_s(struct cxd2841er_priv *priv)
++{
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0x00);
++	/* TS output and pins off */
++	cxd2841er_write_reg(priv, I2C_SLVT, 0xc3, 0x01);
++	cxd2841er_set_reg_bits(priv, I2C_SLVT, 0x80, 0x1f, 0x1f);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x81, 0xff);
++	/* ADC, demod clock and demod mode off */
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x00, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x18, 0x01);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x6a, 0x11);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x4b, 0x21);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x28, 0x13);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0xfe, 0x01);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x2c, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0xa9, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x2d, 0x00);
++	cxd2841er_write_reg(priv, I2C_SLVX, 0x17, 0x01);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0xa0);
++	cxd2841er_write_reg(priv, I2C_SLVT, 0xd7, 0x00);
++	priv->state = STATE_SLEEP_S;
++	return 0;
++}
++
+ static int cxd2841er_sleep_s_to_active_s(struct cxd2841er_priv *priv,
+ 					 u8 system, u32 symbol_rate)
+ {
+@@ -390,6 +549,9 @@ static int cxd2841er_sleep_s_to_active_s(struct cxd2841er_priv *priv,
+ 		return -EINVAL;
+ 	}
+ 	dev_dbg(&priv->i2c->dev, "%s()\n", __func__);
++	if (priv->chip_id == CXD2856ER_CHIP_ID)
++		return cxd2856er_sleep_s_to_active_s(priv, system,
++						     symbol_rate);
+ 	cxd2841er_set_ts_clock_mode(priv, SYS_DVBS);
+ 	/* Set demod mode */
+ 	if (system == SYS_DVBS) {
+@@ -428,24 +590,7 @@ static int cxd2841er_sleep_s_to_active_s(struct cxd2841er_priv *priv,
+ 	cxd2841er_write_reg(priv, I2C_SLVX, 0x00, 0x00);
+ 	/* Enable ADC 3 */
+ 	cxd2841er_write_reg(priv, I2C_SLVX, 0x18, 0x00);
+-	/* Set SLV-T Bank : 0xA3 */
+-	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0xa3);
+-	cxd2841er_write_reg(priv, I2C_SLVT, 0xac, 0x00);
+-	data[0] = 0x07;
+-	data[1] = 0x3B;
+-	data[2] = 0x08;
+-	data[3] = 0xC5;
+-	/* Set SLV-T Bank : 0xAB */
+-	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0xab);
+-	cxd2841er_write_regs(priv, I2C_SLVT, 0x98, data, 4);
+-	data[0] = 0x05;
+-	data[1] = 0x80;
+-	data[2] = 0x0A;
+-	data[3] = 0x80;
+-	cxd2841er_write_regs(priv, I2C_SLVT, 0xa8, data, 4);
+-	data[0] = 0x0C;
+-	data[1] = 0xCC;
+-	cxd2841er_write_regs(priv, I2C_SLVT, 0xc3, data, 2);
++	cxd2841er_write_s2_params(priv);
+ 	/* Set demod parameter */
+ 	ret = cxd2841er_dvbs2_set_symbol_rate(priv, symbol_rate);
+ 	if (ret != 0)
+@@ -529,6 +674,8 @@ static int cxd2841er_active_s_to_sleep_s(struct cxd2841er_priv *priv)
+ 			__func__, priv->state);
+ 		return -EINVAL;
+ 	}
++	if (priv->chip_id == CXD2856ER_CHIP_ID)
++		return cxd2856er_active_s_to_sleep_s(priv);
+ 	/* Set SLV-T Bank : 0x00 */
+ 	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0x00);
+ 	/* disable TS output */
+@@ -579,6 +726,11 @@ static int cxd2841er_sleep_s_to_shutdown(struct cxd2841er_priv *priv)
+ 	cxd2841er_write_reg(priv, I2C_SLVT, 0x80, 0x3f);
+ 	/* Disable DSQIN */
+ 	cxd2841er_write_reg(priv, I2C_SLVT, 0x9c, 0x00);
++	if (priv->chip_id == CXD2856ER_CHIP_ID) {
++		/* the oscillator stays on: SLV-T and the tuner need it */
++		priv->state = STATE_SHUTDOWN;
++		return 0;
++	}
+ 	/* Set SLV-X Bank : 0x00 */
+ 	cxd2841er_write_reg(priv, I2C_SLVX, 0x00, 0x00);
+ 	/* Disable oscillator */
+@@ -775,6 +927,8 @@ static int cxd2841er_shutdown_to_sleep_s(struct cxd2841er_priv *priv)
+ 			__func__, priv->state);
+ 		return -EINVAL;
+ 	}
++	if (priv->chip_id == CXD2856ER_CHIP_ID)
++		return cxd2856er_shutdown_to_sleep_s(priv);
+ 	/* Set SLV-X Bank : 0x00 */
+ 	cxd2841er_write_reg(priv, I2C_SLVX, 0x00, 0x00);
+ 	/* Clear all demodulator registers */
+@@ -3312,6 +3466,12 @@ static int cxd2841er_set_frontend_s(struct dvb_frontend *fe)
+ 	if (priv->flags & CXD2841ER_EARLY_TUNE)
+ 		cxd2841er_tuner_set(fe);
+ 
++	/* the demod mode, DVB-S or DVB-S2, is set from sleep only */
++	if (priv->state == STATE_ACTIVE_S &&
++	    priv->system != p->delivery_system)
++		cxd2841er_active_s_to_sleep_s(priv);
++	priv->system = p->delivery_system;
++
+ 	switch (priv->state) {
+ 	case STATE_SLEEP_S:
+ 		ret = cxd2841er_sleep_s_to_active_s(
+@@ -3347,7 +3507,7 @@ static int cxd2841er_set_frontend_s(struct dvb_frontend *fe)
+ 		i++;
+ 	} while (i < timeout / CXD2841ER_DVBS_POLLING_INVL);
+ 
+-	if (status & FE_HAS_LOCK) {
++	if ((status & FE_HAS_LOCK) && priv->chip_id != CXD2856ER_CHIP_ID) {
+ 		if (cxd2841er_get_carrier_offset_s_s2(
+ 				priv, &carr_offset)) {
+ 			ret = -EINVAL;
+@@ -3514,7 +3674,9 @@ static int cxd2841er_tune_s(struct dvb_frontend *fe,
+ 		if (ret)
+ 			return ret;
+ 		cxd2841er_read_status_s(fe, status);
+-		if (*status & FE_HAS_LOCK) {
++		/* the scale of the offset is not known for the CXD2856ER */
++		if ((*status & FE_HAS_LOCK) &&
++		    priv->chip_id != CXD2856ER_CHIP_ID) {
+ 			if (cxd2841er_get_carrier_offset_s_s2(
+ 					priv, &carrier_offset))
+ 				return -EINVAL;
+@@ -3779,6 +3941,7 @@ static void cxd2841er_init_stats(struct dvb_frontend *fe)
+ static int cxd2841er_init_s(struct dvb_frontend *fe)
+ {
+ 	struct cxd2841er_priv *priv = fe->demodulator_priv;
++	int ret;
+ 
+ 	/* sanity. force demod to SHUTDOWN state */
+ 	if (priv->state == STATE_SLEEP_S) {
+@@ -3793,7 +3956,9 @@ static int cxd2841er_init_s(struct dvb_frontend *fe)
+ 	}
+ 
+ 	dev_dbg(&priv->i2c->dev, "%s()\n", __func__);
+-	cxd2841er_shutdown_to_sleep_s(priv);
++	ret = cxd2841er_shutdown_to_sleep_s(priv);
++	if (ret)
++		return ret;
+ 	/* SONY_DEMOD_CONFIG_SAT_IFAGCNEG set to 1 */
+ 	cxd2841er_write_reg(priv, I2C_SLVT, 0x00, 0xa0);
+ 	cxd2841er_set_reg_bits(priv, I2C_SLVT, 0xb9, 0x01, 0x01);
+@@ -3894,6 +4059,12 @@ static struct dvb_frontend *cxd2841er_attach(struct cxd2841er_config *cfg,
+ 		name = "CXD2854ER";
+ 		type = "C/C2/T/T2/ISDB-T";
+ 		break;
++	case CXD2856ER_CHIP_ID:
++		name = "CXD2856ER";
++		/* DVB-T/T2/C of this chip: cxd2878 */
++		if (system == SYS_DVBS)
++			break;
++		fallthrough;
+ 	default:
+ 		dev_err(&priv->i2c->dev, "%s(): invalid chip ID 0x%02x\n",
+ 				__func__, chip_id);
+@@ -3902,12 +4073,26 @@ static struct dvb_frontend *cxd2841er_attach(struct cxd2841er_config *cfg,
+ 		return NULL;
+ 	}
+ 
++	priv->chip_id = chip_id;
++
+ 	/* create dvb_frontend */
+ 	if (system == SYS_DVBS) {
+ 		memcpy(&priv->frontend.ops,
+ 			&cxd2841er_dvbs_s2_ops,
+ 			sizeof(struct dvb_frontend_ops));
+ 		type = "S/S2";
++		if (chip_id == CXD2856ER_CHIP_ID) {
++			strscpy(priv->frontend.ops.info.name,
++				"Sony CXD2856ER DVB-S/S2 demodulator",
++				sizeof(priv->frontend.ops.info.name));
++			priv->frontend.ops.info.caps |= FE_CAN_2G_MODULATION;
++			/* the tuner answers behind a running demodulator only */
++			if (cxd2856er_shutdown_to_sleep_s(priv)) {
++				priv->frontend.demodulator_priv = NULL;
++				kfree(priv);
++				return NULL;
++			}
++		}
+ 	} else {
+ 		memcpy(&priv->frontend.ops,
+ 			&cxd2841er_t_c_ops,
+diff --git a/drivers/media/dvb-frontends/cxd2841er_priv.h b/drivers/media/dvb-frontends/cxd2841er_priv.h
+index e030f456e..a83c899fa 100644
+--- a/drivers/media/dvb-frontends/cxd2841er_priv.h
++++ b/drivers/media/dvb-frontends/cxd2841er_priv.h
+@@ -21,6 +21,7 @@
+ #define CXD2841ER_CHIP_ID		0xa7
+ #define CXD2843ER_CHIP_ID		0xa4
+ #define CXD2854ER_CHIP_ID		0xc1
++#define CXD2856ER_CHIP_ID		0x90
+ 
+ #define CXD2841ER_DVBS_POLLING_INVL	10
+ 
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+index a2b682314..816abd7ec 100644
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -2893,10 +2893,10 @@ static struct dvb_frontend *kii_pro_attach_nim(struct device *dev,
+ /*
+  * GTMedia GTS (S905D, DVB-S/S2 only): a Sony demodulator at 0x6c (the
+  * vendor device tree calls it cxd28xx) with the Airoha AV2018 behind its
+- * I2C repeater; the LNB takes its power from power-ctrl. cxd2841er knows
+- * the CXD2841ER and the CXD2854ER and logs the chip ID of any other. The
+- * vendor device tree does not name the tuner address: the AV201x ones
+- * are tried. How the box selects 13 or 18 V is not known yet.
++ * I2C repeater; the LNB takes its power from power-ctrl. The chip reports
++ * ID 0x90, a CXD2856ER: cxd2841er drives its satellite part. The vendor
++ * device tree does not name the tuner address: the AV201x ones are tried.
++ * How the box selects 13 or 18 V is not known yet.
+  */
+ static struct cxd2841er_config cxd2841cfg_gts = {
+ 	.i2c_addr = 0xd8,
+@@ -2945,7 +2945,7 @@ static struct dvb_frontend *gtmedia_attach_gts(struct device *dev,
+ 
+ 	fe = dvb_attach(cxd2841er_attach_s, &cxd2841cfg_gts, i2c);
+ 	if (!fe) {
+-		dev_err(dev, "GTS: no CXD2841ER/CXD2854ER demodulator at 0x6c\n");
++		dev_err(dev, "GTS: no Sony demodulator at 0x6c\n");
+ 		return NULL;
+ 	}
+ 	for (i = 0; i < ARRAY_SIZE(tuner_addr); i++) {
+@@ -2956,11 +2956,15 @@ static struct dvb_frontend *gtmedia_attach_gts(struct device *dev,
+ 			break;
+ 		if (!fe->ops.set_voltage)
+ 			fe->ops.set_voltage = gts_set_voltage;
+-		dev_info(dev, "GTS frontend: cxd2841er + av2018 at 0x%02x\n",
+-			 tuner_addr[i]);
++		dev_info(dev, "GTS frontend: %s + av2018 at 0x%02x\n",
++			 fe->ops.info.name, tuner_addr[i]);
+ 		return fe;
+ 	}
+ 	dev_err(dev, "GTS: no AV2018 tuner answers\n");
++	/* for the report: what is there instead */
++	for (i = 0x08; i < 0x78; i++)
++		if (aml_dvb_probe_behind_gate(fe, i2c, i))
++			dev_info(dev, "GTS: I2C device at 0x%02x\n", i);
+ 	dvb_frontend_detach(fe);
+ 	return NULL;
+ }
+-- 
+2.43.0
+
