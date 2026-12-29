@@ -5,11 +5,10 @@ HOMEPAGE = "https://github.com/Silicondust/libhdhomerun"
 LICENSE = "LGPL-2.1-or-later"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=fc178bcd425090939a8b634d1d6a9594"
 
-# Keep this revision aligned with the dependency selected by pvr.hdhomerun
-# 22.2.5.  The add-on's depends/common/hdhomerun/hdhomerun.txt pins the same
-# upstream commit (SiliconDust release 20201023).
-PV = "20201023+git"
-SRCREV = "7c54382fb681d03888b469033e50bebaf4ce6bce"
+# pvr.hdhomerun and satipclient link this library. Both use only
+# hdhomerun_discover_find_devices_custom_v2 and hdhomerun_discover_device_t.
+PV = "20261124+git"
+SRCREV = "ca6f56abcae67e69f5507379c3bfaeed64ca0a22"
 SRC_URI = "git://github.com/Silicondust/libhdhomerun.git;branch=master;protocol=https"
 
 # Upstream's small Makefile supports cross compilation when the complete OE
