@@ -1,7 +1,7 @@
 SUMMARY = "Hardware drivers and blindscan util for Vuplus Tuner Turbo2"
 SECTION = "base"
 require conf/license/license-close.inc
-PACKAGE_ARCH := "${MACHINE_ARCH}"
+PACKAGE_ARCH := "${MACHINEBUILD}"
 
 SRCDATE = "20201207"
 FW_SRCDATE = "20201207"
