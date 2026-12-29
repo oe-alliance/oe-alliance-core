@@ -64,9 +64,13 @@ fi
 
 #
 # Update dynamic library cache, but only if ld.so.conf is present
+# and the cache changed: every program started before has it mapped,
+# and with a deleted file in use / can't be made read-only (ofgwrite).
 #
 if [ -e /etc/ld.so.conf ] ; then
-	/sbin/ldconfig
+	/sbin/ldconfig -C /tmp/ld.so.cache
+	cmp -s /tmp/ld.so.cache /etc/ld.so.cache || /sbin/ldconfig
+	rm -f /tmp/ld.so.cache
 fi
 
 : exit 0
