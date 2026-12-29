@@ -6,8 +6,8 @@
 # PKG_CHECK_MODULES([VUPL], [libvupl]) fails with "not found in the sysroot".
 VUPL_E2EGL_MACHINES = "vuduo4k vuduo4kse vusolo4k vuultimo4k vuuno4k vuuno4kse vuzero4k"
 
-DEPENDS:append:openbh = " ${@bb.utils.contains("MACHINE_FEATURES", "e2egl", bb.utils.contains_any("MACHINE", d.getVar("VUPL_E2EGL_MACHINES"), "libvupl", "", d), "", d)}"
-RDEPENDS:${PN}:append:openbh = " ${@bb.utils.contains("MACHINE_FEATURES", "e2egl", bb.utils.contains_any("MACHINE", d.getVar("VUPL_E2EGL_MACHINES"), "libvupl-${MACHINE}", "", d), "", d)}"
+DEPENDS:append:openbh = " ${@bb.utils.contains("MACHINE_FEATURES", "e2egl", bb.utils.contains_any("MACHINEBUILD", d.getVar("VUPL_E2EGL_MACHINES"), "libvupl", "", d), "", d)}"
+RDEPENDS:${PN}:append:openbh = " ${@bb.utils.contains("MACHINE_FEATURES", "e2egl", bb.utils.contains_any("MACHINEBUILD", d.getVar("VUPL_E2EGL_MACHINES"), "libvupl-${MACHINEBUILD}", "", d), "", d)}"
 
 # Render the OSD canvas scaled down when it is bigger than the GPU's texture
 # limit (--enable-egl-canvas-scaling, see configure.ac) - only for EGL machines
