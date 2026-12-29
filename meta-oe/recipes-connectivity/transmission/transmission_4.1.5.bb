@@ -8,7 +8,7 @@ DEPENDS = "curl libevent gnutls openssl libtool intltool-native glib-2.0-native"
 
 SRCREV = "004527f8d1e96dd853a041fa56a88f699201ed79"
 
-SRC_URI = "gitsm://github.com/transmission/transmission;protocol=https;branch=4.1.x \
+SRC_URI = "gitsm://github.com/transmission/transmission.git;protocol=https;branch=4.1.x \
         file://init \
         file://service \
         file://config \

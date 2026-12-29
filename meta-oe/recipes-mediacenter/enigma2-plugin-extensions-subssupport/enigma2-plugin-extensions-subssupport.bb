@@ -13,12 +13,12 @@ inherit gittag
 SRCREV = "${AUTOREV}"
 PV = "1.5.8+git"
 PKGV = "1.5.8+git${GITPKGV}"
-SRC_URI = "git://github.com/oe-mirrors/subssupport;protocol=https;branch=master"
+SRC_URI = "git://github.com/oe-mirrors/subssupport.git;protocol=https;branch=master"
 
 # openATV follows the maintained, tagged fork; the other distros decide for themselves.
 PV:openatv = "git"
 PKGV:openatv = "V${GITPKGVTAG}"
-SRC_URI:openatv = "git://github.com/oe-alliance/subssupport;protocol=https;branch=master"
+SRC_URI:openatv = "git://github.com/oe-alliance/subssupport.git;protocol=https;branch=master"
 
 FILES:${PN} = "${libdir}/enigma2/python/Plugins/Extensions/SubsSupport \
 ${localstatedir}/lib/subssupport"

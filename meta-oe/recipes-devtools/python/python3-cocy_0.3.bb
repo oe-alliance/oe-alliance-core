@@ -13,7 +13,7 @@ SRCREV = "${AUTOREV}"
 PV = "0.3+git"
 PKGV = "0.3+git${GITPKGV}"
 
-SRC_URI = "git://github.com/mnlipp/CoCy;protocol=https;branch=master"
+SRC_URI = "git://github.com/mnlipp/CoCy.git;protocol=https;branch=master"
 
 inherit setuptools3
 

@@ -14,7 +14,7 @@ PR = "r4-${MACHINEBUILD}"
 
 do_configure[nostamp] = "1"
 
-SRC_URI = "git://github.com/oe-alliance/remotes;protocol=https;branch=master \
+SRC_URI = "git://github.com/oe-alliance/remotes.git;protocol=https;branch=master \
     file://box-pictures \
 "
 

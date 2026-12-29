@@ -10,7 +10,7 @@ inherit module gittag update-rc.d
 # one module per box, also where boxes share a machine
 PACKAGE_ARCH = "${MACHINEBUILD}"
 
-SRC_URI = "gitsm://github.com/oe-alliance-kernels/dmxcsa-modules;protocol=https;branch=master \
+SRC_URI = "gitsm://github.com/oe-alliance-kernels/dmxcsa-modules.git;protocol=https;branch=master \
 	file://dmxcsa.init \
 "
 SRCREV = "${AUTOREV}"

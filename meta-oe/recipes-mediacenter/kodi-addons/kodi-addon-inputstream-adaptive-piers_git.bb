@@ -21,7 +21,7 @@ PR = "r2"
 
 KODIADDONBRANCH = "Piers"
 
-SRC_URI = "git://github.com/xbmc/inputstream.adaptive;protocol=https;branch=${KODIADDONBRANCH} \
+SRC_URI = "git://github.com/xbmc/inputstream.adaptive.git;protocol=https;branch=${KODIADDONBRANCH} \
         git://github.com/xbmc/Bento4.git;protocol=https;nobranch=1;name=bento4;destsuffix=bento4-source \
         file://use-local-bento4-source.patch \
         file://clamp-vod-seek-to-valid-range.patch"

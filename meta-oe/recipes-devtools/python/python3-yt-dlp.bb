@@ -16,7 +16,7 @@ PV = "git"
 PKGV = "${GITPKGVTAG}"
 PR = "r3"
 
-SRC_URI = "git://github.com/yt-dlp/yt-dlp;protocol=https;branch=master \
+SRC_URI = "git://github.com/yt-dlp/yt-dlp.git;protocol=https;branch=master \
            file://0001-networking-respect-wrapped-regex-attribute-lookup.patch"
 
 EXTRA_OEMAKE = "PYTHON=${PYTHON}"
