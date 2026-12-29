@@ -24,4 +24,8 @@ FILES:${PN}:append:openbh = " ${libdir}/enigma2/libenigma2_ext3player.so"
 INSANE_SKIP:${PN}:append:openbh = " dev-so"
 
 
+# WebP pictures (ePicLoad, loadWEBP)
+DEPENDS:append:openbh = " libwebp"
+
+
 RDEPENDS:${PN}:append:openbh = " python3-chardet"
