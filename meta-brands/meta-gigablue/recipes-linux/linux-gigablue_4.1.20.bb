@@ -6,9 +6,10 @@ MODULE = "linux-4.1.20"
 
 COMPATIBLE_MACHINE = "^(gb7252|gb72604)$"
 
-PACKAGE_ARCH = "${MACHINEBUILD}"
-
 inherit kernel machine_kernel_pr kernel-fixups
+
+PACKAGE_ARCH = "${MACHINEBUILD}"
+SRC_URI_OVERRIDES_PACKAGE_ARCH = "0"
 
 MACHINE_KERNEL_PR = "r20"
 MACHINE_KERNEL_PR:gbquad4kpro = "r23"
