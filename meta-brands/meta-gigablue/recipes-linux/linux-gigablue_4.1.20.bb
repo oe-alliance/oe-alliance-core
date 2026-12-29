@@ -6,6 +6,8 @@ MODULE = "linux-4.1.20"
 
 COMPATIBLE_MACHINE = "^(gb7252|gb72604)$"
 
+PACKAGE_ARCH = "${MACHINEBUILD}"
+
 inherit kernel machine_kernel_pr kernel-fixups
 
 MACHINE_KERNEL_PR = "r20"
