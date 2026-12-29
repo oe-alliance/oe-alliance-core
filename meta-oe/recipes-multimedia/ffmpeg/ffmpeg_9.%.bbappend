@@ -4,10 +4,10 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 inherit gitpkgv
 
 PV:class-target = "9.0.3+git"
-PR:class-target = "r2"
+PR:class-target = "r3"
 SRCREV:class-target = "${AUTOREV}"
 SRC_URI:class-target = "git://github.com/oe-alliance/FFmpeg.git;protocol=https;branch=release/9.0-oe"
-# live DASH: advert audio was dropped when a Period appeared to last 0 ms
+# live DASH: advert breaks lost the audio or did not resume
 SRC_URI:append:class-target = " file://dash-period-audio.patch"
 
 # GITPKGV already contains the revision. Do not append BitBake's SRCPV again.
