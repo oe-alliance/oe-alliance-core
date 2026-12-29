@@ -19,15 +19,16 @@ SRC_URI:teamblue = "git://github.com/teamblue-e2/serviceapp.git;branch=7.4;proto
 SRC_URI:opendroid = "git://github.com/opendroid-Team/serviceapp.git;branch=sig3;protocol=https"
 SRC_URI:openhdf = "git://github.com/teamblue-e2/serviceapp.git;branch=7.4;protocol=https"
 
-inherit autotools gitpkgv python3native pkgconfig gettext python3targetconfig
+inherit autotools gittag python3native pkgconfig gettext python3targetconfig
 
 CXXFLAGS += "${@bb.utils.contains_any("DISTRO_NAME", "openatv openspa openvix openbh teamblue opendroid openhdf", "" , " -std=c++11", d)}"
 
 PV = "0.5+git"
-PV:openatv = "0.6+git"
+PV:openatv = "git"
 PV:openbh = "0.6+git"
 PV:openspa = "0.6+git"
 PKGV = "${PV}${GITPKGV}"
+PKGV:openatv = "V${GITPKGVTAG}"
 
 PR = "r8"
 
