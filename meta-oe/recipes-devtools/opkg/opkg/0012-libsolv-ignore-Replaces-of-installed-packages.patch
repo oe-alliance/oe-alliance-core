@@ -1,0 +1,31 @@
+From: Schimmelreiter <Schimmelreiter@users.noreply.github.com>
+Subject: [PATCH] libsolv: ignore Replaces of installed packages
+
+With libsolv, opkg upgrade keeps an installed package although a new one
+replaces it, if the installed package itself replaces a name that the new
+one provides, e.g. a common former name. Both are then regarded as the
+successor of each other and the installed one wins.
+
+Replaces only matters while a package gets installed, so do not pass it on
+for packages that are already installed. This restores the classic behavior
+of opkg with its internal solver.
+
+Upstream-Status: Pending
+Signed-off-by: Schimmelreiter <Schimmelreiter@users.noreply.github.com>
+---
+--- a/libopkg/solvers/libsolv/opkg_solver_libsolv.c
++++ b/libopkg/solvers/libsolv/opkg_solver_libsolv.c
+@@ -519,8 +519,11 @@
+         pool_rel2id(pool, nameId, versionId, REL_EQ, 1),
+         0);
+ 
+-    /* set solvable obsoletes. Obsoletes is libsolv's equivalent of Replaces*/
+-    if (pkg->replaces_count) {
++    /* set solvable obsoletes. Obsoletes is libsolv's equivalent of Replaces.
++       Replaces only matters while a package gets installed. If an installed
++       package kept it, it would rule out the successor that replaces it
++       whenever both provide the same former name. */
++    if (!installed && pkg->replaces_count) {
+         for (i = 0; i < pkg->replaces_count; i++) {
+             compound_depend_t dep = pkg->replaces[i];
+ 
