@@ -11,6 +11,7 @@ SRC_URI += " \
     file://filter.patch \
     file://timeout.patch \
     file://0011-add-continue-on-error.patch \
+    file://0012-libsolv-ignore-Replaces-of-installed-packages.patch \
     file://modprobe \
     "
 
@@ -24,4 +25,4 @@ do_install:prepend() {
 SRC_URI:append:openatv:class-target = " file://0009-protect-picon-storage.patch"
 SRC_URI:append:class-native = " file://0010-opkg-keep-solver-job-name-stable.patch"
 
-PR = "r15"
+PR = "r16"
