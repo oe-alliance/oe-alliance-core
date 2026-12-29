@@ -6,6 +6,8 @@ MODULE = "linux-3.14.28"
 
 COMPATIBLE_MACHINE = "^(vusolo4k|vuultimo4k|vuuno4k)$"
 
+PACKAGE_ARCH = "${MACHINEBUILD}"
+
 MACHINE_KERNEL_PR = "r10"
 
 RPROVIDES:${KERNEL_PACKAGE_NAME}-image += "kernel-${KERNEL_IMAGETYPE}"

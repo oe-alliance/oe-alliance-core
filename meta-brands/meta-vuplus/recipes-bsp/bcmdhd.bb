@@ -61,7 +61,7 @@ do_make_scripts() {
 	:
 }
 
-PACKAGE_ARCH = "${MACHINE_ARCH}"
+PACKAGE_ARCH = "${MACHINEBUILD}"
 
 # The kernel of this box has cfg80211 as a module of its own.
 RDEPENDS:${PN}:append:vuduo4kse = " kernel-module-cfg80211"

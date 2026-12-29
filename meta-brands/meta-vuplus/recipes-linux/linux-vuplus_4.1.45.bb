@@ -6,6 +6,8 @@ MODULE = "linux-4.1.45"
 
 COMPATIBLE_MACHINE = "^(vuduo4k|vuduo4kse)$"
 
+PACKAGE_ARCH = "${MACHINEBUILD}"
+
 MACHINE_KERNEL_PR = "r12"
 
 inherit kernel machine_kernel_pr kernel-fixups
