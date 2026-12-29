@@ -1,0 +1,33 @@
+avformat/dashdec: keep the audio of a live Period that seems to last 0 ms
+
+A reloaded live manifest can give the Period being read a length of 0.
+Audio packets outside their Period are dropped, so all audio after the
+reload was lost until the next Period (silence during advert breaks).
+
+Upstream-Status: Pending
+
+---
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index 0a81a93..e531207 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -2008,7 +2008,7 @@ static int parse_manifest(AVFormatContext *s, const char *url, AVIOContext *in)
+         for (int i = 0; i < n_periods; i++) {
+             if (periods[i].duration >= 0)
+                 continue;
+-            if (i + 1 < n_periods && periods[i + 1].start >= periods[i].start)
++            if (i + 1 < n_periods && periods[i + 1].start > periods[i].start)
+                 periods[i].duration = periods[i + 1].start - periods[i].start;
+             else if (i + 1 == n_periods && !c->is_live && mpd_duration > 0)
+                 periods[i].duration = FFMAX(mpd_duration * 1000 - periods[i].start, 0);
+@@ -4062,7 +4062,9 @@ static int multi_period_packet(AVFormatContext *s, struct representation *pls, A
+     pts = av_rescale_q(pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts, tb, AV_TIME_BASE_Q);
+ 
+     start = av_sat_sub64(pls->period_start * 1000, pls->ts_base);
+-    end = pls->period_duration >= 0 ?
++    /* a length of 0 is not an end: a reloaded live manifest can give the
++     * Period being read and the one after it the same start for a while */
++    end = pls->period_duration > 0 ?
+           av_sat_sub64((pls->period_start + pls->period_duration) * 1000, pls->ts_base) : INT64_MAX;
+     if (!pls->part_checked) {
+         int64_t shifted, upper = end;

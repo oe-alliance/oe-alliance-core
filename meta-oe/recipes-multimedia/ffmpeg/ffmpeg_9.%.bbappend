@@ -4,9 +4,11 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 inherit gitpkgv
 
 PV:class-target = "9.0.3+git"
-PR:class-target = "r1"
+PR:class-target = "r2"
 SRCREV:class-target = "${AUTOREV}"
 SRC_URI:class-target = "git://github.com/oe-alliance/FFmpeg.git;protocol=https;branch=release/9.0-oe"
+# live DASH: advert audio was dropped when a Period appeared to last 0 ms
+SRC_URI:append:class-target = " file://dash-period-audio.patch"
 
 # GITPKGV already contains the revision. Do not append BitBake's SRCPV again.
 python package_setup_pkgv:class-target() {
