@@ -6,6 +6,11 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 SRCREV = "${AUTOREV}"
 PV = "1.0+git"
 PKGV = "1.0+git${GITPKGV}"
+PR = "r1"
+
+# satipclient speaks the hdhomerun protocol through this library.
+PACKAGECONFIG ??= "hdhomerun"
+PACKAGECONFIG[hdhomerun] = "--enable-hdhomerun,--disable-hdhomerun,libhdhomerun,libhdhomerun"
 
 SRC_URI = " \
     git://github.com/oe-alliance/satip-client.git;protocol=https;branch=mis \
