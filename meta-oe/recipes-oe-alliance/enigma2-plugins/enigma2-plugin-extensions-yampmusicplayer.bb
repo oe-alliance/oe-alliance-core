@@ -1,29 +1,24 @@
 DESCRIPTION = "Music Player with Artist-Art Background"
-HOMEPAGE = "https://github.com/oe-mirrors/yampmusicplayer"
-MAINTAINER = "oe-a"
-PRIORITY = "optional"
 require conf/license/license-gplv2.inc
 require conf/python/python3-compileall.inc
 
-RDEPENDS:${PN} = "python3-sqlite3 python3-tinytag python3-beautifulsoup4 python3-mutagen"
+RDEPENDS:${PN} = "python3-asyncio python3-json python3-mutagen python3-netclient python3-pillow python3-requests python3-sqlite3 python3-tinytag python3-twisted-core python3-xml"
 
-inherit gittag gettext setuptools3-openplugins
+inherit gittag
+
+S = "${UNPACKDIR}/${BP}/src"
 
 SRCREV = "${AUTOREV}"
 PV = "git"
-PKGV = "${GITPKGVTAG}"
+PKGV = "V${GITPKGVTAG}"
 
-SRC_URI = "git://github.com/oe-mirrors/yampmusicplayer.git;protocol=https;branch=main"
+inherit setuptools3-openplugins
 
-PLUGINPATH = "${libdir}/enigma2/python/Plugins/Extensions/YampMusicPlayer"
-do_install() {
-    install -d ${D}${PLUGINPATH}
-    cp -r ${S}/plugin/* ${D}${PLUGINPATH}
-    chmod a+rX ${D}${PLUGINPATH}
+SRC_URI = "git://github.com/oe-alliance-plugins/YampMusicPlayer.git;protocol=https;branch=main"
+
+do_install:append() {
     install -d ${D}${sysconfdir}/enigma2
     echo 1234567890abcdef7890123456789012 > ${D}${sysconfdir}/enigma2/YampFanarttvPersonalApi.key
 }
-
-FILES:${PN} = "${sysconfdir} ${libdir}"
 
 CONFFILES:${PN} = "${sysconfdir}/enigma2/YampFanarttvPersonalApi.key"
