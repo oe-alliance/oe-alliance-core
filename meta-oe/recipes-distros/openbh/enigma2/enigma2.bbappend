@@ -15,4 +15,13 @@ RDEPENDS:${PN}:append:openbh = " ${@bb.utils.contains("MACHINE_FEATURES", "e2egl
 EXTRA_OECONF:append:openbh = " ${@bb.utils.contains('MACHINE_FEATURES', 'e2egl', '' if d.getVar('E2EGL_WQHD_FEATURE') else '--enable-egl-canvas-scaling', '', d)}"
 
 
+# The built in 5002 (ffplayer) ffmpeg module, lib/service/ext3 -> ${libdir}/enigma2/libenigma2_ext3player.so.
+# configure only builds it when pkg-config finds libavformat, libavcodec, libavutil, libswresample and libswscale in
+# the sysroot; oe-alliance-core's enigma2.bb pulls ffmpeg in for openatv/openspa and alsamixer machines only.
+DEPENDS:append:openbh = " ffmpeg"
+RDEPENDS:${PN}:append:openbh = " ffmpeg"
+FILES:${PN}:append:openbh = " ${libdir}/enigma2/libenigma2_ext3player.so"
+INSANE_SKIP:${PN}:append:openbh = " dev-so"
+
+
 RDEPENDS:${PN}:append:openbh = " python3-chardet"
