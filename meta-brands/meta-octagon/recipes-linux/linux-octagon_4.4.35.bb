@@ -7,9 +7,9 @@ SRCDATE = "20181224"
 
 COMPATIBLE_MACHINE = "^(ocmv200)$"
 
-PACKAGE_ARCH = "${MACHINEBUILD}"
-
 inherit kernel machine_kernel_pr kernel-fixups
+
+PACKAGE_ARCH = "${MACHINEBUILD}"
 
 MACHINE_KERNEL_PR:append = "43"
 

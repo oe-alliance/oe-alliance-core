@@ -1,7 +1,6 @@
 SUMMARY = "Hardware drivers and blindscan util for Vuplus Tuner Turbo2"
 SECTION = "base"
 require conf/license/license-close.inc
-PACKAGE_ARCH := "${MACHINEBUILD}"
 
 SRCDATE = "20201207"
 FW_SRCDATE = "20201207"
@@ -19,6 +18,8 @@ RDEPENDS:${PN} += "module-init-tools-depmod"
 S = "${UNPACKDIR}"
 
 inherit module-base
+
+PACKAGE_ARCH = "${MACHINEBUILD}"
 
 do_install() {
         install -d ${D}/lib/modules/${KERNEL_VERSION}/kernel/drivers/media/usb/vuplus

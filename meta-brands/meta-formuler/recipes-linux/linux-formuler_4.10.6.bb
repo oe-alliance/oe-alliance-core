@@ -6,9 +6,10 @@ KERNEL_RELEASE = "4.10.6"
 
 COMPATIBLE_MACHINE = "^(fm7356|fm7362|formuler4turbo)$"
 
-PACKAGE_ARCH = "${MACHINEBUILD}"
-
 inherit kernel machine_kernel_pr kernel-fixups
+
+PACKAGE_ARCH = "${MACHINEBUILD}"
+SRC_URI_OVERRIDES_PACKAGE_ARCH = "0"
 
 SRC_URI[md5sum] = "e5d32dd03b742e6101fde917dcba837d"
 SRC_URI[sha256sum] = "2997b825996beabc25d2428d37d680f56e4fa971500eabd2033a6fc13cf5765e"

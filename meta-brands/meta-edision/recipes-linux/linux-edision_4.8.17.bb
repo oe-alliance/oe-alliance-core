@@ -1,9 +1,11 @@
 SUMMARY = "Linux kernel for ${MACHINE}"
 SECTION = "kernel"
 LICENSE = "GPL-2.0-only"
-PACKAGE_ARCH = "${MACHINEBUILD}"
 
 inherit kernel machine_kernel_pr kernel-fixups
+
+PACKAGE_ARCH = "${MACHINEBUILD}"
+SRC_URI_OVERRIDES_PACKAGE_ARCH = "0"
 
 KERNEL_RELEASE = "4.8.17"
 

@@ -6,13 +6,13 @@ MODULE = "linux-3.14.28"
 
 COMPATIBLE_MACHINE = "^(vusolo4k|vuultimo4k|vuuno4k)$"
 
-PACKAGE_ARCH = "${MACHINEBUILD}"
-
 MACHINE_KERNEL_PR = "r10"
 
 RPROVIDES:${KERNEL_PACKAGE_NAME}-image += "kernel-${KERNEL_IMAGETYPE}"
 
 inherit kernel machine_kernel_pr kernel-fixups
+
+PACKAGE_ARCH = "${MACHINEBUILD}"
 
 KERNELSRC = "stblinux-3.14-1.12.tar.bz2"
 KERNELSRC:vusolo4k = "stblinux-3.14-1.8.tar.bz2"

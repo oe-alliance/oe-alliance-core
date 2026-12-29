@@ -1,13 +1,15 @@
 SUMMARY = "Linux kernel for ${MACHINE}"
 SECTION = "kernel"
 LICENSE = "GPL-2.0-only"
-PACKAGE_ARCH = "${MACHINEBUILD}"
 
 KERNEL_RELEASE = "5.15"
 
 COMPATIBLE_MACHINE = "^(ed72604)$"
 
 inherit kernel machine_kernel_pr kernel-fixups
+
+PACKAGE_ARCH = "${MACHINEBUILD}"
+SRC_URI_OVERRIDES_PACKAGE_ARCH = "0"
 
 SRC_URI[md5sum] = "c0d2fc41c606b3bc3d13ef4551cdf593"
 SRC_URI[sha256sum] = "db0b1e2786161ebdd9e237e9d0376b08858b90d294ed9bf8ba32cf1f2d742037"
