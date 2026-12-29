@@ -10,7 +10,7 @@ SRCREV = "${AUTOREV}"
 PV = "0.0+git${SRCDATE}"
 PKGV = "0.0+git${GITPKGV}"
 
-SRC_URI = "git://github.com/linuxstb/dvbtools;protocol=https;branch=master"
+SRC_URI = "git://github.com/linuxstb/dvbtools.git;protocol=https;branch=master"
 S = "${UNPACKDIR}/dvbstream"
 
 CFLAGS:append = " ${LDFLAGS} -D_GNU_SOURCE"

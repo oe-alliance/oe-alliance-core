@@ -14,7 +14,7 @@ SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "${GITPKGVTAG}"
 
-SRC_URI = "git://github.com/oe-alliance/OAWeather;protocol=https;branch=main"
+SRC_URI = "git://github.com/oe-alliance/OAWeather.git;protocol=https;branch=main"
 
 PACKAGES =+ "${PN}-po"
 

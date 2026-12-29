@@ -10,7 +10,7 @@ DEPENDS = "gstreamer1.0 gstreamer1.0-plugins-base libdca"
 GSTVERSION = "1.0"
 PR = "r3"
 
-SRC_URI = "git://github.com/oe-alliance/gstreamer1.0-plugin-dvbmediasink;branch=8.0-next;protocol=https"
+SRC_URI = "git://github.com/oe-alliance/gstreamer1.0-plugin-dvbmediasink.git;branch=8.0-next;protocol=https"
 
 inherit gitpkgv
 

@@ -38,6 +38,7 @@ RDEPENDS:${PN} = "\
     enigma2-plugin-extensions-e2games \
     enigma2-plugin-extensions-e2iplayer \
     enigma2-plugin-extensions-e2iplayer-deps \
+    enigma2-plugin-extensions-e2m3u2bouquet \
     enigma2-plugin-extensions-e2piconizer \
     enigma2-plugin-extensions-enigmalight \
     enigma2-plugin-extensions-enigmawelt \

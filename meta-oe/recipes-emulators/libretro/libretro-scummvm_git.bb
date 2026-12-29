@@ -12,8 +12,8 @@ SRCREV_FORMAT = "scummvm_libretro_deps_libretro_common"
 
 SRC_URI = " \
     git://github.com/libretro/scummvm.git;protocol=https;branch=master;name=scummvm \
-    git://github.com/libretro/libretro-deps;protocol=https;nobranch=1;name=libretro_deps;destsuffix=${BP}/backends/platform/libretro/deps/libretro-deps \
-    git://github.com/libretro/libretro-common;protocol=https;nobranch=1;name=libretro_common;destsuffix=${BP}/backends/platform/libretro/deps/libretro-common \
+    git://github.com/libretro/libretro-deps.git;protocol=https;nobranch=1;name=libretro_deps;destsuffix=${BP}/backends/platform/libretro/deps/libretro-deps \
+    git://github.com/libretro/libretro-common.git;protocol=https;nobranch=1;name=libretro_common;destsuffix=${BP}/backends/platform/libretro/deps/libretro-common \
     file://0001-libretro-allow-externally-managed-dependencies.patch \
     file://0002-libretro-honour-external-ldflags.patch \
 "
