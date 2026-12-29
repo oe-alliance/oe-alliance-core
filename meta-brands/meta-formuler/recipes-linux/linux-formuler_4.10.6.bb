@@ -57,6 +57,15 @@ kernel_do_configure:prepend() {
 	install -m 0644 ${UNPACKDIR}/initramfs-mipsel.cpio.xz ${B}/
 }
 
+# Model variants share the kernel staging directory. Recreate the module
+# tools with it even when make-mod-scripts is already stamped.
+do_shared_workdir:append() {
+	install -Dm 0755 "${B}/scripts/mod/modpost" "${STAGING_KERNEL_BUILDDIR}/scripts/mod/modpost"
+	if grep -q '^CONFIG_MODVERSIONS=y$' "${B}/.config"; then
+		install -Dm 0755 "${B}/scripts/genksyms/genksyms" "${STAGING_KERNEL_BUILDDIR}/scripts/genksyms/genksyms"
+	fi
+}
+
 kernel_do_install:append() {
 	${STRIP} ${D}/${KERNEL_IMAGEDEST}/${KERNEL_IMAGETYPE}-${KERNEL_VERSION}
 	gzip -9c ${D}/${KERNEL_IMAGEDEST}/${KERNEL_IMAGETYPE}-${KERNEL_VERSION} > ${D}/${KERNEL_IMAGEDEST}/${KERNEL_IMAGETYPE}.gz
