@@ -40,7 +40,8 @@ done
 # waits longer, an edge is lost. On CPU 0 the video vsync, rdma, CEC and Ethernet
 # interrupts delay it (measured on the KM1, as on GT Combo). The IR interrupt goes to
 # CPU 3. CPU 3 also avoids slow idle states, should a kernel offer them (this one has
-# no cpuidle).
+# no cpuidle). The vendor kernel names the interrupt after the device, mainline (amlgx)
+# after the driver, meson_ir.
 ir_low_latency() {
     cpu=3
     [ "$(cat /sys/devices/system/cpu/cpu$cpu/online 2>/dev/null)" = 1 ] || cpu=0
@@ -48,7 +49,7 @@ ir_low_latency() {
     name=${controller##*/}
     irq=
     while read -r number rest; do
-        case "$rest" in *" $name") irq=${number%:}; break ;; esac
+        case "$rest" in *" $name"|*" meson_ir") irq=${number%:}; break ;; esac
     done < /proc/interrupts
     [ -n "$irq" ] && echo "$cpu" > "/proc/irq/$irq/smp_affinity_list"
     for state in /sys/devices/system/cpu/cpu$cpu/cpuidle/state*; do

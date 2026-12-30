@@ -139,6 +139,11 @@ RCU_KEYS = (
 RCU_REQUIRED = ("KEY_UP", "KEY_DOWN", "KEY_OK", "KEY_EXIT")
 BOOT_KEYS = "UP-DOWN: Navigate   OK: Start   LEFT/BACK: Recovery menu"
 RCU_WAIT, RCU_SKIPS_TO_FINISH, RCU_FINISH_WINDOW = 10, 8, 3.0
+RCU_SKIPS_UNUSED = 3  # nothing taught yet: teaching was opened by the remote control of the TV
+# While no remote control is taught, the boot menu waits this long (seconds): a TV that has
+# just been switched on may need the usual 5 s alone to show the picture.
+UNTAUGHT_WAIT = 20
+UNTAUGHT_HINT = "\nNo remote control taught yet: press any key of your remote control to teach it."
 EV_KEY, EV_MSC, MSC_SCAN = 1, 4, 4
 
 
@@ -3203,8 +3208,13 @@ class App:
 			log(f"diagnostics: {error}")
 		index = codes.index(default)
 		labels = [x[1] for x in entries]
-		remaining = timeout if timeout else None
-		hint = "" if self.screen.keymap else "Unknown remote: any key selects the next entry, the selection starts 3 s later. Choose 'Teach the remote control' to teach it."
+		# Without a taught remote control the first key of any remote control selects teaching
+		# it: one key is enough, more keys select the other entries.
+		teachFirst = not self.screen.keymap
+		if teachFirst and timeout and not once:
+			timeout = max(timeout, UNTAUGHT_WAIT)
+		hint = "" if self.screen.keymap else (UNTAUGHT_HINT[1:] + " Each further key selects the next entry, "
+		                                      "the selection starts 3 s later.")
 		treeHint = self.deviceTreeHint()
 		if treeHint:
 			hint = treeHint + ("\n" + hint if hint else "")
@@ -3220,7 +3230,8 @@ class App:
 			if key is None:
 				continue
 			if key == "any":
-				index = (index + 1) % len(codes)
+				index = codes.index("learn") if teachFirst else (index + 1) % len(codes)
+				teachFirst = False
 				deadline = monotonic() + 3
 			elif key == "up":
 				index = (index - 1) % len(codes)
@@ -3255,9 +3266,17 @@ class App:
 		run(["/sbin/amlx3sd-network", "start"], check=False)
 		while True:
 			self.screen.section = section
-			self.screen.ui.amlHome(section, self.HOME[section].encode())
+			untaught = not self.screen.keymap
+			self.screen.ui.amlHome(section, (self.HOME[section] + (UNTAUGHT_HINT if untaught else "")).encode())
 			key = self.screen.key()
-			if key == "up":
+			if key == "any" and untaught:
+				# An unknown remote control has no OK here, it could only leaf through the list.
+				try:
+					self.learnRemote()
+				except OSError as error:
+					log(error)
+					self.screen.notice("Remote control", str(error))
+			elif key == "up":
 				section = (section - 1) % len(self.HOME)
 			elif key in ("down", "any"):
 				section = (section + 1) % len(self.HOME)
@@ -3676,6 +3695,7 @@ class App:
 			skippedInRow = 0
 			for number, (key, label) in enumerate(RCU_KEYS, 1):
 				note = ""
+				skipsToFinish = RCU_SKIPS_TO_FINISH if learned else RCU_SKIPS_UNUSED
 				deadline = monotonic() + RCU_WAIT
 				while True:
 					left = deadline - monotonic()
@@ -3688,7 +3708,7 @@ class App:
 					screen.draw(title, [f"{number} / {len(RCU_KEYS)}:  {label}"],
 					            f"Press {label}.   Skipped in {int(left + 0.99)} s.\n{last}{note}\n"
 					            f"Taught {len(learned)}, skipped {len(skippedKeys)}. "
-					            + ("OK skips this key, EXIT twice finishes." if exitScan is not None else f"{RCU_SKIPS_TO_FINISH} skipped keys in a row finish."))
+					            + ("OK skips this key, EXIT twice finishes." if exitScan is not None else f"{skipsToFinish} skipped keys in a row finish."))
 					pressed = reader.next(min(1.0, left))
 					if pressed is None:
 						continue
@@ -3730,7 +3750,7 @@ class App:
 					last = f"OK: {label} taught  ({protocolName(proto)} 0x{scan:x})"
 					journal.append(f"{key}: 0x{scan:x} {protocolName(proto)}")
 					break
-				if finished or skippedInRow >= RCU_SKIPS_TO_FINISH:
+				if finished or skippedInRow >= skipsToFinish:
 					break
 		finally:
 			reader.close()
