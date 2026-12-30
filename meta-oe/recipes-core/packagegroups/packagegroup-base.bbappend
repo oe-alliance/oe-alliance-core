@@ -1,3 +1,5 @@
+PACKAGE_ARCH = "${MACHINEBUILD}"
+
 PKGR:packagegroup-machine-base = "${PR}.1${EXTENDPRAUTO}"
 
 PACKAGES += " \
