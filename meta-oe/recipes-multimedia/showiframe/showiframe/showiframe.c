@@ -1,6 +1,7 @@
 /* Unknown license, public domain */
 #include <unistd.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -14,6 +15,8 @@
 # include <codec.h>
 #else
 # include <linux/dvb/video.h>
+/* hisi-dvb (meta-hisi of OE-Alliance) keeps one picture on the screen after the program has ended */
+# define HIDVB_VIDEO_SHOW_IFRAME _IOW('o', 0xd1, struct video_still_picture)
 #endif
 
 #ifdef __aarch64__
@@ -156,6 +159,40 @@ static int read_all_file(int fd, void *buf, size_t count)
 	return handledcount == count ? 0 : -1;
 }
 
+#ifndef HAVE_AMLOGIC
+static int show_hidvb(int fd, int f, off_t size, const char *name)
+{
+	struct video_still_picture picture;
+	unsigned char *iframe;
+	int result = 0;
+
+	if (size < 5 || size > INT_MAX) {
+		fprintf(stderr, "invalid iframe size: %s\n", name);
+		return 4;
+	}
+	iframe = malloc(size);
+	if (!iframe) {
+		perror("malloc");
+		return 5;
+	}
+	if (read_all_file(f, iframe, size) < 0) {
+		perror(name);
+		free(iframe);
+		return 4;
+	}
+	picture.iFrame = (char *)iframe;
+	picture.size = size;
+	/* 1: H.264, 0: MPEG2 */
+	if (ioctl(fd, VIDEO_SET_STREAMTYPE, !iframe[0] && !iframe[1] && !iframe[2] && iframe[3] == 1 && (iframe[4] & 0x0f) == 7) < 0 ||
+	    ioctl(fd, HIDVB_VIDEO_SHOW_IFRAME, &picture) < 0) {
+		perror("hi-dvb still picture");
+		result = 6;
+	}
+	free(iframe);
+	return result;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 #ifdef HAVE_AMLOGIC
@@ -217,6 +254,8 @@ int main(int argc, char **argv)
 		perror("/dev/dvb/adapter0/video0");
 		return 2;
 	}
+	else if (access("/dev/hidvb-reader", F_OK) == 0)
+		return show_hidvb(fd, f, s.st_size, argv[1]);
 	else if (fork() != 0)
 		return 0;
 	else
