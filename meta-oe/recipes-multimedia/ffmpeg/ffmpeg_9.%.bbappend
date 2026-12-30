@@ -4,7 +4,7 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 inherit gitpkgv
 
 PV:class-target = "9.0.3+git"
-PR:class-target = "r3"
+PR:class-target = "r4"
 SRCREV:class-target = "${AUTOREV}"
 SRC_URI:class-target = "git://github.com/oe-alliance/FFmpeg.git;protocol=https;branch=release/9.0-oe"
 # live DASH: advert breaks lost the audio or did not resume
@@ -52,10 +52,9 @@ SRC_URI:append:class-native = " file://0001-makefile-add-demux-header.patch \
             file://ffmpeg_ac4.patch \
             "
 
-PACKAGECONFIG:append = " gpl libbluray dav1d libfreetype librtmp libxml2 openssl x264 x265 srt"
+PACKAGECONFIG:append = " gpl libbluray libdav1d libfreetype librtmp libxml2 openssl x264 x265 srt"
 
 PACKAGECONFIG[libbluray] = "--enable-libbluray --enable-protocol=bluray,--disable-libbluray,libbluray"
-PACKAGECONFIG[dav1d] = "--enable-libdav1d,--disable-libdav1d,dav1d"
 PACKAGECONFIG[libfreetype] = "--enable-libfreetype,--disable-libfreetype,freetype"
 PACKAGECONFIG[librtmp] = "--enable-librtmp,--disable-librtmp,librtmp rtmpdump"
 PACKAGECONFIG[libv4l2] = "--enable-libv4l2,--disable-libv4l2,v4l-utils"
