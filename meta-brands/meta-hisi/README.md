@@ -19,6 +19,15 @@ Output in `tmp/deploy/images/abcomtwo`:
 - `*_mmc.zip`: update for the image manager of Enigma2, it writes one slot
 - `exrootfs-abcomtwo.img`: kernel and initramfs with the boot menu for the eMMC partition `exrootfs`
 
+No image contains or builds the `update.zip` that brings Enigma2 to a receiver with Android. Build it when it is needed:
+
+    cd builds/openatv/release/abcomtwo
+    source env.source
+    bitbake abcomtwo-setup
+
+- `abcomtwo-setup/update.zip`: the setup package for a USB stick with FAT32, see [Setup package](#setup-package)
+- `abcomtwo-setup-test/update.zip`: the same window, but it does not install anything
+
 Files that are not in this repository come from `HISI_SOURCE_MIRROR` (`conf/layer.conf`):
 
 | Archive | Content |
@@ -133,9 +142,30 @@ and `audio0`, prints the PTS every second and ends with 0 when picture and sound
 | `hisi-bootmenu` | menu on the TV and on the front display: four slots on SD card, USB stick or eMMC, recovery and Android |
 | `hisi-recovery`, `hisi-recovery-image` | sets up the SD card and the eMMC, installs and saves images, on the TV and in the browser |
 | `abcomtwo-bootimage` | kernel, device tree and initramfs in the container that the loader of the box reads |
+| `abcomtwo-setup` | `update.zip` for the Android recovery: writes the boot image and the recovery to the eMMC, or goes back to Android |
 
 The recovery is read from the partition `exrootfs`, 64 MiB behind its start, and runs from the RAM. Without a slot that can
 start it starts by itself. When it is missing or damaged, there is the rescue shell.
+
+### Setup package
+
+`update.zip` runs in the Android recovery of the box, without a serial cable and without HiTool. It shows on the TV what
+is installed and what it brings, and writes only what the user confirms: `Set up Enigma2`, `Update`, `Install again`,
+`Save start settings` or `Back to Android`. The only key is the button at the receiver, short for the next entry, one
+second to choose.
+
+1. Copy the file as `update.zip` to a USB stick with FAT32, unplug all other USB drives and the power, plug the stick in.
+2. Hold the button at the receiver, switch the power on and release the button after about 5 seconds.
+
+**Never hold the button while the power comes on without this stick: the Android recovery then erases the data of Android
+without a question.** The package takes back the order for the recovery as soon as its window opens; do not remove the
+stick or the power before that.
+
+`Back to Android` also restores the partition table. Slots with Enigma2 in the eMMC are lost, the window warns about it.
+
+The package contains the boot image and the recovery of the same build. After changes in them raise `BOOT_VERSION` in
+`abcomtwo-bootimage` or `RECOVERY_VERSION` in `hisi-recovery`, and the version of `abcomtwo-setup`: the window shows an
+update by them. It is signed with the public test key of Android, the only one that the recovery of the box knows.
 
 ## Rules
 
