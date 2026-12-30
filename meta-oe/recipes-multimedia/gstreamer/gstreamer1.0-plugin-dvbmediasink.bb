@@ -12,18 +12,19 @@ PR = "r1"
 
 SRC_URI = "git://github.com/oe-alliance/gstreamer1.0-plugin-dvbmediasink.git;branch=openatv-dev;protocol=https"
 
-# Add AVC3 & multiple sps, fix dts core frames and driver playback issues.
+# Add AVC3 & multiple sps, fix dts core frames and driver playback issues, TrueHD passthrough.
 DVBMEDIASINK_PATCHES = " \
     file://0002-dvbvideosink-h264-avc3-multiple-sps.patch \
     file://0003-dvbaudiosink-vuplus-pad-dts-core-frames.patch \
     file://0004-dvbaudiosink-dts-driver-fixes.patch \
     file://0005-dvbaudiosink-ddplus-switch-keep-decoder.patch \
+    file://0006-dvbaudiosink-truehd-passthrough.patch \
 "
 SRC_URI:append:openbh = " ${DVBMEDIASINK_PATCHES}"
 SRC_URI:append:openvix = " ${DVBMEDIASINK_PATCHES}"
 
-PR:append:openbh = ".7"
-PR:append:openvix = ".7"
+PR:append:openbh = ".8"
+PR:append:openvix = ".8"
 
 inherit gitpkgv
 
