@@ -14,7 +14,10 @@
  *
  * The driver has only a few audio playbacks and the vendor's server may have
  * all of them. Then the one of the sound card (ALSA) is used: it is taken out
- * of the driver's mixer and put back when the device is closed.
+ * of the mixers it plays into and put back when the device is closed. These are
+ * the driver's mixer and those of the vendor's server. All of them have to go: a
+ * playback does not start with compressed data while one of its mixers feeds an
+ * output that takes PCM only, I2S for example (error 8, seen on the Duo 4K).
  *
  * All audio outputs run on the same clock generator (NCO 0) by default, and
  * that has one rate: the one of the output that is running already. With the
@@ -48,6 +51,13 @@
 #define HANDLE_ALSA	5		/* the sound card's playback */
 #define HBR_NCO		1		/* 0 is the one all outputs have */
 #define NCO_MAX		6
+#define MIXERS_MAX	8
+
+/* struct NEXUS_AudioInput: the two words before the pointer to its data */
+#define INPUT_TYPE	-8
+#define INPUT_HANDLE	-4
+#define TYPE_MIXER	7
+#define DATA_USERS	12		/* list of the inputs it plays into */
 
 /* struct NEXUS_AudioOutputSettings, the same in all drivers */
 #define OUTPUT_NCO	9		/* u32 */
@@ -86,7 +96,7 @@ static struct {
 	int (*bape_set)(void *, const struct bape_settings *);
 	int (*mixer_add)(void *mixer, void *input);
 	int (*mixer_remove)(void *mixer, void *input);
-	u32 *start_code, *flush_code, *pcm_init_code;
+	u32 *start_code, *flush_code, *pcm_init_code, *check_code;
 	/* dvb-bcm*.ko, bcm_event.ko */
 	void *(*get_conf)(void);
 	void (*hdmi_connect)(void *hdmi, void *conf);
@@ -118,6 +128,7 @@ static const struct { const char *name; void *to; } names[] __initconst = {
 	{ "NEXUS_AudioMixer_RemoveInput", &nx.mixer_remove },
 	{ "NEXUS_AudioPlayback_Start_impl", &nx.start_code },
 	{ "NEXUS_AudioPlayback_Flush_impl", &nx.flush_code },
+	{ "NEXUS_AudioInput_P_CheckOutputMixers", &nx.check_code },
 	{ "bcm7335_snd_pcm_init", &nx.pcm_init_code },
 	{ "bcm7335_get_conf_data", &nx.get_conf },
 	{ "bcm7335_connect_hdmi_audio", &nx.hdmi_connect },
@@ -127,8 +138,8 @@ static const struct { const char *name; void *to; } names[] __initconst = {
 };
 
 /*
- * Where the vendor's struct (bcm7335_get_conf_data) has the mixer the sound
- * card plays into and the HDMI output. The first is read from the code of the
+ * Where the vendor's struct (bcm7335_get_conf_data) has its mixer and the HDMI
+ * output. The first is read from the code of the
  * driver, it tells which of them it is.
  */
 static const struct { u32 mixer, hdmi; } layouts[] = {
@@ -141,6 +152,7 @@ static const struct { u32 mixer, hdmi; } layouts[] = {
 };
 static int layout = -1;
 static int bape_offset;
+static int data_offset;
 
 static u32 *site;			/* movne r2, #16 */
 #define INSN_16BIT	0x13a02010u	/* movne r2, #16 */
@@ -149,7 +161,8 @@ static u32 *site;			/* movne r2, #16 */
 static DEFINE_MUTEX(use);		/* one user at a time */
 static DEFINE_MUTEX(io);
 static void *conf, *hdmi, *playback;
-static void *mixer;			/* set while the sound card's playback is used */
+static void *mixers[MIXERS_MAX];	/* the sound card's playback was in these */
+static int mixer_count;			/* set while that playback is used */
 static int started;
 static int old_nco = -1;		/* set while HDMI has its own */
 
@@ -174,6 +187,22 @@ static u32 * __init find_site(u32 *start)
 static int __init find_bape(const u32 *flush)
 {
 	return (*flush & 0xfffff000) == 0xe5900000 ? *flush & 0xfff : -1;
+}
+
+/*
+ * push; ldr r5, [r0, #data]; ... ldr r3, [r0, #type]; sub r3, r3, #7: where an
+ * audio input has the pointer to its data. The rest is the same in all drivers.
+ */
+static int __init find_data(const u32 *code)
+{
+	int i, offset = code[1] & 0xfff;
+
+	if ((code[1] & 0xfffff000) != 0xe5905000)
+		return -1;
+	for (i = 2; i < 12; i++)
+		if (code[i] == (0xe5903000 | (offset + INPUT_TYPE)))
+			return offset;
+	return -1;
 }
 
 /* add r3, r8, #high; ldr r7, [r3, #low]: the mixer for NEXUS_AudioMixer_AddInput */
@@ -223,13 +252,39 @@ static int hbr_start(void)
 	return 0;
 }
 
+static void *word_at(void *base, int offset)
+{
+	return *(void **)((char *)base + offset);
+}
+
+/* The mixers an input plays into. The list is changed by taking it out of them. */
+static int find_mixers(void *input)
+{
+	void *data = word_at(input, data_offset), *node;
+	int count = 0;
+
+	for (node = data ? word_at(data, DATA_USERS) : NULL; node; node = word_at(node, 4)) {
+		void *user = word_at(node, 0);
+
+		if ((long)word_at(user, data_offset + INPUT_TYPE) != TYPE_MIXER) {
+			pr_warn("truehd_hbr: the sound card plays into something unknown (%ld)\n",
+				(long)word_at(user, data_offset + INPUT_TYPE));
+			continue;
+		}
+		if (count == MIXERS_MAX)
+			return -1;
+		mixers[count++] = word_at(user, data_offset + INPUT_HANDLE);
+	}
+	return count;
+}
+
 static int get_playback(void)
 {
 	struct open_settings o;
 	struct play_status st;
-	int err;
+	int i, err;
 
-	mixer = NULL;
+	mixer_count = 0;
 	memset(&o, 0, sizeof(o));
 	nx.open_defaults(&o);
 	o.fifo_size = FIFO_SIZE;
@@ -240,10 +295,8 @@ static int get_playback(void)
 		return 0;
 	}
 	playback = nx.get_handle(HANDLE_ALSA);
-	mixer = *(void **)((char *)conf + layouts[layout].mixer);
-	if (!playback || !mixer) {
-		pr_err("truehd_hbr: no audio playback (sound card %d, mixer %d)\n",
-		       !!playback, !!mixer);
+	if (!playback) {
+		pr_err("truehd_hbr: no audio playback\n");
 		return -ENOMEM;
 	}
 	memset(&st, 0, sizeof(st));
@@ -252,10 +305,20 @@ static int get_playback(void)
 		pr_err("truehd_hbr: the sound card is playing\n");
 		return -EBUSY;
 	}
-	err = nx.mixer_remove(mixer, nx.connector(playback));
+	mixer_count = find_mixers(nx.connector(playback));
+	if (mixer_count <= 0) {
+		pr_err("truehd_hbr: the sound card's mixers: %d\n", mixer_count);
+		mixer_count = 0;
+		return -ENODEV;
+	}
+	for (i = 0; i < mixer_count; i++) {
+		err = nx.mixer_remove(mixers[i], nx.connector(playback));
+		if (err)
+			pr_warn("truehd_hbr: sound card not out of mixer %d: %d\n", i, err);
+	}
 	nx.flush(playback);
-	pr_info("truehd_hbr: sound card's playback, %u bytes, out of the mixer: %d\n",
-		st.fifo_size, err);
+	pr_info("truehd_hbr: sound card's playback, %u bytes, out of %d mixers\n",
+		st.fifo_size, mixer_count);
 	return 0;
 }
 
@@ -307,20 +370,24 @@ static void set_pcm(void)
 
 static void put_playback(void)
 {
-	int err;
+	int i, err, failed = 0;
 
-	if (!mixer) {
+	if (!mixer_count) {
 		nx.close(playback);
 		return;
 	}
 	nx.flush(playback);
 	set_pcm();
-	err = nx.mixer_add(mixer, nx.connector(playback));
-	if (err)
-		pr_err("truehd_hbr: sound card not back in the mixer: %d, restart the box\n", err);
-	else
-		pr_info("truehd_hbr: sound card back in the mixer\n");
-	mixer = NULL;
+	for (i = 0; i < mixer_count; i++) {
+		err = nx.mixer_add(mixers[i], nx.connector(playback));
+		if (!err)
+			continue;
+		pr_err("truehd_hbr: sound card not back in mixer %d: %d, restart the box\n", i, err);
+		failed = 1;
+	}
+	if (!failed)
+		pr_info("truehd_hbr: sound card back in %d mixers\n", mixer_count);
+	mixer_count = 0;
 }
 
 static int hbr_open(struct inode *inode, struct file *file)
@@ -448,8 +515,8 @@ static ssize_t hbr_write(struct file *file, const char __user *data, size_t size
 		usleep_range(2000, 3000);
 	}
 	mutex_unlock(&io);
-	/* EPIPE at once: what was written is lost with the rest of the buffer */
-	return done && err != -EPIPE ? done : err;
+	/* These at once: what was written is lost with the rest of the buffer */
+	return done && err != -EPIPE && err != -EIO ? done : err;
 }
 
 /* every read returns the state now: "started queued fifo played" */
@@ -499,9 +566,10 @@ static int __init hbr_init(void)
 	site = find_site(nx.start_code);
 	bape_offset = find_bape(nx.flush_code);
 	layout = find_layout(nx.pcm_init_code);
-	if (!site || layout < 0 || bape_offset < 0) {
-		pr_err("truehd_hbr: unknown version of the vendor's driver (%d, %d, %d)\n", !!site,
-		       layout, bape_offset);
+	data_offset = find_data(nx.check_code);
+	if (!site || layout < 0 || bape_offset < 0 || data_offset < 0) {
+		pr_err("truehd_hbr: unknown version of the vendor's driver (%d, %d, %d, %d)\n", !!site,
+		       layout, bape_offset, data_offset);
 		return -ENOEXEC;
 	}
 	pr_info("truehd_hbr: driver %d\n", layout);
