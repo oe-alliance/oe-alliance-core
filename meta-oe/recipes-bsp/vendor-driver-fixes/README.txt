@@ -2,8 +2,11 @@ Build-time vendor driver fixes
 =============================
 
 Enabled only by these recipes:
-  gigablue-platform-util-gb7252pro: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
-  vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma, Nexus HLG
+  gigablue-platform-util-gb7252pro: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG,
+  Nexus TrueHD passthrough
+  gigablue-platform-util-gb7252 (Quad 4K, UE 4K): Nexus TrueHD passthrough only
+  vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma, Nexus HLG,
+  Nexus TrueHD passthrough
   vuplus-dvb-proxy-vuultimo4k, -vuduo4kse: DVB gamma, DD+ / DTS-HD audio,
   video window at 2160p25, recpump hang (profiles ultimo4k and vuduo4kse)
   vuplus-dvb-proxy-vuduo4k, -vusolo4k, -vuuno4k, -vuuno4kse,
@@ -17,7 +20,8 @@ Python runs on the build host through python3native, never on the receiver.
 Each patcher works on a temporary copy of the last successful output. If it
 rejects an unsupported driver, do_install logs a warning, discards that copy
 and continues with the remaining fixes. The refusal status is 2 for most
-patchers and 3 for Nexus HLG and BCM7444 audio, which use 2 for usage errors.
+patchers and 3 for Nexus HLG, Nexus TrueHD and BCM7444 audio, which use 2 for
+usage errors.
 Missing files, unexpected patcher failures and I/O errors still fail the task.
 The log includes the original and final hashes. No patcher ships in the image.
 
@@ -318,3 +322,20 @@ All fixes before this one / with it:
   vuzero4k:
     b8812adfe97691dd0e5f2fa37b372d4a2470dd24932e00d1d054b050107adb20
     e90adfa22ecd6aa62300a95892532852e2e9509ded4d925cf6db06c2cb9b4042
+
+TrueHD passthrough, Duo 4K Lite, Quad 4K Pro and Quad 4K / UE 4K, on 2026-12-29
+-------------------------------------------------------------------------------
+patch_nexus_truehd.py changes nexus.ko so that the passthrough buffer of nxserver
+goes out as high bit rate audio, and makes that buffer 512 KB: the default of
+128 KB lasts 43 ms, and a Quad 4K Pro had gaps of up to 58 ms between two writes,
+heard as glitches (see its docstring). When it was applied, the package carries
+the empty file truehd_passthrough, and the init script starts nxserver with
+-enablePassthroughAudioPlayback. A driver the patcher refuses gets no file and
+nxserver no option: the player then handles TrueHD as before.
+
+gigablue-platform-util-gb7252 (Quad 4K, UE 4K) gets only this fix (profile
+gb7252). Its nexus.ko has the same code at these places as the Duo 4K Lite.
+
+Hardware test with a separate test player on the Duo 4K Lite or the Quad 4K Pro:
+a sound bar and a TV show Dolby TrueHD and Dolby Atmos. The drivers of the other
+receivers were only checked to have the code that is changed.

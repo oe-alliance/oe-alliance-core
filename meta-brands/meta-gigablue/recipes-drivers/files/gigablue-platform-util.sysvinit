@@ -18,7 +18,12 @@ start_platform() {
 
   # The IPC socket appears well after the processes start.
   if ! pidof nxserver >/dev/null; then
-    /usr/bin/nxserver &
+    # TrueHD passthrough of the player, there with the patched nexus.ko only
+    if [ -f /usr/share/platform/truehd_passthrough ]; then
+      /usr/bin/nxserver -enablePassthroughAudioPlayback &
+    else
+      /usr/bin/nxserver &
+    fi
   fi
   if ! pidof dvb_init >/dev/null; then
     /usr/bin/dvb_init "$DRV_PATH/dvb.ko" &
@@ -49,6 +54,7 @@ if [ "$1" = start ] && [ -f /home/root/platform/nexus.ko ] && [ -f /home/root/pl
   # Keep the staged update for the next boot if installation fails.
   mkdir -p "$DRV_PATH" /usr/share/platform || exit 1
   chmod +x /home/root/platform/* || exit 1
+  rm -f /usr/share/platform/truehd_passthrough
   cp -rf /home/root/platform/* /usr/share/platform/ || exit 1
   cp -rf /usr/share/platform/*.ko "$DRV_PATH/" || exit 1
   cp -rf /usr/share/platform/*.so /usr/lib/ || exit 1
