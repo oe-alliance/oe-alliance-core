@@ -1,7 +1,7 @@
 SUMMARY = "Firmware for the demodulators of the AB-COM Two"
 # Si2166: table of the kernel in the Android system of the box. AVL6762: tables of the gtx-dvb-frontends driver.
 SECTION = "kernel"
-LICENSE = "CLOSED"
+require conf/license/license-close.inc
 COMPATIBLE_MACHINE = "^abcomtwo$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
