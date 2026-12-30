@@ -2,12 +2,16 @@ Build-time vendor driver fixes
 =============================
 
 Enabled only by these recipes:
-  gigablue-platform-util-gb7252pro: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG
-  vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma, Nexus HLG
+  gigablue-platform-util-gb7252pro: dvb_init judder, DVB ACM/gamma/IR repeat/USB tuners, Nexus HLG,
+  Nexus TrueHD passthrough
+  gigablue-platform-util-gb7252 (Quad 4K, UE 4K): Nexus TrueHD passthrough only
+  vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma, Nexus HLG,
+  Nexus TrueHD passthrough
   vuplus-dvb-proxy-vuultimo4k, -vuduo4kse: DVB gamma, DD+ / DTS-HD audio,
   video window at 2160p25, recpump hang (profiles ultimo4k and vuduo4kse)
   vuplus-dvb-proxy-vuduo4k, -vusolo4k, -vuuno4k, -vuuno4kse,
-  -vuzero4k: video window at 2160p25, recpump hang (profile vuplus4k)
+  -vuzero4k: video window at 2160p25, recpump hang, DTS-HD audio (profile
+  vuplus4k)
 
 The recipes require vendor-driver-fixes.inc and select a fix profile.
 do_install first installs the vendor originals, then the append patches ${D}.
@@ -17,7 +21,8 @@ Python runs on the build host through python3native, never on the receiver.
 Each patcher works on a temporary copy of the last successful output. If it
 rejects an unsupported driver, do_install logs a warning, discards that copy
 and continues with the remaining fixes. The refusal status is 2 for most
-patchers and 3 for Nexus HLG and BCM7444 audio, which use 2 for usage errors.
+patchers and 3 for Nexus HLG, Nexus TrueHD and VU+ 4K audio, which use 2 for
+usage errors.
 Missing files, unexpected patcher failures and I/O errors still fail the task.
 The log includes the original and final hashes. No patcher ships in the image.
 
@@ -36,6 +41,9 @@ Supplied patchers and their source references:
     from "pro - lite -patch_dvb_gamma (2).py"
   patch_dvb_ir.py:
     smooth IR key autorepeat (kernel software autorepeat), see its docstring
+  patch_dvb_vtuner.py:
+    USB tuners through /dev/misc/vtunerN (oe-alliance-core issue 1012), see its
+    docstring
   patch_nexus_hlg.py:
     from "patch_nexus_hlg.py", extended for Pro 20261020 as documented below
   patch_dvb_bcm7444_gamma.py:
@@ -45,10 +53,9 @@ Supplied patchers and their source references:
   patch_dvb_recpump.py:
     no more hang when recording filters are closed or the video PES recpump is
     stopped, see its docstring and below
-  patch_dvb_bcm7444_audio.py:
-    DD+ reconnect, DTS-HD passthrough and audio output timebase for
-    Ultimo 4K / Duo 4K SE,
-    see its docstring and below
+  patch_dvb_vuplus4k_audio.py:
+    DTS-HD passthrough for all VU+ 4K proxies, DD+ reconnect and audio output
+    timebase for Ultimo 4K / Duo 4K SE, see its docstring and below
 
 The newer gamma scripts report new streams even when their gamma is unchanged.
 Their already-patched detection does not distinguish the older gamma variant;
@@ -192,8 +199,8 @@ DD+ / DTS-HD audio for Ultimo 4K and Duo 4K SE on 2026-12-07
 --------------------------------------------------------------
 Both boxes use the same dvb-bcm7444.ko code at different offsets.  The
 20250706.r2 archives already carry the DD+ 4x HDMI connector fix.  The
-order is patch_dvb_bcm7444_gamma.py, patch_dvb_bcm7444_audio.py, then
-patch_dvb_video_window.py.  patch_dvb_bcm7444_audio.py adds:
+order is patch_dvb_bcm7444_gamma.py, patch_dvb_vuplus4k_audio.py, then
+patch_dvb_video_window.py.  patch_dvb_vuplus4k_audio.py adds:
 
   - DD+ reconnect: when DD+ is routed to HDMI passthrough, the first picture
     of the new channel makes the driver redo the normal routing once
@@ -318,3 +325,53 @@ All fixes before this one / with it:
   vuzero4k:
     b8812adfe97691dd0e5f2fa37b372d4a2470dd24932e00d1d054b050107adb20
     e90adfa22ecd6aa62300a95892532852e2e9509ded4d925cf6db06c2cb9b4042
+
+TrueHD passthrough, Duo 4K Lite, Quad 4K Pro and Quad 4K / UE 4K, on 2026-12-29
+-------------------------------------------------------------------------------
+patch_nexus_truehd.py changes nexus.ko so that the passthrough buffer of nxserver
+goes out as high bit rate audio, and makes that buffer 512 KB: the default of
+128 KB lasts 43 ms, and a Quad 4K Pro had gaps of up to 58 ms between two writes,
+heard as glitches (see its docstring). When it was applied, the package carries
+the empty file truehd_passthrough, and the init script starts nxserver with
+-enablePassthroughAudioPlayback. A driver the patcher refuses gets no file and
+nxserver no option: the player then handles TrueHD as before.
+
+gigablue-platform-util-gb7252 (Quad 4K, UE 4K) gets only this fix (profile
+gb7252). Its nexus.ko has the same code at these places as the Duo 4K Lite.
+
+Hardware test with a separate test player on the Duo 4K Lite or the Quad 4K Pro:
+a sound bar and a TV show Dolby TrueHD and Dolby Atmos. The drivers of the other
+receivers were only checked to have the code that is changed.
+
+DTS-HD passthrough, Solo 4K, Uno 4K, Uno 4K SE, Zero 4K and Duo 4K, on 2026-12-30
+---------------------------------------------------------------------------------
+patch_dvb_vuplus4k_audio.py (patch_dvb_bcm7444_audio.py before) does for these
+drivers what it does for DTS-HD on the Ultimo 4K and Duo 4K SE: a receiver with
+DTS but no DTS-HD gets the DTS core instead of silence when a player asks for the
+DTS-HD mode. That needs the EDID check: with /proc/stb/hdmi/bypass_edid_checking
+on, DTS-HD goes out whatever the receiver reports, as before.
+
+ARM emulation of the whole bcm7335_hdmi_audio_change of all five drivers, before
+and after, with receivers with DTS-HD, with DTS only and without DTS: only the
+DTS-HD mode with a DTS only receiver changes. 38 other codecs in 32 combinations
+each: no difference but for codec 26, which no bypass mode selects.
+Tested with a DTS-HD sound bar on the Solo 4K, Uno 4K, Zero 4K and Duo 4K: DTS,
+DTS-HD and DTS:X. Not tested on hardware: a receiver with DTS only.
+The Ultimo 4K and Duo 4K SE drivers stay the same byte for byte.
+
+All fixes before this one / with it:
+  vuuno4k:
+    01a8231b5d4483d261ccfd0dad8239f82ae87f2f1c56f337a3720d05033f7680
+    574571b519704b566e23a10a43a20107378324f8a6acd7379d6b4ba7b8d7ef92
+  vuuno4kse:
+    abd2245a11f8390d8db52422c4c7ccabbf52bb3b523dbe01b2015462bc4ae5ef
+    f7d654bdec3a7bf1d60946e0db34c1fb0189ceed64d0c8656ebb4a0d461a17cc
+  vuduo4k:
+    bfe49d13b84ac42303fe25e0edb4ba161e95a82e1365ed1504007723dbd80d2b
+    5ecd6a5765278ce9caa89e965ea5003bdfc38e27d0f0b5a2103347e1c5a39eed
+  vusolo4k:
+    4069c58a82e2fe588c39d95c228eb3fe66891cfcf129a1110c0e097a4e62f322
+    f431186aae0785a021aa816d4e315a081afe7c1e4ba29d9b605741e34c636c5a
+  vuzero4k:
+    e90adfa22ecd6aa62300a95892532852e2e9509ded4d925cf6db06c2cb9b4042
+    6e7ddda423947ff55b77a5811bcb7ee090c6d8b197b194d4482c64726afb04ac

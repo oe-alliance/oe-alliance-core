@@ -1,0 +1,54 @@
+msp: ao: PCM with 8 channels on HDMI next to AC3 or DTS on S/PDIF
+
+The driver used the 8 channels of a frame only if it had no bitstream. With both, HDMI gets the channels and S/PDIF the
+bitstream. HDMI is told the number of bits, the last 8 of 24 were cut off.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/drv/aiao/aiao_v1_1/ao/drv_ao_track.c b/source/msp/drv/aiao/aiao_v1_1/ao/drv_ao_track.c
+--- a/source/msp/drv/aiao/aiao_v1_1/ao/drv_ao_track.c	2026-12-29 12:59:50.577310584 +0000
++++ b/source/msp/drv/aiao/aiao_v1_1/ao/drv_ao_track.c	2026-12-29 12:59:50.582310584 +0000
+@@ -548,8 +548,8 @@
+ {
+     HI_BOOL bMultiCh;
+ 
+-    if (IEC61937_DATATYPE_NULL != pstStreamAttr->u32LbrFormat ||
+-        IEC61937_DATATYPE_NULL != pstStreamAttr->u32HbrFormat)
++    /* AC3 or DTS for S/PDIF may come together with PCM of 8 channels for HDMI */
++    if (IEC61937_DATATYPE_NULL != pstStreamAttr->u32HbrFormat)
+     {
+         return;
+     }
+@@ -574,7 +574,7 @@
+     }
+ #endif
+ 
+-    if (HI_UNF_SAMPLE_RATE_48K < pstAOFrame->u32SampleRate)
++    if (IEC61937_DATATYPE_NULL == pstStreamAttr->u32LbrFormat && HI_UNF_SAMPLE_RATE_48K < pstAOFrame->u32SampleRate)
+     {
+         HI_U32 u32Channels;
+ 
+@@ -1238,6 +1238,7 @@
+     HDMI_AUDIOINTERFACE_E enHdmiSoundIntf;
+     HDMI_AUDIO_ATTR_S stHDMIAttr;
+     HI_U32 Channels, Rate;
++    HI_U32 u32BitDepth = AO_TRACK_BITDEPTH_LOW;
+     HI_UNF_EDID_AUDIO_FORMAT_CODE_E enAudioFormat = HI_UNF_EDID_AUDIO_FORMAT_CODE_RESERVED;
+ 
+     if (TRACK_STREAMMODE_CHANGE_TO_LBR(enMode))
+@@ -1276,6 +1277,7 @@
+         if (IEC61937_DATATYPE_71_LPCM == u32HbrFormat)
+         {
+             Channels = pstAttr->u32HbrChannels;
++            u32BitDepth = pstAttr->u32HbrBitDepth;
+             enHdmiSoundIntf = HDMI_AUDIO_INTERFACE_I2S;   //verify
+             enAudioFormat = HI_UNF_EDID_AUDIO_FORMAT_CODE_PCM;
+             Rate = pstAttr->u32PcmSampleRate;
+@@ -1311,6 +1313,7 @@
+     stHDMIAttr.enSoundIntf  = enHdmiSoundIntf;
+     stHDMIAttr.enSampleRate = (HI_UNF_SAMPLE_RATE_E)Rate;
+     stHDMIAttr.u32Channels  = Channels;
++    stHDMIAttr.enBitDepth   = u32BitDepth;
+     stHDMIAttr.enAudioCode  = enAudioFormat;
+     HI_WARN_AO("HDMI Audio format ->  %d\n", enAudioFormat);
+ 

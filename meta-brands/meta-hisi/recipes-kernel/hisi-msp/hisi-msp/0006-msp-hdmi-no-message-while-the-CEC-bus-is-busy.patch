@@ -1,0 +1,19 @@
+hdmi: no kernel message while the CEC bus is busy
+
+The caller waits and tries again, each try wrote an error message.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/driver/cpi/si_drv_cpi.c b/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/driver/cpi/si_drv_cpi.c
+--- a/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/driver/cpi/si_drv_cpi.c	2026-12-29 08:16:25.037609096 +0000
++++ b/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/driver/cpi/si_drv_cpi.c	2026-12-29 08:16:37.948614412 +0000
+@@ -423,7 +423,8 @@
+     }
+ 	else
+ 	{
+-		SII_LIB_LOG_ERR( pCpiInstance, "SiiCpiWrite:: CEC Write Queue full, in(%d-status:%d)-out(%d)!\n", pCpiInstance->msgQueueOut.inIndex,
++		/* normal while the bus is busy, the caller tries again */
++		SII_LIB_LOG_DEBUG2("SiiCpiWrite:: CEC Write Queue full, in(%d-status:%d)-out(%d)!\n", pCpiInstance->msgQueueOut.inIndex,
+             pCpiInstance->msgQueueOut.queue[pCpiInstance->msgQueueOut.inIndex ].txState,
+             pCpiInstance->msgQueueOut.outIndex);
+ 		for ( i = 0; i < SII_CPI_OUTPUT_QUEUE_LEN; i++ )

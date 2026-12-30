@@ -262,7 +262,7 @@ RDEPENDS:${PN} = "\
     zeroconf \
     zerotier \
     "
-RDEPENDS:${PN}:remove:openbh = "enigma2-plugin-extensions-openmultiboot openmultiboot enigma2-plugin-extensions-webkithbbtv"
+RDEPENDS:${PN}:remove:openbh = "enigma2-plugin-extensions-openmultiboot openmultiboot enigma2-plugin-extensions-webkithbbtv enigma2-plugin-extensions-hbbtv-webkit"
 RDEPENDS:${PN}:remove:openvix = "enigma2-plugin-systemplugins-serviceapp exteplayer3 enigma2-plugin-extensions-openmultiboot openmultiboot enigma2-plugin-extensions-webkithbbtv enigma2-plugin-extensions-hbbtv-webkit"
 
 WIREGUARD_MODULE = "${@bb.utils.contains_any("MACHINE", "ed72604 u5pvr", "", "wireguard-module", d)}"

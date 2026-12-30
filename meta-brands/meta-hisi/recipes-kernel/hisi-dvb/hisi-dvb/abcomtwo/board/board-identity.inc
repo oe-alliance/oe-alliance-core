@@ -1,0 +1,5 @@
+	{ "board_revision", "1.0" },
+	{ "boxtype", "abcomtwo" },
+	{ "chipset", "3798cv200" },
+	{ "model", "abcomtwo" },
+	{ "type", "11" },

@@ -1,0 +1,1872 @@
+dvbaudiosink: TrueHD / Dolby Atmos passthrough on Vu+ and GigaBlue 4K
+
+The audio decoder of these receivers does not take TrueHD, but their HDMI
+output can send it: through /dev/truehd_hbr (module truehd-hbr) or, where the
+drivers run under nxserver, through its passthrough buffer. truehdout.c packs
+the access units into IEC 61937 bursts and starts them where they meet the
+clock of the video decoder. The sink offers TrueHD only when one of the two is
+there and /proc/stb/audio/ac3 is passthrough; otherwise it is decoded as before.
+
+diff --git a/Makefile.am b/Makefile.am
+index 7f43738..e632760 100644
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -10,7 +10,7 @@ endif
+ 
+ # sources used to compile this plug-in
+ libgstdvbvideosink_la_SOURCES = gstdvbvideosink.c common.c
+-libgstdvbaudiosink_la_SOURCES = gstdvbaudiosink.c common.c
++libgstdvbaudiosink_la_SOURCES = gstdvbaudiosink.c truehdout.c common.c
+ 
+ # flags used to compile this plugin
+ # add other _CFLAGS and _LIBS as needed
+@@ -19,11 +19,11 @@ libgstdvbvideosink_la_LIBADD = $(GST_LIBS) -lgstbase-$(GST_MAJORMINOR) $(GST_PLU
+ libgstdvbvideosink_la_LDFLAGS = $(GST_PLUGIN_LDFLAGS)
+ 
+ libgstdvbaudiosink_la_CFLAGS = $(GST_CFLAGS) $(GST_PLUGINS_BASE_CFLAGS) $(GST_BASE_CFLAGS) $(ORC_CFLAGS)
+-libgstdvbaudiosink_la_LIBADD = $(GST_LIBS) -lgstbase-$(GST_MAJORMINOR) $(GST_PLUGINS_BASE_LIBS) $(GST_BASE_LIBS)
++libgstdvbaudiosink_la_LIBADD = $(GST_LIBS) -lpthread -ldl -lgstbase-$(GST_MAJORMINOR) $(GST_PLUGINS_BASE_LIBS) $(GST_BASE_LIBS)
+ libgstdvbaudiosink_la_LDFLAGS = $(GST_PLUGIN_LDFLAGS)
+ 
+ # headers we need but don't want installed
+-noinst_HEADERS = gstdvbvideosink.h gstdvbaudiosink.h gstdtsdownmix.h gstmpeg4p2unpack.h dtsframe.h
++noinst_HEADERS = gstdvbvideosink.h gstdvbaudiosink.h gstdtsdownmix.h gstmpeg4p2unpack.h dtsframe.h truehdout.h
+ 
+ libgstmpeg4p2unpack_la_SOURCES = gstmpeg4p2unpack.c
+ 
+diff --git a/configure.ac b/configure.ac
+index 7263923..5bc1810 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -337,6 +337,10 @@ fi
+ if test `echo "$machine" | cut -b 1-2` = "vu"; then
+ 	AC_DEFINE([VUPLUS],[1],[build for VUPLUS ])
+ fi
++case "$machine" in
++	vu*4k*|vu7376|vu7376duo|gb7252*|gb72604*)
++		AC_DEFINE([HDMI_TRUEHD],[1],[TrueHD passthrough past the decoder, truehdout.c]);;
++esac
+ if test `echo "$machine" | cut -b 1-4` = "gb73"; then
+ 	AC_DEFINE([GIGABLUEMIPS],[1],[build for GIGABLUEMIPS ])
+ fi
+diff --git a/gstdvbaudiosink.c b/gstdvbaudiosink.c
+index bb96f85..a918cbc 100644
+--- a/gstdvbaudiosink.c
++++ b/gstdvbaudiosink.c
+@@ -76,6 +76,7 @@
+ #include "common.h"
+ #include "gstdvbaudiosink.h"
+ #include "dtsframe.h"
++#include "truehdout.h"
+ 
+ GST_DEBUG_CATEGORY_STATIC(dvbaudiosink_debug);
+ #define GST_CAT_DEFAULT dvbaudiosink_debug
+@@ -195,6 +196,10 @@ static guint gst_dvbaudiosink_signals[LAST_SIGNAL] = { 0 };
+ /* no bypass value of its own in the driver API; the decoder probes it */
+ #define AUDIOTYPE_TRUEHD ((t_audio_type)0x12)
+ 
++#if defined(HAVE_TRUEHD) && defined(HDMI_TRUEHD)
++#error "TrueHD either goes to the decoder or past it to HDMI"
++#endif
++
+ #define WMACAPS \
+ 		"audio/x-wma; " \
+ 
+@@ -243,7 +248,7 @@ static const char sink_caps_str[] =
+ #ifdef HAVE_DTS
+ 		DTSCAPS
+ #endif
+-#ifdef HAVE_TRUEHD
++#if defined(HAVE_TRUEHD) || defined(HDMI_TRUEHD)
+ 		TRUEHDCAPS
+ #endif
+ #ifdef HAVE_LPCM
+@@ -587,6 +592,14 @@ static gint64 gst_dvbaudiosink_get_decoder_time(GstDVBAudioSink *self)
+ {
+ 	gint64 cur = 0;
+ 	gint res = -1;
++#ifdef HDMI_TRUEHD
++	/* the decoder has nothing to do with TrueHD; the video has the position */
++	if (self->bypass == AUDIOTYPE_TRUEHD)
++	{
++		cur = truehd_out_position(self);
++		return cur == TRUEHD_NO_PTS ? (gint64)GST_CLOCK_TIME_NONE : cur * 11111;
++	}
++#endif
+ 	if (self->fd < 0 || !self->playing || !self->pts_written)
+ 		return GST_CLOCK_TIME_NONE;
+ #ifdef DREAMNEXTGEN
+@@ -634,6 +647,113 @@ static gboolean gst_dvbaudiosink_unlock_stop(GstBaseSink *basesink)
+ 	return TRUE;
+ }
+ 
++#ifdef HDMI_TRUEHD
++/* The clock for the lip sync of the TrueHD output, called from a thread of its
++ * own: the time stamp the video sink of the same pipeline reads from the video
++ * decoder. That is a position in the stream; the time stamps of the audio are
++ * made the same way in gst_dvbaudiosink_truehd_render(). */
++static int gst_dvbaudiosink_video_clock(void *sink, guint64 *pts)
++{
++	GstDVBAudioSink *self = GST_DVBAUDIOSINK(sink);
++	gint64 position = GST_CLOCK_TIME_NONE;
++	*pts = 0;
++	if (!self->videosink)
++	{
++		GstObject *top = gst_object_ref(GST_OBJECT(self)), *parent;
++		while ((parent = gst_object_get_parent(top)))
++		{
++			gst_object_unref(top);
++			top = parent;
++		}
++		if (GST_IS_BIN(top))
++		{
++			GstIterator *it = gst_bin_iterate_recurse(GST_BIN(top));
++			GValue item = G_VALUE_INIT;
++			/* when the pipeline changes meanwhile: found the next time */
++			while (!self->videosink && gst_iterator_next(it, &item) == GST_ITERATOR_OK)
++			{
++				if (!strcmp(G_OBJECT_TYPE_NAME(g_value_get_object(&item)), "GstDVBVideoSink"))
++					self->videosink = g_value_dup_object(&item);
++				g_value_reset(&item);
++			}
++			g_value_unset(&item);
++			gst_iterator_free(it);
++		}
++		gst_object_unref(top);
++		if (!self->videosink)
++			return -1;
++	}
++	g_signal_emit_by_name(self->videosink, "get-decoder-time", &position);
++	if (GST_CLOCK_TIME_IS_VALID(position))
++		*pts = (guint64)(position / 11111) & G_GUINT64_CONSTANT(0x1ffffffff);
++	return 0;
++}
++
++static void gst_dvbaudiosink_truehd_stop(GstDVBAudioSink *self)
++{
++	/* ends the thread that uses the video sink */
++	truehd_out_stop(self);
++	if (self->videosink)
++	{
++		gst_object_unref(self->videosink);
++		self->videosink = NULL;
++	}
++}
++
++static GstFlowReturn gst_dvbaudiosink_truehd_render(GstDVBAudioSink *self, GstBuffer *buffer)
++{
++	GstMapInfo map;
++	GstClockTime timestamp = GST_BUFFER_PTS(buffer);
++	gint64 pts = TRUEHD_NO_PTS;
++
++	/* in real time only, a trick mode goes without sound */
++	if (self->rate != 1.0)
++		return GST_FLOW_OK;
++	if (timestamp != GST_CLOCK_TIME_NONE)
++		pts = (((gint64)timestamp - self->timestamp_offset) / 11111) & G_GINT64_CONSTANT(0x1ffffffff);
++	/* the decoder's buffer is not used, this one is as good as full after 4 s */
++	while (truehd_out_queued_ms(self) > 4000 && !self->flushing && !self->unlocking && !self->paused)
++		gst_sleepms(10);
++	if (self->flushing || !gst_buffer_map(buffer, &map, GST_MAP_READ))
++		return GST_FLOW_OK;
++	truehd_out_write(self, map.data, map.size, pts, GST_BUFFER_IS_DISCONT(buffer));
++	gst_buffer_unmap(buffer, &map);
++	return GST_FLOW_OK;
++}
++
++/* waits until all has been played; FALSE: it has been interrupted */
++static gboolean gst_dvbaudiosink_truehd_eos(GstDVBAudioSink *self)
++{
++	GstBaseSink *sink = GST_BASE_SINK(self);
++	guint left = 0, stuck = 0;
++	gboolean ret = TRUE;
++
++	truehd_out_ending(self);
++	GST_BASE_SINK_PREROLL_UNLOCK(sink);
++	while (!truehd_out_drained(self))
++	{
++		const guint now = truehd_out_queued_ms(self);
++		if (sink->flushing || self->flushing)
++		{
++			ret = FALSE;
++			break;
++		}
++		/* e.g. the TV is off and the driver does not give the output back */
++		stuck = self->paused || now != left ? 0 : stuck + 1;
++		left = now;
++		if (stuck > 200)
++		{
++			GST_WARNING_OBJECT(self, "TrueHD output does not play, %u ms left", now);
++			break;
++		}
++		gst_sleepms(50);
++	}
++	GST_BASE_SINK_PREROLL_LOCK(sink);
++	GST_INFO_OBJECT(self, "TrueHD EOS %s", ret ? "played" : "interrupted");
++	return ret;
++}
++#endif
++
+ static GstCaps *gst_dvbaudiosink_get_caps(GstBaseSink *basesink, GstCaps *filter)
+ {
+ 	GstCaps *caps = gst_caps_from_string(
+@@ -673,6 +793,14 @@ static GstCaps *gst_dvbaudiosink_get_caps(GstBaseSink *basesink, GstCaps *filter
+ 	}
+ #endif
+ 
++#ifdef HDMI_TRUEHD
++	/* otherwise it is decoded, as before */
++	if (truehd_out_available())
++	{
++		gst_caps_append(caps, gst_caps_from_string("audio/x-true-hd"));
++	}
++#endif
++
+ 	if (filter)
+ 	{
+ 		GstCaps *intersection = gst_caps_intersect_full(filter, caps, GST_CAPS_INTERSECT_FIRST);
+@@ -1062,7 +1190,7 @@ static gboolean gst_dvbaudiosink_set_caps(GstBaseSink *basesink, GstCaps *caps)
+ 
+ 		GST_INFO_OBJECT(self, "MIMETYPE %s",type);
+ 	}
+-#ifdef HAVE_TRUEHD
++#if defined(HAVE_TRUEHD) || defined(HDMI_TRUEHD)
+ 	else if (!strcmp(type, "audio/x-true-hd"))
+ 	{
+ 		self->bypass = AUDIOTYPE_TRUEHD;
+@@ -1210,6 +1338,16 @@ static gboolean gst_dvbaudiosink_set_caps(GstBaseSink *basesink, GstCaps *caps)
+ 	if (!self->playing)
+ 		GST_INFO_OBJECT(self, "set bypass 0x%02x", self->bypass);
+ 
++#ifdef HDMI_TRUEHD
++	/* give the HDMI audio back before the decoder is set to another codec */
++	if (previous_bypass == AUDIOTYPE_TRUEHD && self->bypass != AUDIOTYPE_TRUEHD)
++		truehd_out_stop(self);
++	/* TrueHD does not go to the decoder, any type it knows will do */
++	const t_audio_type driver_bypass = self->bypass == AUDIOTYPE_TRUEHD ? AUDIOTYPE_AC3 : self->bypass;
++#else
++	const t_audio_type driver_bypass = self->bypass;
++#endif
++
+ 	if (self->dts_start_pending)
+ 	{
+ 		/* gst_dvbaudiosink_dts_start() sets the bypass mode and starts the
+@@ -1248,7 +1386,7 @@ static gboolean gst_dvbaudiosink_set_caps(GstBaseSink *basesink, GstCaps *caps)
+ #ifdef AUDIO_SET_ENCODING
+ 	if (self->use_set_encoding)
+ 	{
+-		unsigned int encoding = bypass_to_encoding(self->bypass);
++		unsigned int encoding = bypass_to_encoding(driver_bypass);
+ 		if (self->fd < 0 || ioctl(self->fd, AUDIO_SET_ENCODING, encoding) < 0)
+ 		{
+ 			GST_ELEMENT_WARNING(self, STREAM, DECODE,(NULL),("hardware decoder can't be set to encoding %i", encoding));
+@@ -1256,24 +1394,41 @@ static gboolean gst_dvbaudiosink_set_caps(GstBaseSink *basesink, GstCaps *caps)
+ 	}
+ 	else
+ 	{
+-		if (self->fd < 0 || ioctl(self->fd, AUDIO_SET_BYPASS_MODE, self->bypass) < 0)
++		if (self->fd < 0 || ioctl(self->fd, AUDIO_SET_BYPASS_MODE, driver_bypass) < 0)
+ 		{
+ 			GST_ELEMENT_ERROR(self, STREAM, TYPE_NOT_FOUND,(NULL),("hardware decoder can't be set to bypass mode type %s", type));
+ 			return FALSE;
+ 		}
+ 	}
+ #else
+-	if (self->fd < 0 || ioctl(self->fd, AUDIO_SET_BYPASS_MODE, self->bypass) < 0)
++	if (self->fd < 0 || ioctl(self->fd, AUDIO_SET_BYPASS_MODE, driver_bypass) < 0)
+ 	{
+ 		GST_ELEMENT_ERROR(self, STREAM, TYPE_NOT_FOUND,(NULL),("hardware decoder can't be set to bypass mode type %s", type));
+ 		return FALSE;
+ 	}
++#endif
++#ifdef HDMI_TRUEHD
++		/* after the bypass mode: to set that takes the HDMI audio for the decoder */
++		if (self->bypass == AUDIOTYPE_TRUEHD)
++		{
++			if (!truehd_out_start(self, gst_dvbaudiosink_video_clock))
++				GST_ELEMENT_WARNING(self, RESOURCE, OPEN_WRITE,(NULL),("no TrueHD output"));
++			GST_OBJECT_LOCK(self);
++			truehd_out_pause(self, self->paused);
++			GST_OBJECT_UNLOCK(self);
++		}
+ #endif
+ 		if(!self->playing && self->fd >= 0)
+ 			ioctl(self->fd, AUDIO_PLAY);
+ 		self->playing = TRUE;
+ 	}
+ 
++#ifdef HDMI_TRUEHD
++	/* nothing to select, and the driver is left alone while the output has HDMI */
++	if (self->bypass == AUDIOTYPE_TRUEHD)
++		return TRUE;
++#endif
++
+ 	/* Changing the codec can reset the driver's channel selection. */
+ 	GST_OBJECT_LOCK(self);
+ 	gst_dvbaudiosink_apply_audio_channel(self, self->audio_channel);
+@@ -1310,6 +1465,9 @@ static gboolean gst_dvbaudiosink_event(GstBaseSink *sink, GstEvent *event)
+ 		{
+ 			queue_pop(&self->queue);
+ 		}
++#ifdef HDMI_TRUEHD
++		truehd_out_flush(self);
++#endif
+ 		self->flushing = FALSE;
+ 		self->timestamp = GST_CLOCK_TIME_NONE;
+ 		self->fixed_buffertimestamp = GST_CLOCK_TIME_NONE;
+@@ -1337,6 +1495,13 @@ static gboolean gst_dvbaudiosink_event(GstBaseSink *sink, GstEvent *event)
+ 	case GST_EVENT_EOS:
+ 	{
+ 		GST_INFO_OBJECT (self, "GST_EVENT_EOS");
++#ifdef HDMI_TRUEHD
++		if (self->bypass == AUDIOTYPE_TRUEHD)
++		{
++			ret = gst_dvbaudiosink_truehd_eos(self);
++			break;
++		}
++#endif
+ #ifdef AUDIO_FLUSH
+ 		if (self->fd >= 0) ioctl(self->fd, AUDIO_FLUSH, 1/*NONBLOCK*/); //Notify the player that no addionional data will be injected
+ #endif
+@@ -1976,6 +2141,10 @@ static GstFlowReturn gst_dvbaudiosink_render(GstBaseSink *sink, GstBuffer *buffe
+ #ifdef DREAMNEXTGEN
+ 	if (self->rate != 1.0)
+ 		return GST_FLOW_OK;
++#endif
++#ifdef HDMI_TRUEHD
++	if (self->bypass == AUDIOTYPE_TRUEHD)
++		return gst_dvbaudiosink_truehd_render(self, buffer);
+ #endif
+ 	if (self->bypass <= AUDIOTYPE_UNKNOWN)
+ 	{
+@@ -2156,6 +2325,10 @@ static gboolean gst_dvbaudiosink_stop(GstBaseSink * basesink)
+ 
+ 	GST_INFO_OBJECT(self, "stop");
+ 
++#ifdef HDMI_TRUEHD
++	/* before the decoder is stopped, and without the lock: its thread takes that */
++	gst_dvbaudiosink_truehd_stop(self);
++#endif
+ 	GST_OBJECT_LOCK(self);
+ 	if (self->fd >= 0)
+ 	{
+@@ -2305,7 +2478,14 @@ static GstStateChangeReturn gst_dvbaudiosink_change_state(GstElement *element, G
+ 			ioctl(self->fd, AUDIO_CONTINUE);
+ 		}
+ 		self->first_paused = FALSE;
++#ifdef HDMI_TRUEHD
++		GST_OBJECT_LOCK(self);
+ 		self->paused = FALSE;
++		truehd_out_pause(self, FALSE);
++		GST_OBJECT_UNLOCK(self);
++#else
++		self->paused = FALSE;
++#endif
+ 		break;
+ 	default:
+ 		break;
+@@ -2317,7 +2497,14 @@ static GstStateChangeReturn gst_dvbaudiosink_change_state(GstElement *element, G
+ 	{
+ 	case GST_STATE_CHANGE_PLAYING_TO_PAUSED:
+ 		GST_INFO_OBJECT(self,"GST_STATE_CHANGE_PLAYING_TO_PAUSED");
++#ifdef HDMI_TRUEHD
++		GST_OBJECT_LOCK(self);
+ 		self->paused = TRUE;
++		truehd_out_pause(self, TRUE);
++		GST_OBJECT_UNLOCK(self);
++#else
++		self->paused = TRUE;
++#endif
+ 		if (self->fd >= 0)
+ 			ioctl(self->fd, AUDIO_PAUSE);
+ 		/* wakeup the poll */
+diff --git a/gstdvbaudiosink.h b/gstdvbaudiosink.h
+index ec28693..5ad6f8a 100644
+--- a/gstdvbaudiosink.h
++++ b/gstdvbaudiosink.h
+@@ -153,6 +153,10 @@ struct _GstDVBAudioSink
+ 	gboolean use_set_encoding;
+ 
+ 	queue_entry_t *queue;
++#ifdef HDMI_TRUEHD
++	/* the video sink of the pipeline, for the lip sync of TrueHD */
++	GObject *videosink;
++#endif
+ 	gint audio_channel;
+ };
+ 
+diff --git a/truehdout.c b/truehdout.c
+new file mode 100644
+index 0000000..b2c447b
+--- /dev/null
++++ b/truehdout.c
+@@ -0,0 +1,1424 @@
++/*
++ * TrueHD / Dolby Atmos passthrough on Broadcom receivers.
++ *
++ * The audio DSP of these receivers has no TrueHD decoder, so the DVB audio
++ * device cannot take it. The HDMI output can send it all the same, as IEC 61937
++ * bursts, which are built here. There are two ways to it:
++ *
++ * 1. Receivers whose drivers run under nxserver (Vu+ Duo 4K Lite, GigaBlue
++ * Quad 4K, UE 4K and Quad 4K Pro): the "passthrough buffer" of a simple audio
++ * decoder of nxserver. nexus.ko has to be patched to send that buffer as high
++ * bit rate audio (patch_nexus_truehd.py in the vendor-driver-fixes of
++ * oe-alliance-core). The start script of the drivers gives nxserver the option
++ * -enablePassthroughAudioPlayback only when it is, so the option is what is
++ * looked for here: unpatched, the bursts would be played as noise.
++ *
++ * nxserver has one main audio decoder. It takes it from the player daemon of the
++ * receiver (dvb_init) when we connect, and gives it back when we disconnect or
++ * the process ends.
++ *
++ * 2. The other Vu+ 4K receivers (dvb_base.ko): /dev/truehd_hbr of the kernel
++ * module truehd-hbr of oe-alliance-core. It is there only when the module knows
++ * the driver. The open device has the HDMI audio output. The vendor's driver
++ * takes that back on HDMI hotplug and when its audio settings change; the device
++ * is opened again then.
++ *
++ * Neither buffer knows time stamps. The output thread keeps it full, with
++ * silence when there is nothing to play, and starts the bursts where they meet
++ * the clock of the video decoder.
++ *
++ * There are no Nexus headers here: for nxserver the structures below are those
++ * of the debug information in the vendor's libnexus.so and libnxclient.so.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++#ifdef HAVE_CONFIG_H
++#include "config.h"
++#endif
++
++#include "truehdout.h"
++
++#ifdef HDMI_TRUEHD
++
++#include <dirent.h>
++#include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <sched.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++GST_DEBUG_CATEGORY_STATIC(dvbtruehd_debug);
++#define GST_CAT_DEFAULT dvbtruehd_debug
++
++#define HBR_DEVICE        "/dev/truehd_hbr"
++#define QUEUE_MAX_BYTES   (16 * 1024 * 1024)
++#define HBR_RATE          192000
++#define BYTES_PER_MS      3072            /* 192 kHz, 8 channels, 16 bit */
++#define FRAME_BYTES       16              /* one sample of the 8 channels */
++#define BURST_BYTES       61440           /* one MAT frame with its header: 20 ms */
++#define BURST_MS          20
++#define MAT_BYTES         61424
++#define NO_PTS            TRUEHD_NO_PTS
++#define PTS_WRAP          0x200000000LL
++#define UNIT_PTS          75              /* an access unit is 1/1200 s at 48, 96 and 192 kHz */
++#define CLOCK_MS          200             /* between two questions to the video decoder */
++#define STALL_MS          (CLOCK_MS - 50)             /* the video clock stands: no picture, or paused */
++#define SETTLE_MS         100
++#define FLUSH_HOLD_MS     300             /* after a flush the clock is still the old one */
++#define LATE_MAX_MS       5000            /* later than this: the clock is not the one of the audio */
++#define SYNC_MAX_MS       45              /* average distance to the picture that is put right */
++
++/* ************************************************************ libraries */
++
++typedef struct { uint32_t callback, context, param, cookie; } nx_callback_t;
++
++/* NEXUS_SimpleAudioDecoderStartSettings */
++typedef struct {
++    struct { uint32_t pid_channel, codec, rest[7]; } decoder[3];
++    uint8_t       primer_pcm, primer_compressed, master, pad;
++    uint8_t       passthrough, pad2[3];
++    uint32_t      sample_rate;
++    nx_callback_t data_callback;
++} nx_start_t;
++
++/* The others are larger here than in the library. NxClient_JoinSettings: */
++typedef struct { char name[32]; uint8_t tunnel, pad[3]; uint32_t timeout, session; uint8_t ignore_standby, rest[1020]; } nx_join_t;
++/* NxClient_AllocSettings, NxClient_AllocResults, NxClient_ConnectSettings */
++typedef struct { uint32_t video, audio, rest[254]; } nx_alloc_t;
++typedef struct { uint32_t other[32], audio, rest[223]; } nx_results_t;
++typedef struct { uint32_t video[320], audio, rest[703]; } nx_connect_t;
++
++_Static_assert(sizeof(nx_start_t) == 136 && offsetof(nx_start_t, passthrough) == 112, "nx_start_t");
++_Static_assert(offsetof(nx_join_t, ignore_standby) == 44, "nx_join_t");
++_Static_assert(offsetof(nx_results_t, audio) == 128, "nx_results_t");
++_Static_assert(offsetof(nx_connect_t, audio) == 1280, "nx_connect_t");
++
++static struct {
++    void     (*join_defaults)(nx_join_t *);
++    uint32_t (*join)(const nx_join_t *);
++    void     (*uninit)(void);
++    void     (*alloc_defaults)(nx_alloc_t *);
++    uint32_t (*alloc)(const nx_alloc_t *, nx_results_t *);
++    void     (*free)(const nx_results_t *);
++    void     (*connect_defaults)(nx_connect_t *);
++    uint32_t (*connect)(const nx_connect_t *, unsigned *);
++    void     (*disconnect)(unsigned);
++    void    *(*acquire)(unsigned);
++    void     (*release)(void *);
++    void     (*start_defaults)(nx_start_t *);
++    uint32_t (*start)(void *, const nx_start_t *);
++    void     (*stop)(void *);
++    uint32_t (*get_buffer)(void *, void **, size_t *);
++    uint32_t (*write_complete)(void *, size_t);
++} nx;
++
++typedef struct packet_s {
++    struct packet_s *next;
++    int64_t          pts;
++    uint32_t         len;
++    uint8_t          data[];
++} packet_t;
++
++static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++/* only one thread at a time starts or ends the output: the reader and a track
++ * switch come together, and two threads that join the same one can hang */
++static pthread_mutex_t state_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_t       thread;
++static volatile int    running;
++static volatile int    quit;
++static volatile int    paused;
++static volatile int    opened;            /* the thread has tried to open the output */
++static volatile unsigned generation;      /* a flush: what is queued or waiting is dropped */
++static packet_t       *head, *tail;
++static size_t          queued;
++static int64_t         next_pts = NO_PTS; /* of the unit after the last one written */
++
++static void                       *owner;     /* the sink that uses the output */
++static truehd_video_clock_t        ask_video;
++static volatile int                ending;    /* no more data comes, play what is there */
++static int64_t                     idle_since; /* nothing left to play; 0: there is */
++static int64_t                     played_pts = NO_PTS;
++/* the framing: what is left of the last buffer, and whether units are found */
++static GByteArray                 *pending;
++static int                         framed;
++static unsigned                    since_sync;
++
++#define ao_log(fmt, x...) GST_INFO(fmt, ## x)
++
++static int load_libraries(void)
++{
++    static const struct { const char *name; void **to; int client; } functions[] = {
++        { "NxClient_GetDefaultJoinSettings", (void **)&nx.join_defaults, 1 },
++        { "NxClient_Join", (void **)&nx.join, 1 },
++        { "NxClient_Uninit", (void **)&nx.uninit, 1 },
++        { "NxClient_GetDefaultAllocSettings", (void **)&nx.alloc_defaults, 1 },
++        { "NxClient_Alloc", (void **)&nx.alloc, 1 },
++        { "NxClient_Free", (void **)&nx.free, 1 },
++        { "NxClient_GetDefaultConnectSettings", (void **)&nx.connect_defaults, 1 },
++        { "NxClient_Connect", (void **)&nx.connect, 1 },
++        { "NxClient_Disconnect", (void **)&nx.disconnect, 1 },
++        { "NEXUS_SimpleAudioDecoder_Acquire", (void **)&nx.acquire, 0 },
++        { "NEXUS_SimpleAudioDecoder_Release", (void **)&nx.release, 0 },
++        { "NEXUS_SimpleAudioDecoder_GetDefaultStartSettings", (void **)&nx.start_defaults, 0 },
++        { "NEXUS_SimpleAudioDecoder_Start", (void **)&nx.start, 0 },
++        { "NEXUS_SimpleAudioDecoder_Stop", (void **)&nx.stop, 0 },
++        { "NEXUS_SimpleAudioDecoder_GetPassthroughBuffer", (void **)&nx.get_buffer, 0 },
++        { "NEXUS_SimpleAudioDecoder_PassthroughWriteComplete", (void **)&nx.write_complete, 0 },
++    };
++    void *nexus = dlopen("libnexus.so", RTLD_NOW | RTLD_GLOBAL);
++    void *client = nexus ? dlopen("libnxclient.so", RTLD_NOW | RTLD_GLOBAL) : NULL;
++    size_t i;
++
++    if (!client)
++    {
++        const char *err = dlerror();
++        ao_log("cannot load the Nexus libraries: %s", err ? err : "?");
++        return 0;
++    }
++    for (i = 0; i < sizeof(functions) / sizeof(functions[0]); i++)
++    {
++        *functions[i].to = dlsym(functions[i].client ? client : nexus, functions[i].name);
++        if (!*functions[i].to)
++        {
++            ao_log("the Nexus libraries have no %s", functions[i].name);
++            return 0;
++        }
++    }
++    return 1;
++}
++
++/* whether the running nxserver was started with the passthrough buffer */
++static int server_has_buffer(void)
++{
++    static const char option[] = "-enablePassthroughAudioPlayback";
++    DIR *dir = opendir("/proc");
++    struct dirent *entry;
++    int found = 0;
++
++    if (!dir)
++        return 0;
++    while (!found && (entry = readdir(dir)) != NULL)
++    {
++        char name[300], args[1024];
++        const char *arg, *base;
++        ssize_t len;
++        int fd;
++
++        if (entry->d_name[0] < '1' || entry->d_name[0] > '9')
++            continue;
++        snprintf(name, sizeof(name), "/proc/%s/cmdline", entry->d_name);
++        fd = open(name, O_RDONLY | O_CLOEXEC);
++        if (fd < 0)
++            continue;
++        len = read(fd, args, sizeof(args) - 1);
++        close(fd);
++        if (len <= 0)
++            continue;
++        args[len] = 0;
++        base = strrchr(args, '/');
++        if (strcmp(base ? base + 1 : args, "nxserver"))
++            continue;
++        for (arg = args; arg < args + len; arg += strlen(arg) + 1)
++            if (!strcmp(arg, option))
++                found = 1;
++    }
++    closedir(dir);
++    return found;
++}
++
++static int hbr_device;                    /* 1: /dev/truehd_hbr, 0: nxserver */
++
++gboolean truehd_out_available(void)
++{
++    static pthread_mutex_t once = PTHREAD_MUTEX_INITIALIZER;
++    static int nexus = -1;
++    char mode[32] = "";
++    FILE *file;
++    int usable;
++
++    pthread_mutex_lock(&once);
++    if (!dvbtruehd_debug)
++        GST_DEBUG_CATEGORY_INIT(dvbtruehd_debug, "dvbtruehd", 0, "TrueHD passthrough of dvbaudiosink");
++    usable = 0 == access(HBR_DEVICE, R_OK | W_OK);
++    if (usable)
++        hbr_device = 1;
++    else
++    {
++        /* neither changes while we run */
++        if (nexus < 0)
++            nexus = server_has_buffer() && load_libraries();
++        usable = nexus;
++    }
++    pthread_mutex_unlock(&once);
++    if (!usable)
++        return FALSE;
++
++    /* it goes to an HDMI output that is set to passthrough only */
++    file = fopen("/proc/stb/audio/ac3", "r");
++    if (file)
++    {
++        if (!fgets(mode, sizeof(mode), file))
++            mode[0] = 0;
++        fclose(file);
++    }
++    return 0 == strncmp(mode, "passthrough", 11);
++}
++
++static int64_t now_90k(void)
++{
++    struct timespec t;
++
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return (int64_t)t.tv_sec * 90000 + t.tv_nsec / 11111;
++}
++
++static uint32_t smaller(uint32_t a, uint32_t b)
++{
++    return a < b ? a : b;
++}
++
++/* ************************************************************** decoder */
++
++static size_t   fifo_size;
++
++/* 1. nxserver */
++static void    *decoder;
++static unsigned connection;
++static nx_results_t results;
++static int64_t  nx_full_since;
++
++static uint32_t nx_start(void)
++{
++    nx_start_t start;
++
++    nx.start_defaults(&start);
++    start.decoder[0].pid_channel = 0;
++    start.decoder[0].codec = 0;
++    start.passthrough = 1;
++    start.sample_rate = HBR_RATE;
++    return nx.start(decoder, &start);
++}
++
++/* Starts the output and waits until it takes data: it plays once there is room
++ * in the full buffer. The driver also reports a start as good when the decoder
++ * or HDMI is not free yet, and then does nothing and never tries again. So it is
++ * started again here, for to disconnect hands the decoder back to the DVB
++ * device and the same begins anew. 1: plays, 0: does not, -1: not started */
++static int nx_start_playing(void)
++{
++    const int64_t begin = now_90k();
++    int tries, i;
++
++    for (tries = 1; tries <= 3 && !quit; tries++)
++    {
++        uint32_t err = nx_start();
++
++        if (err != 0)
++        {
++            ao_log("not started: 0x%x", (unsigned)err);
++            return -1;
++        }
++        for (i = 0; i < 100 && !quit; i++)
++        {
++            void *buffer = NULL;
++            size_t room = 0;
++
++            if (nx.get_buffer(decoder, &buffer, &room) != 0)
++                break;
++            if (buffer && room >= FRAME_BYTES)
++            {
++                if (tries > 1)
++                    ao_log("plays with start %d, after %d ms", tries, (int)((now_90k() - begin) / 90));
++                return 1;
++            }
++            usleep(2000);
++        }
++        nx.stop(decoder);
++    }
++    return 0;
++}
++
++static int nx_open(void)
++{
++    static nx_join_t join;
++    static nx_alloc_t alloc;
++    static nx_connect_t settings;
++    void *buffer = NULL;
++    uint32_t err;
++    int i;
++
++    nx_full_since = 0;
++    nx.join_defaults(&join);
++    snprintf(join.name, sizeof(join.name), "dvbaudiosink");
++    join.ignore_standby = 1;
++    if ((err = nx.join(&join)) != 0)
++    {
++        ao_log("nxserver does not answer: 0x%x", (unsigned)err);
++        return 0;
++    }
++    nx.alloc_defaults(&alloc);
++    alloc.audio = 1;
++    if ((err = nx.alloc(&alloc, &results)) != 0)
++    {
++        ao_log("no audio decoder: 0x%x", (unsigned)err);
++        goto fail_join;
++    }
++    decoder = nx.acquire(results.audio);
++    if (!decoder)
++    {
++        ao_log("audio decoder %u not acquired", (unsigned)results.audio);
++        goto fail_alloc;
++    }
++    nx.connect_defaults(&settings);
++    settings.audio = results.audio;
++    if ((err = nx.connect(&settings, &connection)) != 0)
++    {
++        ao_log("audio decoder not connected: 0x%x", (unsigned)err);
++        goto fail_acquire;
++    }
++    err = nx.get_buffer(decoder, &buffer, &fifo_size);
++    if (err == 0 && (!buffer || !fifo_size))
++    {
++        /* What was written before a start that failed stays in the buffer, for
++         * every player after it. Only the stop of one that plays empties it. */
++        ao_log("the passthrough buffer is not empty");
++        i = nx_start_playing();
++        if (i < 0)
++            goto fail_connect;
++        if (i > 0)
++            nx.stop(decoder);
++        else
++            ao_log("it does not play");
++        err = nx.get_buffer(decoder, &buffer, &fifo_size);
++    }
++    if (err != 0 || !buffer || fifo_size < 2 * FRAME_BYTES)
++    {
++        ao_log("no passthrough buffer: 0x%x, %u bytes", (unsigned)err, (unsigned)fifo_size);
++        goto fail_connect;
++    }
++    /* it starts with silence */
++    memset(buffer, 0, fifo_size);
++    if ((err = nx.write_complete(decoder, fifo_size)) != 0)
++    {
++        ao_log("passthrough buffer not filled: 0x%x", (unsigned)err);
++        goto fail_connect;
++    }
++    i = nx_start_playing();
++    if (i <= 0)
++    {
++        if (i == 0)
++            ao_log("started, but HDMI does not play it");
++        goto fail_connect;
++    }
++    ao_log("started, buffer of %u bytes", (unsigned)fifo_size);
++    return 1;
++
++fail_connect:
++    nx.disconnect(connection);
++fail_acquire:
++    nx.release(decoder);
++    decoder = NULL;
++fail_alloc:
++    nx.free(&results);
++fail_join:
++    nx.uninit();
++    return 0;
++}
++
++static void nx_close(void)
++{
++    /* it is closed already when it could not be opened */
++    if (!decoder)
++        return;
++    nx.stop(decoder);
++    /* nxserver gives the decoder back to dvb_init here */
++    nx.disconnect(connection);
++    nx.release(decoder);
++    decoder = NULL;
++    /* the client goes on when something else in this process has joined too */
++    nx.free(&results);
++    nx.uninit();
++    ao_log("released");
++}
++
++/* 2. /dev/truehd_hbr: a read returns "started queued fifo played" */
++static int hbr_fd = -1;
++static int hbr_playing;                   /* it has been filled and started */
++static int64_t hbr_full_since;
++static const uint8_t hbr_silence[BURST_BYTES];
++
++/* The driver has stopped it (its buffer can stay full then), or takes nothing */
++static int hbr_lost(size_t room, unsigned run)
++{
++    if (!hbr_playing)
++        return 0;
++    if (!run)
++    {
++        ao_log("%s: the driver has taken the output back", HBR_DEVICE);
++        return 1;
++    }
++    if (room >= FRAME_BYTES)
++        hbr_full_since = 0;
++    else if (!hbr_full_since)
++        hbr_full_since = now_90k();
++    else if (now_90k() - hbr_full_since > 90000)
++    {
++        ao_log("%s: the driver takes no data", HBR_DEVICE);
++        return 1;
++    }
++    return 0;
++}
++
++static int hbr_room(size_t *room)
++{
++    unsigned run, waiting, size;
++    char text[64];
++    ssize_t len = read(hbr_fd, text, sizeof(text) - 1);
++
++    if (len > 0)
++        text[len] = 0;
++    if (len <= 0 || sscanf(text, "%u %u %u", &run, &waiting, &size) != 3 || waiting > size)
++    {
++        ao_log("%s: no state", HBR_DEVICE);
++        return -1;
++    }
++    fifo_size = size;
++    *room = size - waiting;
++    return hbr_lost(*room, run) ? -1 : 0;
++}
++
++/* data is NULL for silence */
++static int hbr_write(const uint8_t *data, size_t len)
++{
++    size_t done = 0;
++
++    while (done < len)
++    {
++        ssize_t n = write(hbr_fd, data ? data + done : hbr_silence,
++                          smaller((uint32_t)(len - done), data ? (uint32_t)len : BURST_BYTES));
++        if (n < 0 && errno == EINTR)
++            continue;
++        if (n <= 0)
++            return -1;
++        done += n;
++    }
++    return 0;
++}
++
++static void hbr_close(void)
++{
++    /* the HDMI audio goes back to the DVB audio device here */
++    close(hbr_fd);
++    hbr_fd = -1;
++}
++
++static int hbr_open(void)
++{
++    size_t room = 0;
++
++    hbr_playing = 0;
++    hbr_full_since = 0;
++    hbr_fd = open(HBR_DEVICE, O_RDWR | O_CLOEXEC);
++    if (hbr_fd < 0)
++    {
++        ao_log("%s: %s", HBR_DEVICE, strerror(errno));
++        return 0;
++    }
++    /* it starts with silence, by itself when the buffer is full */
++    if (hbr_room(&room) != 0 || room < 2 * FRAME_BYTES ||
++        hbr_write(NULL, room & ~(size_t)(FRAME_BYTES - 1)) != 0)
++    {
++        ao_log("%s does not start: %s", HBR_DEVICE, strerror(errno));
++        hbr_close();
++        return 0;
++    }
++    hbr_playing = 1;
++    ao_log("started, buffer of %u bytes", (unsigned)fifo_size);
++    return 1;
++}
++
++/* either of them */
++static int open_decoder(void)
++{
++    return hbr_device ? hbr_open() : nx_open();
++}
++
++static void close_decoder(void)
++{
++    if (hbr_device)
++        hbr_close();
++    else
++        nx_close();
++}
++
++/* where to write, or NULL with the device; 0: good */
++static int get_room(void **to, size_t *room)
++{
++    uint32_t err;
++
++    if (hbr_device)
++    {
++        *to = NULL;
++        return hbr_room(room);
++    }
++    err = nx.get_buffer(decoder, to, room);
++    if (err != 0)
++    {
++        ao_log("passthrough buffer: 0x%x", (unsigned)err);
++        return -1;
++    }
++    if (!*to)
++        *room = 0;
++    if (*room)
++        nx_full_since = 0;
++    else if (!nx_full_since)
++        nx_full_since = now_90k();
++    else if (now_90k() - nx_full_since > 90000)
++    {
++        ao_log("nxserver takes no data");
++        return -1;
++    }
++    return 0;
++}
++
++static int put_data(void *to, const uint8_t *data, uint32_t len)
++{
++    uint32_t err;
++
++    if (hbr_device)
++    {
++        if (hbr_write(data, len) == 0)
++            return 0;
++        ao_log("%s: %s", HBR_DEVICE, errno == EPIPE ? "the driver has taken the output back" : strerror(errno));
++        return -1;
++    }
++    if (data)
++        memcpy(to, data, len);
++    else
++        memset(to, 0, len);
++    err = nx.write_complete(decoder, len);
++    if (err != 0)
++    {
++        ao_log("write to the passthrough buffer: 0x%x", (unsigned)err);
++        return -1;
++    }
++    return 0;
++}
++
++/* *********************************************************** MAT frames */
++
++/*
++ * TrueHD access units to IEC 61937 bursts. After spdif_header_truehd() of
++ * libavformat/spdifenc.c of FFmpeg, Copyright (c) 2009 Bartlomiej Wolowiec,
++ * 2010, 2020 Anssi Hannula, 2010 Carl Eugen Hoyos; LGPL 2.1 or later.
++ */
++static const uint8_t mat_start_code[20] = {
++    0x07, 0x9E, 0x00, 0x03, 0x84, 0x01, 0x01, 0x01, 0x80, 0x00, 0x56, 0xA5, 0x3B, 0xF4, 0x81, 0x83,
++    0x49, 0x80, 0x77, 0xE0,
++};
++static const uint8_t mat_middle_code[12] = {
++    0xC3, 0xC1, 0x42, 0x49, 0x3B, 0xFA, 0x82, 0x83, 0x49, 0x80, 0x77, 0xE0,
++};
++static const uint8_t mat_end_code[16] = {
++    0xC3, 0xC2, 0xC0, 0xC4, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x97, 0x11,
++};
++static const struct { uint32_t pos, len; const uint8_t *code; } mat_codes[3] = {
++    { 0, sizeof(mat_start_code), mat_start_code },
++    { 30708, sizeof(mat_middle_code), mat_middle_code },
++    { MAT_BYTES - sizeof(mat_end_code), sizeof(mat_end_code), mat_end_code },
++};
++
++static struct {
++    uint8_t  frame[MAT_BYTES];
++    uint32_t filled;
++    int      samples;                     /* of an access unit; 0: no major sync yet */
++    int      last_size;                   /* of the last unit, with the codes in it */
++    uint16_t last_time;
++    int64_t  pts;                         /* of the frame being filled */
++} mat;
++
++static uint8_t burst[BURST_BYTES];
++static int64_t burst_pts;
++
++static void finish_burst(void)
++{
++    static const uint8_t header[8] = { 0x72, 0xF8, 0x1F, 0x4E, 0x16, 0x00, MAT_BYTES & 0xFF, MAT_BYTES >> 8 };
++    uint32_t i;
++
++    memcpy(burst, header, sizeof(header));
++    /* the stream is big endian, the output takes little endian words */
++    for (i = 0; i < MAT_BYTES; i += 2)
++    {
++        burst[sizeof(header) + i] = mat.frame[i + 1];
++        burst[sizeof(header) + i + 1] = mat.frame[i];
++    }
++    memset(burst + sizeof(header) + MAT_BYTES, 0, BURST_BYTES - sizeof(header) - MAT_BYTES);
++    burst_pts = mat.pts;
++    mat.filled = 0;
++}
++
++/* one access unit; 1: a burst is ready */
++static int add_unit(const uint8_t *data, uint32_t len, int64_t pts)
++{
++    uint32_t padding = 0, left = len, total = len;
++    int next = 0, ready = 0;
++    uint16_t time;
++
++    if (len < 10 || len > MAT_BYTES / 2)
++        return 0;
++    if (data[4] == 0xF8 && data[5] == 0x72 && data[6] == 0x6F && data[7] == 0xBA)
++        mat.samples = 40 << ((data[8] >> 4) & 3);
++    if (!mat.samples)
++        return 0;
++
++    time = (uint16_t)(data[2] << 8 | data[3]);
++    if (mat.last_size)
++    {
++        const int space = (uint16_t)(time - mat.last_time) * 2560 / mat.samples - mat.last_size;
++
++        /* outside of this: the stream jumps, go on without a gap */
++        if (space > 0 && space < MAT_BYTES / 2)
++            padding = space;
++    }
++    if (!mat.filled)
++        mat.pts = pts;
++    while (mat.filled > mat_codes[next].pos)
++        next++;
++
++    while (padding || left || mat_codes[next].pos == mat.filled)
++    {
++        uint32_t n;
++
++        if (mat_codes[next].pos == mat.filled)
++        {
++            uint32_t code = mat_codes[next].len;
++
++            memcpy(mat.frame + mat.filled, mat_codes[next].code, code);
++            mat.filled += code;
++            if (++next == 3)
++            {
++                next = 0;
++                finish_burst();
++                mat.pts = pts;
++                ready = 1;
++                /* the gap to the next frame counts too */
++                code += BURST_BYTES - MAT_BYTES;
++            }
++            n = smaller(padding, code);
++            padding -= n;
++            total += code - n;
++        }
++        n = smaller(mat_codes[next].pos - mat.filled, padding);
++        memset(mat.frame + mat.filled, 0, n);
++        mat.filled += n;
++        padding -= n;
++        if (padding)
++            continue;
++        n = smaller(mat_codes[next].pos - mat.filled, left);
++        memcpy(mat.frame + mat.filled, data + len - left, n);
++        mat.filled += n;
++        left -= n;
++    }
++    mat.last_size = total;
++    mat.last_time = time;
++    return ready;
++}
++
++/* the bytes of the access unit at the start of data; its length is in 16 bit words */
++static uint32_t unit_size(const uint8_t *data, uint32_t left)
++{
++    const uint32_t len = left >= 2 ? ((data[0] & 0x0F) << 8 | data[1]) * 2 : left;
++
++    return len < 10 || len > left ? left : len;
++}
++
++/* the packet the units are taken from */
++static packet_t *current;
++static uint32_t  current_used;
++
++static void reset_burst(void)
++{
++    free(current);
++    current = NULL;
++    memset(&mat, 0, sizeof(mat));
++}
++
++/* 1: the next burst is in burst[], 0: the queue is empty */
++static int make_burst(void)
++{
++    for (;;)
++    {
++        const uint8_t *unit;
++        uint32_t left, len;
++        int ready;
++
++        if (!current)
++        {
++            pthread_mutex_lock(&lock);
++            current = head;
++            if (current)
++            {
++                head = current->next;
++                if (!head)
++                    tail = NULL;
++                queued -= current->len;
++            }
++            pthread_mutex_unlock(&lock);
++            current_used = 0;
++            if (!current)
++                return 0;
++        }
++        /* normally one unit per packet */
++        unit = current->data + current_used;
++        left = current->len - current_used;
++        len = unit_size(unit, left);
++        ready = add_unit(unit, len, current->pts);
++        if (current->pts != NO_PTS)
++            current->pts += UNIT_PTS;
++        current_used += len;
++        if (current_used >= current->len)
++        {
++            free(current);
++            current = NULL;
++        }
++        if (ready)
++            return 1;
++    }
++}
++
++/* ************************************************************ lip sync */
++
++static int64_t pts_distance(int64_t a, int64_t b)
++{
++    const int64_t d = (a - b) & (PTS_WRAP - 1);
++
++    return d >= PTS_WRAP / 2 ? d - PTS_WRAP : d;
++}
++
++static struct {
++    int     state;                        /* what video_clock() returns */
++    int     valid;
++    int64_t last, changed;                /* the last value, when it came */
++    int64_t base;                         /* a value and a time it is counted from */
++    int64_t base_time;
++    int64_t best, best_before;            /* the least delay, in this window and the last */
++    int64_t window, since;
++    int64_t fast_until;                   /* it is found anew: ask more often */
++} clk;
++static pthread_mutex_t clk_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static void clock_restart(void)
++{
++    pthread_mutex_lock(&clk_lock);
++    memset(&clk, 0, sizeof(clk));
++    clk.fast_until = now_90k() + 2 * 90000;
++    pthread_mutex_unlock(&clk_lock);
++}
++
++/* The driver gives the time stamp of the picture that is shown, so the value
++ * stands for a whole picture. The time in between comes from our clock: it is
++ * counted from the readings that came with the least delay. */
++static void clock_update(int result, int64_t raw, int64_t now)
++{
++    int64_t offset;
++
++    clk.state = result < 0 ? -1 : 0;
++    if (result < 0 || raw == 0)
++        return;
++    if (raw != clk.last)
++    {
++        clk.last = raw;
++        clk.changed = now;
++    }
++    else if (now - clk.changed > STALL_MS * 90)
++    {
++        clk.valid = 0;
++        return;
++    }
++    offset = clk.valid ? pts_distance(clk.last, clk.base) - (now - clk.base_time) : 0;
++    if (!clk.valid || offset > (clk.best > clk.best_before ? clk.best : clk.best_before) + 100 * 90 ||
++        offset < (clk.best > clk.best_before ? clk.best : clk.best_before) - 150 * 90)
++    {
++        clk.valid = 1;
++        clk.base = clk.last;
++        clk.base_time = clk.window = clk.since = now;
++        clk.best = clk.best_before = 0;
++        clk.fast_until = now + 90000;
++    }
++    else
++    {
++        if (now - clk.window > 2 * 90000)
++        {
++            clk.window = now;
++            clk.best_before = clk.best;
++            clk.best = offset;
++        }
++        if (offset > clk.best)
++            clk.best = offset;
++    }
++    /* two pictures at least, for the first reading may be in the middle of one */
++    clk.state = now - clk.since >= SETTLE_MS * 90;
++}
++
++/* The question takes 10 ms on the Quad 4K Pro, at times much longer. The output
++ * thread must not wait for it, its buffer lasts 43 ms (170 ms with the current
++ * driver patch), so this one asks. */
++static void *clock_thread(void *arg)
++{
++    (void)arg;
++    while (!quit)
++    {
++        guint64 raw = 0;
++        const int64_t asked = now_90k();
++        const int result = ask_video(owner, &raw);
++        const int64_t now = now_90k();
++        int ms, fast = 0;
++
++        /* one that took long says nothing about the time it stands for */
++        if (now - asked < 40 * 90)
++        {
++            pthread_mutex_lock(&clk_lock);
++            clock_update(result, (int64_t)raw, asked + (now - asked) / 2);
++            pthread_mutex_unlock(&clk_lock);
++        }
++        for (ms = 0; ms < CLOCK_MS && !fast && !quit; ms += 10)
++        {
++            usleep(10000);
++            pthread_mutex_lock(&clk_lock);
++            fast = !paused && now_90k() < clk.fast_until;
++            pthread_mutex_unlock(&clk_lock);
++        }
++    }
++    return NULL;
++}
++
++/* 1: running, *pts is set; 0: it stands; -1: there is none */
++static int video_clock(int64_t *pts)
++{
++    int state;
++
++    pthread_mutex_lock(&clk_lock);
++    state = clk.state;
++    if (state == 1)
++        *pts = clk.base + (now_90k() - clk.base_time) +
++               (clk.best > clk.best_before ? clk.best : clk.best_before);
++    pthread_mutex_unlock(&clk_lock);
++    return state;
++}
++
++/* ************************************************************** output */
++
++/* what goes into the buffer next: a burst (data) or silence (no data) */
++typedef struct {
++    const uint8_t *data;
++    uint32_t       len, used;
++} piece_t;
++
++static struct {
++    int      have_burst, locked, free_run;
++    int64_t  hold_until, waiting_since;
++    int64_t  average;
++    unsigned sent, dropped;
++    unsigned late;                        /* the output thread came too late for the buffer */
++} sync_state;
++
++static void silence(piece_t *piece, int64_t ms)
++{
++    piece->data = NULL;
++    piece->used = 0;
++    piece->len = (uint32_t)(ms < 1 ? 1 : ms > BURST_MS ? BURST_MS : ms) * BYTES_PER_MS;
++}
++
++/* chooses the next piece; free_bytes: the room in front of it */
++static void next_piece(piece_t *piece, size_t free_bytes)
++{
++    const int64_t now = now_90k();
++    int64_t video = 0, wait = 0;
++    const int clock_state = video_clock(&video);
++    int state = clock_state, tries;
++
++    if (paused || now < sync_state.hold_until)
++    {
++        sync_state.locked = 0;
++        sync_state.waiting_since = now;
++        silence(piece, 4);
++        return;
++    }
++    /* late ones are left out here; not for too long, the buffer runs on */
++    for (tries = 0; tries < 25; tries++)
++    {
++        if (!sync_state.have_burst)
++            sync_state.have_burst = make_burst();
++        if (!sync_state.have_burst)
++        {
++            if (sync_state.locked)
++                ao_log("no data after burst %u", sync_state.sent);
++            sync_state.locked = 0;
++            pthread_mutex_lock(&lock);
++            if (!idle_since)
++                idle_since = now;
++            pthread_mutex_unlock(&lock);
++            silence(piece, 4);
++            return;
++        }
++        if (state == 1 && burst_pts != NO_PTS)
++        {
++            wait = pts_distance(burst_pts, video) / 90 -
++                   (int64_t)((fifo_size - free_bytes) / BYTES_PER_MS);
++            /* The two do not belong together, normally one of them jumps now:
++             * after a seek back everything looks late until the clock follows,
++             * and must not be left out for it */
++            state = wait > 30000 || wait < -LATE_MAX_MS ? 0 : clock_state;
++        }
++        if (state != 1)
++        {
++            /* no picture yet, or it stands: wait for it, but not for ever */
++            const int limit_ms = state < 0 ? 500 : 5000;
++
++            /* the video has ended, the audio is a little longer */
++            if (ending && sync_state.locked)
++                break;
++            if (!sync_state.free_run && now - sync_state.waiting_since > limit_ms * 90)
++            {
++                ao_log("no video clock, playing without it");
++                sync_state.free_run = 1;
++            }
++            if (!sync_state.free_run)
++            {
++                sync_state.locked = 0;
++                silence(piece, 4);
++                return;
++            }
++            break;
++        }
++        sync_state.waiting_since = now;
++        sync_state.free_run = 0;
++        if (burst_pts == NO_PTS)
++            break;
++        if (sync_state.locked)
++        {
++            sync_state.average += (wait * 16 - sync_state.average) / 16;
++            if (sync_state.average <= SYNC_MAX_MS * 16 && sync_state.average >= -SYNC_MAX_MS * 16)
++                break;
++            ao_log("burst %u: %d ms from the picture, put right", sync_state.sent,
++                   (int)(sync_state.average / 16));
++            sync_state.locked = 0;
++        }
++        if (wait > 1)
++        {
++            silence(piece, wait);
++            return;
++        }
++        /* a little late: leave one out and fill up with silence */
++        if (wait > -4)
++        {
++            sync_state.locked = 1;
++            sync_state.average = 0;
++            ao_log("burst %u: in sync, pts %lld, %u left out so far", sync_state.sent,
++                   (long long)burst_pts, sync_state.dropped);
++            break;
++        }
++        sync_state.have_burst = 0;
++        sync_state.dropped++;
++    }
++    if (!sync_state.have_burst)
++    {
++        silence(piece, 1);
++        return;
++    }
++    pthread_mutex_lock(&lock);
++    idle_since = 0;
++    played_pts = burst_pts;
++    if (played_pts != NO_PTS)
++        played_pts -= (int64_t)((fifo_size - free_bytes) / BYTES_PER_MS) * 90;
++    pthread_mutex_unlock(&lock);
++    piece->data = burst;
++    piece->len = BURST_BYTES;
++    piece->used = 0;
++    sync_state.have_burst = 0;
++    if (++sync_state.sent % 1500 == 0)
++        ao_log("burst %u: %d ms from the picture, %u left out, %u times late, %u bytes queued",
++               sync_state.sent, (int)(sync_state.average / 16), sync_state.dropped,
++               sync_state.late, (unsigned)queued);
++}
++
++static void drop_before(int64_t pts)
++{
++    pthread_mutex_lock(&lock);
++    while (head && head->pts != NO_PTS && pts_distance(head->pts, pts) < 0)
++    {
++        packet_t *next = head->next;
++
++        queued -= head->len;
++        free(head);
++        head = next;
++    }
++    if (!head)
++        tail = NULL;
++    pthread_mutex_unlock(&lock);
++}
++
++/* start from anew at the video clock */
++static void resync(void)
++{
++    reset_burst();
++    clock_restart();
++    sync_state.have_burst = sync_state.locked = sync_state.free_run = 0;
++}
++
++/* The output was taken from us: opens it again, until it works or the player
++ * ends. What the picture has passed meanwhile is dropped. 0: the player ends */
++static int reopen(void)
++{
++    unsigned tries = 0;
++
++    close_decoder();
++    while (!quit)
++    {
++        int64_t video;
++        int i;
++
++        /* the driver is not done yet, and does it more than once for a hotplug */
++        for (i = 0; i < 10 && !quit; i++)
++        {
++            usleep(20000);
++            if (video_clock(&video) == 1)
++                drop_before(video);
++        }
++        /* seldom after a while: every failure goes into the log */
++        if (!quit && (tries < 5 || tries % 10 == 0) && open_decoder())
++        {
++            ao_log("opened again");
++            return 1;
++        }
++        tries++;
++    }
++    return 0;
++}
++
++static void *output_thread(void *arg)
++{
++    struct sched_param priority = { .sched_priority = 30 };
++    unsigned gen = generation;
++    piece_t piece = { NULL, 0, 0 };
++    int64_t started, written = 0;
++    uint64_t taken = 0;
++    pthread_t clock;
++    int have_clock, have_decoder;
++
++    (void)arg;
++    have_decoder = open_decoder();
++    /* when it is not free yet it is tried again below, the player goes on meanwhile */
++    opened = 1;
++    memset(&sync_state, 0, sizeof(sync_state));
++    resync();
++    /* before the priority is raised, it would inherit it */
++    have_clock = pthread_create(&clock, NULL, clock_thread, NULL) == 0;
++    if (!have_clock)
++        ao_log("no clock thread, playing without the video clock");
++    /* the buffer can be as short as 43 ms */
++    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &priority) != 0)
++        ao_log("no real time priority");
++    started = sync_state.waiting_since = now_90k();
++
++    while (!quit)
++    {
++        void *to = NULL;
++        size_t room = 0;
++        uint32_t n;
++
++        if (!have_decoder)
++        {
++            have_decoder = 1;
++            goto lost;
++        }
++        if (gen != generation)
++        {
++            gen = generation;
++            resync();
++            sync_state.hold_until = now_90k() + FLUSH_HOLD_MS * 90;
++        }
++        if (get_room(&to, &room) != 0)
++            goto lost;
++        room &= ~(size_t)(FRAME_BYTES - 1);
++        if (!room)
++        {
++            usleep(4000);
++            continue;
++        }
++        if (piece.used == piece.len)
++            next_piece(&piece, room);
++        n = smaller((uint32_t)room, piece.len - piece.used);
++        if (put_data(to, piece.data ? piece.data + piece.used : NULL, n) != 0)
++            goto lost;
++        if (written && now_90k() - written > (int64_t)(fifo_size / BYTES_PER_MS) * 90)
++        {
++            /* the first ones, then only the count with the bursts */
++            if (++sync_state.late <= 10)
++                ao_log("burst %u: %d ms since the last write, the buffer ran empty",
++                       sync_state.sent, (int)((now_90k() - written) / 90));
++        }
++        written = now_90k();
++        piece.used += n;
++        taken += n;
++        /* an output that is not in its high bit rate mode takes a quarter of it */
++        if (started && now_90k() - started > 10 * 90000)
++        {
++            ao_log("%u bytes/s taken, %u expected", (unsigned)(taken / 10), 1000u * BYTES_PER_MS);
++            started = 0;
++        }
++        continue;
++lost:
++        gen = generation;
++        if (!reopen())
++        {
++            /* it is closed already */
++            goto end;
++        }
++        written = 0;
++        piece.data = NULL;
++        piece.len = piece.used = 0;
++        started = 0;
++        resync();
++        sync_state.waiting_since = now_90k();
++    }
++    close_decoder();
++end:
++    reset_burst();
++    ao_log("ended: %u bursts, %u left out, %u times late", sync_state.sent,
++           sync_state.dropped, sync_state.late);
++    if (have_clock)
++    {
++        quit = 1;
++        pthread_join(clock, NULL);
++    }
++    return NULL;
++}
++
++static void flush_queue(void)
++{
++    pthread_mutex_lock(&lock);
++    while (head)
++    {
++        packet_t *next = head->next;
++        free(head);
++        head = next;
++    }
++    tail = NULL;
++    queued = 0;
++    next_pts = played_pts = NO_PTS;
++    idle_since = 0;
++    ending = 0;
++    if (pending)
++        g_byte_array_set_size(pending, 0);
++    framed = 0;
++    generation++;
++    pthread_mutex_unlock(&lock);
++}
++
++/* ************************************************************ interface */
++
++static void end_output(void)
++{
++    if (running)
++    {
++        quit = 1;
++        pthread_join(thread, NULL);
++        running = 0;
++        flush_queue();
++        owner = NULL;
++    }
++}
++
++gboolean truehd_out_start(void *sink, truehd_video_clock_t video)
++{
++    int i;
++
++    if (!truehd_out_available())
++        return FALSE;
++    pthread_mutex_lock(&state_lock);
++    if (owner != sink)
++        end_output();
++    if (!running)
++    {
++        paused = 1;
++        quit = 0;
++        opened = 0;
++        flush_queue();
++        owner = sink;
++        ask_video = video;
++        if (pthread_create(&thread, NULL, output_thread, NULL) == 0)
++        {
++            running = 1;
++            for (i = 0; i < 300 && !opened; i++)
++                usleep(10000);
++        }
++        else
++            owner = NULL;
++    }
++    i = running;
++    pthread_mutex_unlock(&state_lock);
++    return i;
++}
++
++void truehd_out_stop(void *sink)
++{
++    pthread_mutex_lock(&state_lock);
++    if (owner == sink)
++        end_output();
++    pthread_mutex_unlock(&state_lock);
++}
++
++void truehd_out_pause(void *sink, gboolean pause)
++{
++    if (owner == sink)
++        paused = pause;
++}
++
++void truehd_out_flush(void *sink)
++{
++    if (owner == sink)
++        flush_queue();
++}
++
++/* one access unit into the queue; lock is held */
++static void queue_unit(const uint8_t *data, uint32_t len)
++{
++    packet_t *packet = malloc(sizeof(*packet) + len);
++
++    if (packet)
++    {
++        packet->next = NULL;
++        packet->pts = next_pts;
++        packet->len = len;
++        memcpy(packet->data, data, len);
++        if (tail)
++            tail->next = packet;
++        else
++            head = packet;
++        tail = packet;
++        queued += len;
++        idle_since = 0;
++    }
++    if (next_pts != NO_PTS)
++        next_pts += UNIT_PTS;
++}
++
++/* Matroska packs many units into a block with one time stamp, a transport stream
++ * may cut them anywhere. The time stamp is that of the first unit that begins in
++ * the buffer; the others are counted from it. */
++void truehd_out_write(void *sink, const guint8 *data, gsize len, gint64 pts, gboolean discont)
++{
++    uint32_t boundary, pos = 0;
++
++    if (owner != sink || !len)
++        return;
++    pthread_mutex_lock(&lock);
++    ending = 0;
++    if (!pending)
++        pending = g_byte_array_new();
++    if (discont && pending->len)
++    {
++        g_byte_array_set_size(pending, 0);
++        framed = 0;
++    }
++    boundary = pending->len;
++    g_byte_array_append(pending, data, len);
++    while (pending->len - pos >= 10)
++    {
++        const uint8_t *unit = pending->data + pos;
++        const uint32_t size = ((unit[0] & 0x0F) << 8 | unit[1]) * 2;
++        const int major = unit[4] == 0xF8 && unit[5] == 0x72 && unit[6] == 0x6F && unit[7] == 0xBA;
++
++        /* a decoder can start at a major sync only; there is one every 128 units at least */
++        if (major)
++        {
++            framed = 1;
++            since_sync = 0;
++        }
++        else if (framed && ++since_sync > 256)
++            framed = 0;
++        if (size < 10)
++            framed = 0;
++        if (!framed)
++        {
++            pos++;
++            continue;
++        }
++        if (size > pending->len - pos)
++        {
++            since_sync -= !major;
++            break;
++        }
++        if (pos >= boundary && pts != NO_PTS)
++        {
++            next_pts = pts;
++            pts = NO_PTS;
++        }
++        queue_unit(unit, size);
++        pos += size;
++    }
++    /* it goes with a unit that has only begun here */
++    if (pts != NO_PTS && pos >= boundary)
++        next_pts = pts;
++    g_byte_array_remove_range(pending, 0, pos);
++    pthread_mutex_unlock(&lock);
++}
++
++guint truehd_out_queued_ms(void *sink)
++{
++    guint ms = 0;
++
++    if (owner != sink)
++        return 0;
++    pthread_mutex_lock(&lock);
++    if (queued > QUEUE_MAX_BYTES)
++        ms = G_MAXUINT;
++    else if (head && head->pts != NO_PTS && next_pts != NO_PTS && pts_distance(next_pts, head->pts) > 0)
++        ms = (guint)(pts_distance(next_pts, head->pts) / 90);
++    pthread_mutex_unlock(&lock);
++    return ms;
++}
++
++void truehd_out_ending(void *sink)
++{
++    if (owner == sink)
++        ending = 1;
++}
++
++gboolean truehd_out_drained(void *sink)
++{
++    gboolean drained = TRUE;
++
++    if (owner != sink)
++        return TRUE;
++    pthread_mutex_lock(&lock);
++    if (head || !idle_since || now_90k() - idle_since < (int64_t)(fifo_size / BYTES_PER_MS) * 90)
++        drained = FALSE;
++    pthread_mutex_unlock(&lock);
++    return drained;
++}
++
++gint64 truehd_out_position(void *sink)
++{
++    gint64 pts, ignored;
++
++    if (owner != sink || video_clock(&ignored) >= 0)
++        return TRUEHD_NO_PTS;
++    pthread_mutex_lock(&lock);
++    pts = played_pts;
++    pthread_mutex_unlock(&lock);
++    return pts;
++}
++
++#endif
+diff --git a/truehdout.h b/truehdout.h
+new file mode 100644
+index 0000000..08b82e8
+--- /dev/null
++++ b/truehdout.h
+@@ -0,0 +1,39 @@
++#ifndef TRUEHDOUT_H_
++#define TRUEHDOUT_H_
++
++#include <gst/gst.h>
++
++/* TrueHD passthrough on Vu+ and GigaBlue 4K receivers, see truehdout.c. The one
++ * output belongs to the sink that started it; calls of another do nothing. */
++#ifdef HDMI_TRUEHD
++
++#define TRUEHD_NO_PTS ((gint64)-1)
++
++/* asks for the time stamp (90 kHz) of the picture that is shown: 0 with *pts,
++ * *pts is 0 when there is none yet; -1: there is no video */
++typedef int (*truehd_video_clock_t)(void *sink, guint64 *pts);
++
++/* a receiver with such an output, and set to passthrough */
++gboolean truehd_out_available(void);
++
++/* Takes the HDMI audio from the DVB audio device and starts it, paused. The bypass
++ * mode of the DVB audio device must not be set while it runs: that takes the
++ * HDMI audio back. */
++gboolean truehd_out_start(void *sink, truehd_video_clock_t video);
++/* gives the HDMI audio back */
++void truehd_out_stop(void *sink);
++
++void truehd_out_pause(void *sink, gboolean pause);
++void truehd_out_flush(void *sink);
++void truehd_out_write(void *sink, const guint8 *data, gsize len, gint64 pts, gboolean discont);
++guint truehd_out_queued_ms(void *sink);
++
++/* no more data comes; drained: all of it has been played */
++void truehd_out_ending(void *sink);
++gboolean truehd_out_drained(void *sink);
++
++/* what is played, 90 kHz; only without video, TRUEHD_NO_PTS otherwise */
++gint64 truehd_out_position(void *sink);
++
++#endif
++#endif

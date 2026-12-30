@@ -1,0 +1,41 @@
+dvbaudiosink: allow DTS-HD on the other patched Vu+ 4K models
+
+8.0-next already handles frame padding and DTS-HD mode selection. Keep its
+runtime model check for the shared builds and extend it to the other Vu+ 4K
+drivers that now fall back to the DTS core.
+
+diff --git a/gstdvbaudiosink.c b/gstdvbaudiosink.c
+index 2920fdb..bb96f85 100644
+--- a/gstdvbaudiosink.c
++++ b/gstdvbaudiosink.c
+@@ -689,18 +689,9 @@ static GstCaps *gst_dvbaudiosink_get_caps(GstBaseSink *basesink, GstCaps *filter
+  * for DTS the decoder is not started from set_caps but on the first frame,
+  * in the mode that frame calls for.
+  *
+- * Only where the driver's DTS-HD mode is known to cope with a receiver that
+- * has no DTS-HD: the drivers with /proc/stb/audio/dtshd (e.g. the Vu+ Duo 4K
+- * Lite's dvb.ko / nexus.ko, GigaBlue), and the dvb-bcm7444.ko of the Vu+
+- * Ultimo 4K and Duo 4K SE, which oe-alliance-core patches for this
+- * (vendor-driver-fixes, patch_dvb_bcm7444_audio.py).  An unpatched
+- * dvb-bcm7444.ko would give such a receiver no sound at all, so everything
+- * else stays on plain DTS.
+- *
+- * The box is read at run time: the shared machines of oe-alliance-core
+- * 6.0-next build the Ultimo 4K together with the Solo 4K (vu7376) and the
+- * Duo 4K SE together with the Duo 4K (vu7376duo), whose drivers are not
+- * patched, so the machine name of the build cannot tell them apart.
++ * Use the driver's dtshd switch where present. The Vu+ 4K drivers with
++ * DTS core fallback are patched by patch_dvb_vuplus4k_audio.py. Check
++ * vumodel at runtime because vu7376 and vu7376duo are shared machines.
+  */
+ static gboolean gst_dvbaudiosink_dts_hd_mode_usable(void)
+ {
+@@ -720,7 +711,7 @@ static gboolean gst_dvbaudiosink_dts_hd_mode_usable(void)
+ 			model[strcspn(model, "\r\n")] = '\0';
+ 		fclose(f);
+ 	}
+-	return !strcmp(model, "ultimo4k") || !strcmp(model, "duo4kse");
++	return strstr(model, "4k") != NULL;
+ #endif
+ }
+ 

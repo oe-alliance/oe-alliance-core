@@ -1,0 +1,53 @@
+avplay: work without the driver of the standby controller
+
+hi_pmoc loads a firmware into the standby controller and sets the core and CPU voltages of the
+reference board. hisi-msp does not load it. avplay needs it only to raise the CPU clock.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/api/avplay/mpi_avplay.c b/source/msp/api/avplay/mpi_avplay.c
+--- a/source/msp/api/avplay/mpi_avplay.c	2026-12-28 20:59:41.943635265 +0000
++++ b/source/msp/api/avplay/mpi_avplay.c	2026-12-28 20:59:41.980635291 +0000
+@@ -6272,6 +6272,7 @@
+ }
+ 
+ extern HI_S32 HI_MPI_PMOC_BoostCpuFreq(HI_VOID);
++static HI_BOOL g_bAvplayPmoc = HI_FALSE;
+ 
+ HI_VOID AVPLAY_ProcUnloadTime(AVPLAY_S *pAvplay)
+ {
+@@ -6337,7 +6338,7 @@
+ 
+     if (BoostCpuFreq)
+     {
+-        Ret = HI_MPI_PMOC_BoostCpuFreq();
++        Ret = g_bAvplayPmoc ? HI_MPI_PMOC_BoostCpuFreq() : HI_SUCCESS;
+         if (Ret != HI_SUCCESS)
+         {
+             HI_ERR_AVPLAY("HI_MPI_PMOC_BoostCpuFreq failed 0x%x\n", Ret);
+@@ -12296,8 +12297,15 @@
+             return Ret;
+         }
+ 
++        /* only used to raise the CPU clock at a channel change */
++        g_bAvplayPmoc = HI_TRUE;
+         Ret = HI_UNF_PMOC_Init();
+-        if (HI_SUCCESS != Ret)
++        if (HI_ERR_PMOC_FAILED_INIT == Ret)
++        {
++            /* driver not loaded */
++            g_bAvplayPmoc = HI_FALSE;
++        }
++        else if (HI_SUCCESS != Ret)
+         {
+             (HI_VOID)HI_MPI_SYNC_DeInit();
+             (HI_VOID)HI_MPI_VDEC_DeInit();
+@@ -12351,7 +12359,7 @@
+ 
+     g_AvplayInit = 0;
+ 
+-    Ret = HI_UNF_PMOC_DeInit();
++    Ret = g_bAvplayPmoc ? HI_UNF_PMOC_DeInit() : HI_SUCCESS;
+     if (HI_SUCCESS != Ret)
+     {
+         HI_ERR_AVPLAY("HI_UNF_PMOC_DeInit failed 0x%x\n", Ret);

@@ -1,0 +1,19 @@
+vdec: status of decoders in user space with data from the demultiplexer
+
+The status needs no stream buffer. Without this change the whole query fails for live TV.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/api/vdec/vdec_v2.0/mpi_vdec.c b/source/msp/api/vdec/vdec_v2.0/mpi_vdec.c
+--- a/source/msp/api/vdec/vdec_v2.0/mpi_vdec.c	2026-12-29 07:51:41.627910807 +0000
++++ b/source/msp/api/vdec/vdec_v2.0/mpi_vdec.c	2026-12-29 07:51:41.664910814 +0000
+@@ -1432,7 +1432,8 @@
+ #if (HI_VDEC_REG_CODEC_SUPPORT == 1) || (HI_VDEC_MJPEG_SUPPORT == 1)
+         else
+         {
+-            s32Ret = VDEC_GetStreamBufStatus(pstVdec->hStreamBuf, &stStrmStatus);
++            /* With data from the demultiplexer there is no stream buffer. */
++            s32Ret = HI_INVALID_HANDLE == pstVdec->hStreamBuf ? HI_SUCCESS : VDEC_GetStreamBufStatus(pstVdec->hStreamBuf, &stStrmStatus);
+             s32Ret |= VDEC_GetFrameBufStatus(pstVdec->hFrameBuf, &stFrmStatus);
+ 
+             if (HI_SUCCESS != s32Ret)

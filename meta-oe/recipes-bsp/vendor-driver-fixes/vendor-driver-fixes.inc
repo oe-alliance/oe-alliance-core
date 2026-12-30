@@ -7,9 +7,11 @@ SRC_URI += " \
     file://patch_dvb_acm.py \
     file://patch_dvb_gamma.py \
     file://patch_dvb_ir.py \
+    file://patch_dvb_vtuner.py \
     file://patch_nexus_hlg.py \
+    file://patch_nexus_truehd.py \
     file://patch_dvb_bcm7444_gamma.py \
-    file://patch_dvb_bcm7444_audio.py \
+    file://patch_dvb_vuplus4k_audio.py \
     file://patch_dvb_video_window.py \
     file://patch_dvb_recpump.py \
 "
@@ -32,13 +34,18 @@ vendor_driver_apply_patch() {
             refused=3
             set -- -o "$patch_copy"
             ;;
-        patch_dvb_bcm7444_audio.py) refused=3 ;;
+        patch_dvb_vuplus4k_audio.py|patch_nexus_truehd.py) refused=3 ;;
         *) refused=2 ;;
     esac
     if ${PYTHON} "${UNPACKDIR}/$patch_script" "$patch_copy" "$@"; then
         if ! mv -f "$patch_copy" "$patch_target"; then
             rm -f "$patch_copy"
             bbfatal "Cannot install $patch_target after $patch_script"
+        fi
+        # The init scripts start nxserver with the TrueHD passthrough buffer only
+        # if this file is there: an unpatched driver would play noise from it.
+        if [ "$patch_script" = patch_nexus_truehd.py ]; then
+            touch "$(dirname "$patch_target")/truehd_passthrough"
         fi
     else
         status=$?
@@ -61,9 +68,19 @@ do_install:append() {
             vendor_driver_apply_patch patch_dvb_acm.py "$platform_dir/dvb.ko"
             vendor_driver_apply_patch patch_dvb_gamma.py "$platform_dir/dvb.ko"
             vendor_driver_apply_patch patch_dvb_ir.py "$platform_dir/dvb.ko"
+            vendor_driver_apply_patch patch_dvb_vtuner.py "$platform_dir/dvb.ko"
             vendor_driver_apply_patch patch_nexus_hlg.py "$platform_dir/nexus.ko"
+            vendor_driver_apply_patch patch_nexus_truehd.py "$platform_dir/nexus.ko"
             bbnote "Vendor driver hashes after fixes (${PN})"
             sha256sum "$platform_dir/dvb_init" "$platform_dir/dvb.ko" "$platform_dir/nexus.ko"
+            ;;
+        gb7252)
+            platform_dir="${D}/home/root/platform"
+            bbnote "Vendor driver hash before fixes (${PN})"
+            sha256sum "$platform_dir/nexus.ko"
+            vendor_driver_apply_patch patch_nexus_truehd.py "$platform_dir/nexus.ko"
+            bbnote "Vendor driver hash after fixes (${PN})"
+            sha256sum "$platform_dir/nexus.ko"
             ;;
 		vuduo4klite)
 			platform_dir="${D}/home/root/platform"
@@ -73,6 +90,7 @@ do_install:append() {
             vendor_driver_apply_patch patch_dvb_acm.py "$platform_dir/dvb.ko"
             vendor_driver_apply_patch patch_dvb_gamma.py "$platform_dir/dvb.ko"
             vendor_driver_apply_patch patch_nexus_hlg.py "$platform_dir/nexus.ko"
+            vendor_driver_apply_patch patch_nexus_truehd.py "$platform_dir/nexus.ko"
             bbnote "Vendor driver hashes after fixes (${PN})"
             sha256sum "$platform_dir/dvb_init" "$platform_dir/dvb.ko" "$platform_dir/nexus.ko"
 			;;
@@ -81,7 +99,7 @@ do_install:append() {
             bbnote "Vendor driver hash before fixes (${PN})"
             sha256sum "$driver_file"
             vendor_driver_apply_patch patch_dvb_bcm7444_gamma.py "$driver_file"
-            vendor_driver_apply_patch patch_dvb_bcm7444_audio.py "$driver_file" --machine "${MACHINEBUILD}"
+            vendor_driver_apply_patch patch_dvb_vuplus4k_audio.py "$driver_file" --machine "${MACHINEBUILD}"
             vendor_driver_apply_patch patch_dvb_video_window.py "$driver_file"
             vendor_driver_apply_patch patch_dvb_recpump.py "$driver_file"
             bbnote "Vendor driver hash after fixes (${PN})"
@@ -95,6 +113,7 @@ do_install:append() {
             sha256sum "$driver_file"
             vendor_driver_apply_patch patch_dvb_video_window.py "$driver_file"
             vendor_driver_apply_patch patch_dvb_recpump.py "$driver_file"
+            vendor_driver_apply_patch patch_dvb_vuplus4k_audio.py "$driver_file" --machine "${MACHINEBUILD}"
             bbnote "Vendor driver hash after fixes (${PN})"
             sha256sum "$driver_file"
             ;;

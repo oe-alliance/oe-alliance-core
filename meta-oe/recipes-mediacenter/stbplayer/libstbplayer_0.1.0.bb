@@ -2,7 +2,7 @@ SUMMARY = "Stable hardware-media backend ABI for STB Kodi"
 DESCRIPTION = "A small C ABI, loader and probe tool for machine-specific STB video backends and DVB hardware audio output."
 HOMEPAGE = "https://github.com/oe-alliance"
 
-PR = "r75"
+PR = "r76"
 
 LICENSE = "GPL-2.0-or-later"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=45071750435f2d50d503492ef8e003db"
@@ -38,6 +38,9 @@ HISI_LINUX_DVB_MACHINES = "hd60 hd61 hd66se abmv200 multibox multiboxpro multibo
 # The original DVB-driver family can retain stale AUDIO_GET_PTS after seek.
 # Keep the SF8008/libreader and other SDK families on their confirmed audio clock.
 HISI_DVB_AUDIO_VIDEO_CLOCK = "${@'1' if d.getVar('MACHINE') in d.getVar('HISI_LINUX_DVB_MACHINES').split() else '0'}"
+# hisi-dvb: the PTS of compressed sound stands still until the picture has reached it. Kodi took this for a full
+# queue and restarted the sound each second, the clock of the picture runs in this time.
+HISI_DVB_AUDIO_VIDEO_CLOCK:abcomtwo = "1"
 # Use native PCM for both Linux-DVB families and DAGS/Dinobot's AVPLAY path.
 # RAW-PCM can stall; libreader audio resets also reset video, delaying MP4
 # startup and seek. Do not change video drivers or compressed-audio clocks.
@@ -46,7 +49,7 @@ HISI_DVB_AUDIO_PCM_TRACK = "${@'1' if d.getVar('HISI_USE_LINUX_DVB') == '1' or d
 # With native audio, libreader must own both decoders and their shared clock.
 # gbmv200 covers gbip4k, gbtrio4k and gbtrio4kpro; viper4k is not Dinobot u571.
 # DAGS app_init and Dinobot showiframe are different service/SDK families.
-HISI_LIBREADER_MACHINES = "beyonwizv2 gbmv200 ip8 og2ott4k og2s4k ocmv200 sx88v2 sx988 ustym4kottpremium ustym4kpro ustym4ks2ottx viper4k"
+HISI_LIBREADER_MACHINES = "abcomtwo beyonwizv2 gbmv200 ip8 og2ott4k og2s4k ocmv200 sx88v2 sx988 ustym4kottpremium ustym4kpro ustym4ks2ottx viper4k"
 HISI_USE_LINUX_DVB = "${@'1' if d.getVar('MACHINE') in d.getVar('HISI_LINUX_DVB_MACHINES').split() or d.getVar('MACHINE') in d.getVar('HISI_LIBREADER_MACHINES').split() else '0'}"
 DREAM_AMLOGIC_STB:gtmedia-combo = "1"
 DVB_AUDIO_VARIANT:gtmedia-combo = "dreambox"

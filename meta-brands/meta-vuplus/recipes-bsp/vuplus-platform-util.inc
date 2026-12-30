@@ -5,6 +5,8 @@ PACKAGE_ARCH := "${MACHINEBUILD}"
 require conf/license/license-close.inc
 
 RDEPENDS:${PN} += "gptfdisk"
+# The 4K receivers of this file; the init script loads it.
+RRECOMMENDS:${PN} += "${@'truehd-hbr' if d.getVar('MACHINEBUILD').startswith('vu') and '4k' in d.getVar('MACHINEBUILD') else ''}"
 
 PR = "${SRCDATE}.${SRCDATE_PR}"
 VUPLUS_EARLY_INIT ?= "S05proxy"

@@ -83,6 +83,11 @@ case "$1" in
     fi
     . /usr/share/platform-framebuffer.sh
     start_with_framebuffer ensure_proxy || exit 1
+    # TrueHD passthrough of the player. It needs the driver loaded and refuses
+    # one that it does not know, the player then handles TrueHD as without it.
+    if [ -f "$DRV_PATH/truehd_hbr.ko" ] && [ ! -d /sys/module/truehd_hbr ]; then
+        insmod "$DRV_PATH/truehd_hbr.ko"
+    fi
     ;;
   stop|restart)
     ;;

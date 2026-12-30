@@ -1,0 +1,35 @@
+#!/bin/sh
+# Kodi plays through the DVB devices, hisi-reader serves them. It runs since the start of the box,
+# this is for the case that it was ended.
+worker=/usr/libexec/hisilicon/libreader
+[ -c /dev/hidvb-reader ] || { echo "Kodi: /dev/hidvb-reader is missing" >&2; exit 1; }
+
+running()
+{
+    for pid in $(pidof libreader 2>/dev/null); do
+        [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" != "$worker" ] || return 0
+    done
+    return 1
+}
+
+if ! running; then
+    mode=$(cat /proc/stb/video/videomode 2>/dev/null)
+    /usr/bin/libreader "${mode:-720p50}" || { echo "Kodi: libreader does not start" >&2; exit 1; }
+fi
+# Kodi takes the size of the framebuffer for its surface, Enigma2 leaves 1280x720 behind.
+# Enigma2 sets its own size again when it starts.
+fbset -fb /dev/fb0 -g 1920 1080 1920 2160 32 || echo "Kodi: the framebuffer stays as it is" >&2
+
+# Enigma2 leaves the LED red and blinking when it ends. Show the colour of normal operation, which also
+# ends the blinking. The launcher plugin does this too, but Kodi has other ways to start.
+led=/proc/stb/fp/led_color
+if [ -w "$led" ]; then
+    color=$(sed -n "s/^config.fp.led.default_color=//p" /etc/enigma2/settings 2>/dev/null)
+    case "$color" in
+        ""|*[!0-9]*) color=$(cut -d" " -f1 /proc/stb/fp/led_colors 2>/dev/null) ;;
+        *) color=$(printf "%06X" "$color") ;;
+    esac
+    echo 0 > /proc/stb/fp/led_blink
+    [ -z "$color" ] || echo "$color" > "$led"
+fi
+echo "Kodi: hisi-reader is ready"

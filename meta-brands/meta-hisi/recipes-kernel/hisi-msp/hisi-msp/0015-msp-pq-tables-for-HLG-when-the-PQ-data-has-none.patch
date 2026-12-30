@@ -1,0 +1,88 @@
+msp: pq: tables for HLG when the PQ data has none
+
+The PQ data in the flash of the box (April 2017) is older than HLG. It has only zeros for HLG to SDR, HLG
+to HDR10 and SDR to HDR10, so every pixel of an HLG picture was black. The driver has tables for all three,
+but used them only without any PQ data. Use them for each conversion that is missing.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+--- a/source/msp/drv/pq/pq_v4_0/hal/3798cv200/pq_hal_hdr.c
++++ b/source/msp/drv/pq/pq_v4_0/hal/3798cv200/pq_hal_hdr.c
+@@ -491,24 +491,53 @@
+     8191, 8191, 8191, 8191, 8191, 8191, 8191, 8191, 8191, 8191, 8191, 8191, 8191, 8191, 8191, 8191,
+ };
+ 
+-static HI_S32 pq_hal_GetHDRDefaultCfg(PQ_HDR_ALG_TM *pstHdrDefaultCfg)
++/* PQ data that is older than a conversion has only zeros for it. That is a black picture. */
++static HI_BOOL pq_hal_IsHDRTmLutEmpty(HI_S16 as16TMLut[PQ_HAL_HDR_TM_BUTT][PQ_HAL_HDR_TM_LUT_SIZE])
+ {
+-    PQ_CHECK_NULL_PTR(pstHdrDefaultCfg);
++    HI_U32 i = 0;
++
++    for (i = 0; i < PQ_HAL_HDR_TM_LUT_SIZE; i++)
++    {
++        if (0 != as16TMLut[PQ_HAL_HDR_TM_TMLUTI][i])
++        {
++            return HI_FALSE;
++        }
++    }
++
++    return HI_TRUE;
++}
+ 
++static HI_VOID pq_hal_GetHLGtoSDRDefaultCfg(PQ_HDR_ALG_TM *pstHdrDefaultCfg)
++{
+     memcpy(pstHdrDefaultCfg->as16HLGtoSDRTMLut[PQ_HAL_HDR_TM_TMLUTI], as16Hlg2SDRTMLutI, sizeof(as16Hlg2SDRTMLutI));
+     memcpy(pstHdrDefaultCfg->as16HLGtoSDRTMLut[PQ_HAL_HDR_TM_TMLUTS], as16Hlg2SDRTMLutS, sizeof(as16Hlg2SDRTMLutS));
+     memcpy(pstHdrDefaultCfg->as16HLGtoSDRTMLut[PQ_HAL_HDR_TM_SMLUTI], as16Hlg2SDRSMLutI, sizeof(as16Hlg2SDRSMLutI));
+     memcpy(pstHdrDefaultCfg->as16HLGtoSDRTMLut[PQ_HAL_HDR_TM_SMLUTS], as16Hlg2SDRSMLutS, sizeof(as16Hlg2SDRSMLutS));
++}
+ 
++static HI_VOID pq_hal_GetHLGtoHDR10DefaultCfg(PQ_HDR_ALG_TM *pstHdrDefaultCfg)
++{
+     memcpy(pstHdrDefaultCfg->as16HLGtoHDR10TMLut[PQ_HAL_HDR_TM_TMLUTI], as16Hlg2HDR10TMLutI, sizeof(as16Hlg2HDR10TMLutI));
+     memcpy(pstHdrDefaultCfg->as16HLGtoHDR10TMLut[PQ_HAL_HDR_TM_TMLUTS], as16Hlg2HDR10TMLutS, sizeof(as16Hlg2HDR10TMLutS));
+     memcpy(pstHdrDefaultCfg->as16HLGtoHDR10TMLut[PQ_HAL_HDR_TM_SMLUTI], as16Hlg2HDR10SMLutI, sizeof(as16Hlg2HDR10SMLutI));
+     memcpy(pstHdrDefaultCfg->as16HLGtoHDR10TMLut[PQ_HAL_HDR_TM_SMLUTS], as16Hlg2HDR10SMLutS, sizeof(as16Hlg2HDR10SMLutS));
++}
+ 
++static HI_VOID pq_hal_GetSDRtoHDR10DefaultCfg(PQ_HDR_ALG_TM *pstHdrDefaultCfg)
++{
+     memcpy(pstHdrDefaultCfg->as16SDRtoHDR10TMLut[PQ_HAL_HDR_TM_TMLUTI], as16Sdr2HDR10TMLutI, sizeof(as16Sdr2HDR10TMLutI));
+     memcpy(pstHdrDefaultCfg->as16SDRtoHDR10TMLut[PQ_HAL_HDR_TM_TMLUTS], as16Sdr2HDR10TMLutS, sizeof(as16Sdr2HDR10TMLutS));
+     memcpy(pstHdrDefaultCfg->as16SDRtoHDR10TMLut[PQ_HAL_HDR_TM_SMLUTI], as16Sdr2HDR10SMLutI, sizeof(as16Sdr2HDR10SMLutI));
+     memcpy(pstHdrDefaultCfg->as16SDRtoHDR10TMLut[PQ_HAL_HDR_TM_SMLUTS], as16Sdr2HDR10SMLutS, sizeof(as16Sdr2HDR10SMLutS));
++}
++
++static HI_S32 pq_hal_GetHDRDefaultCfg(PQ_HDR_ALG_TM *pstHdrDefaultCfg)
++{
++    PQ_CHECK_NULL_PTR(pstHdrDefaultCfg);
++
++    pq_hal_GetHLGtoSDRDefaultCfg(pstHdrDefaultCfg);
++    pq_hal_GetHLGtoHDR10DefaultCfg(pstHdrDefaultCfg);
++    pq_hal_GetSDRtoHDR10DefaultCfg(pstHdrDefaultCfg);
+ 
+     return HI_SUCCESS;
+ }
+@@ -665,6 +694,21 @@
+     else
+     {
+         memcpy(&sg_stHdrCfg, sg_pstHalHdrPqParam->stPQCoef.stHdrTmCoef.as16TMLut, sizeof(sg_stHdrCfg));
++
++        if (pq_hal_IsHDRTmLutEmpty(sg_stHdrCfg.as16HLGtoSDRTMLut))
++        {
++            pq_hal_GetHLGtoSDRDefaultCfg(&sg_stHdrCfg);
++        }
++
++        if (pq_hal_IsHDRTmLutEmpty(sg_stHdrCfg.as16HLGtoHDR10TMLut))
++        {
++            pq_hal_GetHLGtoHDR10DefaultCfg(&sg_stHdrCfg);
++        }
++
++        if (pq_hal_IsHDRTmLutEmpty(sg_stHdrCfg.as16SDRtoHDR10TMLut))
++        {
++            pq_hal_GetSDRtoHDR10DefaultCfg(&sg_stHdrCfg);
++        }
+     }
+ 
+     pq_hal_GetSMLutI(&sg_stHdrCfg);

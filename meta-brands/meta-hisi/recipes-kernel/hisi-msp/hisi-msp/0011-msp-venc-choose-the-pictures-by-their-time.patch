@@ -1,0 +1,84 @@
+msp: venc: choose the pictures by their time
+
+A transcoded 50 Hz channel had steps of 20, 40 and 60 ms instead of 40 ms: the driver counts the pictures of the last
+second as the input rate, and that number is not steady with live TV.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/drv/venc/venc_v1.0/drv_venc_efl.c b/source/msp/drv/venc/venc_v1.0/drv_venc_efl.c
+--- a/source/msp/drv/venc/venc_v1.0/drv_venc_efl.c	2026-12-29 10:45:21.234811093 +0000
++++ b/source/msp/drv/venc/venc_v1.0/drv_venc_efl.c	2026-12-29 10:45:21.266811089 +0000
+@@ -3325,6 +3325,50 @@
+ 
+ #endif
+ 
++/*
++ * Choose the pictures for the target rate by their time. The number of pictures per second is only an estimate from the
++ * last second and changes all the time with live TV, which gave uneven steps.
++ */
++#define VENC_PTS_TOLERANCE 5
++static HI_BOOL VENC_DRV_EflSkipByPts(VeduEfl_EncPara_S *pEncPara, HI_U32 u32Target)
++{
++    HI_U32 u32Pts = pEncPara->stImage.u32Pts;
++    HI_S32 s32Late = (HI_S32)(u32Pts - pEncPara->u32NextPts);
++
++    if (!u32Target || (HI_U32)(-1) == u32Pts)
++    {
++        return HI_FALSE;
++    }
++
++    if (pEncPara->RcStart || s32Late > 1000 || s32Late < -1000)
++    {
++        pEncPara->u32NextPts = u32Pts;
++        pEncPara->u32NextPtsRest = 0;
++        s32Late = 0;
++    }
++
++    if (s32Late < -VENC_PTS_TOLERANCE)
++    {
++        pEncPara->stStat.FrmRcCtrlSkip++;
++        return HI_TRUE;
++    }
++
++    pEncPara->u32NextPtsRest += 1000;
++    pEncPara->u32NextPts += pEncPara->u32NextPtsRest / u32Target;
++    pEncPara->u32NextPtsRest %= u32Target;
++
++    /* a source below the target rate */
++    if ((HI_S32)(u32Pts - pEncPara->u32NextPts) >= 0)
++    {
++        pEncPara->u32NextPts = u32Pts + 1000 / u32Target;
++        pEncPara->u32NextPtsRest = 0;
++    }
++
++    /* the counter below must not refuse it */
++    pEncPara->TrCount = pEncPara->ViFrmRate;
++    return HI_FALSE;
++}
++
+ HI_S32 VENC_DRV_EflRcFrmRateCtrl( VeduEfl_EncPara_S* EncHandle, HI_U32 TR )
+ {
+     VeduEfl_EncPara_S*  pEncPara = EncHandle;
+@@ -4730,7 +4774,9 @@
+     }
+ 
+     /* skip - frame rate ctrl */
+-    if (HI_SUCCESS
++    if ((HI_ID_BUTT != g_stVencChn[u32ChnID].enSrcModId
++         && VENC_DRV_EflSkipByPts(pEncPara, g_stVencChn[u32ChnID].stChnUserCfg.u32TargetFrmRate))
++        || HI_SUCCESS
+         != VENC_DRV_EflRcFrmRateCtrl( g_stVencChn[u32ChnID].hVEncHandle, pEncPara->stStat.PutFrameNumOK/*pImagePriv->u32FrmCnt*/))
+     {
+         pEncPara->stStat.PutFrameNumTry++;
+diff -ruN a/source/msp/drv/venc/venc_v1.0/drv_venc_efl.h b/source/msp/drv/venc/venc_v1.0/drv_venc_efl.h
+--- a/source/msp/drv/venc/venc_v1.0/drv_venc_efl.h	2026-12-29 10:45:21.234811093 +0000
++++ b/source/msp/drv/venc/venc_v1.0/drv_venc_efl.h	2026-12-29 10:45:21.265811089 +0000
+@@ -467,6 +467,8 @@
+     HI_U32      LastSecInputFrmRate[2];   /* from Timer stat.*/
+     HI_U32      LastSecFrameCnt;
+     HI_U32      bFrmRateSataError;
++    HI_U32      u32NextPts;           /* the next picture to encode is due then (ms) */
++    HI_U32      u32NextPtsRest;
+     HI_S32  bMorePPS;
+     HI_S32  ChrQpOffset;
+     HI_S32  ConstIntra;

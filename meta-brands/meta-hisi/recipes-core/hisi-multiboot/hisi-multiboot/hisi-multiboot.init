@@ -1,0 +1,28 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          hisi-multiboot
+# Required-Start:    udev
+# Default-Start:     S
+# Short-Description: Name for the partition with the STARTUP files
+### END INIT INFO
+# The slots are in the eMMC, on an SD card or on a USB stick, and several of them can be there at the same time.
+# The STARTUP files that count are on the disk of the running root file system. Enigma2 looks for them on
+# /dev/block/by-name/bootoptions. Not "startup": with that name it takes the receiver for one with chkroot MultiBoot.
+[ "$1" = start ] || exit 0
+root=$(awk '$5 == "/" { number = $3 } END { print number }' /proc/self/mountinfo)
+# no disk with a network root
+[ -n "$root" ] && [ -e "/sys/dev/block/$root/partition" ] || exit 0
+disk=$(dirname "$(readlink -f "/sys/dev/block/$root")")
+# the eMMC has the partitions of Android, there it is "exloader"
+if [ "$(cat "$disk/device/type" 2>/dev/null)" = MMC ]; then
+	key=PARTNAME=exloader
+else
+	key=PARTN=1
+fi
+for uevent in "$disk"/*/uevent; do
+	grep -qsx "$key" "$uevent" || continue
+	mkdir -p /dev/block/by-name
+	ln -sfn "/dev/$(sed -n 's/^DEVNAME=//p' "$uevent")" /dev/block/by-name/bootoptions
+	exit 0
+done
+echo "hisi-multiboot: no partition with STARTUP files found"

@@ -19,6 +19,12 @@ CFLAGS += "-std=gnu17 -Wno-error=format-security"
 
 EXTRA_OEMAKE = "'CC=${CC}' 'RANLIB=${RANLIB}' 'AR=${AR}' 'CFLAGS=${CFLAGS} -Wno-implicit-function-declaration -I${S}/include -I${S}/ubi-utils/include -I${S}/busybox/include -I=${includedir}/glib-2.0 -I=/usr/lib/glib-2.0/include -I=${includedir}/c++ -I=${includedir}/openssl -I=${includedir}/c++/mipsel-oe-linux -DWITHOUT_XATTR -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE' 'BUILDDIR=${S}'"
 
+# Set by machines with another system (Android) in the eMMC: only slots are written, in the eMMC only in the
+# partition with this name.
+OFGWRITE_SLOTS_PARTITION ?= ""
+EXTRA_OEMAKE:append = "${@' SLOTS_PARTITION=' + d.getVar('OFGWRITE_SLOTS_PARTITION') if d.getVar('OFGWRITE_SLOTS_PARTITION') else ''}"
+PACKAGE_ARCH = "${@d.getVar('MACHINE_ARCH') if d.getVar('OFGWRITE_SLOTS_PARTITION') else d.getVar('TUNE_PKGARCH')}"
+
 do_configure[noexec] = "1"
 
 do_install() {

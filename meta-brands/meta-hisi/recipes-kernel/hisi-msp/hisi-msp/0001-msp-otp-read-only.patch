@@ -1,0 +1,163 @@
+msp: otp: read only
+
+The SDK can program the one time fuses of the SoC (keys, secure boot). Nothing in the
+receiver needs that. Refuse it in the one function that all writes go through.
+
+Upstream-Status: Inappropriate [local policy]
+---
+--- a/source/msp/drv/otp/v100/otpv200/hal_otp_v200.c
++++ b/source/msp/drv/otp/v100/otpv200/hal_otp_v200.c
+@@ -69,131 +69,11 @@
+     return u32Value;
+ }
+ 
+-//Only used internally, No lock! Write to a special address 0x17[7]
+-static HI_S32 write_fail_flag(HI_VOID)
+-{
+-    volatile OTP_V200_CTRL_STATUS_U CtrlStaut;
+-    OTP_V200_CHANNEL_SEL_U ChannelSel;
+-    OTP_V200_CPU_RW_CTRL_U CPURWCtrl;
+-    OTP_V200_MODE_U        Mode;
+-    OTP_V200_WADDR_U       WAddr;
+-    OTP_V200_WDATA_U       WDATA;
+-    OTP_V200_WR_START_U    WRStart;
+-    HI_U32 u32OTPTimeValue = 0;
+-
+-    HI_U32 addr  = OTP_V200_INTERNAL_WRITE_STATUS_ADDR;
+-    HI_U32 tdata = OTP_V200_INTERNAL_WRITE_ERROR_VALUE;
+-
+-    CtrlStaut.u32 = otp_read_reg(OTP_V200_CTRL_STATUS);
+-    //Check CTRL_STATUS ctrl_ready to 0x01
+-    while(CtrlStaut.bits.ctrl_ready != 1)
+-    {
+-        otp_wait(1);
+-        CtrlStaut.u32 = otp_read_reg(OTP_V200_CTRL_STATUS);
+-    }
+-    //Set OTP_V200_CHANNEL_SEL bit channel_sel to 2'b10
+-    ChannelSel.u32 = otp_read_reg(OTP_V200_CHANNEL_SEL);
+-    ChannelSel.bits.channel_sel = 0x02;
+-    otp_write_reg(OTP_V200_CHANNEL_SEL, ChannelSel.u32);
+-    //Set wr_sel to 1, set wr_enable to 1, set cpu_sizeΪ2'b01(Byte operation)
+-    CPURWCtrl.u32 = otp_read_reg(OTP_V200_CPU_RW_CTRL);
+-    CPURWCtrl.bits.wr_sel = 0x01;
+-    CPURWCtrl.bits.wr_enable = 0x01;
+-    CPURWCtrl.bits.cpu_size = 0x01;
+-    otp_write_reg(OTP_V200_CPU_RW_CTRL, CPURWCtrl.u32);
+-    //Set OTP_V200_MODE
+-    Mode.u32 = otp_read_reg(OTP_V200_MODE);
+-    u32OTPTimeValue = DRV_OTP_GetOTPTimeValue();
+-    Mode.u32 |= u32OTPTimeValue;
+-    otp_write_reg(OTP_V200_MODE, Mode.u32);
+-    //Set OTP_V200_WADDR
+-    WAddr.u32 = 0;
+-    WAddr.bits.waddr = addr;
+-    otp_write_reg(OTP_V200_WADDR, WAddr.u32);
+-    //Set OTP_V200_WDATA
+-    WDATA.bits.wdata = (HI_U32)tdata;
+-    otp_write_reg(OTP_V200_WDATA, WDATA.u32);
+-    //Set WR_START bit start to 1
+-    WRStart.u32 = otp_read_reg(OTP_V200_WR_START);
+-    WRStart.bits.start = 1;
+-    otp_write_reg(OTP_V200_WR_START, WRStart.u32);
+-
+-    //Check CTRL_STATUS bit ctrl_ready to 0x01
+-    CtrlStaut.u32 = otp_read_reg(OTP_V200_CTRL_STATUS);
+-    while(CtrlStaut.bits.ctrl_ready != 1)
+-    {
+-        otp_wait(1);
+-        CtrlStaut.u32 = otp_read_reg(OTP_V200_CTRL_STATUS);
+-    }
+-
+-    return HI_SUCCESS;
+-}
+-
+-
+-
++/* The OTP can be written only once and a wrong value ruins the box: read only here. */
+ HI_S32 HAL_OTP_V200_WriteToOTP(HI_U32 addr, HI_U32 value, HI_BOOL bWord)
+ {
+-    volatile OTP_V200_CTRL_STATUS_U CtrlStaut;
+-    OTP_V200_CHANNEL_SEL_U ChannelSel;
+-    OTP_V200_CPU_RW_CTRL_U CPURWCtrl;
+-    OTP_V200_MODE_U        Mode;
+-    OTP_V200_WADDR_U       WAddr;
+-    OTP_V200_WDATA_U       WDATA;
+-    OTP_V200_WR_START_U    WRStart;
+-    HI_U32 u32OTPTimeValue = 0;
+-
+-    CtrlStaut.u32 = otp_read_reg(OTP_V200_CTRL_STATUS);
+-    //Check CTRL_STATUS ctrl_ready to 0x01
+-    while(CtrlStaut.bits.ctrl_ready != 1)
+-    {
+-        otp_wait(1);
+-        CtrlStaut.u32 = otp_read_reg(OTP_V200_CTRL_STATUS);
+-    }
+-    //Set OTP_V200_CHANNEL_SEL bit channel_sel to 2'b10
+-    ChannelSel.u32 = otp_read_reg(OTP_V200_CHANNEL_SEL);
+-    ChannelSel.bits.channel_sel = 0x02;
+-    otp_write_reg(OTP_V200_CHANNEL_SEL, ChannelSel.u32);
+-    //Set wr_sel to 1, set wr_enable to 1, set cpu_size to 2'b10(Word Operation)
+-    CPURWCtrl.u32 = otp_read_reg(OTP_V200_CPU_RW_CTRL);
+-    CPURWCtrl.bits.wr_sel = 0x01;
+-    CPURWCtrl.bits.wr_enable = 0x01;
+-    CPURWCtrl.bits.cpu_size = ((bWord == HI_TRUE) ? 0x02 : 0x01);
+-    otp_write_reg(OTP_V200_CPU_RW_CTRL, CPURWCtrl.u32);
+-    //Set OTP_V200_MODE
+-    Mode.u32 = otp_read_reg(OTP_V200_MODE);
+-
+-    u32OTPTimeValue = DRV_OTP_GetOTPTimeValue();
+-    Mode.u32 |= u32OTPTimeValue;
+-
+-    otp_write_reg(OTP_V200_MODE, Mode.u32);
+-    //Set OTP_V200_WADDR
+-    WAddr.u32 = 0;
+-    WAddr.bits.waddr = addr;
+-    otp_write_reg(OTP_V200_WADDR, WAddr.u32);
+-    //Set OTP_V200_WDATA
+-    WDATA.bits.wdata = value;
+-    otp_write_reg(OTP_V200_WDATA, WDATA.u32);
+-    //Set WR_START bit start to 1
+-    WRStart.u32 = otp_read_reg(OTP_V200_WR_START);
+-    WRStart.bits.start = 1;
+-    otp_write_reg(OTP_V200_WR_START, WRStart.u32);
+-
+-    //Check CTRL_STATUS bit ctrl_ready to 0x01
+-    CtrlStaut.u32 = otp_read_reg(OTP_V200_CTRL_STATUS);
+-    while(CtrlStaut.bits.ctrl_ready != 1)
+-    {
+-        otp_wait(1);
+-        CtrlStaut.u32 = otp_read_reg(OTP_V200_CTRL_STATUS);
+-    }
+-
+-    if (0 != CtrlStaut.bits.fail_flag)
+-    {
+-        HI_FATAL_OTP("Write OTP failed!\n");
+-        write_fail_flag();
+-        return HI_FAILURE;
+-    }
+-
+-    return HI_SUCCESS;
++    HI_FATAL_OTP("OTP write to 0x%x refused, this driver is read only\n", addr);
++    return HI_FAILURE;
+ }
+ 
+ HI_U32 HAL_OTP_V200_ReadFromOTP(HI_U32 addr)
+--- a/source/msp/drv/otp/v200/hal_otp.c
++++ b/source/msp/drv/otp/v200/hal_otp.c
+@@ -210,14 +210,10 @@
+     return HI_SUCCESS;
+ }
+ 
++/* The OTP can be written only once and a wrong value ruins the box: read only here. */
+ HI_S32 HAL_OTP_WriteByte(HI_U32 addr, HI_U8 value)
+ {
+-    otp_write_reg(OTP_WDATA, value);
+-    otp_write_reg(OTP_WADDR, addr);
+-    otp_write_reg(OTP_RW_CTRL, 0x5);
+-    s_wait_ctrl_idle();
+-
+-    return s_check_error_status();
++    return HI_FAILURE;
+ }
+ 
+ 

@@ -1,0 +1,52 @@
+#!/bin/sh
+# The few things that the boot menu and the recovery do with the partitions of Android and of the loader. They are
+# never mounted. Written is one sector, the switch for Android.
+#
+# emmc partition NAME SECTOR   device of the partition, if it starts at this sector
+# emmc android-possible        0 if bootcmd knows the switch for Android
+# emmc android                 restart into Android, returns only after a failure
+
+# The first sector of the partition exkernel is a switch: bootcmd puts it over the first sector of this kernel. When
+# it is not valid there, the kernel does not start and bootcmd goes on with that of Android. It also sets the
+# switch back, so that Android starts only once. Its counterpart: bootenv.py.
+ANDROID_BOOTCMD="mmc read 0 1FFBFC0 3C000 1;mmc write 0 0x38F0000 0x3C000 1;bootm 0x1FFBFC0;mmc read 0 0x1FFBFC0 0x50000 0xC800;bootm 0x1FFBFC0"
+
+partition()
+{
+    for PN in /sys/class/block/mmcblk*p*/uevent; do
+        grep -qx "PARTNAME=$1" "$PN" 2>/dev/null || continue
+        PN=$(readlink -f "${PN%/uevent}")
+        # of the eMMC, and at the place that bootcmd uses
+        [ "$(cat "$PN/../device/type")" = "MMC" ] && [ "$(cat "$PN/start")" = "$2" ] && echo "/dev/${PN##*/}" && return 0
+    done
+    return 1
+}
+
+android_possible()
+{
+    AP_ENV=$(partition bootargs 2048) && partition exkernel 245760 > /dev/null || return 1
+    dd if="$AP_ENV" bs=512 count=1 2>/dev/null | tr '\000' '\n' | grep -q "^bootcmd=.*;$ANDROID_BOOTCMD\$"
+}
+
+android()
+{
+    android_possible && SA=$(partition exkernel 245760) || { echo "The loader does not know how to start Android"; return 1; }
+    { printf 'ABCOM: start Android once'; dd if=/dev/zero bs=512 count=1 2>/dev/null; } | head -c 512 > /run/switch
+    dd if=/run/switch of="$SA" bs=512 count=1 conv=notrunc,fsync 2>/dev/null
+    echo 1 > /proc/sys/vm/drop_caches
+    if [ "$(dd if="$SA" bs=512 count=1 2>/dev/null | md5sum)" != "$(md5sum < /run/switch)" ]; then
+        echo "The switch for Android was not written"
+        return 1
+    fi
+    echo "[hisi] Restart for Android" > /dev/console
+    sync
+    busybox reboot -f
+    sleep 30
+}
+
+case "$1" in
+    partition) partition "$2" "$3" ;;
+    android-possible) android_possible ;;
+    android) android ;;
+    *) exit 2 ;;
+esac

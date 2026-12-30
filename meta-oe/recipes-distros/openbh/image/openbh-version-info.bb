@@ -7,7 +7,7 @@ require conf/license/license-gplv2.inc
 
 PV = "${IMAGE_VERSION}"
 PR = "${BUILD_VERSION}"
-PACKAGE_ARCH = "${MACHINE_ARCH}"
+PACKAGE_ARCH = "${MACHINEBUILD}"
 
 URL = "http://www.openbh.net"
 
@@ -27,6 +27,7 @@ do_install() {
     echo "distro=${DISTRO_NAME}" >> ${D}/etc/image-version
     echo "compile-date=${DATE}" >> ${D}/etc/image-version
     echo "compile-datetime=${DATETIME}" >> ${D}/etc/image-version
+    echo "imageversion=${IMAGE_VERSION}.${IMAGE_BUILD}" >> ${D}/etc/image-version
 }
 do_install[vardepsexclude] += "DATE DATETIME"
 

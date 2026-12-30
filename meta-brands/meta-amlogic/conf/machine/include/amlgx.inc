@@ -68,16 +68,16 @@ MACHINE_EXTRA_RRECOMMENDS += "rtl8189es"
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-ath10k-sdio linux-firmware-ath10k-qca9377"
 # Its Bluetooth (hci_qca, ROME on the UART): rampatch and NVM of linux-firmware
 MACHINE_EXTRA_RRECOMMENDS += "linux-firmware-qca-qca61x4-serial"
-# Broadcom BCM4335 (SDIO 02d0:4335), e.g. Mecool KIII Pro, and BCM43455 (AP6255), KII Pro with
-# the S905 and KI Pro: mainline brcmfmac, which loads its vendor module itself; firmware, board
+# Broadcom BCM4335 (SDIO 02d0:4335), e.g. Mecool KIII Pro and KI Pro, and BCM43455 (AP6255),
+# KII Pro with the S905: mainline brcmfmac, which loads its vendor module itself; firmware, board
 # NVRAM and the Bluetooth patch (BCM4335A0/C0, BCM4345C0, hci_uart with btbcm) from LibreELEC.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-brcmfmac kernel-module-brcmfmac-wcc \
     kernel-module-brcmfmac-cyw kernel-module-brcmfmac-bca amlgx-brcmfmac-firmware"
-# Built-in tuner of the Mecool KI Pro, KII Pro and KIII Pro ("videostrong,avl6862-r848"):
+# Built-in tuner of the Mecool KII Pro and KIII Pro ("videostrong,avl6862-r848"):
 # meson-demux takes the demod and tuner through dvb_attach, so no module dependency pulls them in.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-avl6862 kernel-module-r848"
-# Videostrong KII Pro with the S905 ("videostrong,kii-pro-nim"): AVL6862 + R912, the first
-# board revision an AVL6211.
+# Mecool KI Pro and Videostrong KII Pro with the S905 ("videostrong,kii-pro-nim"): AVL6862 +
+# R912, the first board revision of the KII Pro an AVL6211.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-module-r912 kernel-module-avl6211"
 # GTMedia GTS ("gtmedia,gts"): Sony CXD2856ER (cxd2841er) with the AV2018. beoutQ B9S2X
 # ("beoutq,m88rs6060"): M88RS6060 with its firmware dvb-demod-m88rs6060.fw.

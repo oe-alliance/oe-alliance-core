@@ -1,0 +1,674 @@
+msp: interfaces for the receiver software
+
+demux: list all channels of a PID, needed to set the descrambler keys.
+hdmi: CEC and EDID calls for the character device /dev/hdmi_cec, for both HDMI
+controllers (hisiv100 of the MV200 and imagev200 of the CV200).
+hifb: the acceleration calls of Enigma2 (fill, copy, scale, blend), done by the TDE.
+
+Taken over from the driver platform of the Hi3798MV200 receivers, which uses the same SDK.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruNa a/source/msp/drv/demux/demux_v2/drv_demux.c b/source/msp/drv/demux/demux_v2/drv_demux.c
+--- a/source/msp/drv/demux/demux_v2/drv_demux.c	2026-12-28 20:33:06.456416465 +0000
++++ b/source/msp/drv/demux/demux_v2/drv_demux.c	2026-12-28 20:33:06.543416538 +0000
+@@ -2433,3 +2433,43 @@
+ EXPORT_SYMBOL(HI_DRV_DMX_GetRecBufferStatus);
+ EXPORT_SYMBOL(HI_DRV_DMX_GetRecTsCnt);
+ 
++
++/* All channels of a demux with this PID, for the receiver driver (hi-dvb). */
++#include <linux/module.h>
++HI_S32 HI_DRV_DMX_GetMultiChannelHandle(HI_U32 DmxId, HI_U32 Pid,
++		HI_HANDLE *Handles, HI_U32 *Count)
++{
++	Dmx_Set_S *DmxSet;
++	HI_U32 Ids[DMX_CHANNEL_CNT];
++	HI_U32 index, found = 0;
++
++	BUILD_BUG_ON(DMX_CHANNEL_CNT != 96);
++	BUILD_BUG_ON(DMX_CHANHANDLE(0, 0) != 0xa1000000U);
++	BUILD_BUG_ON(DMX_CHANHANDLE(0xab, 0xcd) != 0xa100abcdU);
++	CHECKPOINTER(Handles);
++	CHECKPOINTER(Count);
++	DmxSet = GetDmxSetByDmxid(DmxId);
++	if (!DmxSet || Pid >= DMX_INVALID_PID || DmxSet->DmxChanCnt > DMX_CHANNEL_CNT)
++		return HI_ERR_DMX_INVALID_PARA;
++	mutex_lock(&DmxSet->LockAllChn);
++	for_each_set_bit(index, DmxSet->ChnBitmap, DmxSet->DmxChanCnt) {
++		DMX_ChanInfo_S *channel = &DmxSet->DmxChanInfo[index];
++
++		if (channel->DmxId != DmxId || channel->ChanPid != Pid)
++			continue;
++		if (HI_SUCCESS != DmxGetChnInstance(DmxSet, channel->ChanId))
++			continue;
++		/* The existing SDK lookup and the OEM both recheck under channel lock. */
++		if (channel->DmxId == DmxId && channel->ChanPid == Pid)
++			Ids[found++] = channel->ChanId;
++		DmxPutChnInstance(DmxSet, channel->ChanId);
++	}
++	mutex_unlock(&DmxSet->LockAllChn);
++	*Count = found;
++	if (!found)
++		return HI_ERR_DMX_UNMATCH_CHAN;
++	for (index = 0; index < found; ++index)
++		Handles[index] = DMX_CHANHANDLE(DmxId, Ids[index]);
++	return HI_SUCCESS;
++}
++EXPORT_SYMBOL(HI_DRV_DMX_GetMultiChannelHandle);
+diff -ruNa a/source/msp/drv/hdmi/hdmi_2_0/drv_hdmi_intf.c b/source/msp/drv/hdmi/hdmi_2_0/drv_hdmi_intf.c
+--- a/source/msp/drv/hdmi/hdmi_2_0/drv_hdmi_intf.c	2026-12-28 20:33:06.464416472 +0000
++++ b/source/msp/drv/hdmi/hdmi_2_0/drv_hdmi_intf.c	2026-12-28 20:33:06.544416539 +0000
+@@ -5373,3 +5373,138 @@
+ module_exit(HDMI_DRV_ModExit);
+ #endif
+ MODULE_LICENSE("GPL");
++
++
++/* CEC and EDID entry points for the character device /dev/hdmi_cec. */
++#ifdef HDMI_CEC_SUPPORT
++#include <linux/module.h>
++#include <linux/poll.h>
++#include <linux/semaphore.h>
++
++/* Both HDMI controllers (hisiv100 and imagev200) implement these. */
++extern HI_S32 HAL_HDMI_Cec_Poll(HDMI_HAL_S *hal, struct file *file, poll_table *wait);
++extern HI_S32 HAL_HDMI_Cec_TryReceive(HDMI_HAL_S *hal, HDMI_CEC_CMD_S *command);
++extern HI_S32 HAL_HDMI_Cec_SendRaw(HDMI_HAL_S *hal, HDMI_CEC_CMD_S *command);
++
++static HDMI_DEVICE_S *hdmi_cec_lock(HDMI_DEVICE_ID_E id, HI_S32 *error)
++{
++	HDMI_DEVICE_S *device;
++
++	/* Layout used by hi_hdmicec. */
++	BUILD_BUG_ON(sizeof(HDMI_CEC_CMD_S) != 28);
++	BUILD_BUG_ON(sizeof(HDMI_CEC_INFO_S) != 36);
++	BUILD_BUG_ON(offsetof(HDMI_CEC_CMD_S, u8Opcode) != 8);
++	BUILD_BUG_ON(offsetof(HDMI_CEC_CMD_S, stOperand) != 12);
++	BUILD_BUG_ON(offsetof(HDMI_CEC_INFO_S, u32RecieveCnt) != 8);
++	BUILD_BUG_ON(offsetof(HDMI_CEC_INFO_S, u8LogicalAddr) != 16);
++	*error = down_interruptible(&s_HdmiMutex);
++	if (*error)
++		return HI_NULL;
++	device = GetHdmiDevice(id);
++	if (!device) {
++		up(&s_HdmiMutex);
++		*error = HI_FAILURE;
++	}
++	return device;
++}
++
++HI_S32 HI_HDMI_DRV_CEC_CmdSend(HDMI_DEVICE_ID_E id, HDMI_CEC_CMD_S *command)
++{
++	HI_S32 result;
++	HDMI_DEVICE_S *device = hdmi_cec_lock(id, &result);
++
++	if (!device)
++		return result;
++	result = HAL_HDMI_Cec_SendRaw(device->pstHdmiHal, command);
++	up(&s_HdmiMutex);
++	return result;
++}
++EXPORT_SYMBOL(HI_HDMI_DRV_CEC_CmdSend);
++
++HI_S32 HI_HDMI_DRV_CEC_CmdGet(HDMI_DEVICE_ID_E id, HDMI_CEC_CMD_S *command)
++{
++	HI_S32 result;
++	HDMI_DEVICE_S *device = hdmi_cec_lock(id, &result);
++
++	if (!device)
++		return result;
++	result = DRV_HDMI_CecCmdReceive(device, command);
++	up(&s_HdmiMutex);
++	return result;
++}
++EXPORT_SYMBOL(HI_HDMI_DRV_CEC_CmdGet);
++
++HI_S32 HI_HDMI_DRV_CEC_CmdTryGet(HDMI_DEVICE_ID_E id, HDMI_CEC_CMD_S *command)
++{
++	HI_S32 result;
++	HDMI_DEVICE_S *device = hdmi_cec_lock(id, &result);
++	if (!device)
++		return result;
++	result = HAL_HDMI_Cec_TryReceive(device->pstHdmiHal, command);
++	up(&s_HdmiMutex);
++	return result;
++}
++EXPORT_SYMBOL(HI_HDMI_DRV_CEC_CmdTryGet);
++
++HI_S32 HI_HDMI_DRV_CEC_GetStatus(HDMI_DEVICE_ID_E id, HDMI_CEC_INFO_S *status)
++{
++	HI_S32 result;
++	HDMI_DEVICE_S *device = hdmi_cec_lock(id, &result);
++
++	if (!device)
++		return result;
++	result = DRV_HDMI_CecStatusGet(device, status);
++	up(&s_HdmiMutex);
++	return result;
++}
++EXPORT_SYMBOL(HI_HDMI_DRV_CEC_GetStatus);
++
++HI_S32 HI_HDMI_DRV_CEC_Enable(HDMI_DEVICE_ID_E id)
++{
++	HI_S32 result;
++	HDMI_DEVICE_S *device = hdmi_cec_lock(id, &result);
++
++	if (!device)
++		return result;
++	result = DRV_HDMI_CecEnableSet(device, HI_TRUE);
++	up(&s_HdmiMutex);
++	return result;
++}
++EXPORT_SYMBOL(HI_HDMI_DRV_CEC_Enable);
++
++HI_BOOL HI_HDMI_DRV_CEC_CecValidCheck(HDMI_DEVICE_ID_E id)
++{
++	HI_S32 error;
++	HI_BOOL valid;
++	HDMI_DEVICE_S *device = hdmi_cec_lock(id, &error);
++
++	if (!device)
++		return HI_FALSE;
++	valid = DRV_HDMI_CompatCecValidCheck(device);
++	up(&s_HdmiMutex);
++	return valid;
++}
++EXPORT_SYMBOL(HI_HDMI_DRV_CEC_CecValidCheck);
++
++HI_S32 HI_HDMI_DRV_Edid_Update(HDMI_DEVICE_ID_E id)
++{
++	HI_S32 result;
++	HDMI_DEVICE_S *device = hdmi_cec_lock(id, &result);
++
++	if (!device)
++		return result;
++	result = DRV_HDMI_EdidUpdate(&device->stEdidInfo, HDMI_EDID_UPDATE_SINK);
++	up(&s_HdmiMutex);
++	return result;
++}
++EXPORT_SYMBOL(HI_HDMI_DRV_Edid_Update);
++
++HI_S32 HI_HDMI_DRV_CEC_PollWait(struct file *file, HDMI_DEVICE_ID_E id,
++		poll_table *wait)
++{
++	HDMI_DEVICE_S *device = GetHdmiDevice(id);
++
++	return device ? HAL_HDMI_Cec_Poll(device->pstHdmiHal, file, wait) : HI_FAILURE;
++}
++EXPORT_SYMBOL(HI_HDMI_DRV_CEC_PollWait);
++#endif
+diff -ruNa a/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/hisiv100/hdmi_hal_cec.c b/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/hisiv100/hdmi_hal_cec.c
+--- a/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/hisiv100/hdmi_hal_cec.c	2026-12-28 20:33:06.473416480 +0000
++++ b/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/hisiv100/hdmi_hal_cec.c	2026-12-28 20:33:06.545416540 +0000
+@@ -1348,3 +1348,79 @@
+ 
+ 
+ 
++
++
++/* Bridge poll() to the existing receive queue; no synthetic readiness. */
++#include <linux/poll.h>
++#include <linux/errno.h>
++
++HI_S32 HAL_HDMI_Cec_Poll(HDMI_HAL_S *hal, struct file *file, poll_table *wait)
++{
++	CEC_INFO_S *info = CecInfoPtrGet(hal->enHdmiId);
++
++	CEC_NULL_CHK(info);
++	CEC_INIT_CHK(info);
++	poll_wait(file, &info->stRxWaitQueue, wait);
++	return HI_SUCCESS;
++}
++
++/* Legacy /dev/hdmi_cec supplies raw operands, including USER_CONTROL_PRESSED.
++ * HAL_HDMI_CecMsgSend's public SDK enum conversion would replace those bytes. */
++HI_S32 HAL_HDMI_Cec_SendRaw(HDMI_HAL_S *hal, HDMI_CEC_CMD_S *command)
++{
++	CEC_MSG_S message = {0};
++	HI_U32 i;
++	if (!command || command->stOperand.stRawData.u8Length > 15)
++		return -EINVAL;
++	message.enSrcAddr = command->enSrcAdd;
++	message.enDestAddr = command->enDstAdd;
++	message.u8Opcode = command->u8Opcode;
++	message.stOperand.stRawData.u8Length = command->stOperand.stRawData.u8Length;
++	for (i = 0; i < command->stOperand.stRawData.u8Length; i++)
++		message.stOperand.stRawData.u8Data[i] = command->stOperand.stRawData.u8Data[i];
++	return HAL_HDMI_CecMsgTx(hal->enHdmiId, &message);
++}
++
++/* Nonblocking dequeue under the SDK's actual RX mutex. The normal SDK receive
++ * sleeps before locking and cannot implement an O_NONBLOCK character read. */
++HI_S32 HAL_HDMI_Cec_TryReceive(HDMI_HAL_S *hal, HDMI_CEC_CMD_S *command)
++{
++	CEC_INFO_S *info = CecInfoPtrGet(hal->enHdmiId);
++	CEC_MSG_ELEM_S *entry, *record;
++	CEC_MSG_S message;
++	HI_U32 i;
++
++	CEC_NULL_CHK(info);
++	CEC_NULL_CHK(command);
++	CEC_INIT_CHK(info);
++	HDMI_MUTEX_LOCK(info->stRxMute);
++	entry = &info->stRxPool[info->u32RxPoolRdPtr];
++	if (!info->u32RxPoolRdAbleCnt || !entry->u64TimeStamp) {
++		HDMI_MUTEX_UNLOCK(info->stRxMute);
++		return -EAGAIN;
++	}
++	message = entry->stMsg;
++	/* Same record/counter transition as SDK CecRxRecord, kept atomic with read. */
++	record = &info->stRxRecord[info->u32RxRecordWtPtr];
++	record->bCecEnable = entry->bCecEnable;
++	record->enProcess = info->enRxProcess;
++	record->u64TimeStamp = HAL_HDMI_MachMsGet();
++	record->stMsg = message;
++	HDMI_MEMSET(entry, 0, sizeof(*entry));
++	info->u32RxRecordWtPtr = (info->u32RxRecordWtPtr + 1) % CEC_MAX_MSG_NUM;
++	info->u32RxPoolRdPtr = (info->u32RxPoolRdPtr + 1) % CEC_MAX_MSG_NUM;
++	info->u32RxPoolRdAbleCnt--;
++	info->u32RxMsgCnt++;
++	HDMI_MUTEX_UNLOCK(info->stRxMute);
++
++	command->enDstAdd = message.enDestAddr;
++	command->enSrcAdd = message.enSrcAddr;
++	command->u8Opcode = message.u8Opcode;
++	command->stOperand.enUIOpcode = message.stOperand.enUIOpcode;
++	command->stOperand.stRawData.u8Length = message.stOperand.stRawData.u8Length;
++	for (i = 0; i < sizeof(message.stOperand.stRawData.u8Data); i++)
++		command->stOperand.stRawData.u8Data[i] = message.stOperand.stRawData.u8Data[i];
++	/* Keep the raw length and all operands; SDK's UI enum conversion aliases
++	 * the length byte and is not the legacy Enigma2 wire representation. */
++	return HI_SUCCESS;
++}
+diff -ruNa a/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/hal_cec.c b/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/hal_cec.c
+--- a/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/hal_cec.c	2026-12-28 20:33:06.481416486 +0000
++++ b/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/hal_cec.c	2026-12-28 20:33:06.545416540 +0000
+@@ -309,6 +309,26 @@
+     return HI_SUCCESS;
+ }
+ 
++/* Takes one message off the receive queue without waiting for it. */
++HI_S32 SiiCecMsgTryRead(HDMI_HAL_CEC_S* pstCec, HDMI_CEC_MSG_S* msg)
++{
++    HDMI_CEC_MSG_QUEUE_S *queue = &pstCec->msgQueue;
++    HI_S32 s32Ret = -EAGAIN;
++
++    if (down_interruptible(&queue->msgMutex))
++        return -ERESTARTSYS;
++    if (queue->msgValidNum > 0)
++    {
++        *msg = queue->cecMsgPool[queue->msgReadPtr];
++        queue->msgReadPtr = (queue->msgReadPtr + 1) % CEC_MSG_POOL_SIZE;
++        queue->msgValidNum--;
++        s32Ret = HI_SUCCESS;
++    }
++    up(&queue->msgMutex);
++
++    return s32Ret;
++}
++
+ static HI_S32 CecMsgWrite(HDMI_HAL_CEC_S* pstCec, SiiCpiData_t* cecFrame)
+ {
+     HDMI_CEC_MSG_S msg;
+diff -ruNa a/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/hdmi_hal.c b/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/hdmi_hal.c
+--- a/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/hdmi_hal.c	2026-12-28 20:33:06.490416494 +0000
++++ b/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/imagev200/hdmi_hal.c	2026-12-28 20:33:06.545416540 +0000
+@@ -2342,6 +2342,7 @@
+     pstCecInfo->bNetValid = pstCec->bNetValid;
+     pstCecInfo->u8LogicalAddr = pstCec->logicalAddr;
+     memcpy(pstCecInfo->au8Network, pstCec->network, sizeof(pstCec->network));
++    pstCecInfo->u32RecieveCnt = pstCec->msgQueue.msgValidNum;
+ 
+     return s32Ret;
+ }
+@@ -2408,6 +2409,58 @@
+ 
+     return s32Ret;
+ }
++
++/* For /dev/hdmi_cec: the operands are passed unchanged, also for USER_CONTROL_PRESSED. */
++#include <linux/poll.h>
++extern HI_S32 SiiCecMsgTryRead(HDMI_HAL_CEC_S* pstCec, HDMI_CEC_MSG_S* msg);
++
++HI_S32 HAL_HDMI_Cec_Poll(HDMI_HAL_S *hal, struct file *file, poll_table *wait)
++{
++    CHECK_POINTER(hal);
++    CHECK_POINTER(hal->stHalCtx.pstCec);
++
++    poll_wait(file, &hal->stHalCtx.pstCec->msgQueue.msgWaitQueue, wait);
++    return HI_SUCCESS;
++}
++
++HI_S32 HAL_HDMI_Cec_SendRaw(HDMI_HAL_S *hal, HDMI_CEC_CMD_S *command)
++{
++    SiiCpiData_t frame;
++
++    CHECK_POINTER(hal);
++    CHECK_POINTER(hal->stHalCtx.pstCec);
++    if (!command || command->stOperand.stRawData.u8Length > sizeof(command->stOperand.stRawData.u8Data))
++        return -EINVAL;
++
++    memset(&frame, 0, sizeof(frame));
++    frame.opcode      = command->u8Opcode;
++    frame.srcDestAddr = MAKE_SRCDEST(command->enSrcAdd, command->enDstAdd);
++    frame.argCount    = command->stOperand.stRawData.u8Length;
++    memcpy(frame.args, command->stOperand.stRawData.u8Data, frame.argCount);
++    return SiiCecMsgSend(hal->stHalCtx.pstCec, &frame);
++}
++
++HI_S32 HAL_HDMI_Cec_TryReceive(HDMI_HAL_S *hal, HDMI_CEC_CMD_S *command)
++{
++    HDMI_CEC_MSG_S msg;
++    HI_S32 s32Ret;
++
++    CHECK_POINTER(hal);
++    CHECK_POINTER(command);
++    CHECK_POINTER(hal->stHalCtx.pstCec);
++
++    s32Ret = SiiCecMsgTryRead(hal->stHalCtx.pstCec, &msg);
++    if (s32Ret != HI_SUCCESS)
++        return s32Ret;
++    if (msg.argCount > sizeof(command->stOperand.stRawData.u8Data))
++        return -EIO;
++    command->enSrcAdd = GET_CEC_SRC(msg.srcDestAddr);
++    command->enDstAdd = GET_CEC_DEST(msg.srcDestAddr);
++    command->u8Opcode = msg.opcode;
++    command->stOperand.stRawData.u8Length = msg.argCount;
++    memcpy(command->stOperand.stRawData.u8Data, msg.args, msg.argCount);
++    return HI_SUCCESS;
++}
+ #endif
+ 
+ #ifndef HDMI_BUILD_IN_BOOT
+diff -ruNa a/source/msp/drv/hifb/src/bcm-list.h b/source/msp/drv/hifb/src/bcm-list.h
+--- a/source/msp/drv/hifb/src/bcm-list.h	1970-01-01 00:00:00.000000000 +0000
++++ b/source/msp/drv/hifb/src/bcm-list.h	2026-12-28 20:33:06.504416505 +0000
+@@ -0,0 +1,131 @@
++/* Enigma2 legacy BCM display-list grammar; no hardware or userspace access. */
++#ifndef HIFB_BCM_LIST_H
++#define HIFB_BCM_LIST_H
++#ifdef __KERNEL__
++#include <linux/types.h>
++#include <linux/errno.h>
++#include <linux/string.h>
++typedef u32 bcm_u32;
++#else
++#include <stdint.h>
++#include <errno.h>
++#include <string.h>
++typedef uint32_t bcm_u32;
++#endif
++#define BCM_LIST_WORDS 1024
++#define BCM_FMT_ARGB 0x07e48888U
++#define BCM_FMT_RGB 0x07e40888U
++#define BCM_FMT_CLUT 0x12e40008U
++struct bcm_surface { bcm_u32 address, stride, width, height, format, palette; };
++struct bcm_rect { bcm_u32 x, y, width, height; };
++struct bcm_operation {
++	struct bcm_surface source, dest;
++	struct bcm_rect src_rect, dst_rect;
++	bcm_u32 color, flags, alpha;
++	int fill;
++};
++struct bcm_cursor { const bcm_u32 *words; unsigned int count, pos; };
++static int bcm_take(struct bcm_cursor *c, bcm_u32 op, bcm_u32 *value)
++{
++	if (c->pos + 2 > c->count || c->words[c->pos] != op)
++		return -EINVAL;
++	*value = c->words[c->pos + 1]; c->pos += 2;
++	return 0;
++}
++static int bcm_expect(struct bcm_cursor *c, bcm_u32 op, bcm_u32 value)
++{
++	bcm_u32 actual;
++	return bcm_take(c, op, &actual) || actual != value ? -EINVAL : 0;
++}
++static int bcm_surface_read(struct bcm_cursor *c, struct bcm_surface *s)
++{
++	return bcm_take(c, 0, &s->address) || bcm_take(c, 1, &s->stride) ||
++		bcm_take(c, 2, &s->width) || bcm_take(c, 3, &s->height) ||
++		bcm_take(c, 4, &s->format) ? -EINVAL : 0;
++}
++static int bcm_rect_read(struct bcm_cursor *c, struct bcm_rect *r, bcm_u32 latch)
++{
++	return bcm_take(c, 0x2e, &r->x) || bcm_take(c, 0x2f, &r->y) ||
++		bcm_take(c, 0x30, &r->width) || bcm_take(c, 0x31, &r->height) ||
++		bcm_expect(c, latch, 0) ? -EINVAL : 0;
++}
++static int bcm_surface_valid(const struct bcm_surface *s, const struct bcm_rect *r)
++{
++	unsigned int bytes;
++	switch (s->format) {
++	case BCM_FMT_ARGB: bytes = 4; break;
++	case BCM_FMT_RGB: bytes = 3; break;
++	case BCM_FMT_CLUT: bytes = 1; if (!s->palette) return -EINVAL; break;
++	default: return -EOPNOTSUPP;
++	}
++	if (!s->address || !s->width || !s->height || s->width > 8192 ||
++		s->height > 8192 || s->stride < s->width * bytes ||
++		s->stride > 0xffffffffU / s->height ||
++		s->address > 0xffffffffU - s->stride * s->height ||
++		!r->width || !r->height || r->x >= s->width || r->y >= s->height ||
++		r->width > s->width - r->x || r->height > s->height - r->y)
++		return -EINVAL;
++	return 0;
++}
++static int bcm_parse_one(struct bcm_cursor *c, struct bcm_operation *o)
++{
++	struct bcm_surface zero;
++	bcm_u32 ignored;
++	memset(o, 0, sizeof(*o));
++	if (bcm_expect(c, 0x43, 0) || bcm_expect(c, 0x53, 0) ||
++		bcm_expect(c, 0x5b, 0) || bcm_take(c, 0x67, &o->alpha) ||
++		bcm_expect(c, 0x75, 0) || bcm_surface_read(c, &o->source))
++		return -EINVAL;
++	if (o->alpha > 255) return -EINVAL;
++	if (c->pos < c->count && c->words[c->pos] == 0x45) {
++		/* The legacy solid fill uses two empty input surfaces. */
++		memset(&zero, 0, sizeof(zero));
++		if (memcmp(&zero, &o->source, sizeof(zero)) || bcm_expect(c, 0x45, 0) ||
++			bcm_surface_read(c, &o->source) || memcmp(&zero, &o->source, sizeof(zero)) ||
++			bcm_expect(c, 5, 0) || bcm_take(c, 0x2d, &o->color) ||
++			bcm_rect_read(c, &o->dst_rect, 0x6e) || bcm_surface_read(c, &o->dest) ||
++			bcm_expect(c, 0x69, 0) || bcm_expect(c, 0x6f, 0) ||
++			bcm_expect(c, 0x70, 0) || bcm_expect(c, 0x71, 2) ||
++			bcm_expect(c, 0x72, 2) || bcm_expect(c, 0x73, 0)) return -EINVAL;
++		o->fill = 1;
++	} else {
++		if (o->source.format == BCM_FMT_CLUT &&
++			(bcm_expect(c, 0x78, 256) || bcm_take(c, 0x79, &o->source.palette) ||
++			bcm_expect(c, 0x7a, BCM_FMT_ARGB))) return -EINVAL;
++		if (bcm_expect(c, 5, 0) || bcm_rect_read(c, &o->src_rect, 0x32) ||
++			bcm_surface_read(c, &o->dest) || bcm_expect(c, 0x69, 0) ||
++			bcm_rect_read(c, &o->dst_rect, 0x6e)) return -EINVAL;
++		if (c->pos < c->count && c->words[c->pos] == 0x80 &&
++			bcm_take(c, 0x80, &o->flags)) return -EINVAL;
++		if (o->flags & ~7U) return -EOPNOTSUPP;
++		if (bcm_surface_valid(&o->source, &o->src_rect)) return -EINVAL;
++	}
++	if (bcm_take(c, 0x77, &ignored) || ignored || o->dest.format != BCM_FMT_ARGB)
++		return -EINVAL;
++	return bcm_surface_valid(&o->dest, &o->dst_rect);
++}
++typedef int (*bcm_emit_fn)(void *, const struct bcm_operation *);
++static int bcm_list_pass(const bcm_u32 *words, unsigned int count,
++		bcm_emit_fn emit, void *opaque)
++{
++	struct bcm_cursor c = {words, count, 0};
++	struct bcm_operation o;
++	int ret;
++	if (count > BCM_LIST_WORDS || (count & 1)) return -EINVAL;
++	/* Actual consumer capability probe: no rendering operation. */
++	if (count == 2 && words[0] == 0x80 && words[1] == 0) return 0;
++	while (c.pos < count) {
++		ret = bcm_parse_one(&c, &o);
++		if (ret) return ret;
++		if (emit && (ret = emit(opaque, &o))) return ret;
++	}
++	return 0;
++}
++static int bcm_list_run(const bcm_u32 *words, unsigned int count,
++		bcm_emit_fn emit, void *opaque)
++{
++	/* Validate the entire copied list before submitting the first job. */
++	int ret = bcm_list_pass(words, count, NULL, NULL);
++	return ret ? ret : bcm_list_pass(words, count, emit, opaque);
++}
++#endif
+diff -ruNa a/source/msp/drv/hifb/src/drv_hifb_osr.c b/source/msp/drv/hifb/src/drv_hifb_osr.c
+--- a/source/msp/drv/hifb/src/drv_hifb_osr.c	2026-12-28 20:33:06.498416500 +0000
++++ b/source/msp/drv/hifb/src/drv_hifb_osr.c	2026-12-28 20:33:06.546416540 +0000
+@@ -3481,6 +3481,8 @@
+ 
+ 
+ 
++#include "hifb-bcm-compat.h"
++
+ static HI_S32 hifb_ioctl(struct fb_info *info, HI_U32 cmd, unsigned long arg)
+ {
+     HI_S32 s32Cnt = 0;
+@@ -3506,6 +3508,9 @@
+         return HI_FAILURE;
+     }
+ 
++    if (cmd == 0x23 || cmd == 0x22 || cmd == 0x40014621U)
++        return hifb_bcm_ioctl(cmd, arg);
++
+     if (FBIOGET_FSCREENINFO_HIFB == cmd)
+     {
+         return gs_DrvHifbCtlFunc[49].DrvHifbIoctlFunc(info,arg);
+diff -ruNa a/source/msp/drv/hifb/src/hifb-bcm-compat.h b/source/msp/drv/hifb/src/hifb-bcm-compat.h
+--- a/source/msp/drv/hifb/src/hifb-bcm-compat.h	1970-01-01 00:00:00.000000000 +0000
++++ b/source/msp/drv/hifb/src/hifb-bcm-compat.h	2026-12-28 20:33:06.504416505 +0000
+@@ -0,0 +1,130 @@
++/* Included by drv_hifb_osr.c. All rendering is performed by the SDK TDE. */
++#ifndef HIFB_BCM_RENDER_TEST
++#include <linux/mutex.h>
++#include "drv_hifb_mem.h"
++#include "drv_tde_ext.h"
++static DEFINE_MUTEX(hifb_bcm_lock);
++#endif
++#include "bcm-list.h"
++
++static void hifb_bcm_surface(TDE2_SURFACE_S *out, const struct bcm_surface *in)
++{
++	memset(out, 0, sizeof(*out));
++	out->u32PhyAddr = in->address;
++	out->u32Stride = in->stride;
++	out->u32Width = in->width;
++	out->u32Height = in->height;
++	out->enColorFmt = in->format == BCM_FMT_CLUT ? TDE2_COLOR_FMT_CLUT8 :
++		in->format == BCM_FMT_RGB ? TDE2_COLOR_FMT_RGB888 : TDE2_COLOR_FMT_ARGB8888;
++	out->pu8ClutPhyAddr = (HI_U8 *)(unsigned long)in->palette;
++	out->bAlphaMax255 = HI_TRUE;
++	out->u8Alpha1 = 255;
++	out->bAlphaExt1555 = HI_TRUE;
++}
++static void hifb_bcm_rect(TDE2_RECT_S *out, const struct bcm_rect *in)
++{
++	out->s32Xpos = in->x; out->s32Ypos = in->y;
++	out->u32Width = in->width; out->u32Height = in->height;
++}
++static int hifb_bcm_finish(TDE_EXPORT_FUNC_S *tde, TDE_HANDLE job, int ret)
++{
++	/* Kernel export order is bBlock, timeout, bSync (unlike HI_TDE2_EndJob). */
++	if (!ret) ret = tde->pfnTdeEndJob(job, HI_TRUE, 100, HI_FALSE, NULL, NULL);
++	if (ret) tde->pfnTdeCancelJob(job);
++	return ret > 0 ? -EIO : ret;
++}
++static int hifb_bcm_render(void *opaque, const struct bcm_operation *op)
++{
++	TDE_EXPORT_FUNC_S *tde = opaque;
++	TDE2_SURFACE_S src, dst, scaled;
++	TDE2_RECT_S sr, dr, scaled_rect;
++	TDE2_OPT_S opt;
++	TDE_HANDLE job;
++	HI_U32 temporary = 0;
++	int ret;
++	int alpha = (op->flags & 3) || op->alpha;
++	memset(&opt, 0, sizeof(opt));
++	hifb_bcm_surface(&dst, &op->dest);
++	hifb_bcm_rect(&dr, &op->dst_rect);
++	if (op->fill) {
++		ret = tde->pfnTdeBeginJob(&job);
++		if (ret) return ret;
++		return hifb_bcm_finish(tde, job, tde->pfnTdeQuickFill(job, &dst, &dr, op->color));
++	}
++	hifb_bcm_surface(&src, &op->source);
++	hifb_bcm_rect(&sr, &op->src_rect);
++	opt.bResize = sr.u32Width != dr.u32Width || sr.u32Height != dr.u32Height;
++	opt.bClutReload = src.enColorFmt == TDE2_COLOR_FMT_CLUT8;
++	opt.u8GlobalAlpha = 255;
++	opt.enOutAlphaFrom = TDE2_OUTALPHA_FROM_FOREGROUND;
++	/* As in the OEM helper, resize/CLUT conversion precedes two-input blend. */
++	if (alpha && (opt.bResize || src.enColorFmt == TDE2_COLOR_FMT_CLUT8)) {
++		scaled = dst;
++		scaled.u32Width = dr.u32Width; scaled.u32Height = dr.u32Height;
++		scaled.u32Stride = (scaled.u32Width * 4 + 15) & ~15U;
++		/* TdeOsiBlit uses SMMU addresses on MV200, including its temporary
++		 * source. A raw MMZ physical address is not a valid TDE IOVA.
++		 * Use the same allocator/zone as HIFB snapshots and scroll buffers. */
++		temporary = hifb_buf_allocmem("hifb_bcm_scale", "iommu",
++			scaled.u32Stride * scaled.u32Height);
++		if (!temporary) return -ENOMEM;
++		scaled.u32PhyAddr = temporary;
++		scaled_rect = dr; scaled_rect.s32Xpos = 0; scaled_rect.s32Ypos = 0;
++		ret = tde->pfnTdeBeginJob(&job);
++		if (ret) goto out;
++		ret = hifb_bcm_finish(tde, job, tde->pfnTdeBlit(job, NULL, NULL,
++			&src, &sr, &scaled, &scaled_rect, &opt));
++		if (ret) goto out;
++		src = scaled; sr = scaled_rect;
++		opt.bResize = HI_FALSE; opt.bClutReload = HI_FALSE;
++	}
++	if (alpha) {
++		/* OEM helper at 0x13b50: SRCOVER, src1 premultiply=0, src2=1. */
++		opt.enAluCmd = TDE2_ALUCMD_BLEND;
++		opt.u8GlobalAlpha = op->alpha ? op->alpha : 255;
++		opt.enOutAlphaFrom = TDE2_OUTALPHA_FROM_NORM;
++		opt.stBlendOpt.bGlobalAlphaEnable = HI_TRUE;
++		opt.stBlendOpt.bPixelAlphaEnable = HI_TRUE;
++		opt.stBlendOpt.bSrc1AlphaPremulti = HI_FALSE;
++		opt.stBlendOpt.bSrc2AlphaPremulti = HI_TRUE;
++		opt.stBlendOpt.eBlendCmd = TDE2_BLENDCMD_SRCOVER;
++	}
++	ret = tde->pfnTdeBeginJob(&job);
++	if (ret) goto out;
++	ret = hifb_bcm_finish(tde, job, tde->pfnTdeBlit(job,
++		alpha ? &dst : NULL, alpha ? &dr : NULL, &src, &sr, &dst, &dr, &opt));
++out:
++	if (temporary) hifb_buf_freemem(temporary, HI_TRUE);
++	return ret;
++}
++#ifndef HIFB_BCM_RENDER_TEST
++static int hifb_bcm_ioctl(unsigned int cmd, unsigned long arg)
++{
++	struct { u32 address; s32 words; } request;
++	TDE_EXPORT_FUNC_S *tde = NULL;
++	u32 *words = NULL;
++	int ret;
++	/* These two exact commands are no-ops in the reference hi_fb.ko. */
++	if (cmd == 0x22 || cmd == 0x40014621U) return 0;
++	if (cmd != 0x23) return -ENOIOCTLCMD;
++	if (copy_from_user(&request, (void __user *)arg, sizeof(request))) return -EFAULT;
++	if (request.words < 0 || request.words > BCM_LIST_WORDS || (request.words & 1))
++		return -EINVAL;
++	if (request.words) {
++		words = kmalloc(request.words * sizeof(*words), GFP_KERNEL);
++		if (!words) return -ENOMEM;
++		if (copy_from_user(words, (void __user *)(unsigned long)request.address,
++			request.words * sizeof(*words))) { kfree(words); return -EFAULT; }
++	}
++	if (mutex_lock_interruptible(&hifb_bcm_lock)) { kfree(words); return -ERESTARTSYS; }
++	ret = HI_DRV_MODULE_GetFunction(HI_ID_TDE, (HI_VOID **)&tde);
++	if (ret || !tde || !tde->pfnTdeBeginJob || !tde->pfnTdeEndJob ||
++		!tde->pfnTdeCancelJob || !tde->pfnTdeQuickFill || !tde->pfnTdeBlit)
++		ret = -ENODEV;
++	else
++		ret = bcm_list_run(words, request.words, hifb_bcm_render, tde);
++	mutex_unlock(&hifb_bcm_lock);
++	kfree(words);
++	return ret;
++}
++#endif

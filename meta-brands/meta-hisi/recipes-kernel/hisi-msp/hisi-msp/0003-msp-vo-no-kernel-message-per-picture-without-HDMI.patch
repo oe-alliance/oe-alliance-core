@@ -1,0 +1,20 @@
+vo: no kernel message for every picture while HDMI is closed
+
+The display sends the HDR data with every vertical sync. While the display is open and HDMI is
+not, as before the start and after the end of hisi-reader, this wrote 50 lines per second.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/drv/vo/vdp_v4_0/drv/drv_disp_xdr.c b/source/msp/drv/vo/vdp_v4_0/drv/drv_disp_xdr.c
+--- a/source/msp/drv/vo/vdp_v4_0/drv/drv_disp_xdr.c	2026-12-28 21:00:03.352650648 +0000
++++ b/source/msp/drv/vo/vdp_v4_0/drv/drv_disp_xdr.c	2026-12-28 21:00:03.382650670 +0000
+@@ -677,7 +677,8 @@
+     {
+         if (pstHdmiFunc->pfnHdmiSetHdrAttr(HI_UNF_HDMI_ID_0, pstHdmiHdrAttr))
+         {
+-            DISP_ERROR("HDMI setHdrAttr Fail.\n");
++            /* normal while the display runs and HDMI is closed, called for every picture */
++            DISP_INFO("HDMI setHdrAttr Fail.\n");
+         }
+     }
+     else

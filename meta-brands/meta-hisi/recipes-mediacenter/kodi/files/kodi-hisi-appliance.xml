@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<settings version="1">
+  <section id="system">
+    <category id="display">
+      <group id="1">
+        <!-- The picture stands still while HDMI changes its mode (24 Hz films). Without a pause the sound runs ahead
+             meanwhile, and Kodi restarts passthrough sound several times in the first seconds. Unit: 0.1 s -->
+        <setting id="videoscreen.delayrefreshchange">
+          <default>25</default>
+        </setting>
+      </group>
+    </category>
+    <category id="audio">
+      <group id="1">
+        <setting id="audiooutput.audiodevice">
+          <default>STB:default</default>
+        </setting>
+      </group>
+    </category>
+  </section>
+</settings>

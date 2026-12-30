@@ -156,6 +156,16 @@ set_ini_value() {
 if [ -w /proc/stb/fp/led_blink ]; then
 	echo 00000000 > /proc/stb/fp/led_blink
 fi
+# Receivers with an LED of a few fixed colours (led_colors) also keep the
+# shutdown colour. Go back to the colour of normal operation.
+if [ -w /proc/stb/fp/led_color ] && [ -r /proc/stb/fp/led_colors ]; then
+	RETRO_LED=$(sed -n "s/^config.fp.led.default_color=//p" /etc/enigma2/settings 2>/dev/null)
+	case "${RETRO_LED}" in
+		""|*[!0-9]*) RETRO_LED=$(cut -d" " -f1 /proc/stb/fp/led_colors) ;;
+		*) RETRO_LED=$(printf "%06X" "${RETRO_LED}") ;;
+	esac
+	echo "${RETRO_LED}" > /proc/stb/fp/led_color
+fi
 if [ -w /proc/stb/fp/led_fade ]; then
 	echo 00000000 > /proc/stb/fp/led_fade
 fi

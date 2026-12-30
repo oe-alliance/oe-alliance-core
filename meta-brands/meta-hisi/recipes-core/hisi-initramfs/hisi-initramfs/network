@@ -1,0 +1,13 @@
+#!/bin/sh
+# Bring up every wired port with DHCP.
+
+ifconfig lo 127.0.0.1 up
+
+for NET in /sys/class/net/eth*; do
+    [ -d "$NET" ] || continue
+    IF=${NET##*/}
+    ifconfig "$IF" up
+    echo "[hisi] $IF: MAC $(cat "$NET/address"), waiting for DHCP"
+    udhcpc -i "$IF" -a -b -t 10 -T 3 -x hostname:@MACHINE@ \
+        -s /etc/hisi/udhcpc.script -p "/run/udhcpc.$IF.pid" >/dev/null 2>&1 &
+done

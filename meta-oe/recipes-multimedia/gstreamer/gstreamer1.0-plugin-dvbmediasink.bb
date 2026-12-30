@@ -12,6 +12,23 @@ PR = "r3"
 
 SRC_URI = "git://github.com/oe-alliance/gstreamer1.0-plugin-dvbmediasink.git;branch=8.0-next;protocol=https"
 
+# The AB-COM Two uses the software codec interface from openatv-dev.
+DEPENDS:append:abcomtwo = " glib-2.0-native"
+SRC_URI:abcomtwo = "git://github.com/oe-alliance/gstreamer1.0-plugin-dvbmediasink.git;branch=openatv-dev;protocol=https"
+
+# 8.0-next already includes AVC3, DTS framing and the DD+ decoder fix.
+DVBMEDIASINK_AUDIO_MACHINES = "vu7376 vu7376duo vuuno4k vuuno4kse vuzero4k vuduo4klite gb7252 gb72604"
+DVBMEDIASINK_AUDIO_PATCHES = " \
+    file://0004-dvbaudiosink-dts-driver-fixes.patch \
+    file://0006-dvbaudiosink-truehd-passthrough.patch \
+"
+DVBMEDIASINK_PATCHES = "${@bb.utils.contains_any('MACHINE', d.getVar('DVBMEDIASINK_AUDIO_MACHINES'), d.getVar('DVBMEDIASINK_AUDIO_PATCHES'), '', d)}"
+SRC_URI:append:openbh = " ${DVBMEDIASINK_PATCHES}"
+SRC_URI:append:openvix = " ${DVBMEDIASINK_PATCHES}"
+
+PR:append:openbh = ".8"
+PR:append:openvix = ".8"
+
 inherit gitpkgv
 
 PV = "${GSTVERSION}+git"

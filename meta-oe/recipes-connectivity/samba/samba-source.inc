@@ -1,5 +1,5 @@
 PV = "4.25.0"
-PR = "r3"
+PR = "r4"
 HOMEPAGE = "https://www.samba.org/"
 SECTION = "console/network"
 
@@ -62,6 +62,9 @@ SRC_URI:append:opendroid = " \
            file://smb-local.conf \
           "
 SRC_URI:append:openspa = " \
+           file://smb-local.conf \
+          "
+SRC_URI:append:openbh = " \
            file://smb-local.conf \
           "
 

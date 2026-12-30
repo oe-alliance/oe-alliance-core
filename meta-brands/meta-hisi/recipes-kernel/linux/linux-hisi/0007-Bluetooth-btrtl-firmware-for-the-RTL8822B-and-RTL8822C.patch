@@ -1,0 +1,134 @@
+Bluetooth: btrtl: firmware for the RTL8822B and RTL8822C
+
+The firmware of the RTL8822C has more than 127 parts, the number in the command has only seven bits. Its
+files have the names of the package firmware-rtk8822cbtusb.
+
+Upstream-Status: Backport [the same is in 4.10 to 5.6, reduced to these two chips, other names of the files]
+---
+diff -ruN a/drivers/bluetooth/btrtl.c b/drivers/bluetooth/btrtl.c
+--- a/drivers/bluetooth/btrtl.c	2026-12-29 10:47:53.498793349 +0000
++++ b/drivers/bluetooth/btrtl.c	2026-12-29 10:47:53.516793347 +0000
+@@ -33,6 +33,7 @@
+ #define RTL_ROM_LMP_8723B	0x8723
+ #define RTL_ROM_LMP_8821A	0x8821
+ #define RTL_ROM_LMP_8761A	0x8761
++#define RTL_ROM_LMP_8822B	0x8822
+ 
+ static int rtl_read_rom_version(struct hci_dev *hdev, u8 *version)
+ {
+@@ -82,7 +83,9 @@
+ 		RTL_ROM_LMP_8723A,
+ 		RTL_ROM_LMP_8723B,
+ 		RTL_ROM_LMP_8821A,
+-		RTL_ROM_LMP_8761A
++		RTL_ROM_LMP_8761A,
++		[8] = RTL_ROM_LMP_8822B,	/* RTL8822B */
++		[13] = RTL_ROM_LMP_8822B,	/* RTL8822C */
+ 	};
+ 
+ 	ret = rtl_read_rom_version(hdev, &rom_version);
+@@ -212,7 +215,7 @@
+ 	int frag_num = fw_len / RTL_FRAG_LEN + 1;
+ 	int frag_len = RTL_FRAG_LEN;
+ 	int ret = 0;
+-	int i;
++	int i, j = 0;
+ 
+ 	dl_cmd = kmalloc(sizeof(struct rtl_download_cmd), GFP_KERNEL);
+ 	if (!dl_cmd)
+@@ -223,7 +226,10 @@
+ 
+ 		BT_DBG("download fw (%d/%d)", i, frag_num);
+ 
+-		dl_cmd->index = i;
++		/* seven bits, the count goes on with 1 */
++		dl_cmd->index = j++;
++		if (j > 0x7f)
++			j = 1;
+ 		if (i == (frag_num - 1)) {
+ 			dl_cmd->index |= 0x80; /* data end */
+ 			frag_len = fw_len % RTL_FRAG_LEN;
+@@ -290,8 +296,28 @@
+ 	return ret;
+ }
+ 
++/* settings for the firmware, sent right behind it */
++static int btrtl_append_config(struct hci_dev *hdev, const char *cfg_name,
++			       unsigned char **fw_data, int len)
++{
++	const struct firmware *cfg;
++	unsigned char *buf;
++
++	if (request_firmware_direct(&cfg, cfg_name, &hdev->dev) < 0)
++		return len;
++	buf = krealloc(*fw_data, len + cfg->size, GFP_KERNEL);
++	if (buf) {
++		BT_INFO("%s: rtl: with %s", hdev->name, cfg_name);
++		memcpy(buf + len, cfg->data, cfg->size);
++		*fw_data = buf;
++		len += cfg->size;
++	}
++	release_firmware(cfg);
++	return len;
++}
++
+ static int btrtl_setup_rtl8723b(struct hci_dev *hdev, u16 lmp_subver,
+-				const char *fw_name)
++				const char *fw_name, const char *cfg_name)
+ {
+ 	unsigned char *fw_data = NULL;
+ 	const struct firmware *fw;
+@@ -308,6 +334,9 @@
+ 	if (ret < 0)
+ 		goto out;
+ 
++	if (cfg_name)
++		ret = btrtl_append_config(hdev, cfg_name, &fw_data, ret);
++
+ 	ret = rtl_download_firmware(hdev, fw_data, ret);
+ 	kfree(fw_data);
+ 	if (ret < 0)
+@@ -344,7 +373,7 @@
+ {
+ 	struct sk_buff *skb;
+ 	struct hci_rp_read_local_version *resp;
+-	u16 lmp_subver;
++	u16 lmp_subver, hci_rev;
+ 
+ 	skb = btrtl_read_local_version(hdev);
+ 	if (IS_ERR(skb))
+@@ -356,6 +385,7 @@
+ 		resp->lmp_ver, resp->lmp_subver);
+ 
+ 	lmp_subver = le16_to_cpu(resp->lmp_subver);
++	hci_rev = le16_to_cpu(resp->hci_rev);
+ 	kfree_skb(skb);
+ 
+ 	/* Match a set of subver values that correspond to stock firmware,
+@@ -370,13 +400,23 @@
+ 		return btrtl_setup_rtl8723a(hdev);
+ 	case RTL_ROM_LMP_8723B:
+ 		return btrtl_setup_rtl8723b(hdev, lmp_subver,
+-					    "rtl_bt/rtl8723b_fw.bin");
++					    "rtl_bt/rtl8723b_fw.bin", NULL);
+ 	case RTL_ROM_LMP_8821A:
+ 		return btrtl_setup_rtl8723b(hdev, lmp_subver,
+-					    "rtl_bt/rtl8821a_fw.bin");
++					    "rtl_bt/rtl8821a_fw.bin", NULL);
+ 	case RTL_ROM_LMP_8761A:
+ 		return btrtl_setup_rtl8723b(hdev, lmp_subver,
+-					    "rtl_bt/rtl8761a_fw.bin");
++					    "rtl_bt/rtl8761a_fw.bin", NULL);
++	case RTL_ROM_LMP_8822B:
++		if (hci_rev == 0x000c)
++			return btrtl_setup_rtl8723b(hdev, lmp_subver,
++						    "rtl8822cu_fw",
++						    "rtl8822cu_config");
++		if (hci_rev == 0x000b)
++			return btrtl_setup_rtl8723b(hdev, lmp_subver,
++						    "rtl_bt/rtl8822b_fw.bin",
++						    "rtl_bt/rtl8822b_config.bin");
++		/* fall through */
+ 	default:
+ 		BT_INFO("rtl: assuming no firmware upload needed.");
+ 		return 0;

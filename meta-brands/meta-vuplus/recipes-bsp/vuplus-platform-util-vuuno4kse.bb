@@ -2,7 +2,7 @@ require vuplus-platform-util.inc
 
 VUPLUS_KERNEL = "4.1.20-1.9"
 VUPLUS_CHIP = "7252sse"
-PR:append = ".2"
+PR:append = ".3"
 
 COMPATIBLE_MACHINE = "^(vuuno4kse)$"
 

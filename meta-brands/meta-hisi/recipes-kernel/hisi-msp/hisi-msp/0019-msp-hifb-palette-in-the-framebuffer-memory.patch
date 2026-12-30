@@ -1,0 +1,49 @@
+msp/hifb: pictures with a palette in the framebuffer memory
+
+Every picture of Enigma2 with a palette failed in the TDE ("hil_mmb_getby_phys
+... err args" and a list of all buffers in the kernel log), the CPU had to draw
+it.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+--- a/source/msp/drv/hifb/src/hifb-bcm-compat.h	2026-12-29 18:20:50.850549284 +0000
++++ b/source/msp/drv/hifb/src/hifb-bcm-compat.h	2026-12-29 18:20:50.878549260 +0000
+@@ -26,6 +26,27 @@
+ 	out->s32Xpos = in->x; out->s32Ypos = in->y;
+ 	out->u32Width = in->width; out->u32Height = in->height;
+ }
++/* Enigma2 keeps the palette behind the pixels, in the middle of the framebuffer
++ * memory. The TDE maps a palette by the start address of its buffer, so it gets
++ * a copy in a buffer of its own. Called with hifb_bcm_lock held. */
++static HI_U8 *hifb_bcm_palette(bcm_u32 address)
++{
++	static HI_U32 copy;
++	static HI_VOID *virt;
++	struct fb_info *info = s_stLayer[HIFB_LAYER_HD_0].pstInfo;
++	bcm_u32 offset = address - (bcm_u32)info->fix.smem_start;
++	if (!info->screen_base || address < info->fix.smem_start ||
++		offset > info->fix.smem_len || info->fix.smem_len - offset < 1024)
++		return NULL;
++	if (!copy) {
++		copy = hifb_buf_allocmem("hifb_bcm_clut", "iommu", PAGE_SIZE);
++		if (!copy) return NULL;
++	}
++	if (!virt) virt = hifb_buf_map(copy);
++	if (!virt) return NULL;
++	HI_GFX_Memcpy(virt, info->screen_base + offset, 1024);
++	return (HI_U8 *)(unsigned long)copy;
++}
+ static int hifb_bcm_finish(TDE_EXPORT_FUNC_S *tde, TDE_HANDLE job, int ret)
+ {
+ 	/* Kernel export order is bBlock, timeout, bSync (unlike HI_TDE2_EndJob). */
+@@ -53,6 +74,10 @@
+ 	}
+ 	hifb_bcm_surface(&src, &op->source);
+ 	hifb_bcm_rect(&sr, &op->src_rect);
++	if (src.enColorFmt == TDE2_COLOR_FMT_CLUT8) {
++		src.pu8ClutPhyAddr = hifb_bcm_palette(op->source.palette);
++		if (!src.pu8ClutPhyAddr) return -EINVAL;
++	}
+ 	opt.bResize = sr.u32Width != dr.u32Width || sr.u32Height != dr.u32Height;
+ 	opt.bClutReload = src.enColorFmt == TDE2_COLOR_FMT_CLUT8;
+ 	opt.u8GlobalAlpha = 255;

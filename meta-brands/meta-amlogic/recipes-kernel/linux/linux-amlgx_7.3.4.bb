@@ -17,7 +17,8 @@ COMPATIBLE_MACHINE = "^amlgx$"
 # r4: SEN5 SH6B5A with its pins, Ferguson Ariva 4K (0034), Magicsee C400 Plus (0035)
 # r7: Mecool KI Pro (0047)
 # r8: GTMedia GTS: satellite part of its CXD2856ER (0048), beoutQ B9S2X without AP6212 (0049)
-PR = "r8"
+# r9: Mecool KI Pro: the tuner is an R912 (0050)
+PR = "r9"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -145,6 +146,7 @@ SRC_URI += "file://patches/4-amlgx/0001-drm-meson-e2osd-box-model-for-boards-wit
             file://patches/4-amlgx/0047-arm64-dts-meson-gxl-add-the-Mecool-KI-Pro.patch \
             file://patches/4-amlgx/0048-media-cxd2841er-the-satellite-part-of-the-CXD2856ER-.patch \
             file://patches/4-amlgx/0049-arm64-dts-meson-gxl-beoutQ-B9S2X-no-AP6212-on-the-bo.patch \
+            file://patches/4-amlgx/0050-arm64-dts-meson-gxl-KI-Pro-the-tuner-is-an-R912.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"

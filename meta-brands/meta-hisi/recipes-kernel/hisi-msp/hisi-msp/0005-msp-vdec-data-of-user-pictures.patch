@@ -1,0 +1,137 @@
+vdec: more data for pictures of a decoder in user space
+
+A decoder registered with HI_UNF_AVPLAY_RegisterVcodecLib passes its pictures to the driver. Interlacing,
+picture rate and aspect ratio were lost on this way, every picture was a progressive one of 25 Hz.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/drv/include/hi_drv_vdec.h b/source/msp/drv/include/hi_drv_vdec.h
+--- a/source/msp/drv/include/hi_drv_vdec.h	2018-01-01 00:00:00.000000000 +0000
++++ b/source/msp/drv/include/hi_drv_vdec.h	2026-12-29 06:09:15.381236812 +0000
+@@ -98,6 +98,11 @@
+     HI_S32              s32ChromStride;
+     HI_S32              s32ChromCrStride;
+ 	HI_S32              s32FrameID;
++    HI_BOOL             bInterlaced;
++    HI_BOOL             bTopFieldFirst;
++    HI_U32              u32FrameRate;    /* in 1/1000 Hz, 0: unknown */
++    HI_U32              u32AspectWidth;  /* aspect ratio of the picture, 0: unknown */
++    HI_U32              u32AspectHeight;
+ }HI_DRV_VDEC_USR_FRAME_S;
+ 
+ typedef struct hiVDEC_FRAME_BUF_S
+diff -ruN a/source/msp/drv/vdec/vdec_v2.0/drv_vdec_intf_k.c b/source/msp/drv/vdec/vdec_v2.0/drv_vdec_intf_k.c
+--- a/source/msp/drv/vdec/vdec_v2.0/drv_vdec_intf_k.c	2018-01-01 00:00:00.000000000 +0000
++++ b/source/msp/drv/vdec/vdec_v2.0/drv_vdec_intf_k.c	2026-12-29 06:09:15.385236811 +0000
+@@ -7569,6 +7569,51 @@
+                  pstFrame->u32SkipRatio);
+ }
+ 
++/* Pictures of a decoder in user space: vfmw only passes on size and address. */
++static HI_VOID ConvertFrm_GetUserInfo(VDEC_CHANNEL_S* pstChan, IMAGE* pstImage, HI_DRV_VIDEO_FRAME_S* pstFrame)
++{
++    HI_DRV_VIDEO_PRIVATE_S* pstVideoPriv = (HI_DRV_VIDEO_PRIVATE_S*)(pstFrame->u32Priv);
++    HI_DRV_VDEC_USR_FRAME_S* pstUsr = HI_NULL;
++    HI_U32 i;
++
++    for (i = 0; i < VDEC_USR_FRAME_NUM; i++)
++    {
++        if (pstChan->astUsrFrame[i].bFrameValid
++            && (HI_U32)pstChan->astUsrFrame[i].s32LumaPhyAddr == (HI_U32)pstImage->top_luma_phy_addr)
++        {
++            pstUsr = &pstChan->astUsrFrame[i];
++            break;
++        }
++    }
++
++    if (HI_NULL == pstUsr)
++    {
++        return;
++    }
++
++    if (pstUsr->bInterlaced && (pstFrame->u32Height > 288))
++    {
++        pstFrame->bProgressive   = HI_FALSE;
++        pstFrame->bTopFieldFirst = pstUsr->bTopFieldFirst;
++        pstVideoPriv->eSampleType = HI_DRV_SAMPLE_TYPE_INTERLACE;
++        pstVideoPriv->stVideoOriginalInfo.bInterlace = pstFrame->bProgressive;
++    }
++
++    if (pstUsr->u32FrameRate && (HI_UNF_AVPLAY_FRMRATE_TYPE_USER != pstChan->stFrameRateParam.enFrmRateType))
++    {
++        pstFrame->u32FrameRate = pstUsr->u32FrameRate;
++        pstVideoPriv->stVideoOriginalInfo.u32FrmRate = pstFrame->u32FrameRate;
++    }
++
++    if (pstUsr->u32AspectWidth && pstUsr->u32AspectHeight)
++    {
++        pstFrame->u32AspectWidth       = pstUsr->u32AspectWidth;
++        pstFrame->u32AspectHeight      = pstUsr->u32AspectHeight;
++        pstChan->u32DecodeAspectWidth  = pstUsr->u32AspectWidth;
++        pstChan->u32DecodeAspectHeight = pstUsr->u32AspectHeight;
++    }
++}
++
+ static HI_VOID VDEC_ConvertFrm(HI_UNF_VCODEC_TYPE_E enType, VDEC_CHANNEL_S* pstChan,
+                                IMAGE* pstImage, HI_DRV_VIDEO_FRAME_S* pstFrame)
+ {
+@@ -7714,6 +7759,11 @@
+     pstVideoPriv->stVideoOriginalInfo.enColorSys = HI_DRV_COLOR_SYS_AUTO;
+     pstVideoPriv->stVideoOriginalInfo.bGraphicMode = HI_FALSE;
+     pstVideoPriv->stVideoOriginalInfo.bInterlace = pstFrame->bProgressive;
++
++    if (HI_UNF_VCODEC_TYPE_MJPEG == enType)
++    {
++        ConvertFrm_GetUserInfo(pstChan, pstImage, pstFrame);
++    }
+ }
+ 
+ 
+@@ -8861,6 +8911,26 @@
+         pstChan->u32EndFrmFlag = 3;
+     }
+ 
++    if (pstFrm->bFrameValid)
++    {
++        HI_U32 u32Slot;
++
++        for (u32Slot = 0; u32Slot < VDEC_USR_FRAME_NUM; u32Slot++)
++        {
++            if (pstChan->astUsrFrame[u32Slot].s32LumaPhyAddr == pstFrm->s32LumaPhyAddr)
++            {
++                break;
++            }
++        }
++
++        if (u32Slot >= VDEC_USR_FRAME_NUM)
++        {
++            u32Slot = pstChan->u32UsrFrameNext++ % VDEC_USR_FRAME_NUM;
++        }
++
++        pstChan->astUsrFrame[u32Slot] = *pstFrm;
++    }
++
+     /* Put */
+     s32Ret = (s_stVdecDrv.pVfmwFunc->pfnVfmwControl)(pstChan->hChan, VDEC_CID_PUT_USRDEC_FRAME, &stFrameDesc, sizeof(stFrameDesc));
+ 
+diff -ruN a/source/msp/drv/vdec/vdec_v2.0/drv_vdec_private.h b/source/msp/drv/vdec/vdec_v2.0/drv_vdec_private.h
+--- a/source/msp/drv/vdec/vdec_v2.0/drv_vdec_private.h	2018-01-01 00:00:00.000000000 +0000
++++ b/source/msp/drv/vdec/vdec_v2.0/drv_vdec_private.h	2026-12-29 06:09:15.381236812 +0000
+@@ -256,6 +256,8 @@
+ } VDEC_SPECIAL_FRM_PROC_S;
+ #endif
+ 
++#define VDEC_USR_FRAME_NUM (16)
++
+ typedef struct tagVDEC_CHANNEL_S
+ {
+     /* For configurate */
+@@ -399,6 +401,8 @@
+     HI_BOOL bSetIDRPtsMode;
+     HI_BOOL b98mv200Vp9Burst;
+     HI_BOOL bNeedVp9Enhance;
++    HI_DRV_VDEC_USR_FRAME_S astUsrFrame[VDEC_USR_FRAME_NUM]; /* what vfmw does not know about pictures of a user decoder */
++    HI_U32 u32UsrFrameNext;
+ } VDEC_CHANNEL_S;
+ 
+ typedef struct tagVDEC_CONTROLINFO_S

@@ -106,6 +106,14 @@ amlx3sd/tee/               video decoder files from the box's Android (read only
 amlx3sd/diag-*.txt         diagnostics written by the boot menu and the recovery
 amlx3sd/export/            Android device tree and system report exported by the recovery
 
+Remote control
+--------------
+Any infrared remote control can be taught, one key after the other; keys it does not have
+are skipped. As long as none is taught, the boot menu waits 20 seconds, and the first key
+of any remote control selects "Teach the remote control", which starts 3 seconds later. In
+the recovery the first key opens it at once. The keys are saved as amlx3sd/rc_keymap.toml
+and used by the boot menu, the recovery and Enigma2 in every slot.
+
 Recovery
 --------
 Back up eMMC: Android system (up to the data partition) or the complete eMMC,
