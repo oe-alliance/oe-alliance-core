@@ -6,6 +6,9 @@ PRIORITY = "required"
 
 require conf/license/license-gplv2.inc
 
+# DATE is part of the names. With the recipe of yesterday from the cache the first build of a day ends with "Taskhash mismatch".
+BB_DONT_CACHE = "1"
+
 REPRODUCIBLE_TIMESTAMP_ROOTFS = "${@int(time.time()-10000)}"
 
 PV = "${IMAGE_VERSION}"
