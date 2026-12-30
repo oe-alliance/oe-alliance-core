@@ -74,7 +74,7 @@ index 63f3437..b395782 100644
      int host_cache_dir;
      int verbose_status_file;
 diff --git a/libopkg/solvers/libsolv/opkg_solver_libsolv.c b/libopkg/solvers/libsolv/opkg_solver_libsolv.c
-index d152174..b8dd057 100644
+index d152174..640aed2 100644
 --- a/libopkg/solvers/libsolv/opkg_solver_libsolv.c
 +++ b/libopkg/solvers/libsolv/opkg_solver_libsolv.c
 @@ -54,6 +54,7 @@ struct libsolv_solver {
@@ -130,7 +130,84 @@ index d152174..b8dd057 100644
  
  CLEANUP:
      libsolv_solver_free(solver);
-@@ -892,6 +904,125 @@ static int libsolv_solver_solve(libsolv_solver_t *libsolv_solver)
+@@ -686,6 +698,41 @@ static void printsolution_callback(struct s_Pool *pool, void *data, int type, co
+     opkg_message(ERROR, "%s\n", str);
+ }
+ 
++static void libsolv_solver_create(libsolv_solver_t *libsolv_solver, int strong_recommends)
++{
++    /* a solver keeps the rules of the packages, so new flags need a new one */
++    if (libsolv_solver->solver)
++        solver_free(libsolv_solver->solver);
++
++    /* create the solver with the solver pool */
++    libsolv_solver->solver = solver_create(libsolv_solver->pool);
++
++    /* allow upgrades of installed packages during install */
++    solver_set_flag(libsolv_solver->solver,
++                    SOLVER_FLAG_INSTALL_ALSO_UPDATES, 1);
++
++    /* set libsolv solver flags to match behavoir of opkg options */
++    if (opkg_config->force_removal_of_dependent_packages)
++        solver_set_flag(libsolv_solver->solver,
++                        SOLVER_FLAG_ALLOW_UNINSTALL, 1);
++    if (opkg_config->force_downgrade)
++        solver_set_flag(libsolv_solver->solver,
++                        SOLVER_FLAG_ALLOW_DOWNGRADE, 1);
++    if (opkg_config->no_install_recommends) {
++        solver_set_flag(libsolv_solver->solver,
++                        SOLVER_FLAG_IGNORE_RECOMMENDED, 1);
++    } else {
++         solver_set_flag(libsolv_solver->solver,
++                        SOLVER_FLAG_STRONG_RECOMMENDS, strong_recommends);
++    }
++    if (!opkg_config->prefer_arch_to_version) {
++        solver_set_flag(libsolv_solver->solver,
++                        SOLVER_FLAG_ALLOW_ARCHCHANGE, 1);
++        solver_set_flag(libsolv_solver->solver,
++                        SOLVER_FLAG_NO_INFARCHCHECK, 1);
++    }
++}
++
+ static int libsolv_solver_init(libsolv_solver_t *libsolv_solver)
+ {
+     /* initialize the solver job queue */
+@@ -733,33 +780,7 @@ static int libsolv_solver_init(libsolv_solver_t *libsolv_solver)
+     /* create index of what each package provides */
+     pool_createwhatprovides(libsolv_solver->pool);
+ 
+-    /* create the solver with the solver pool */
+-    libsolv_solver->solver = solver_create(libsolv_solver->pool);
+-
+-    /* allow upgrades of installed packages during install */
+-    solver_set_flag(libsolv_solver->solver,
+-                    SOLVER_FLAG_INSTALL_ALSO_UPDATES, 1);
+-
+-    /* set libsolv solver flags to match behavoir of opkg options */
+-    if (opkg_config->force_removal_of_dependent_packages)
+-        solver_set_flag(libsolv_solver->solver,
+-                        SOLVER_FLAG_ALLOW_UNINSTALL, 1);
+-    if (opkg_config->force_downgrade)
+-        solver_set_flag(libsolv_solver->solver,
+-                        SOLVER_FLAG_ALLOW_DOWNGRADE, 1);
+-    if (opkg_config->no_install_recommends) {
+-        solver_set_flag(libsolv_solver->solver,
+-                        SOLVER_FLAG_IGNORE_RECOMMENDED, 1);
+-    } else {
+-         solver_set_flag(libsolv_solver->solver,
+-                        SOLVER_FLAG_STRONG_RECOMMENDS, 1);
+-    }
+-    if (!opkg_config->prefer_arch_to_version) {
+-        solver_set_flag(libsolv_solver->solver,
+-                        SOLVER_FLAG_ALLOW_ARCHCHANGE, 1);
+-        solver_set_flag(libsolv_solver->solver,
+-                        SOLVER_FLAG_NO_INFARCHCHECK, 1);
+-    }
++    libsolv_solver_create(libsolv_solver, !opkg_config->no_install_recommends);
+ 
+     /* Set callback to log solutions to error queue during solver_printsolution */
+     pool_setdebugcallback(libsolv_solver->pool, printsolution_callback, NULL);
+@@ -892,6 +913,133 @@ static int libsolv_solver_solve(libsolv_solver_t *libsolv_solver)
      return problem_count;
  }
  
@@ -156,6 +233,9 @@ index d152174..b8dd057 100644
 +            jobs->elements[i] |= SOLVER_WEAK;
 +    }
 +
++    /* Strong recommends win against weak jobs: a requested package would be
++     * skipped if one that it recommends can't be installed. */
++    libsolv_solver_create(libsolv_solver, 0);
 +    err = libsolv_solver_solve(libsolv_solver);
 +    if (err)
 +        return err;
@@ -174,9 +254,12 @@ index d152174..b8dd057 100644
 +            if (solver_get_decisionlevel(libsolv_solver->solver, p) > 0)
 +                found = 1;
 +        }
-+        if (found)
++        if (found) {
++            jobs->elements[i] &= ~SOLVER_WEAK;
 +            continue;
++        }
 +
++        jobs->elements[i] = SOLVER_NOOP;
 +        if (select == SOLVER_SOLVABLE) {
 +            Solvable *solvable = pool_id2solvable(pool, what);
 +            pkg_t *pkg = pkg_hash_fetch_by_name_version_arch(
@@ -192,7 +275,9 @@ index d152174..b8dd057 100644
 +        }
 +    }
 +
-+    return 0;
++    /* Install the others as if the skipped ones had not been requested. */
++    libsolv_solver_create(libsolv_solver, !opkg_config->no_install_recommends);
++    return libsolv_solver_solve(libsolv_solver);
 +}
 +
 +/* Check if a package needs one that could not be installed before. */
@@ -256,7 +341,7 @@ index d152174..b8dd057 100644
  static void libsolv_solver_free(libsolv_solver_t *libsolv_solver)
  {
      if (libsolv_solver->solver)
-@@ -938,7 +1069,8 @@ static int libsolv_solver_transaction_preamble(libsolv_solver_t *libsolv_solver,
+@@ -938,7 +1086,8 @@ static int libsolv_solver_transaction_preamble(libsolv_solver_t *libsolv_solver,
                  opkg_msg(ERROR,
                           "Failed to download %s. "
                           "Perhaps you need to run 'opkg update'?\n", pkg->name);
@@ -266,7 +351,7 @@ index d152174..b8dd057 100644
              }
          }
      }
-@@ -951,7 +1083,9 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
+@@ -951,7 +1100,9 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
      int i, ret = 0, err = 0;
      Transaction *transaction;
      pkg_vec_t *pkgs;
@@ -276,7 +361,7 @@ index d152174..b8dd057 100644
      transaction = solver_create_transaction(libsolv_solver->solver);
      pkgs = pkg_vec_alloc();
  
-@@ -978,6 +1112,16 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
+@@ -978,6 +1129,16 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
  
              Id decision_rule;
  
@@ -293,7 +378,7 @@ index d152174..b8dd057 100644
              switch (typeId) {
              case SOLVER_TRANSACTION_ERASE:
                  ret = opkg_remove_pkg(pkg);
-@@ -1006,10 +1150,12 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
+@@ -1006,10 +1167,12 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
                      opkg_message(NOTICE, "Installing %s (%s) on %s\n",
                                   pkg->name, pkg->version, pkg->dest->name);
                  }
@@ -308,7 +393,7 @@ index d152174..b8dd057 100644
                  }
                  break;
              case SOLVER_TRANSACTION_UPGRADE:
-@@ -1058,10 +1204,12 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
+@@ -1058,10 +1221,12 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
                      }
                  }
  
@@ -323,7 +408,7 @@ index d152174..b8dd057 100644
                  }
                  break;
              case SOLVER_TRANSACTION_IGNORE:
-@@ -1072,6 +1220,7 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
+@@ -1072,6 +1237,7 @@ static int libsolv_solver_execute_transaction(libsolv_solver_t *libsolv_solver)
      }
  
  CLEANUP:
@@ -417,10 +502,10 @@ index 97c295b..4df575d 100644
  		    regress/issue32.py \
 diff --git a/tests/core/46_continue_on_error.py b/tests/core/46_continue_on_error.py
 new file mode 100644
-index 0000000..f4ef6a9
+index 0000000..71c87c8
 --- /dev/null
 +++ b/tests/core/46_continue_on_error.py
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,120 @@
 +#! /usr/bin/env python3
 +# SPDX-License-Identifier: GPL-2.0-only
 +#
@@ -443,6 +528,11 @@ index 0000000..f4ef6a9
 +o.add(Package="c2", Conflicts="c1")
 +o.add(Package="nofile")
 +o.add(Package="needs_nofile", Depends="nofile")
++o.add(Package="rec_broken", Recommends="broken")
++o.add(Package="rec_c2", Recommends="c2")
++o.add(Package="old")
++o.add(Package="new", Replaces="old", Conflicts="old", Recommends="broken")
++o.add(Package="rec_old", Recommends="old")
 +o.write_opk()
 +o.write_list()
 +os.unlink("nofile_1.0_all.opk")
@@ -464,7 +554,8 @@ index 0000000..f4ef6a9
 +
 +
 +def cleanup():
-+    for p in ("a", "dep", "b", "broken", "c1", "c2", "nofile", "needs_nofile"):
++    for p in ("a", "dep", "b", "broken", "c1", "c2", "nofile", "needs_nofile",
++              "rec_broken", "rec_c2", "old", "new", "rec_old"):
 +        if opkgcl.is_installed(p):
 +            opkgcl.remove(p, "--force-depends")
 +
@@ -498,6 +589,24 @@ index 0000000..f4ef6a9
 +if opkgcl.is_installed("c1") == opkgcl.is_installed("c2"):
 +    opk.fail("Exactly one of two conflicting packages should be installed.")
 +cleanup()
++
++# A package is not skipped because of one that it only recommends.
++if not install("rec_broken broken unknown b", FLAG):
++    opk.fail("Install with a broken recommendation reports success.")
++check(("rec_broken", "b"), ("broken",))
++cleanup()
++if not install("rec_c2 broken c1", FLAG):
++    opk.fail("Install with a conflicting recommendation reports success.")
++check(("rec_c2", "c1"), ("broken", "c2"))
++cleanup()
++
++# A package still replaces its predecessor if another one can't be installed.
++for other in ("a", "rec_old"):
++    install("old")
++    if not install("{} broken unknown new".format(other), FLAG):
++        opk.fail("Replacing a package next to a broken one reports success.")
++    check(("new", other), ("old", "broken"))
++    cleanup()
 +
 +# A failed download only affects the packages that need it.
 +if not install("./needs_nofile_1.0_all.opk a b", FLAG):
