@@ -1,0 +1,73 @@
+From d012b03ea3c566b414d72919b255ca1f8f1889ca Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Wed, 30 Dec 2026 18:18:07 +0000
+Subject: [PATCH] arm64: dts: meson-gxl: KI Pro: the tuner is an R912
+
+First test on a KI Pro: the AVL6862 answers, but with the driver of the
+R848 not one of twelve satellite transponders locked, with a Unicable
+switch and without. The R848 driver attaches without asking the chip.
+
+With the R912 of the KII Pro with the S905 ("videostrong,kii-pro-nim")
+all twelve lock within 0.35 s, on the same cable and with the same
+Unicable commands.
+
+The box has the KM6335 (BCM4335) for WLAN and Bluetooth, not the AP6255.
+Both work with the nodes as they are, only the comments change. The LED
+on GPIOAO_9 is blue while the box runs, as on the KII Pro.
+
+Upstream-Status: Inappropriate [oe-specific]
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../dts/amlogic/meson-gxl-s905d-mecool-ki-pro.dts  | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-ki-pro.dts b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-ki-pro.dts
+index b094cb9..e37bb9e 100644
+--- a/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-ki-pro.dts
++++ b/arch/arm64/boot/dts/amlogic/meson-gxl-s905d-mecool-ki-pro.dts
+@@ -2,8 +2,9 @@
+ /*
+  * Mecool KI Pro (Videostrong K1 Pro, S905D, 2 GB DDR4): the p230 reference
+  * board with its Gigabit PHY (RTL8211F), the DVB-S2/T2/C tuner of the Mecool
+- * KII Pro and an AP6255 (BCM43455) for WLAN and Bluetooth. CoreELEC runs the
+- * box on the p230 as well (gxl_p230_k1_pro).
++ * KII Pro with the S905 and a BCM4335 (KM6335) for WLAN and Bluetooth, other
++ * boards an AP6255 (BCM43455). CoreELEC runs the box on the p230 as well
++ * (gxl_p230_k1_pro).
+  */
+ 
+ #include "meson-gxl-s905d-p230.dts"
+@@ -15,8 +16,7 @@
+ 
+ 	/*
+ 	 * One two-colour LED, blue while the box runs and red in standby.
+-	 * GPIOAO_9 is the pin of the KII Pro and the KIII Pro, not checked on
+-	 * a KI Pro.
++	 * GPIOAO_9 is the pin of the KII Pro and the KIII Pro as well.
+ 	 */
+ 	front-led {
+ 		compatible = "oe-alliance,amlx3sd-rgb-led";
+@@ -30,8 +30,8 @@
+ 	 * Built-in DVB-S/S2/T/T2/C tuner: Availink AVL6862 at 0x14 on I2C B,
+ 	 * parallel TS on TS input A, demod reset GPIODV_13; GPIODV_14 (antenna
+ 	 * power) stays off. CoreELEC has the same wiring for the KI Pro and
+-	 * the KIII Pro. The Rafael R848 is taken from these two boxes, not
+-	 * checked on a KI Pro.
++	 * the KIII Pro. The tuner is a Rafael R912: with the driver of the
++	 * R848 of the KIII Pro no satellite transponder locks.
+ 	 */
+ 	dvb-demux {
+ 		ts0 = "parallel";
+@@ -41,7 +41,7 @@
+ 		pinctrl-0 = <&dvb_p_ts0_pins>;
+ 
+ 		frontend {
+-			compatible = "videostrong,avl6862-r848";
++			compatible = "videostrong,kii-pro-nim";
+ 			i2c-bus = <&i2c_B>;
+ 			fec-reset-gpios = <&gpio GPIODV_13 GPIO_ACTIVE_HIGH>;
+ 		};
+-- 
+2.43.0
+

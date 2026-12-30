@@ -21,7 +21,8 @@ inherit allarch
 # BCM4335A0.hcd, which LibreELEC added for the KII/KIII Pro (BCM4335B0 JF-LTE MurataXJ,
 # build 0343). Without it the controller scans nothing and changes its address at every
 # start. BCM4335C0.hcd (AP6335) stays for other modules.
-# The KI Pro has an AP6255 (below). CoreELEC users found a board with a KM6335 as well.
+# The KI Pro comes with this module (KM6335, checked on a box) or, as other owners report,
+# with an AP6255 (below).
 BRCM_BOARDS = "videostrong,gxm-kiii-pro videostrong,gxl-kii-pro videostrong,gxl-ki-pro"
 # The KII Pro with the S905 (GXBB) carries an AP6255: BCM43455 on SDIO, its Bluetooth
 # (BCM4345C0) on uart_A. LibreELEC added brcmfmac43455-sdio.bin/.txt as the AP6255 firmware.
