@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git log *)",
+      "Bash(grep -v \"recipes-webkit\\\\|recipes-qt5\\\\|recipes-qthbbtv\\\\|\\\\.patch$\")",
+      "Bash(grep -rn \"ALLOW_EMPTY:\\\\${PN}-dbg\\\\|FILES:\\\\${PN}-dbg\" meta-oe/recipes-webkit meta-oe/recipes-qt5.15)",
+      "Bash(python -c \"import capstone;print\\('cs'\\)\")"
+    ]
+  }
+}

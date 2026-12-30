@@ -2,7 +2,7 @@ Build-time vendor driver fixes
 =============================
 
 Enabled only by these recipes:
-  gigablue-platform-util-gb7252pro: dvb_init judder, DVB ACM/gamma/IR repeat, Nexus HLG,
+  gigablue-platform-util-gb7252pro: dvb_init judder, DVB ACM/gamma/IR repeat/USB tuners, Nexus HLG,
   Nexus TrueHD passthrough
   gigablue-platform-util-gb7252 (Quad 4K, UE 4K): Nexus TrueHD passthrough only
   vuplus-platform-util-vuduo4klite: dvb_init judder, DVB ACM/gamma, Nexus HLG,
@@ -40,6 +40,9 @@ Supplied patchers and their source references:
     from "pro - lite -patch_dvb_gamma (2).py"
   patch_dvb_ir.py:
     smooth IR key autorepeat (kernel software autorepeat), see its docstring
+  patch_dvb_vtuner.py:
+    USB tuners through /dev/misc/vtunerN (oe-alliance-core issue 1012), see its
+    docstring
   patch_nexus_hlg.py:
     from "patch_nexus_hlg.py", extended for Pro 20261020 as documented below
   patch_dvb_bcm7444_gamma.py:
