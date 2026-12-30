@@ -1,0 +1,4 @@
+# Drivers between the SDK modules (hisi-msp) and Enigma2. HISI_BOARD: directory with the board files.
+subdir-ccflags-y += -I$(HISI_BOARD) -I$(src)/abi -I$(src)/stb -I$(srctree)/drivers/media/dvb-core
+subdir-ccflags-y += $(addprefix -I$(HISI_MSP_INCLUDE)/source/,common/include common/drv/include msp/include msp/drv/include msp/api/include)
+obj-m += stb/ tuner/ hidvb/ hdmicec/ encoder/ ir/ panel/ wireless/

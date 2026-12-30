@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recovery</title>
+<style>
+:root { --back: #10151c; --card: #1a222d; --line: #2e3947; --text: #e8edf3; --muted: #9aa8b8; --blue: #2b7fd9; --red: #c0392b; --yellow: #f2cc3d; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--back); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 16px 16px 240px; }
+h1 { font-size: 1.4rem; color: var(--yellow); margin: 8px 0 0; }
+h2 { font-size: 1.1rem; margin: 0 0 8px; }
+p { margin: 0 0 10px; }
+.muted { color: var(--muted); font-size: .92rem; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin: 16px 0; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.row:first-of-type { border-top: 0; }
+.row > span { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+button, select, input { font: inherit; color: var(--text); background: #243040; border: 1px solid var(--line); border-radius: 8px; padding: 9px 14px; min-height: 44px; max-width: 100%; }
+button { cursor: pointer; }
+button.main { background: var(--blue); border-color: var(--blue); }
+button.danger { background: var(--red); border-color: var(--red); }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid var(--yellow); outline-offset: 1px; }
+label { display: block; margin: 10px 0; }
+label.check { display: flex; gap: 10px; align-items: flex-start; }
+label.check input { min-height: 0; margin-top: 5px; }
+select, input[type=text], input[type=file] { width: 100%; }
+#pin { width: 9em; font-size: 1.5rem; letter-spacing: .3em; text-align: center; }
+progress { width: 100%; height: 14px; }
+.error { color: #ff8f80; }
+.good { color: #7fd99a; }
+.pre { white-space: pre-line; overflow-wrap: anywhere; }
+/* over the page, so nothing moves when it comes and goes */
+#job { position: fixed; z-index: 1; left: 50%; bottom: 0; transform: translateX(-50%); width: min(728px, calc(100% - 32px)); margin: 0 0 16px; border-color: var(--blue); box-shadow: 0 0 24px 12px var(--back); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+<h1 id="receiver">Recovery</h1>
+<p class="muted" id="about"></p>
+
+<section id="login" hidden>
+<h2>Enter the PIN</h2>
+<p>Its four digits are on the TV and on the front display of the receiver.</p>
+<form id="loginform">
+<input id="pin" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" aria-label="PIN on the TV" required>
+<button class="main">Open</button>
+</form>
+<p class="error" id="loginerror" role="alert"></p>
+</section>
+
+<section id="lost" hidden><h2>No connection</h2><p>The receiver does not answer. It restarts, or the network was disconnected.</p></section>
+
+<section id="job" hidden aria-live="polite">
+<h2 id="jobtitle"></h2>
+<p class="pre" id="jobtext"></p>
+<progress id="jobbar" max="100"></progress>
+<button id="jobclose">Close</button>
+</section>
+
+<div id="content" hidden>
+<section>
+<h2>Slots</h2>
+<p class="muted" id="slotnote"></p>
+<div id="slots"></div>
+</section>
+
+<section id="install">
+<h2>Install an image</h2>
+<label>Image<select id="image"></select></label>
+<div id="uploadbox"><label>ZIP file of this computer<input id="file" type="file" accept=".zip"></label></div>
+<label>Into slot<select id="target"></select></label>
+<label class="check" id="replacebox"><input type="checkbox" id="replace"><span id="replacetext"></span></label>
+<label class="check" id="bootbox"><input type="checkbox" id="boot"><span id="boottext"></span></label>
+<button class="main" id="doinstall">Install</button>
+<button id="doonline">Search the image server</button>
+</section>
+
+<section>
+<h2>Back up a slot</h2>
+<div id="backupform">
+<label>Slot<select id="backupslot"></select></label>
+<label>USB stick<select id="backupdevice"></select></label>
+<button id="dobackup">Back up</button>
+</div>
+<p class="muted" id="backupnote"></p>
+</section>
+
+<section>
+<h2>SD card</h2>
+<p class="pre" id="cardtext"></p>
+<div id="cardform">
+<label class="check"><input type="checkbox" id="erase"><span>Erase the whole SD card with all slots. This cannot be undone.</span></label>
+<button class="danger" id="docard">Set up the SD card</button>
+</div>
+</section>
+
+<section>
+<h2>Internal memory</h2>
+<p class="pre" id="emmctext"></p>
+<div id="emmcform">
+<label class="check"><input type="checkbox" id="eraseemmc"><span id="eraseemmctext"></span></label>
+<button class="danger" id="doemmc">Set up the internal memory</button>
+</div>
+</section>
+
+<section>
+<h2>Receiver</h2>
+<button id="dorestart">Restart</button>
+<button id="dooff">Switch off</button>
+<button id="dorefresh">Look for media again</button>
+</section>
+</div>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let state = null, drawn = "", closed = Number(sessionStorage.getItem("closed") || 0), uploading = false, misses = 0;
+
+const size = n => n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : Math.round(n / 1e6) + " MB";
+/* Every second, so only what really changes is written: the page must not flicker. */
+const set = (element, name, value) => { if (element[name] !== value) element[name] = value; };
+const show = (id, yes) => set($(id), "hidden", !yes);
+const text = (id, value) => set($(id), "textContent", value);
+const slotName = s => (s.medium === "emmc" ? "eMMC" : "SD") + " slot " + s.slot;
+const slotKey = s => s.medium + s.slot;
+const findSlot = id => state.slots.find(s => slotKey(s) === $(id).value);
+const where = s => ({medium: s.medium, slot: s.slot});
+const slotText = s => s.bootable ? s.name + (s.date ? ", image of " + s.date : "") : s.used ? "no system that starts" : "empty";
+
+async function post(path, content) {
+	const answer = await fetch(path, {method: "POST", headers: {"X-Recovery": "1", "Content-Type": "application/json"}, body: JSON.stringify(content)});
+	const text = await answer.json();
+	if (!answer.ok)
+		throw new Error(text.error);
+}
+
+async function job(content) {
+	try {
+		await post("/api/job", content);
+	} catch (error) {
+		alert(error.message);
+	}
+	await update();
+}
+
+function button(text, action, kind) {
+	const element = document.createElement("button");
+	element.textContent = text;
+	element.className = kind || "";
+	element.onclick = action;
+	return element;
+}
+
+/* Keeps the selection when the list changes. */
+function options(id, items) {
+	const list = $(id), old = list.value;
+	list.replaceChildren(...items.map(([value, text]) => new Option(text, value)));
+	if (items.some(([value]) => value === old))
+		list.value = old;
+}
+
+function draw() {
+	const card = state.card, emmc = state.emmc, ready = state.slots.length > 0;
+	$("receiver").textContent = "Recovery of the " + state.receiver;
+	document.title = "Recovery " + state.receiver;
+	$("about").textContent = "Recovery " + state.version + ", boot image " + (state.boot || "unknown") + ", " + state.address;
+	const free = [emmc.ready ? size(emmc.free) + " in the internal memory" : "", card && card.ready ? size(card.free) + " on the SD card" : ""].filter(x => x);
+	$("slotnote").textContent = (state.cardError ? "The SD card cannot be read: " + state.cardError + " " : "")
+		+ (ready ? "The selected slot starts by itself. Free: " + free.join(", ") + "." : "There are no slots yet. Set up an SD card or the internal memory, see below.");
+	const rows = state.slots.map(s => {
+		const row = document.createElement("div"), text = document.createElement("span");
+		row.className = "row";
+		text.textContent = slotName(s) + ": " + slotText(s) + (s.selected ? " (selected)" : "");
+		row.append(text);
+		if (s.bootable)
+			row.append(button("Start", () => job({action: "start", ...where(s)}), "main"));
+		if (s.used)
+			row.append(button("Empty", () => confirm("Delete the " + slotName(s) + " (" + slotText(s) + ") with its settings? This cannot be undone.") && job({action: "delete", ...where(s)})));
+		return row;
+	});
+	if (state.android) {
+		const row = document.createElement("div"), text = document.createElement("span");
+		row.className = "row";
+		text.textContent = "Android, for one start";
+		row.append(text, button("Start", () => confirm("Do not press any key of the receiver or its remote control until Android is on the screen.") && job({action: "android"})));
+		rows.push(row);
+	}
+	$("slots").replaceChildren(...rows);
+
+	const images = state.images.map((x, i) => ["usb" + i, x.name + " (" + x.device + ", " + size(x.size) + ")"]);
+	if (state.upload)
+		images.unshift(["upload", state.upload.name + " (received)"]);
+	options("image", [...images, ["file", "ZIP file of this computer"],
+		...state.online.map((x, i) => ["net" + i, x.name + " (" + x.category + ")"])]);
+	options("target", state.slots.map(s => [slotKey(s), slotName(s) + ": " + slotText(s)]));
+	show("install", ready);
+
+	const media = state.storage.filter(x => x.writable), slots = state.slots.filter(s => s.bootable);
+	options("backupslot", slots.map(s => [slotKey(s), slotName(s) + ": " + slotText(s)]));
+	options("backupdevice", media.map(x => [x.device, x.device + " " + (x.label || x.type) + ", " + size(x.free) + " free"]));
+	show("backupform", slots.length && media.length);
+	$("backupnote").textContent = !slots.length ? "There is no slot to save." : !media.length ? "Plug a USB stick with FAT32 or ext4 into the receiver."
+		: "Writes an image into the folder imagebackups of the stick. It can be installed above.";
+
+	$("cardtext").textContent = card ? "SD card with " + size(card.size) + "\n" + (card.contents.join("\n") || "No partitions") : "There is no SD card in the receiver. Insert one.";
+	show("cardform", card);
+	$("emmctext").textContent = emmc.problem || emmc.error || (emmc.ready ? "Set up for Enigma2, " + size(emmc.free) + " free."
+		: "Enigma2 can also run without an SD card. It gets " + size(emmc.size) + " here for four slots.\nAndroid stays and can still be started, but it loses its apps, accounts and settings and has 1 GB for them then.");
+	$("eraseemmctext").textContent = emmc.ready ? "Erase all slots in the internal memory. This cannot be undone." : "Erase the data of Android. This cannot be undone.";
+	show("emmcform", !emmc.problem);
+	forms();
+}
+
+function picked() {
+	const value = $("image").value;
+	if (value.startsWith("usb"))
+		return state.images[Number(value.slice(3))];
+	return value === "upload" ? state.upload : {};
+}
+
+const number = text => /^\d+(\.\d+)*$/.test(text || "") ? text.split(".").map(Number) : null;
+
+function newer(a, b) {
+	a = number(a); b = number(b);
+	if (!a || !b)
+		return false;
+	for (let i = 0; i < Math.max(a.length, b.length); i++)
+		if ((a[i] || 0) !== (b[i] || 0))
+			return (a[i] || 0) > (b[i] || 0);
+	return false;
+}
+
+/* What depends on the inputs. */
+function forms() {
+	if (!state)
+		return;
+	const kind = $("image").value, slot = findSlot("target"), boot = picked().boot;
+	const busy = uploading || Boolean(state.job && !state.job.done);
+	show("uploadbox", kind === "file");
+	show("replacebox", slot && slot.used);
+	if (slot)
+		text("replacetext", "Delete the content of the " + slotName(slot) + " (" + slotText(slot) + ") with its settings");
+	show("bootbox", newer(boot, state.boot));
+	text("boottext", "Also install the newer boot image " + boot + " (kernel and boot menu in the eMMC, installed is " + state.boot + ")");
+	const missing = {
+		doinstall: !slot || (slot.used && !$("replace").checked) || (kind === "file" && !$("file").files.length),
+		docard: !$("erase").checked,
+		doemmc: !$("eraseemmc").checked,
+	};
+	for (const element of document.querySelectorAll("#content button"))
+		set(element, "disabled", busy || Boolean(missing[element.id]));
+}
+
+function drawJob() {
+	const current = state && state.job;
+	const visible = current && current.id !== closed && (current.done ? current.error || current.result : current.title !== "Refresh");
+	show("job", visible);
+	if (!visible)
+		return;
+	text("jobtitle", current.title);
+	text("jobtext", current.done ? current.error || current.result : current.message);
+	set($("jobtext"), "className", "pre " + (current.done ? current.error ? "error" : "good" : ""));
+	show("jobbar", !current.done);
+	if (current.percent === null)
+		$("jobbar").removeAttribute("value");
+	else
+		set($("jobbar"), "value", current.percent);
+	show("jobclose", current.done);
+}
+
+async function update() {
+	let answer;
+	try {
+		answer = await fetch("/api/state", {cache: "no-store", signal: AbortSignal.timeout(8000)});
+	} catch (error) {
+		if (++misses > 4 && !uploading) {
+			show("lost", true);
+			show("content", false);
+			show("job", false);
+		}
+		return;
+	}
+	misses = 0;
+	show("lost", false);
+	show("login", answer.status === 401);
+	if (!answer.ok) {
+		show("content", false);
+		show("job", false);
+		return;
+	}
+	state = await answer.json();
+	const rest = JSON.stringify({...state, job: null});
+	/* a list that is open must not be built again without a reason */
+	if (rest !== drawn && state.images) {
+		drawn = rest;
+		draw();
+	}
+	show("content", state.images);
+	forms();
+	drawJob();
+}
+
+$("loginform").onsubmit = async event => {
+	event.preventDefault();
+	$("loginerror").textContent = "";
+	try {
+		await post("/api/login", {pin: $("pin").value});
+	} catch (error) {
+		$("loginerror").textContent = error.message;
+	}
+	$("pin").value = "";
+	drawn = "";
+	update();
+};
+
+$("doinstall").onclick = async () => {
+	const kind = $("image").value, slot = where(findSlot("target")), boot = !$("bootbox").hidden && $("boot").checked;
+	const start = source => job({action: "install", source, ...slot, boot});
+	$("replace").checked = $("boot").checked = false;
+	if (kind === "file") {
+		const file = $("file").files[0];
+		uploading = true;
+		forms();
+		try {
+			const answer = await fetch("/api/upload?name=" + encodeURIComponent(file.name), {method: "POST", headers: {"X-Recovery": "1"}, body: file});
+			const text = await answer.json();
+			if (!answer.ok)
+				throw new Error(text.error);
+		} catch (error) {
+			uploading = false;
+			await update();
+			if (!(state && state.job && state.job.error))
+				alert(error.message);
+			return;
+		}
+		uploading = false;
+		start({upload: true});
+	} else if (kind === "upload")
+		start({upload: true});
+	else if (kind.startsWith("net"))
+		start({url: state.online[Number(kind.slice(3))].url});
+	else
+		start({device: picked().device, path: picked().path});
+};
+$("doonline").onclick = () => job({action: "online"});
+$("dobackup").onclick = () => job({action: "backup", ...where(findSlot("backupslot")), device: $("backupdevice").value});
+function lost(medium) {
+	const used = state.slots.filter(s => s.used && s.medium === medium).map(s => slotName(s) + ": " + slotText(s));
+	return used.length ? "\n\nThese slots will be lost:\n" + used.join("\n") : "";
+}
+$("doemmc").onclick = () => {
+	$("eraseemmc").checked = false;
+	if (confirm((state.emmc.ready ? "Erase the slots in the internal memory?" : "Erase the data of Android and set up the internal memory?") + lost("emmc")))
+		job({action: "emmc", erase: true});
+	forms();
+};
+$("docard").onclick = () => {
+	$("erase").checked = false;
+	if (confirm("Erase the SD card with " + size(state.card.size) + "?" + lost("card")))
+		job({action: "card", id: state.card.id});
+	forms();
+};
+$("dorestart").onclick = () => confirm("Restart the receiver?") && job({action: "restart"});
+$("dooff").onclick = () => confirm("Switch the receiver off?") && job({action: "off"});
+$("dorefresh").onclick = () => job({action: "refresh"});
+$("jobclose").onclick = () => {
+	closed = state.job.id;
+	sessionStorage.setItem("closed", closed);
+	drawJob();
+};
+for (const id of ["image", "target", "replace", "erase", "eraseemmc", "file"])
+	$(id).oninput = forms;
+$("target").addEventListener("input", () => { $("replace").checked = false; forms(); });
+(async function follow() {
+	await update();
+	setTimeout(follow, 1000);
+})();
+</script>
+</body>
+</html>

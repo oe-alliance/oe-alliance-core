@@ -1,0 +1,519 @@
+#!/bin/sh
+# Initramfs of the HiSilicon receivers: Linux in the eMMC, on SD card or USB disk.
+#
+# Looks for slot directories linuxrootfs1..4 on an ext4 partition. A FAT
+# partition with a STARTUP file (rootsubdir=linuxrootfsN) selects the slot, a
+# menu on the TV and the front display offers the others, the recovery and
+# Android. When both the eMMC and an SD card have slots, the menu shows all of
+# them, and the medium that was chosen last starts. Without a bootable slot the
+# recovery starts. When that is missing in the eMMC, there is a rescue shell
+# with LAN and SSH.
+#
+# The menu must never prevent the start: "hisi.nomenu" on the kernel command
+# line or a file "nomenu" next to STARTUP switches it off, and when it does not
+# respond any more, the slot starts without it. A file "recovery" there starts
+# the recovery once, for those without the remote control or from Enigma2.
+#
+# Only the two partitions of the eMMC that the recovery made for Enigma2 are
+# mounted here. One other sector of it is written when the user chooses Android,
+# see /etc/hisi/emmc. The recovery is read from it into the RAM, see
+# start_recovery().
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+# seconds for the search, the longer time only while a USB disk is starting
+CARD_WAIT=6
+SLOT_WAIT=15
+MENU_SECONDS=5
+# how long the menu may be silent, its drivers need about two seconds
+MENU_SILENCE=15
+MENU=/usr/sbin/hisi-bootmenu
+MENU_DRIVERS=/lib/modules/menu
+EMMC=/etc/hisi/emmc
+# The recovery in the partition exrootfs behind this kernel: at 64 MiB a header of 4 KiB, then a squashfs. See
+# hisi-recovery-image.bb.
+RECOVERY_PARTITION="exrootfs 8417280"
+RECOVERY_BLOCK=16384
+RECOVERY_LIMIT=34815
+# For STARTUP and for the slots in the eMMC, see emmc.py of hisi-recovery
+STARTUP_PARTITION="exloader 262144"
+SLOTS_PARTITION="enigma2 11108352"
+
+log() { echo "[hisi] $*"; }
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+# The Android 4.9 kernel is built without devtmpfs, the 4.4.35 one has it.
+mount -t devtmpfs -o mode=0755 devtmpfs /dev 2>/dev/null || \
+    mount -t tmpfs -o mode=0755,size=1m tmpfs /dev
+mdev -s
+dmesg -n 4
+
+log "@MACHINE@, kernel $(uname -r)"
+
+# The MAC address is part of the serial number that the loader passes on:
+# androidboot.serialno=MA<12 hex digits>. Set here, so that every slot has it.
+set_mac()
+{
+    SM_HEX=$(sed -n 's/.*androidboot\.serialno=MA\([0-9A-Fa-f]\{12\}\).*/\1/p' /proc/cmdline)
+    [ -n "$SM_HEX" ] || return 0
+    for SM_NET in /sys/class/net/eth*; do
+        # Only the gigabit MAC (gmac1) has a PHY on this board.
+        case "$(readlink -f "$SM_NET/device")" in
+            *f9841000*) ifconfig "${SM_NET##*/}" hw ether "$(echo "$SM_HEX" | sed 's/../&:/g; s/:$//')" ;;
+        esac
+    done
+}
+set_mac
+
+RESCUE=0
+NOMENU=0
+RECOVERY_ONCE=0
+SD_FIRST=0
+FORCED_SLOT=""
+for ARG in $(cat /proc/cmdline); do
+    case "$ARG" in
+        hisi.rescue) RESCUE=1 ;;
+        hisi.nomenu) NOMENU=1 ;;
+        hisi.slot=[1-4]) FORCED_SLOT="${ARG#hisi.slot=}" ;;
+    esac
+done
+
+# What is known about the media with slots, emmc and card, which is an SD card or a USB disk:
+#   BOOT   partition with STARTUP
+#   SLOT   what STARTUP selects
+#   ROOT   partition with the slots, mounted on /mnt/<medium>
+#   START  the slot that starts from this medium
+emmc_BOOT="" emmc_SLOT="" emmc_ROOT="" emmc_START=""
+card_BOOT="" card_SLOT="" card_ROOT="" card_START=""
+value() { eval "echo \"\$$1_$2\""; }
+set_value() { eval "$1_$2=\$3"; }
+
+# Partitions on SD cards and USB disks. eMMC reports "MMC" as its card type.
+external_partitions()
+{
+    for EP_DISK in /sys/class/block/mmcblk[0-9] /sys/class/block/sd[a-z]; do
+        case "$EP_DISK" in
+            */mmcblk*)
+                [ -r "$EP_DISK/device/type" ] && read -r EP_TYPE < "$EP_DISK/device/type" && [ "$EP_TYPE" = SD ] || continue
+                ;;
+        esac
+        for EP in "$EP_DISK"/*/partition; do
+            [ -r "$EP" ] || continue
+            EP=${EP%/partition}
+            echo "/dev/${EP##*/}"
+        done
+    done
+}
+
+medium_partitions()
+{
+    [ "$1" = emmc ] || { external_partitions; return; }
+    # without the partition for the slots nothing in the eMMC is for us
+    MP=$("$EMMC" partition $SLOTS_PARTITION) && "$EMMC" partition $STARTUP_PARTITION && echo "$MP"
+}
+
+# A USB disk that has no partitions yet
+disk_starting()
+{
+    for DS in /sys/class/block/sd*/partition; do
+        [ ! -e "$DS" ] || return 1
+    done
+    for DS in /sys/bus/usb/drivers/usb-storage/*:* /sys/bus/usb/drivers/uas/*:*; do
+        [ ! -e "$DS" ] || return 0
+    done
+    return 1
+}
+
+fstype() { blkid "$1" 2>/dev/null | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p'; }
+
+# read_startup MEDIUM. STARTUP is parsed as data and never executed.
+read_startup()
+{
+    for RS in $(medium_partitions "$1"); do
+        [ "$(fstype "$RS")" = "vfat" ] || continue
+        mount -t vfat -o ro "$RS" /mnt/boot 2>/dev/null || continue
+        RS_SLOT=$(cat /mnt/boot/STARTUP 2>/dev/null | tr '\042\047\015' '   ' | \
+            sed -n 's/#.*//; s/.*rootsubdir=linuxrootfs\([1-4]\)\([^0-9].*\)*$/\1/p' | head -n 1)
+        [ ! -e /mnt/boot/nomenu ] || NOMENU=1
+        [ "$1" = card ] || [ ! -e /mnt/boot/sdfirst ] || SD_FIRST=1
+        RS_ONCE=0
+        [ ! -e /mnt/boot/recovery ] || RS_ONCE=1
+        umount /mnt/boot
+        # only when the file can be deleted, else it would start every time
+        if [ "$RS_ONCE" = 1 ] && mount -t vfat "$RS" /mnt/boot; then
+            ! rm /mnt/boot/recovery || RECOVERY_ONCE=1
+            umount /mnt/boot
+        fi
+        if [ -n "$RS_SLOT" ]; then
+            log "STARTUP on $RS selects slot $RS_SLOT"
+            set_value "$1" BOOT "$RS"
+            set_value "$1" SLOT "$RS_SLOT"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# save_choice MEDIUM SLOT: the chosen slot is the one of the next start, too. Enigma2 does the same.
+save_choice()
+{
+    SC_BOOT=$(value "$1" BOOT)
+    if [ -n "$SC_BOOT" ] && [ "$2" != "$(value "$1" SLOT)" ] && mount -t vfat "$SC_BOOT" /mnt/boot; then
+        if [ -s "/mnt/boot/STARTUP_$2" ]; then
+            cp "/mnt/boot/STARTUP_$2" /mnt/boot/STARTUP.new
+        else
+            sed "s/rootsubdir=linuxrootfs[1-4]/rootsubdir=linuxrootfs$2/" /mnt/boot/STARTUP > /mnt/boot/STARTUP.new
+        fi && sync && mv /mnt/boot/STARTUP.new /mnt/boot/STARTUP && log "STARTUP on $SC_BOOT now selects slot $2"
+        umount /mnt/boot
+    fi
+    # and its medium
+    if [ "$1" != "$ROOT_MEDIUM" ] && [ -n "$emmc_BOOT" ] && mount -t vfat "$emmc_BOOT" /mnt/boot; then
+        if [ "$1" = card ]; then
+            : > /mnt/boot/sdfirst
+        else
+            rm -f /mnt/boot/sdfirst
+        fi
+        umount /mnt/boot
+    fi
+}
+
+bootable() { [ -x "$1/sbin/init" ] || [ -L "$1/sbin/init" ]; }
+
+# find_slot MEDIUM
+find_slot()
+{
+    for FS in $(medium_partitions "$1"); do
+        case "$(fstype "$FS")" in ext2|ext3|ext4) ;; *) continue ;; esac
+        mount -t ext4 -o noatime "$FS" "/mnt/$1" 2>/dev/null || continue
+        for FS_SLOT in $(value "$1" SLOT) 1 2 3 4; do
+            if bootable "/mnt/$1/linuxrootfs$FS_SLOT"; then
+                set_value "$1" ROOT "$FS"
+                set_value "$1" START "$FS_SLOT"
+                return 0
+            fi
+        done
+        umount "/mnt/$1"
+    done
+    return 1
+}
+
+umount_slots()
+{
+    umount /mnt/emmc 2>/dev/null
+    umount /mnt/card 2>/dev/null
+    emmc_START=""
+    card_START=""
+}
+
+# ROOT_MEDIUM and ROOT_SLOT: what starts by itself
+first_slot()
+{
+    ROOT_MEDIUM=emmc
+    [ -n "$emmc_START" ] && { [ -z "$card_START" ] || [ "$SD_FIRST" = 0 ]; } || ROOT_MEDIUM=card
+    ROOT_SLOT=$(value "$ROOT_MEDIUM" START)
+    [ -n "$ROOT_SLOT" ]
+}
+
+# Whether to look for a medium again. The SD card is there before this script starts. When there is a slot in the
+# eMMC, only a USB disk that was chosen last is worth the time.
+wait_for_card()
+{
+    [ "$COUNT" -lt "$SLOT_WAIT" ] || return 1
+    if [ -z "$emmc_START" ]; then
+        [ "$COUNT" -lt "$CARD_WAIT" ] || disk_starting
+    else
+        [ "$SD_FIRST" = 1 ] && { [ "$COUNT" -lt 2 ] || disk_starting; }
+    fi
+}
+
+start_slot()
+{
+    SS=$(value "$ROOT_MEDIUM" SLOT)
+    [ -z "$SS" ] || [ "$SS" = "$ROOT_SLOT" ] || log "Slot $SS is not bootable, using slot $ROOT_SLOT"
+    log "Starting slot $ROOT_SLOT from $(value "$ROOT_MEDIUM" ROOT)"
+    mount -o bind "/mnt/$ROOT_MEDIUM/linuxrootfs$ROOT_SLOT" /newroot || return 1
+    umount_slots
+    mkdir -p /newroot/proc /newroot/sys /newroot/dev
+    mount -o move /proc /newroot/proc
+    mount -o move /sys /newroot/sys
+    mount -o move /dev /newroot/dev
+    exec switch_root -c /dev/console /newroot /sbin/init
+}
+
+# The menu
+
+seconds() { sed 's/[. ].*//' /proc/uptime; }
+
+start_android()
+{
+    umount_slots
+    SA=$("$EMMC" android) || log "$SA"
+}
+
+# Sets the values of the header. Its size and checksum are checked before the start.
+recovery_header()
+{
+    RECOVERY=$("$EMMC" partition $RECOVERY_PARTITION) || return 1
+    RH=$(dd if="$RECOVERY" bs=4096 skip="$RECOVERY_BLOCK" count=1 2>/dev/null | head -c 256 | tr -cd '[:alnum:]._ \n-' | head -n 1)
+    RECOVERY_SIZE=$(echo "$RH" | sed -n 's/^HISIRECOVERY 1 \([0-9]\{4,9\}\) [0-9a-f]\{64\} [[:alnum:]._-]*$/\1/p')
+    [ -n "$RECOVERY_SIZE" ] && [ $((RECOVERY_SIZE / 4096)) -lt "$RECOVERY_LIMIT" ] || return 1
+    RECOVERY_SUM=$(echo "$RH" | cut -d ' ' -f 4)
+}
+
+# The recovery runs from the RAM, so it can write the whole SD card and its own partition. Returns after a failure.
+start_recovery()
+{
+    recovery_header || return 1
+    log "Starting the recovery"
+    if [ "$NOMENU" = 0 ]; then
+        ( menu_load_drivers; : > /run/drivers.done ) < /dev/null > /run/drivers.log 2>&1 &
+        for SR in $(seq 1 "$MENU_SILENCE"); do
+            [ ! -e /run/drivers.done ] || break
+            [ "$SR" = 1 ] || sleep 1
+        done
+    fi
+    mkdir -p /ram
+    mount -t tmpfs -o size=144m tmpfs /ram
+    dd if="$RECOVERY" bs=4096 skip=$((RECOVERY_BLOCK + 1)) count=$(((RECOVERY_SIZE + 4095) / 4096)) 2>/dev/null | \
+        head -c "$RECOVERY_SIZE" > /ram/recovery
+    if [ "$(sha256sum < /ram/recovery | cut -d ' ' -f 1)" = "$RECOVERY_SUM" ] && \
+            mount -t squashfs -o loop,ro /ram/recovery /newroot && [ -x /newroot/sbin/hisi-recovery-init ]; then
+        mount -t tmpfs -o mode=0755 tmpfs /newroot/run
+        mkdir -p /newroot/run/hisi
+        cp "$EMMC" /newroot/run/hisi/emmc
+        [ -z "$1" ] || echo "$1" > /newroot/run/hisi/videomode
+        umount_slots
+        mount -o move /proc /newroot/proc
+        mount -o move /sys /newroot/sys
+        mount -o move /dev /newroot/dev
+        exec switch_root -c /dev/console /newroot /sbin/hisi-recovery-init
+    fi
+    log "The recovery in the eMMC is damaged"
+    umount /newroot 2>/dev/null
+    umount /ram
+    return 1
+}
+
+# entry NAME TITLE TEXT KIND ACTION: a line for hisi-bootmenu.c, its number is the place in the list. ACTION is for us.
+entry()
+{
+    EN=$((EN + 1))
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$((EN % 10))" "$1" "$2" "$3" "$4" "$5"
+}
+
+# All slots of one medium, or those of both that start. Then the recovery and Android.
+menu_entries()
+{
+    EN=0
+    ME_BOTH=0
+    [ -z "$emmc_START" ] || [ -z "$card_START" ] || ME_BOTH=1
+    for ME_MEDIUM in emmc card; do
+        [ -n "$(value "$ME_MEDIUM" START)" ] || continue
+        case "$(value "$ME_MEDIUM" ROOT)" in
+            /dev/sd*) ME_WHERE="on the USB disk"; ME_SHORT="USB" ;;
+            *) ME_WHERE="on the SD card"; ME_SHORT="SD" ;;
+        esac
+        [ "$ME_MEDIUM" = card ] || { ME_WHERE="in the internal memory"; ME_SHORT="eMMC"; }
+        for ME in 1 2 3 4; do
+            ME_ROOT=/mnt/$ME_MEDIUM/linuxrootfs$ME
+            if ! bootable "$ME_ROOT"; then
+                [ "$ME_BOTH" = 1 ] || entry empty "Slot $ME" empty e -
+                continue
+            fi
+            ME_NAME=""; ME_BUILD=""
+            ME_INFO=$ME_ROOT/usr/lib/enigma.info
+            [ -r "$ME_INFO" ] || ME_INFO=/dev/null
+            while IFS="='" read -r ME_KEY _ ME_VALUE _; do
+                case "$ME_KEY" in
+                    displaydistro) ME_NAME="$ME_VALUE" ;;
+                    imageversion) ME_NAME="$ME_NAME $ME_VALUE" ;;
+                    compiledate) ME_BUILD=", image of $(echo "$ME_VALUE" | sed 's/^\(....\)\(..\)\(..\)$/\1-\2-\3/')" ;;
+                esac
+            done < "$ME_INFO"
+            [ -n "$ME_NAME" ] || ME_NAME="Linux"
+            ME_LIST="$ME_NAME"
+            [ "$ME_BOTH" = 0 ] || ME_LIST="$ME_NAME $ME_SHORT"
+            entry "$ME_LIST" "$ME_NAME" "Slot $ME $ME_WHERE$ME_BUILD" s "$ME_MEDIUM $ME"
+        done
+    done
+    if recovery_header; then
+        entry Recovery Recovery "${1}Install or save an image, set up an SD card or the internal memory. On the TV and in the browser." t recovery
+    else
+        entry "Rescue mode" "Rescue mode" "${1}Network and SSH without Enigma2, for repairs." t recovery
+    fi
+    [ "$ANDROID" = 0 ] || \
+        entry Android Android "The original system in the box. It starts once, the next start shows this menu again." a android
+}
+
+menu_load_drivers()
+{
+    [ -e /proc/modules ] || return 0
+    while read -r MD MD_ARGUMENT; do
+        grep -q "^$(echo "$MD" | tr - _) " /proc/modules && continue
+        insmod "$MENU_DRIVERS/$MD.ko" $MD_ARGUMENT || echo "bootmenu: driver $MD failed"
+    done < "$MENU_DRIVERS/list"
+}
+
+# The slot loads the other drivers of the SDK later. All of them must be of the same build, else the slot
+# loads its own ones from the start.
+menu_check_drivers()
+{
+    grep -q '^hi_' /proc/modules 2>/dev/null || return 0
+    MC_ROOT=/mnt/$ROOT_MEDIUM/linuxrootfs$ROOT_SLOT
+    # rc-core belongs to the kernel
+    MC_ALL=$(sed 's/ .*//' "$MENU_DRIVERS/list" | grep -v '^rc-core$')
+    if "$MENU" same "$MC_ROOT/lib/modules/$(uname -r)/hisi" $MC_ALL; then
+        MC_FIT=1
+        while read -r MD MD_ARGUMENT; do
+            [ -z "$MD_ARGUMENT" ] || grep -qF "$MD:$MD_ARGUMENT" "$MC_ROOT/etc/init.d/hisi-msp.sh" 2>/dev/null || MC_FIT=0
+        done < "$MENU_DRIVERS/list"
+        [ "$MC_FIT" = 0 ] || return 0
+    fi
+    log "Slot $ROOT_SLOT has other drivers, unloading those of the menu"
+    for MD in $(sed 's/ .*//; 1!G; h; $!d' "$MENU_DRIVERS/list"); do
+        MD=$(echo "$MD" | tr - _)
+        grep -q "^$MD " /proc/modules || continue
+        rmmod "$MD" || log "$MD stays loaded"
+    done
+}
+
+# menu DEFAULT [TEXT]: sets MENU_CHOICE, both are an ACTION of menu_entries. Everything that could hang runs in the
+# background.
+menu()
+{
+    MENU_CHOICE="$1"
+    MENU_MODE=""
+    [ -z "$ROOT_SLOT" ] || MENU_MODE=$(cat "/mnt/$ROOT_MEDIUM/linuxrootfs$ROOT_SLOT/etc/videomode" 2>/dev/null)
+    [ "$NOMENU" = 0 ] && [ -x "$MENU" ] || return 1
+    menu_entries "$2" > /run/bootmenu.entries
+    MENU_FIRST=$(sed -n "s/^\([0-9]\).*[[:space:]]$1\$/\1/p" /run/bootmenu.entries)
+    seconds > /run/bootmenu.alive
+    (
+        menu_load_drivers
+        "$MENU" menu -d "$MENU_FIRST" -t "$MENU_SECONDS" -m "$MENU_MODE" /run/bootmenu.entries /run/bootmenu.result
+        echo "$?" > /run/bootmenu.done
+    ) < /dev/null > /run/bootmenu.log 2>&1 &
+    MENU_PID=$!
+    while [ ! -e /run/bootmenu.done ]; do
+        if [ $(($(seconds) - $(cat /run/bootmenu.alive))) -gt "$MENU_SILENCE" ]; then
+            log "The menu does not respond, starting without it"
+            kill -9 "$MENU_PID" $(pidof hisi-bootmenu) 2>/dev/null
+            break
+        fi
+        usleep 100000
+    done
+    # into the kernel log, with the times
+    grep '^bootmenu' /run/bootmenu.log | sed 's/^/<6>/' | while read -r ML; do echo "$ML" > /dev/kmsg; done
+    MENU_RESULT=$(cat /run/bootmenu.result 2>/dev/null)
+    case "$MENU_RESULT" in
+        [0-9]) MENU_CHOICE=$(grep "^$MENU_RESULT" /run/bootmenu.entries | cut -f 6) ;;
+    esac
+}
+
+# With a slot in ROOT_MEDIUM and ROOT_SLOT.
+slot_menu()
+{
+    menu "$ROOT_MEDIUM $ROOT_SLOT" || return 0
+    case "$MENU_CHOICE" in
+        recovery) RESCUE=1; umount_slots; return 0 ;;
+        android) start_android; find_slot emmc; find_slot card; first_slot || return 1 ;;
+        "$ROOT_MEDIUM $ROOT_SLOT") ;;
+        emmc\ [1-4]|card\ [1-4])
+            if bootable "/mnt/${MENU_CHOICE% *}/linuxrootfs${MENU_CHOICE#* }"; then
+                save_choice ${MENU_CHOICE}
+                ROOT_MEDIUM=${MENU_CHOICE% *}
+                ROOT_SLOT=${MENU_CHOICE#* }
+                set_value "$ROOT_MEDIUM" SLOT "$ROOT_SLOT"
+            fi
+            ;;
+    esac
+    menu_check_drivers
+}
+
+no_slot_menu()
+{
+    ROOT_SLOT=""
+    menu recovery "There is no Enigma2 yet. "
+    [ "$MENU_CHOICE" != android ] || start_android
+}
+
+# The address of the box on the TV and the front display.
+rescue_screen()
+{
+    [ "$NOMENU" = 0 ] && [ -x "$MENU" ] || return 0
+    (
+        while :; do
+            RT_IP=$(ifconfig | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | grep -v '^127\.' | tr '\n' ' ')
+            printf '%s\n\n%s\n' "$1" "${RT_IP:+ssh root@}${RT_IP:-No network connection}" > /run/rescue.new
+            mv /run/rescue.new /run/rescue.txt
+            sleep 2
+        done
+    ) > /dev/null 2>&1 &
+    (
+        menu_load_drivers
+        exec "$MENU" message "Rescue mode" /run/rescue.txt
+    ) < /dev/null > /run/bootmenu.log 2>&1 &
+}
+
+rescue()
+{
+    log "Rescue mode: shell on this console, SSH as root over LAN"
+    mkdir -p /dev/pts /tmp
+    mount -t devpts devpts /dev/pts
+    /etc/hisi/network
+    # root has no password here, as in the receiver images
+    dropbear -R -B
+    rescue_screen "${1:-Started without Enigma2.}"
+    while :; do
+        setsid cttyhack /bin/sh -l
+        sleep 1
+    done
+}
+
+mkdir -p /mnt/boot /mnt/emmc /mnt/card /newroot /run
+ANDROID=0
+! "$EMMC" android-possible || ANDROID=1
+
+start_recovery_once()
+{
+    [ "$RECOVERY_ONCE" = 1 ] || return 0
+    log "The file recovery beside STARTUP starts the recovery"
+    MENU_MODE=""
+    start_recovery
+    RECOVERY_ONCE=0
+}
+
+if [ "$RESCUE" = 0 ]; then
+    COUNT=0
+    emmc_SLOT="$FORCED_SLOT"
+    card_SLOT="$FORCED_SLOT"
+    if [ -n "$(medium_partitions emmc)" ]; then
+        log "Looking for a slot in the eMMC"
+        [ -n "$FORCED_SLOT" ] || read_startup emmc
+        start_recovery_once
+        find_slot emmc
+    fi
+    log "Looking for a slot on SD card or USB disk"
+    while :; do
+        mdev -s
+        [ -n "$card_SLOT" ] || read_startup card
+        start_recovery_once
+        ! find_slot card || break
+        COUNT=$((COUNT + 1))
+        wait_for_card || break
+        sleep 1
+    done
+    if first_slot; then
+        slot_menu
+        [ "$RESCUE" = 1 ] || start_slot
+    fi
+    if [ "$RESCUE" = 0 ]; then
+        log "No slot started. Partitions: $(medium_partitions emmc | tr '\n' ' ')$(external_partitions | tr '\n' ' ')"
+        umount_slots
+        no_slot_menu
+    fi
+    start_recovery "$MENU_MODE"
+    [ "$RESCUE" = 1 ] || rescue "No Enigma2 found."
+fi
+
+rescue

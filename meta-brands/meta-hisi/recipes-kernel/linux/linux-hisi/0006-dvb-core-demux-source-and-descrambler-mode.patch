@@ -1,0 +1,91 @@
+From: AB-COM Two Linux
+Subject: [PATCH] dvb-core: demux source and descrambler mode
+
+Enigma2 routes every demux to a tuner or to the DVR device with
+DMX_SET_SOURCE and selects the cipher of a descrambler slot with
+CA_SET_DESCR_MODE. Both calls are missing in the released kernel.
+The frontend number is taken from the registered device.
+
+---
+diff -ru a/drivers/media/dvb-core/demux.h b/drivers/media/dvb-core/demux.h
+--- a/drivers/media/dvb-core/demux.h	2026-12-28 20:31:22.106328137 +0000
++++ b/drivers/media/dvb-core/demux.h	2026-12-28 20:31:22.159328183 +0000
+@@ -581,11 +581,9 @@
+ 
+ 	int (*get_pes_pids)(struct dmx_demux *demux, u16 *pids);
+ 
+-	/* private: Not used upstream and never documented */
+-#if 0
++	/* private: used by the receiver software to route a demux */
+ 	int (*get_caps)(struct dmx_demux *demux, struct dmx_caps *caps);
+ 	int (*set_source)(struct dmx_demux *demux, const dmx_source_t *src);
+-#endif
+ 	/*
+ 	 * private: Only used at av7110, to read some data from firmware.
+ 	 *	As this was never documented, we have no clue about what's
+diff -ru a/drivers/media/dvb-core/dmxdev.c b/drivers/media/dvb-core/dmxdev.c
+--- a/drivers/media/dvb-core/dmxdev.c	2026-12-28 20:31:22.116328146 +0000
++++ b/drivers/media/dvb-core/dmxdev.c	2026-12-28 20:31:22.160328184 +0000
+@@ -1021,9 +1021,6 @@
+ 		dmxdev->demux->get_pes_pids(dmxdev->demux, parg);
+ 		break;
+ 
+-#if 0
+-	/* Not used upstream and never documented */
+-
+ 	case DMX_GET_CAPS:
+ 		if (!dmxdev->demux->get_caps) {
+ 			ret = -EINVAL;
+@@ -1039,7 +1036,6 @@
+ 		}
+ 		ret = dmxdev->demux->set_source(dmxdev->demux, parg);
+ 		break;
+-#endif
+ 
+ 	case DMX_GET_STC:
+ 		if (!dmxdev->demux->get_stc) {
+diff -ru a/drivers/media/dvb-core/dvb_frontend.c b/drivers/media/dvb-core/dvb_frontend.c
+--- a/drivers/media/dvb-core/dvb_frontend.c	2026-12-28 20:31:22.125328153 +0000
++++ b/drivers/media/dvb-core/dvb_frontend.c	2026-12-28 20:31:22.160328184 +0000
+@@ -2765,6 +2765,7 @@
+ 	 */
+ 
+ 	fe->dtv_property_cache.delivery_system = fe->ops.delsys[0];
++	fe->id = fepriv->dvbdev->id;
+ 	dvb_frontend_clear_cache(fe);
+ 
+ 	mutex_unlock(&frontend_mutex);
+diff -ru a/include/uapi/linux/dvb/ca.h b/include/uapi/linux/dvb/ca.h
+--- a/include/uapi/linux/dvb/ca.h	2026-12-28 20:31:22.096328128 +0000
++++ b/include/uapi/linux/dvb/ca.h	2026-12-28 20:31:22.159328183 +0000
+@@ -78,6 +78,23 @@
+ 	int index;		/* -1 == disable*/
+ } ca_pid_t;
+ 
++enum ca_descr_algo {
++	CA_ALGO_DVBCSA,
++	CA_ALGO_DES,
++	CA_ALGO_AES128,
++};
++
++enum ca_descr_cipher_mode {
++	CA_MODE_ECB,
++	CA_MODE_CBC,
++};
++
++typedef struct ca_descr_mode {
++	unsigned int index;
++	enum ca_descr_algo algo;
++	enum ca_descr_cipher_mode cipher_mode;
++} ca_descr_mode_t;
++
+ #define CA_RESET          _IO('o', 128)
+ #define CA_GET_CAP        _IOR('o', 129, ca_caps_t)
+ #define CA_GET_SLOT_INFO  _IOR('o', 130, ca_slot_info_t)
+@@ -86,5 +103,6 @@
+ #define CA_SEND_MSG       _IOW('o', 133, ca_msg_t)
+ #define CA_SET_DESCR      _IOW('o', 134, ca_descr_t)
+ #define CA_SET_PID        _IOW('o', 135, ca_pid_t)
++#define CA_SET_DESCR_MODE _IOW('o', 136, ca_descr_mode_t)
+ 
+ #endif

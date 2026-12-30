@@ -1,0 +1,66 @@
+msp/vo: no green screen after an HDR channel
+
+When the window has no picture, the display keeps the output color space of
+the last picture. After an HDR picture this is BT2020 although the driver is
+already back on its SDR path: the layer's YUV to RGB conversion is set to
+"no conversion", and the black mute color shows as green until the first
+picture of the next channel. Take the color space for SDR pictures instead.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+--- a/source/msp/drv/vo/vdp_v4_0/drv/drv_disp_xdr.c
++++ b/source/msp/drv/vo/vdp_v4_0/drv/drv_disp_xdr.c
+@@ -556,6 +556,31 @@
+ }
+ 
+ 
++#ifndef __DISP_PLATFORM_BOOT__
++extern HI_S32 DISP_GenerateFrameOutColorSpace(HI_DRV_DISPLAY_E enDisp,
++                                              HI_DRV_COLOR_SPACE_E enFrameInColorSpace,
++                                              HI_DRV_COLOR_SPACE_E *penFrameOutColorSpace);
++
++/* Without a picture the output color space of the last picture is kept. After
++ * an HDR picture that is BT2020: the layer then passes its mute color on
++ * unconverted, and the screen is green until the first SDR picture arrives.
++ * Return to the color space of SDR pictures as soon as the HDR path is left. */
++static HI_VOID XDR_Process_LeaveBt2020(DISP_S *pstDisp, HI_DRV_COLOR_SPACE_E *penOutCs)
++{
++    if ((HI_DRV_CS_BT2020_YUV_LIMITED == *penOutCs)
++        || (HI_DRV_CS_BT2020_YUV_FULL == *penOutCs)
++        || (HI_DRV_CS_BT2020_RGB_LIMITED == *penOutCs)
++        || (HI_DRV_CS_BT2020_RGB_FULL == *penOutCs))
++    {
++        (HI_VOID)DISP_GenerateFrameOutColorSpace(pstDisp->enDisp,
++                                                 HI_DRV_CS_BT709_YUV_LIMITED,
++                                                 penOutCs);
++    }
++
++    return;
++}
++#endif
++
+ /*****************************************************************************
+ para[in]:   pstDisp
+                pstWinShareInfo
+@@ -592,6 +617,13 @@
+                                             &enOutCs,
+                                             &enOutType);
+ 
++        if ((HI_DRV_DISP_PROCESS_MODE_SDR == *penDispProcessMode)
++            && (HI_NULL == pstWinShareInfo->stWinInfo[u32MaxWinIndex].pCurrentFrame))
++        {
++            XDR_Process_LeaveBt2020(pstDisp, &enOutCs);
++            pstWinShareInfo->stWinInfo[u32MaxWinIndex].enOutCsc = enOutCs;
++        }
++
+         //get hdmi metadata.
+         XDR_InfoFrame_Fill(pstDisp,
+                            &pstWinShareInfo->stWinInfo[u32MaxWinIndex],
+@@ -604,6 +636,7 @@
+     else
+     {
+         enOutCs = pstDisp->stSetting.enOutputColorSpace;
++        XDR_Process_LeaveBt2020(pstDisp, &enOutCs);
+         XDR_InfoFrame_FillByDefault(enOutCs,pstHdmiHdrAttr);
+         *penOutCs = enOutCs;
+     }

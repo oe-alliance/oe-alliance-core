@@ -1,0 +1,24 @@
+msp/vpss: HDR channels in the PiP window
+
+The VPSS passed every HDR picture on as the decoder left it (compressed tiles,
+full size). The main layer reads that, the PiP layer does not: HLG and HDR10
+channels were a green area there. Let the VPSS work when the window asks for a
+scaled picture, as it does for SDR channels in 4K.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+--- a/source/msp/drv/vpss/vpss_v4_0/vpss_trans_fb.c
++++ b/source/msp/drv/vpss/vpss_v4_0/vpss_trans_fb.c
+@@ -51,7 +51,11 @@
+              && (HI_DRV_FT_NOT_STEREO == pstFrame->eFrmType) //4K3D
+              && (VPSS_INST_CheckPassThroughForOMX(pstInstance, pstFrame)) //omx does not force vpss work
+           )
+-          || (VPSS_HDR_TYPE_NEED_BYPASS_VPSS(pstFrame->enSrcFrameType))
++          /* A window that asks for a scaled picture (PiP) is on a layer that
++           * can not read the decoder's compressed tiles: green picture. */
++          || (VPSS_HDR_TYPE_NEED_BYPASS_VPSS(pstFrame->enSrcFrameType)
++              && ((HI_DRV_VIDEO_FRAME_TYPE_DOLBY_BL == pstFrame->enSrcFrameType)
++                  || VPSS_INST_CheckPassThroughForVO(pstInstance, pstFrame)))
+           || (pstInstance->stDbgCtrl.stInstDbg.unInfo.bits.vpssbypass)
+        )
+ 

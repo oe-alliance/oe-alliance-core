@@ -1,0 +1,2 @@
+# /proc/stb for the DVB interface and the front panel
+obj-m += hisi-stb.o

@@ -1,0 +1,2 @@
+# demodulators and tuners, loaded by hi-dvb through dvb_attach
+obj-m += si2166.o av2017.o avl6762.o mxl608.o

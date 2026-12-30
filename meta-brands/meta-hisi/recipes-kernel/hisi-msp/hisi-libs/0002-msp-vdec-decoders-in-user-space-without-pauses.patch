@@ -1,0 +1,90 @@
+vdec: decoders in user space without pauses
+
+The thread for registered decoders slept 10 ms after every piece of the stream, so that 1080p25 was not
+possible. Now it sleeps only without data. It also passes on interlacing, picture rate and aspect ratio (see
+the patch of the same name for the driver) and tells the decoder the end of the stream. The index for
+g_lowDelayVdecHandle was outside of the array for all registered decoders.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/drv/include/hi_drv_vdec.h b/source/msp/drv/include/hi_drv_vdec.h
+--- a/source/msp/drv/include/hi_drv_vdec.h	2018-01-01 00:00:00.000000000 +0000
++++ b/source/msp/drv/include/hi_drv_vdec.h	2026-12-29 06:09:15.381236812 +0000
+@@ -98,6 +98,11 @@
+     HI_S32              s32ChromStride;
+     HI_S32              s32ChromCrStride;
+ 	HI_S32              s32FrameID;
++    HI_BOOL             bInterlaced;
++    HI_BOOL             bTopFieldFirst;
++    HI_U32              u32FrameRate;    /* in 1/1000 Hz, 0: unknown */
++    HI_U32              u32AspectWidth;  /* aspect ratio of the picture, 0: unknown */
++    HI_U32              u32AspectHeight;
+ }HI_DRV_VDEC_USR_FRAME_S;
+ 
+ typedef struct hiVDEC_FRAME_BUF_S
+diff -ruN a/source/msp/api/vdec/vdec_v2.0/mpi_vdec.c b/source/msp/api/vdec/vdec_v2.0/mpi_vdec.c
+--- a/source/msp/api/vdec/vdec_v2.0/mpi_vdec.c	2018-01-01 00:00:00.000000000 +0000
++++ b/source/msp/api/vdec/vdec_v2.0/mpi_vdec.c	2026-12-29 06:09:15.386236810 +0000
+@@ -747,6 +747,7 @@
+     HI_BOOL bRecvStream = HI_FALSE;
+     HI_BOOL bDecodeSucc = HI_FALSE;
+     HI_BOOL bNeedRelsStream = HI_FALSE;
++    HI_BOOL bNeedStream = HI_TRUE;
+ 
+     VDEC_FIND_INST((*(HI_HANDLE*)phVdec), pstVdec);
+     if (HI_NULL == pstVdec)
+@@ -787,8 +788,17 @@
+         }
+ 
+         /* Receive stream */
++        /* The codec gets no new stream (NULL) as long as it has pictures. An empty stream is the end. */
+         pstCodecStrm = HI_NULL;
+-        if (pstVdec->u32EosFlag != 2)   /* If not end of stream */
++        if (!bNeedStream)
++        {
++        }
++        else if (pstVdec->u32EosFlag == 2)
++        {
++            memset(&stCodecStrm, 0, sizeof(stCodecStrm));
++            pstCodecStrm = &stCodecStrm;
++        }
++        else
+         {
+             /* For MJPEG, don't receive stream if last frame decode fail due to decoder busy */
+             if (bRecvStream)
+@@ -808,7 +818,7 @@
+         }
+ 
+         /* Decode frame */
+-        g_lowDelayVdecHandle[pstVdec->hCodecInst] = (*(HI_HANDLE*)phVdec);
++        g_lowDelayVdecHandle[HI_CODEC_INST_HANDLE(pstVdec->hCodecInst)] = (*(HI_HANDLE*)phVdec);
+         s32Ret = pstCodec->DecodeFrame(HI_CODEC_INST_HANDLE(pstVdec->hCodecInst), pstCodecStrm, &stCodecFrm);
+         if (s32Ret == HI_SUCCESS)
+         {
+@@ -833,6 +843,11 @@
+             stFrmPut.s32ChromStride = (HI_S32)stCodecFrm.unInfo.stVideo.u32UStride;
+             stFrmPut.s32ChromCrStride = (HI_S32)stCodecFrm.unInfo.stVideo.u32VStride;
+             stFrmPut.bEndOfStream = HI_FALSE;
++            stFrmPut.bInterlaced = !stCodecFrm.unInfo.stVideo.bProgressive;
++            stFrmPut.bTopFieldFirst = stCodecFrm.unInfo.stVideo.bTopFieldFirst;
++            stFrmPut.u32FrameRate = stCodecFrm.unInfo.stVideo.u32FrameRate;
++            stFrmPut.u32AspectWidth = stCodecFrm.unInfo.stVideo.u32AspectWidth;
++            stFrmPut.u32AspectHeight = stCodecFrm.unInfo.stVideo.u32AspectHeight;
+ 
+             /* Free frame buffer */
+             (HI_VOID)VDEC_PutFrameBuf(pstVdec->hFrameBuf, &stFrmPut);
+@@ -884,11 +899,12 @@
+ 
+         VDEC_UNLOCK(pstVdec->stMutex);
+ 
+-        /* If get stream fail or decode frame fail, sleep */
+-        if ((!bRecvStream) || (!bDecodeSucc))
++        /* Nothing to decode: sleep. After a part of a picture go on with the next one at once. */
++        if ((!bDecodeSucc) && (!bNeedRelsStream) && bNeedStream)
+         {
+             usleep(10*1000);
+         }
++        bNeedStream = !bDecodeSucc;
+     }
+ 
+     if (bGetFrameBuf)

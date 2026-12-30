@@ -1,0 +1,3 @@
+# display, LED and power key of the front
+obj-m += hisi-panel.o
+hisi-panel-y := panel-core.o panel-st7735.o panel-led.o panel-key.o

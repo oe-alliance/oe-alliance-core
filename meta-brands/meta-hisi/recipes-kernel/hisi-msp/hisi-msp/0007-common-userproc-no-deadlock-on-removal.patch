@@ -1,0 +1,224 @@
+userproc: no deadlock while an entry is read and removed
+
+The process that owns an entry in /proc/msp answers the readers. If it removed the entry during a read, the
+removal held the lock and waited for the reader, and the reader waited for the answer or the lock.
+The answer also used the entry without the lock, and a missed answer blocked the reader forever.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/common/drv/userproc/drv_userproc.c b/source/common/drv/userproc/drv_userproc.c
+--- a/source/common/drv/userproc/drv_userproc.c	2026-12-29 08:30:54.592900107 +0000
++++ b/source/common/drv/userproc/drv_userproc.c	2026-12-29 08:32:49.811933101 +0000
+@@ -339,8 +339,8 @@
+ {
+     struct rb_node *node;
+ 
+-    if (atomic_dec_return(&g_stUProcParam.atmOpenCnt) >= 0)
+     {
++        UPROC_K_LOCK(g_stUProcParam.stSem);
+ scratch_dirent:
+         for(node = rb_first(&(g_stUProcParam.root));node; node = rb_next(node))
+         {
+@@ -367,7 +367,10 @@
+                 }
+             }
+         }
++        UPROC_K_UNLOCK(g_stUProcParam.stSem);
+     }
++    /* last: hi_usrmodeproc_open() sets up the locks again when there is no other user */
++    atomic_dec(&g_stUProcParam.atmOpenCnt);
+ 
+     HI_INFO_UPROC("Close User Mode Proc\n" );
+     return 0;
+@@ -397,23 +400,29 @@
+         goto out;
+     }
+ 
++    /* a late answer to an earlier request */
++    if (pstEntry->stInfo.Read)
++    {
++        HI_KFREE(HI_ID_PROC, pstEntry->stInfo.Read);
++        pstEntry->stInfo.Read = HI_NULL;
++    }
++
+     proc->current_cmd.pEntry = &(pstEntry->stInfo);
+     HI_OSAL_Strncpy(proc->current_cmd.aszCmd, HI_UPROC_READ_CMD, sizeof(proc->current_cmd.aszCmd) - 1);
+ 
+-    UPROC_K_UNLOCK(g_stUProcParam.stSem);
+-
+-    /* Wait write data over */
++    /* Before the unlock, so that no answer is missed. The process may be busy or about to end, do not wait forever. */
+     prepare_to_wait(&proc->wq_for_read, &wait, TASK_INTERRUPTIBLE);
+-    schedule();
++    UPROC_K_UNLOCK(g_stUProcParam.stSem);
++    schedule_timeout(HZ);
+     finish_wait(&proc->wq_for_read, &wait);
+ 
++    UPROC_K_LOCK(g_stUProcParam.stSem);
+     /* Find it again, pstEntry may be removed when wait event */
+     pstEntry = RBTree_Find_Proc_Entry(pstPde);
+     if (!pstEntry)
+     {
+-        HI_ERR_UPROC("Can't find entry:%p\n", pstPde->name);
+         ret = -1;
+-        return ret;
++        goto out;
+     }
+ 
+     if (HI_NULL != pstEntry->stInfo.pfnShowFunc)
+@@ -432,7 +441,6 @@
+     }
+ 
+     ret = 0;
+-	return ret;
+  out:
+     UPROC_K_UNLOCK(g_stUProcParam.stSem);
+ 
+@@ -535,13 +543,13 @@
+ 
+     proc->current_cmd.pEntry = &(pstEntry->stInfo);
+ 
+-    UPROC_K_UNLOCK(g_stUProcParam.stSem);
+-
+-    /* Wait write data over */
++    /* Before the unlock, so that no answer is missed. The process may be busy or about to end, do not wait forever. */
+     prepare_to_wait(&proc->wq_for_write, &wait, TASK_INTERRUPTIBLE);
+-    schedule();
++    UPROC_K_UNLOCK(g_stUProcParam.stSem);
++    schedule_timeout(HZ);
+     finish_wait(&proc->wq_for_write, &wait);
+ 
++    UPROC_K_LOCK(g_stUProcParam.stSem);
+     /* if buffer not empty , try echo to current terminal */
+     pstEntry = RBTree_Find_Proc_Entry(pstPde);
+     if (HI_NULL != pstEntry && pstEntry->stInfo.pfnCmdFunc)
+@@ -562,7 +570,7 @@
+         UPROC_K_UNLOCK(g_stUProcParam.stSemReadWrite);
+     }
+ 
+-    return size;
++    ret = size;
+ 
+ out:
+ 	UPROC_K_UNLOCK(g_stUProcParam.stSem);
+@@ -855,6 +863,8 @@
+     return HI_NULL;
+ }
+ 
++/* The caller holds stSem. remove_proc_entry() waits for the end of all calls to this entry, and these need stSem.
++ * So nobody may find the entry any more, and stSem is open while waiting. */
+ HI_VOID PROC_RemoveEntry(UMP_DIR_S *pstDir, UMP_ENTRY_S * pstEntry)
+ {
+     /* Check parameter */
+@@ -863,8 +873,21 @@
+         return;
+     }
+ 
+-    /* Remove proc entry */
++    /* Remove entry from rbtree */
++    RBTree_Erase_Entry(pstDir, pstEntry);
++
++    /* If current command belongs to this entry, clear it. */
++    if (g_stUProcParam.current_cmd.pEntry == (HI_VOID*)&(pstEntry->stInfo))
++    {
++        memset(&g_stUProcParam.current_cmd, 0, sizeof(g_stUProcParam.current_cmd));
++    }
++
++    wake_up_interruptible(&g_stUProcParam.wq_for_read);
++    wake_up_interruptible(&g_stUProcParam.wq_for_write);
++
++    UPROC_K_UNLOCK(g_stUProcParam.stSem);
+     remove_proc_entry(pstEntry->entry_name, pstEntry->parent);
++    UPROC_K_LOCK(g_stUProcParam.stSem);
+ 
+     HI_INFO_UPROC("Proc remove entry %s\n", pstEntry->entry_name);
+ 
+@@ -880,16 +903,6 @@
+         pstEntry->stInfo.Write = HI_NULL;
+     }
+ 
+-    /* Remove entry from rbtree */
+-    RBTree_Erase_Entry(pstDir, pstEntry);
+-
+-    /* If current command belongs to this entry, clear it. */
+-    if (g_stUProcParam.current_cmd.pEntry == (HI_VOID*)&(pstEntry->stInfo))
+-    {
+-        g_stUProcParam.current_cmd.pEntry = HI_NULL;
+-        memset(&g_stUProcParam.current_cmd, 0, sizeof(g_stUProcParam.current_cmd));
+-    }
+-
+     /* Free resource */
+     HI_KFREE(HI_ID_PROC, pstEntry);
+ 
+@@ -1101,10 +1114,14 @@
+         case UMPIOC_WAKE_READ_TASK:
+         {
+             HI_PROC_SHOW_BUFFER_S       ShowBuf;
+-            HI_DRV_USRMODEPROC_ENTRY_S *ProcEntry = (HI_DRV_USRMODEPROC_ENTRY_S*)proc->current_cmd.pEntry;
++            HI_DRV_USRMODEPROC_ENTRY_S *ProcEntry;
++
++            /* The entry must not be removed meanwhile. */
++            UPROC_K_LOCK(g_stUProcParam.stSem);
++            ProcEntry = (HI_DRV_USRMODEPROC_ENTRY_S*)proc->current_cmd.pEntry;
+             if (HI_NULL == ProcEntry)
+             {
+-                HI_ERR_UPROC("ProcEntry[0x%p] invalid!\n", ProcEntry);
++                UPROC_K_UNLOCK(g_stUProcParam.stSem);
+                 ret = HI_FAILURE;
+                 break;
+             }
+@@ -1114,6 +1131,10 @@
+                 if (ShowBuf.u32Size <= HI_PROC_BUFFER_SIZE)
+                 {
+                     UPROC_K_LOCK(g_stUProcParam.stSemReadWrite);
++                    if (ProcEntry->Read)
++                    {
++                        HI_KFREE(HI_ID_PROC, ProcEntry->Read);
++                    }
+                     ProcEntry->Read = HI_KMALLOC(HI_ID_PROC, ShowBuf.u32Size, GFP_KERNEL);
+                     if (ProcEntry->Read)
+                     {
+@@ -1127,6 +1148,7 @@
+                 }
+             }
+ 
++            UPROC_K_UNLOCK(g_stUProcParam.stSem);
+             wake_up_interruptible(&(proc->wq_for_read));
+             break;
+         }
+@@ -1134,10 +1156,14 @@
+         case UMPIOC_WAKE_WRITE_TASK:
+         {
+             HI_PROC_SHOW_BUFFER_S       ShowBuf;
+-            HI_DRV_USRMODEPROC_ENTRY_S *ProcEntry = (HI_DRV_USRMODEPROC_ENTRY_S*)proc->current_cmd.pEntry;
++            HI_DRV_USRMODEPROC_ENTRY_S *ProcEntry;
++
++            /* The entry must not be removed meanwhile. */
++            UPROC_K_LOCK(g_stUProcParam.stSem);
++            ProcEntry = (HI_DRV_USRMODEPROC_ENTRY_S*)proc->current_cmd.pEntry;
+             if (HI_NULL == ProcEntry)
+             {
+-                HI_ERR_UPROC("ProcEntry[0x%p] invalid!\n", ProcEntry);
++                UPROC_K_UNLOCK(g_stUProcParam.stSem);
+                 ret = HI_FAILURE;
+                 break;
+             }
+@@ -1147,6 +1173,10 @@
+                 if (ShowBuf.u32Size <= HI_PROC_BUFFER_SIZE)
+                 {
+                     UPROC_K_LOCK(g_stUProcParam.stSemReadWrite);
++                    if (ProcEntry->Write)
++                    {
++                        HI_KFREE(HI_ID_PROC, ProcEntry->Write);
++                    }
+                     ProcEntry->Write = HI_KMALLOC(HI_ID_PROC, ShowBuf.u32Size, GFP_KERNEL);
+                     if (ProcEntry->Write)
+                     {
+@@ -1160,6 +1190,7 @@
+                 }
+             }
+ 
++            UPROC_K_UNLOCK(g_stUProcParam.stSem);
+             wake_up_interruptible(&(proc->wq_for_write));
+             break;
+         }

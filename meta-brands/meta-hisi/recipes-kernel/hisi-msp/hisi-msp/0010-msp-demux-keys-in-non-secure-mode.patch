@@ -1,0 +1,29 @@
+msp: demux: keys for a kernel in non-secure mode
+
+The control words were written to the secure registers and got lost: encrypted channels stayed dark although the
+softcam had set the right keys.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/drv/demux/demux_v2/drv_demux_config.h b/source/msp/drv/demux/demux_v2/drv_demux_config.h
+--- a/source/msp/drv/demux/demux_v2/drv_demux_config.h	2026-12-29 09:00:04.674371420 +0000
++++ b/source/msp/drv/demux/demux_v2/drv_demux_config.h	2026-12-29 09:00:04.700371427 +0000
+@@ -425,14 +425,13 @@
+ 
+ #define DMX_FILTER_CNT                  96
+ 
+-#ifdef DMX_TEE_SUPPORT
++/*
++ * The boot loader starts the kernel in the non-secure mode of the processor. Writes to the secure key registers are
++ * ignored there, so use the other ones. TrustedCore keeps the second half of the keys.
++ */
+ #define DMX_KEY_CNT                     16
+-#else
+-#define DMX_KEY_CNT                     32
+-#endif
+ 
+ #define DMX_SECURE_CHANNEL_SUPPORT
+-#define DMX_SECURE_KEY_SUPPORT
+ 
+ #define DMX_FQ_CNT                      40
+ #define DMX_OQ_CNT                      128

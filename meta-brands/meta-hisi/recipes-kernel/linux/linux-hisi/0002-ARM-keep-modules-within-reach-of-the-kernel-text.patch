@@ -1,0 +1,20 @@
+ARM: keep the modules within reach of the kernel text
+
+A branch reaches 32 MB. HiSilicon enlarged the module area from 16 to 24 MB, that leaves 8 MB
+for the kernel text. Built with GCC 16 the text is larger and loading a module fails with
+"relocation 28 out of range". 20 MB are plenty for the modules (hisi-msp needs 8 MB) and leave
+12 MB for the text.
+
+Upstream-Status: Inappropriate [vendor kernel]
+---
+--- a/arch/arm/include/asm/memory.h
++++ b/arch/arm/include/asm/memory.h
+@@ -51,7 +51,7 @@
+  * and PAGE_OFFSET - it must be within 32MB of the kernel text.
+  */
+ #ifndef CONFIG_THUMB2_KERNEL
+-#define MODULES_VADDR		(PAGE_OFFSET - 24*1024*1024)
++#define MODULES_VADDR		(PAGE_OFFSET - 20*1024*1024)
+ #else
+ /* smaller range for Thumb-2 symbols relocation (2^24)*/
+ #define MODULES_VADDR		(PAGE_OFFSET - SZ_8M)

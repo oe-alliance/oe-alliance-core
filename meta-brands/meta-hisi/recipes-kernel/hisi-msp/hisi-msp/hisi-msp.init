@@ -1,0 +1,30 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          hisi-msp
+# Required-Start:
+# Default-Start:     2 3 4 5
+# Short-Description: Load the HiSilicon media drivers in the order of the SDK
+### END INIT INFO
+# Off with "nomsp" on the kernel command line or an empty file /etc/hisi-msp.disabled.
+DIR=/lib/modules/$(uname -r)/hisi
+LIST="@MODULES@"
+
+case "$1" in
+    start)
+        grep -qw nomsp /proc/cmdline && exit 0
+        [ ! -e /etc/hisi-msp.disabled ] || exit 0
+        # The SDK threads die with their locks held, which stops everything else. Better a restart.
+        echo 10 > /proc/sys/kernel/panic
+        echo 1 > /proc/sys/kernel/panic_on_oops
+        # The image has no login on the serial console. While the port is open, the kernel accepts SysRq there:
+        # break + b restarts a receiver that does not respond any more.
+        sleep 2147483647 < /dev/ttyAMA0 > /dev/null 2>&1 &
+        for entry in $LIST; do
+            module=${entry%%:*}
+            grep -q "^$module " /proc/modules && continue
+            arg=; [ "$module" = "$entry" ] || arg=${entry#*:}
+            insmod "$DIR/$module.ko" $arg || echo "hisi-msp: $module failed"
+        done
+        ;;
+    *) echo "Usage: $0 start" ;;
+esac

@@ -1,0 +1,47 @@
+msp: ao: delay the outputs by up to 400 ms
+
+A Bluetooth speaker plays about 400 ms after the mixer. HDMI and S/PDIF have to wait as long, the picture does too. The
+buffers of both outputs grow with the limit (44 periods of 2048 bytes are 469 ms).
+
+AC3 and DTS leave the chip on a second port for HDMI. Its buffer had the size without a delay, the port could not be
+set up then ("ExtMem less than").
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/drv/aiao/aiao_v1_1/ao/drv_ao_op.c b/source/msp/drv/aiao/aiao_v1_1/ao/drv_ao_op.c
+--- a/source/msp/drv/aiao/aiao_v1_1/ao/drv_ao_op.c	2026-12-29 11:58:38.629404752 +0000
++++ b/source/msp/drv/aiao/aiao_v1_1/ao/drv_ao_op.c	2026-12-29 11:58:38.641404755 +0000
+@@ -442,6 +442,7 @@
+ #else
+                 enPort = SndOpGetPort(enOutPort, enType);
+                 HAL_AIAO_P_GetTxSpdDfAttr(enPort, &stHwPortAttr);
++                stHwPortAttr.stBufConfig.u32PeriodNumber = PERIOND_NUM_WITH_DELAY;  /* snd port delay support */
+                 u32BufSize = stHwPortAttr.stBufConfig.u32PeriodBufSize * stHwPortAttr.stBufConfig.u32PeriodNumber * 4; //verify considerate frome 48k to 192k  for example ddp
+                 HI_ASSERT(u32BufSize < AO_SPDIF_MMZSIZE_MAX);
+                 Ret = HI_DRV_MMZ_AllocAndMap("AO_HdmiSpidf", MMZ_OTHERS, AO_SPDIF_MMZSIZE_MAX, AIAO_BUFFER_ADDR_ALIGN, &stRbfMmz);
+diff -ruN a/source/msp/drv/aiao/aiao_v1_1/ao/hal_aoe.h b/source/msp/drv/aiao/aiao_v1_1/ao/hal_aoe.h
+--- a/source/msp/drv/aiao/aiao_v1_1/ao/hal_aoe.h	2026-12-29 11:52:11.103297893 +0000
++++ b/source/msp/drv/aiao/aiao_v1_1/ao/hal_aoe.h	2026-12-29 11:52:11.117297897 +0000
+@@ -40,8 +40,8 @@
+ #define AOE_CAST_BUFF_LATENCYMS_MAX (512)
+ 
+ #ifdef HI_SOUND_PORT_DELAY_SUPPORT
+-#define AOE_AOP_BUFF_LATENCYMS_WITH_DELAY (330)
+-#define PERIOND_NUM_WITH_DELAY (30)
++#define AOE_AOP_BUFF_LATENCYMS_WITH_DELAY (480)
++#define PERIOND_NUM_WITH_DELAY (44)
+ #else
+ #define AOE_AOP_BUFF_LATENCYMS_WITH_DELAY (AOE_AOP_BUFF_LATENCYMS_MAX)
+ #define PERIOND_NUM_WITH_DELAY (PERIOND_NUM)
+diff -ruN a/source/msp/drv/include/hi_drv_ao.h b/source/msp/drv/include/hi_drv_ao.h
+--- a/source/msp/drv/include/hi_drv_ao.h	2026-12-29 11:52:11.104297893 +0000
++++ b/source/msp/drv/include/hi_drv_ao.h	2026-12-29 11:52:11.120297898 +0000
+@@ -41,7 +41,7 @@
+ #define AO_MIN_BALANCE        (-50)
+ #define AO_MAX_BALANCE        (50)
+ #define AO_MAX_ADJUSTSPEED    (100)  //verify
+-#define AO_MAX_DELAYMS    (250)  //verify
++#define AO_MAX_DELAYMS    (400)  //verify
+ 
+ #define AO_PCM_DF_UNSTALL_THD_FRAMENUM   (3)
+ #define AO_PCM_MAX_UNSTALL_THD_FRAMENUM  (10)

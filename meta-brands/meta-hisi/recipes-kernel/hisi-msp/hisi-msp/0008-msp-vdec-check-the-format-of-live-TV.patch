@@ -1,0 +1,251 @@
+msp: vdec: tell when the format of live TV is not supported
+
+The firmware skips HEVC with 4:2:2 or more than 10 bit without any event. The data from the demultiplexer goes
+straight to the decoder, so the player could only guess from missing pictures, and a long wait for the first
+key frame looks the same. The driver now reads the first sequence header of MPEG-2, H.264 and HEVC.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/drv/vdec/vdec_v2.0/drv_vdec_intf_k.c b/source/msp/drv/vdec/vdec_v2.0/drv_vdec_intf_k.c
+--- a/source/msp/drv/vdec/vdec_v2.0/drv_vdec_intf_k.c	2026-12-29 08:38:38.701029932 +0000
++++ b/source/msp/drv/vdec/vdec_v2.0/drv_vdec_intf_k.c	2026-12-29 08:38:38.728029940 +0000
+@@ -4017,6 +4017,200 @@
+     return HI_SUCCESS;
+ }
+ 
++/* The header without the emulation prevention bytes */
++typedef struct
++{
++    HI_U8  au8Data[96];
++    HI_U32 u32Bits;
++    HI_U32 u32Pos;
++} VDEC_HEADER_S;
++
++static HI_U32 VDEC_HeaderBits(VDEC_HEADER_S* pstHeader, HI_U32 u32Count)
++{
++    HI_U32 u32Value = 0;
++
++    for (; u32Count; u32Count--, pstHeader->u32Pos++)
++    {
++        u32Value <<= 1;
++        if (pstHeader->u32Pos < pstHeader->u32Bits)
++        {
++            u32Value |= (pstHeader->au8Data[pstHeader->u32Pos / 8] >> (7 - pstHeader->u32Pos % 8)) & 1;
++        }
++    }
++
++    return u32Value;
++}
++
++static HI_U32 VDEC_HeaderGolomb(VDEC_HEADER_S* pstHeader)
++{
++    HI_U32 u32Zeros = 0;
++
++    while (u32Zeros < 31 && pstHeader->u32Pos < pstHeader->u32Bits && !VDEC_HeaderBits(pstHeader, 1))
++    {
++        u32Zeros++;
++    }
++
++    return (1U << u32Zeros) - 1 + VDEC_HeaderBits(pstHeader, u32Zeros);
++}
++
++/* pu8Data is behind the start code. Returns 1: the hardware can decode this format, 0: it cannot, -1: other or incomplete header. */
++static HI_S32 VDEC_HeaderFormat(HI_UNF_VCODEC_TYPE_E enType, const HI_U8* pu8Data, HI_U32 u32Size)
++{
++    VDEC_HEADER_S stHeader;
++    HI_U32 i, u32Zeros = 0, u32Chroma = 1, u32Luma = 0, u32ChromaDepth = 0, u32Profile, u32Layers, u32MaxDepth = 0;
++
++    if (enType == HI_UNF_VCODEC_TYPE_MPEG2)
++    {
++        /* sequence extension */
++        if (u32Size < 3 || pu8Data[0] != 0xb5 || (pu8Data[1] >> 4) != 1)
++        {
++            return -1;
++        }
++
++        return ((pu8Data[2] >> 1) & 3) <= 1;
++    }
++
++    if (enType == HI_UNF_VCODEC_TYPE_H264 ? (pu8Data[0] & 0x1f) != 7 : (pu8Data[0] >> 1) != 33)
++    {
++        return -1;
++    }
++
++    memset(&stHeader, 0, sizeof(stHeader));
++
++    for (i = 0; i < u32Size && stHeader.u32Bits < sizeof(stHeader.au8Data) * 8; i++)
++    {
++        if (u32Zeros >= 2 && pu8Data[i] <= 3)
++        {
++            u32Zeros = 0;
++            if (pu8Data[i] == 3)
++            {
++                continue;
++            }
++            break;  /* next start code */
++        }
++
++        u32Zeros = pu8Data[i] ? 0 : u32Zeros + 1;
++        stHeader.au8Data[stHeader.u32Bits / 8] = pu8Data[i];
++        stHeader.u32Bits += 8;
++    }
++
++    if (enType == HI_UNF_VCODEC_TYPE_H264)
++    {
++        VDEC_HeaderBits(&stHeader, 8);
++        u32Profile = VDEC_HeaderBits(&stHeader, 8);
++        VDEC_HeaderBits(&stHeader, 16);
++        VDEC_HeaderGolomb(&stHeader);
++
++        if (u32Profile == 100 || u32Profile == 110 || u32Profile == 122 || u32Profile == 244 || u32Profile == 44)
++        {
++            u32Chroma = VDEC_HeaderGolomb(&stHeader);
++            if (u32Chroma == 3)
++            {
++                VDEC_HeaderBits(&stHeader, 1);
++            }
++
++            u32Luma = VDEC_HeaderGolomb(&stHeader);
++            u32ChromaDepth = VDEC_HeaderGolomb(&stHeader);
++        }
++    }
++    else
++    {
++        HI_U32 au32Present[8];
++
++        VDEC_HeaderBits(&stHeader, 16 + 4);
++        u32Layers = VDEC_HeaderBits(&stHeader, 3);
++        VDEC_HeaderBits(&stHeader, 1 + 88 + 8);
++
++        for (i = 0; i < u32Layers; i++)
++        {
++            au32Present[i] = VDEC_HeaderBits(&stHeader, 2);
++        }
++
++        for (i = u32Layers; u32Layers && i < 8; i++)
++        {
++            VDEC_HeaderBits(&stHeader, 2);
++        }
++
++        for (i = 0; i < u32Layers; i++)
++        {
++            VDEC_HeaderBits(&stHeader, ((au32Present[i] & 2) ? 88 : 0) + ((au32Present[i] & 1) ? 8 : 0));
++        }
++
++        VDEC_HeaderGolomb(&stHeader);
++        u32Chroma = VDEC_HeaderGolomb(&stHeader);
++        if (u32Chroma == 3)
++        {
++            VDEC_HeaderBits(&stHeader, 1);
++        }
++
++        VDEC_HeaderGolomb(&stHeader);
++        VDEC_HeaderGolomb(&stHeader);
++        if (VDEC_HeaderBits(&stHeader, 1))
++        {
++            for (i = 0; i < 4; i++)
++            {
++                VDEC_HeaderGolomb(&stHeader);
++            }
++        }
++
++        u32Luma = VDEC_HeaderGolomb(&stHeader);
++        u32ChromaDepth = VDEC_HeaderGolomb(&stHeader);
++        u32MaxDepth = 2;
++    }
++
++    if (stHeader.u32Pos > stHeader.u32Bits)
++    {
++        return -1;
++    }
++
++    return u32Chroma <= 1 && u32Luma <= u32MaxDepth && u32ChromaDepth <= u32MaxDepth;
++}
++
++/* The firmware skips a stream with a format that it cannot decode, often without any event. The data from the
++ * demultiplexer is seen by nobody else, so look at the first sequence header. */
++static HI_VOID VDEC_CheckFormat(VDEC_CHANNEL_S* pstChan, HI_HANDLE hHandle, const STREAM_DATA_S* pstPacket)
++{
++    const HI_U8* pu8Data = (const HI_U8*)(HI_SIZE_T)pstPacket->VirAddr;
++    HI_UNF_VCODEC_TYPE_E enType = pstChan->stCurCfg.enType;
++    HI_U32 i;
++    HI_S32 s32Format;
++
++    if (pu8Data == HI_NULL ||
++        (enType != HI_UNF_VCODEC_TYPE_MPEG2 && enType != HI_UNF_VCODEC_TYPE_H264 && enType != HI_UNF_VCODEC_TYPE_HEVC))
++    {
++        return;
++    }
++
++    for (i = 2; i + 1 < pstPacket->Length; i++)
++    {
++        /* the byte is 1 in a start code, so look at every third one of other data */
++        if (pu8Data[i] > 1)
++        {
++            i += 2;
++            continue;
++        }
++
++        if (pu8Data[i] != 1 || pu8Data[i - 1] || pu8Data[i - 2])
++        {
++            continue;
++        }
++
++        s32Format = VDEC_HeaderFormat(enType, pu8Data + i + 1, pstPacket->Length - i - 1);
++        if (s32Format < 0)
++        {
++            continue;
++        }
++
++        pstChan->bFormatChecked = HI_TRUE;
++        if (!s32Format)
++        {
++            (HI_VOID)VDEC_Event_Unsupport(pstChan, hHandle, HI_NULL);
++        }
++
++        return;
++    }
++}
++
+ HI_S32 VDEC_GetEsFromDmx(VDEC_CHANNEL_S* pstChan, HI_HANDLE hHandle, STREAM_DATA_S* pstPacket)
+ {
+     HI_S32 s32Ret = HI_FAILURE;
+@@ -4069,6 +4263,11 @@
+     pstChan->stStatInfo.u32TotalVdecHoldByte += pstPacket->Length;
+     pstChan->stStatInfo.u32VdecAcqBufOK++;
+ 
++    if (!pstChan->bFormatChecked)
++    {
++        VDEC_CheckFormat(pstChan, hHandle, pstPacket);
++    }
++
+ #ifdef TEST_VDEC_SAVEFILE
+     VDEC_Dbg_RecSaveFile(hHandle, pstPacket->VirAddr, pstPacket->Length);
+ #endif
+@@ -9814,6 +10013,7 @@
+     pstChan->bIFrameErr = HI_FALSE;
+     pstChan->bErrorFrame = HI_FALSE;
+     pstChan->bUnSupportStream = HI_FALSE;
++    pstChan->bFormatChecked = HI_FALSE;
+     pstChan->pstUsrData = HI_NULL;
+     pstChan->stFrameRateParam.enFrmRateType = HI_UNF_AVPLAY_FRMRATE_TYPE_PTS;
+     pstChan->stFrameRateParam.stSetFrmRate.u32fpsInteger = 25;
+@@ -11594,6 +11794,7 @@
+     pstChan->s32Speed = 1024;
+     pstChan->bSetEosFlag = HI_FALSE;
+     pstChan->bUnSupportStream = HI_FALSE;
++    pstChan->bFormatChecked = HI_FALSE;
+     pstChan->u32FrameCnt = 0;
+     pstChan->s32FindStartCodeCnt = 0;
+     pstChan->s32Mpeg2Score = 0;
+diff -ruN a/source/msp/drv/vdec/vdec_v2.0/drv_vdec_private.h b/source/msp/drv/vdec/vdec_v2.0/drv_vdec_private.h
+--- a/source/msp/drv/vdec/vdec_v2.0/drv_vdec_private.h	2026-12-29 08:38:38.701029932 +0000
++++ b/source/msp/drv/vdec/vdec_v2.0/drv_vdec_private.h	2026-12-29 08:38:38.725029939 +0000
+@@ -361,6 +361,7 @@
+ 
+     HI_BOOL                         bIsIFrameDec;
+     HI_BOOL                         bUnSupportStream;
++    HI_BOOL                         bFormatChecked;     /* see VDEC_CheckFormat() */
+ 
+     HI_BOOL                         bLowdelay;
+     HI_BOOL                         bProcRegister;

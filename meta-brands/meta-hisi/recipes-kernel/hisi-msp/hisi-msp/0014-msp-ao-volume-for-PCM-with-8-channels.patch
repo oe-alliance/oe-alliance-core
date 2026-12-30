@@ -1,0 +1,21 @@
+msp: ao: volume for PCM with 8 channels
+
+The output went past the volume, as it must for a bitstream. PCM with 8 channels follows the volume like stereo.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+--- a/source/msp/drv/aiao/aiao_v1_1/ao/drv_ao_op.c
++++ b/source/msp/drv/aiao/aiao_v1_1/ao/drv_ao_op.c
+@@ -1089,6 +1089,12 @@
+         if (IEC61937_DATATYPE_DTSCD == (pstSndPortAttr->u32DataFormat & 0xff)) //dtscd type is the same as pcm
+         {
+             HAL_AIAO_P_SetBypass(enPortID, HI_TRUE);
++            HAL_AIAO_P_SetMode(enPortID, HI_FALSE);
++        }
++        else if (IEC61937_DATATYPE_71_LPCM == (pstSndPortAttr->u32DataFormat & 0xff))
++        {
++            /* no bitstream, the volume is for all channels */
++            HAL_AIAO_P_SetBypass(enPortID, HI_FALSE);
+             HAL_AIAO_P_SetMode(enPortID, HI_FALSE);
+         }
+         else

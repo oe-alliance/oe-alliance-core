@@ -1,0 +1,585 @@
+msp: sci: /dev/sci0 for softcams
+
+The softcams know the smart card reader as /dev/sci0 with read, write, poll and the ioctls of other receivers.
+The bridge for the Hi3798MV200 was the model. New: the parameters after a PPS exchange do not reset the card, the
+bit length of the softcam is used, and poll wakes up with the first byte.
+The registers stay mapped until the last file is closed.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+diff -ruN a/source/msp/drv/sci/drv_sci.c b/source/msp/drv/sci/drv_sci.c
+--- a/source/msp/drv/sci/drv_sci.c	2026-12-29 08:41:41.015079319 +0000
++++ b/source/msp/drv/sci/drv_sci.c	2026-12-29 09:00:04.742371438 +0000
+@@ -364,7 +364,9 @@
+ 
+     RegData = SCI_HAL_ReadData(enSciPort);
+ 
+-    if (SCI_HAL_GetParityEnable(enSciPort) && (RegData & 0x100))
++    /* the parity of an ATR in inverse convention is reported as wrong, it has a checksum of its own */
++    if (SCI_HAL_GetParityEnable(enSciPort) && (RegData & 0x100)
++        && g_SciPara[enSciPort].SciState.enSciCrtState >= HI_UNF_SCI_STATUS_READY)
+     {
+         HI_ERR_SCI("SCI parity failed.\n");
+     }
+@@ -820,7 +822,7 @@
+     /*TA1 present && TA2 present and bit5=0, will direct set TA1*/
+     if ((g_SciAtrBuf[enSciPort].DataBuf[1] & 0x10) && g_SciPara[enSciPort].SciState.bForceFlag)
+     {
+-        HI_FATAL_SCI(" SCI%d driect set TA1.\n", enSciPort);
++        HI_INFO_SCI(" SCI%d driect set TA1.\n", enSciPort);
+         g_SciPara[enSciPort].SciState.SciSetupPara.ClkRate =
+             SCI_ClkRate[g_SciPara[enSciPort].SciState.SciArtPara.enClkRate];
+         g_SciPara[enSciPort].SciState.SciSetupPara.BitRate =
+@@ -1186,6 +1188,7 @@
+     SCI_SetAtrByte(enSciPort, g_SciPara[enSciPort].SciState.SciArtPara.AtrMask);
+ 
+     SCI_SetState(enSciPort, HI_UNF_SCI_STATUS_READY);
++    wake_up_interruptible(&g_SciPara[enSciPort].SciRecWaitQueue);
+ 
+     return HI_SUCCESS;
+ }
+@@ -2747,6 +2750,77 @@
+     return IRQ_HANDLED;
+ }
+ 
++HI_UNF_SCI_STATUS_E SCI_CardState(HI_UNF_SCI_PORT_E enSciPort)
++{
++    return g_SciPara[enSciPort].bSciEnable ? g_SciPara[enSciPort].SciState.enSciCrtState : HI_UNF_SCI_STATUS_UNINIT;
++}
++
++wait_queue_head_t* SCI_WaitQueue(HI_UNF_SCI_PORT_E enSciPort)
++{
++    return &g_SciPara[enSciPort].SciRecWaitQueue;
++}
++
++/* Bytes that can be read without waiting. If there are none, the next one wakes the queue. */
++HI_U32 SCI_Received(HI_UNF_SCI_PORT_E enSciPort)
++{
++    HI_SIZE_T IrqFlags;
++    HI_U32 DataLen;
++
++    spin_lock_irqsave(&sci_lock, IrqFlags);
++
++    if (!g_SciDataBuf[enSciPort].DataLen)
++    {
++        g_SciDataBuf[enSciPort].DataLen = 1;
++    }
++
++    DataLen = (g_SciDataBuf[enSciPort].Write + SCI_READ_BUF_LEN - g_SciDataBuf[enSciPort].Read) % SCI_READ_BUF_LEN;
++
++    spin_unlock_irqrestore(&sci_lock, IrqFlags);
++
++    return DataLen;
++}
++
++/* Protocol and bit length (in clock cycles) for the active card, without a reset. Protocol and frequency are also
++ * used by the next reset. */
++HI_S32 SCI_SetCardParameters(HI_UNF_SCI_PORT_E enSciPort, HI_UNF_SCI_PROTOCOL_E enSciProtocol, HI_U32 Frequency, HI_U32 Etu)
++{
++    CHECK_PORTID();
++
++    if (down_interruptible(&g_SciPara[enSciPort].SciSem))
++    {
++        return HI_FAILURE;
++    }
++
++    if (!g_SciPara[enSciPort].bSciEnable)
++    {
++        up(&g_SciPara[enSciPort].SciSem);
++        return HI_ERR_SCI_INVALID_OPT;
++    }
++
++    g_SciPara[enSciPort].SciAttr.enSciProtocol = enSciProtocol;
++    g_SciPara[enSciPort].SciAttr.Frequency = Frequency;
++
++    if (g_SciPara[enSciPort].SciState.enSciCrtState >= HI_UNF_SCI_STATUS_READY)
++    {
++        HI_BOOL bRepeat = (HI_UNF_SCI_PROTOCOL_T0 == enSciProtocol) ? HI_TRUE : HI_FALSE;
++
++        g_SciPara[enSciPort].SciState.enSciProtocol = enSciProtocol;
++        SCI_HAL_SetTxParityMode(enSciPort, bRepeat, SCI_PARITY_EVEN);
++        SCI_HAL_SetRxParityMode(enSciPort, bRepeat, SCI_PARITY_EVEN);
++
++        if (Etu)
++        {
++            g_SciPara[enSciPort].SciState.SciSetupPara.ClkRate = Etu;
++            g_SciPara[enSciPort].SciState.SciSetupPara.BitRate = 1;
++            SCI_CalcEtuBaud(enSciPort, Etu, 1);
++            g_SciPara[enSciPort].SciState.bSetExtBaudFlag = HI_TRUE;
++        }
++    }
++
++    up(&g_SciPara[enSciPort].SciSem);
++    return HI_SUCCESS;
++}
++
+ HI_S32 SCI_Suspend(HI_VOID)
+ {
+     HI_U32 index;
+diff -ruN a/source/msp/drv/sci/drv_sci_card.c b/source/msp/drv/sci/drv_sci_card.c
+--- a/source/msp/drv/sci/drv_sci_card.c	1970-01-01 00:00:00.000000000 +0000
++++ b/source/msp/drv/sci/drv_sci_card.c	2026-12-29 09:00:04.750371440 +0000
+@@ -0,0 +1,322 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * /dev/sci0: the smart card reader with the interface that softcams know from other receivers.
++ *
++ * read, write and poll carry the data of the card, first the ATR and after IOCTL_SET_ATR_READY the answers.
++ * The SDK takes protocol, guard time and timeouts from the ATR. After a PPS exchange the softcam sends the new
++ * parameters for the active card, so these must not reset it.
++ */
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/poll.h>
++#include <linux/sched.h>
++#include <linux/uaccess.h>
++
++#include "drv_sci.h"
++
++struct sci_parameters
++{
++    unsigned char T;
++    u32 fs;                 /* MHz */
++    u32 ETU;                /* clock cycles per bit */
++    u32 WWT;
++    u32 CWT;
++    u32 BWT;
++    u32 EGT;
++    u32 clock_stop_polarity;
++    unsigned char check;
++    unsigned char P;
++    unsigned char I;
++    unsigned char U;
++};
++
++#define IOCTL_SET_RESET             _IOW('s', 1, u32)
++#define IOCTL_SET_PARAMETERS        _IOW('s', 4, struct sci_parameters)
++#define IOCTL_GET_PARAMETERS        _IOW('s', 5, struct sci_parameters)
++#define IOCTL_GET_IS_CARD_PRESENT   _IOW('s', 8, u32)
++#define IOCTL_GET_IS_CARD_ACTIVATED _IOW('s', 9, u32)
++#define IOCTL_SET_DEACTIVATE        _IOW('s', 10, u32)
++#define IOCTL_SET_ATR_READY         _IOW('s', 11, u32)
++#define IOCTL_GET_ATR_STATUS        _IOW('s', 12, u32)
++
++#define PORT HI_UNF_SCI_PORT0
++
++static DEFINE_MUTEX(card_lock);
++static struct sci_parameters card_parameters;
++static unsigned int card_atr_read;      /* bytes of the ATR that were read */
++static bool card_atr_done;
++
++static unsigned int card_readable(void)
++{
++    ATR_BUF_S atr;
++
++    if (SCI_CardState(PORT) < HI_UNF_SCI_STATUS_READY)
++    {
++        return 0;
++    }
++
++    if (card_atr_done)
++    {
++        return SCI_Received(PORT);
++    }
++
++    if (SCI_GetSciAtrBuf(PORT, &atr) != HI_SUCCESS || atr.DataLen <= card_atr_read)
++    {
++        return 0;
++    }
++
++    return atr.DataLen - card_atr_read;
++}
++
++static ssize_t card_read(struct file *file, char __user *buffer, size_t count, loff_t *position)
++{
++    ssize_t result = 0;
++    unsigned int length;
++
++    if (!count)
++    {
++        return 0;
++    }
++
++    if (!(file->f_flags & O_NONBLOCK) &&
++        wait_event_interruptible_timeout(*SCI_WaitQueue(PORT), card_readable(), HZ) < 0)
++    {
++        return -ERESTARTSYS;
++    }
++
++    if (mutex_lock_interruptible(&card_lock))
++    {
++        return -ERESTARTSYS;
++    }
++
++    length = min_t(size_t, count, card_readable());
++
++    if (!length)
++    {
++        result = -EAGAIN;
++    }
++    else if (card_atr_done)
++    {
++        HI_U32 received = 0;
++
++        /* does not wait, since the data is there */
++        SCI_ReceiveData(PORT, (HI_U8 __force *)buffer, length, &received, 0);
++        result = received ? received : -EIO;
++    }
++    else
++    {
++        ATR_BUF_S atr;
++
++        if (SCI_GetSciAtrBuf(PORT, &atr) != HI_SUCCESS || atr.DataLen < card_atr_read + length)
++        {
++            result = -EIO;
++        }
++        else if (copy_to_user(buffer, atr.DataBuf + card_atr_read, length))
++        {
++            result = -EFAULT;
++        }
++        else
++        {
++            card_atr_read += length;
++            result = length;
++        }
++    }
++
++    mutex_unlock(&card_lock);
++    return result;
++}
++
++static ssize_t card_write(struct file *file, const char __user *buffer, size_t count, loff_t *position)
++{
++    HI_U32 sent = 0;
++
++    if (!count)
++    {
++        return 0;
++    }
++
++    if (mutex_lock_interruptible(&card_lock))
++    {
++        return -ERESTARTSYS;
++    }
++
++    if (SCI_CardState(PORT) >= HI_UNF_SCI_STATUS_READY)
++    {
++        card_atr_done = true;
++        SCI_SendData(PORT, (HI_U8 __force *)buffer, min_t(size_t, count, SCI_READ_BUF_LEN - 1), &sent, 2000);
++    }
++
++    mutex_unlock(&card_lock);
++    return sent ? sent : -EIO;
++}
++
++static unsigned int card_poll(struct file *file, poll_table *wait)
++{
++    unsigned int mask = 0;
++
++    poll_wait(file, SCI_WaitQueue(PORT), wait);
++
++    if (SCI_CardState(PORT) >= HI_UNF_SCI_STATUS_READY)
++    {
++        mask |= POLLOUT | POLLWRNORM;
++    }
++
++    if (card_readable())
++    {
++        mask |= POLLIN | POLLRDNORM;
++    }
++
++    return mask;
++}
++
++static int card_set_parameters(const struct sci_parameters *parameters)
++{
++    HI_UNF_SCI_PROTOCOL_E protocol;
++    HI_U32 frequency = 3570;
++
++    switch (parameters->T)
++    {
++        case 0:  protocol = HI_UNF_SCI_PROTOCOL_T0; break;
++        case 1:  protocol = HI_UNF_SCI_PROTOCOL_T1; break;
++        case 14: protocol = HI_UNF_SCI_PROTOCOL_T14; frequency = 6000; break;
++        default: return -EINVAL;
++    }
++
++    /* Softcams try other frequencies when a card does not answer. Larger values are dividers of other receivers. */
++    if (parameters->fs >= 4 && parameters->fs <= 6)
++    {
++        frequency = parameters->fs * 1000;
++    }
++
++    if (parameters->ETU > 4096)
++    {
++        return -EINVAL;
++    }
++
++    if (SCI_SetCardParameters(PORT, protocol, frequency, parameters->ETU) != HI_SUCCESS)
++    {
++        return -EIO;
++    }
++
++    card_parameters = *parameters;
++    return 0;
++}
++
++static long card_ioctl(struct file *file, unsigned int command, unsigned long argument)
++{
++    struct sci_parameters parameters;
++    HI_UNF_SCI_STATUS_E state;
++    long result = 0;
++    u32 value = 0;
++
++    if (mutex_lock_interruptible(&card_lock))
++    {
++        return -ERESTARTSYS;
++    }
++
++    state = SCI_CardState(PORT);
++
++    switch (command)
++    {
++        case IOCTL_SET_RESET:
++            card_atr_read = 0;
++            card_atr_done = false;
++            result = SCI_Reset(PORT, HI_FALSE) == HI_SUCCESS ? 0 : -EIO;
++            break;
++
++        case IOCTL_SET_PARAMETERS:
++            result = copy_from_user(&parameters, (void __user *)argument, sizeof(parameters)) ?
++                -EFAULT : card_set_parameters(&parameters);
++            break;
++
++        case IOCTL_GET_PARAMETERS:
++            result = copy_to_user((void __user *)argument, &card_parameters, sizeof(card_parameters)) ? -EFAULT : 0;
++            break;
++
++        case IOCTL_GET_IS_CARD_PRESENT:
++            value = state >= HI_UNF_SCI_STATUS_INACTIVECARD;
++            result = put_user(value, (u32 __user *)argument);
++            break;
++
++        case IOCTL_GET_IS_CARD_ACTIVATED:
++            value = state >= HI_UNF_SCI_STATUS_READY;
++            result = put_user(value, (u32 __user *)argument);
++            break;
++
++        /* not zero while the ATR is received */
++        case IOCTL_GET_ATR_STATUS:
++            value = state == HI_UNF_SCI_STATUS_WAITATR || state == HI_UNF_SCI_STATUS_READATR;
++            result = put_user(value, (u32 __user *)argument);
++            break;
++
++        case IOCTL_SET_ATR_READY:
++            card_atr_done = true;
++            break;
++
++        case IOCTL_SET_DEACTIVATE:
++            result = SCI_Deactive(PORT) == HI_SUCCESS ? 0 : -EIO;
++            break;
++
++        default:
++            result = -ENOTTY;
++            break;
++    }
++
++    mutex_unlock(&card_lock);
++    return result;
++}
++
++static int card_open(struct inode *inode, struct file *file)
++{
++    int result = SCI_CardOpen(file) == HI_SUCCESS ? 0 : -EIO;
++
++    if (!result)
++    {
++        mutex_lock(&card_lock);
++        if (!card_parameters.ETU)
++        {
++            card_parameters.fs = 3;
++            card_parameters.ETU = 372;
++        }
++        mutex_unlock(&card_lock);
++    }
++
++    return result;
++}
++
++static int card_release(struct inode *inode, struct file *file)
++{
++    SCI_CardRelease(file);
++    return 0;
++}
++
++static const struct file_operations card_operations =
++{
++    .owner = THIS_MODULE,
++    .open = card_open,
++    .release = card_release,
++    .read = card_read,
++    .write = card_write,
++    .poll = card_poll,
++    .unlocked_ioctl = card_ioctl,
++    .llseek = no_llseek,
++};
++
++static struct miscdevice card_device =
++{
++    .minor = MISC_DYNAMIC_MINOR,
++    .name = "sci0",
++    .fops = &card_operations,
++};
++
++int SCI_CardInit(void)
++{
++    BUILD_BUG_ON(sizeof(struct sci_parameters) != 36);
++    return misc_register(&card_device);
++}
++
++void SCI_CardExit(void)
++{
++    misc_deregister(&card_device);
++}
+diff -ruN a/source/msp/drv/sci/drv_sci.h b/source/msp/drv/sci/drv_sci.h
+--- a/source/msp/drv/sci/drv_sci.h	2026-12-29 08:41:41.015079319 +0000
++++ b/source/msp/drv/sci/drv_sci.h	2026-12-29 09:00:04.741371437 +0000
+@@ -228,6 +228,18 @@
+ HI_S32 SCI_SetBlockTimeout(HI_UNF_SCI_PORT_E enSciPort, HI_U32 BlockTimeouts);
+ HI_S32 SCI_SetTxretry(HI_UNF_SCI_PORT_E enSciPort, HI_U32 TxRetryTimes);
+ HI_S32 SCI_Suspend(HI_VOID);
++
++/* for drv_sci_card.c */
++struct file;
++HI_UNF_SCI_STATUS_E SCI_CardState(HI_UNF_SCI_PORT_E enSciPort);
++HI_U32 SCI_Received(HI_UNF_SCI_PORT_E enSciPort);
++wait_queue_head_t* SCI_WaitQueue(HI_UNF_SCI_PORT_E enSciPort);
++HI_S32 SCI_SetCardParameters(HI_UNF_SCI_PORT_E enSciPort, HI_UNF_SCI_PROTOCOL_E enSciProtocol, HI_U32 Frequency, HI_U32 Etu);
++HI_S32 SCI_CardOpen(struct file *pstFile);
++HI_VOID SCI_CardRelease(struct file *pstFile);
++int SCI_CardInit(void);
++void SCI_CardExit(void);
++
+ HI_S32 SCI_Resume(HI_VOID);
+ HI_S32 SCI_GetPortAttr(HI_UNF_SCI_PORT_E enSciPort, SCI_PORT_ATTR_S *pstPortAttr);
+ 
+diff -ruN a/source/msp/drv/sci/drv_sci_intf.c b/source/msp/drv/sci/drv_sci_intf.c
+--- a/source/msp/drv/sci/drv_sci_intf.c	2026-12-29 08:41:41.015079319 +0000
++++ b/source/msp/drv/sci/drv_sci_intf.c	2026-12-29 09:00:04.743371438 +0000
+@@ -884,14 +884,14 @@
+         return HI_FAILURE;
+     }
+ 
+-    if (1 == atomic_inc_return(&g_SciCount))
++    for (ii = 0; ii < HI_SCI_PORT_NUM; ii++)
+     {
+-        SCI_Init();
++        pSciDevState->bSci[ii] = HI_FALSE;
+     }
+ 
+-    for (ii = 0; ii < HI_SCI_PORT_NUM; ii++)
++    if (1 == atomic_inc_return(&g_SciCount))
+     {
+-        pSciDevState->bSci[ii] = HI_FALSE;
++        SCI_Init();
+     }
+ 
+     filp->private_data = pSciDevState;
+@@ -922,11 +922,12 @@
+             }
+         }
+     }
+-	
+-    SCI_DeInit();
+ 
++    /* the registers are used by the other open files as well */
+     if (atomic_dec_and_test(&g_SciCount))
+-    {}
++    {
++        SCI_DeInit();
++    }
+ 
+     HI_KFREE(HI_ID_SCI, filp->private_data);
+ 
+@@ -935,6 +936,48 @@
+     return HI_SUCCESS;
+ }
+ 
++/* Opens the port together with the file. Voltage and card detection are active low, all outputs push-pull: that is what
++ * the boards of the manufacturer use, and the pins are set by the boot loader. */
++HI_S32 SCI_CardOpen(struct file *pstFile)
++{
++    SCI_OPEN_S stOpen = {.enSciPort = HI_UNF_SCI_PORT0, .enSciProtocol = HI_UNF_SCI_PROTOCOL_T0, .Frequency = 3570};
++    HI_BOOL bFirst;
++    HI_S32 Ret;
++
++    Ret = SCI_DRV_Open(HI_NULL, pstFile);
++    if (Ret != HI_SUCCESS)
++    {
++        return Ret;
++    }
++
++    down(&g_SciMutex);
++    bFirst = !g_SciOpenNum[stOpen.enSciPort];
++    Ret = SCI_ExtOpen(&stOpen, (SCI_DEV_STATE_S *)pstFile->private_data);
++
++    if (HI_SUCCESS == Ret && bFirst)
++    {
++        (HI_VOID)SCI_ConfClkMode(stOpen.enSciPort, HI_UNF_SCI_MODE_CMOS);
++        (HI_VOID)SCI_ConfVccEnMode(stOpen.enSciPort, HI_UNF_SCI_MODE_CMOS);
++        (HI_VOID)SCI_ConfResetMode(stOpen.enSciPort, HI_UNF_SCI_MODE_CMOS);
++        (HI_VOID)SCI_ConfVcc(stOpen.enSciPort, HI_UNF_SCI_LEVEL_LOW);
++        (HI_VOID)SCI_ConfDetect(stOpen.enSciPort, HI_UNF_SCI_LEVEL_LOW);
++    }
++
++    up(&g_SciMutex);
++
++    if (Ret != HI_SUCCESS)
++    {
++        (HI_VOID)SCI_DRV_Close(HI_NULL, pstFile);
++    }
++
++    return Ret;
++}
++
++HI_VOID SCI_CardRelease(struct file *pstFile)
++{
++    (HI_VOID)SCI_DRV_Close(HI_NULL, pstFile);
++}
++
+ static long SCI_DRV_Ioctl(struct file *ffile, unsigned int cmd, unsigned long arg)
+ {
+     long Ret;
+@@ -1079,6 +1122,10 @@
+ #endif
+         g_SciOpenNum[ii] = 0;
+     }
++    if (SCI_CardInit())
++    {
++        HI_FATAL_SCI("register sci0 failed.\n");
++    }
+ #ifdef MODULE
+     HI_PRINT("Load hi_sci.ko success.   \t(%s)\n", VERSION_STRING);
+ #endif
+@@ -1087,6 +1134,7 @@
+ 
+ HI_VOID SCI_DRV_ModExit(HI_VOID)
+ {
++    SCI_CardExit();
+     HI_DRV_MODULE_UnRegister(HI_ID_SCI);
+ #if (1 == HI_PROC_SUPPORT)
+     HI_DRV_PROC_RemoveModule("sci0");
+diff -ruN a/source/msp/drv/sci/Makefile b/source/msp/drv/sci/Makefile
+--- a/source/msp/drv/sci/Makefile	2026-12-29 08:41:41.020079321 +0000
++++ b/source/msp/drv/sci/Makefile	2026-12-29 09:00:04.741371437 +0000
+@@ -33,7 +33,8 @@
+ 
+ $(MOD_NAME)-y   :=  drv_sci_intf.o  \
+                     drv_sci.o       \
+-                    hal_sci.o
++                    hal_sci.o       \
++                    drv_sci_card.o
+ 
+ BUILD_DIR := $(HI_OUT_DIR)/$(OBJ_NAME)/$(subst $(SDK_DIR)/,,$(CURDIR))
+ 

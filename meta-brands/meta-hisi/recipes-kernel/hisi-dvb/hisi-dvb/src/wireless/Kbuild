@@ -1,0 +1,2 @@
+# power of the Wi-Fi and Bluetooth chip
+obj-m += hisi-wireless.o

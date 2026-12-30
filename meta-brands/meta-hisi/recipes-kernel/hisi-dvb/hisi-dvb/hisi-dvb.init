@@ -1,0 +1,18 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          hisi-dvb
+# Required-Start:    hisi-msp
+# Default-Start:     2 3 4 5
+# Short-Description: Load the DVB interface, the remote control and the front panel
+### END INIT INFO
+case "$1" in
+    start)
+        # not without the SDK drivers, they may be switched off
+        grep -q '^hi_demux ' /proc/modules || exit 0
+        # demodulators and tuners first, hi-dvb attaches them
+        for module in si2166 av2017 avl6762 mxl608 hi-dvb hi_hdmicec hisi_encoder hisi-ir hisi-panel; do
+            modprobe "$module" || echo "hisi-dvb: $module failed"
+        done
+        ;;
+    *) echo "Usage: $0 start" ;;
+esac

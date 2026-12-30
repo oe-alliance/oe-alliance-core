@@ -1,0 +1,31 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          hisi-reader
+# Required-Start:    hisi-dvb
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Video and audio output
+### END INIT INFO
+case "$1" in
+    start)
+        # not without the drivers, they may be switched off
+        [ -c /dev/hidvb-reader ] || exit 0
+        # Start in the mode used last, so that the TV does not have to switch during the boot logo.
+        mode=$(cat /etc/videomode 2>/dev/null)
+        { [ -n "$mode" ] && /usr/bin/libreader "$mode"; } || /usr/bin/libreader 720P_50 ||
+            { echo "hisi-reader: not started"; exit 0; }
+        # The script ran in rcS already, but then there was no video output yet.
+        if [ ! -e /run/bootlogo.shown ] && [ -x /etc/init.d/bootlogo ]; then
+            : > /run/bootlogo.shown
+            /etc/init.d/bootlogo start
+        fi
+        ;;
+    stop)
+        # for the next start
+        pidof libreader >/dev/null && cat /proc/stb/video/videomode > /etc/videomode 2>/dev/null
+        killall libreader 2>/dev/null
+        # it gives the devices back, this takes up to 4 s
+        for i in $(seq 30); do pidof libreader >/dev/null || break; usleep 300000 2>/dev/null || sleep 1; done
+        ;;
+    *) echo "Usage: $0 start|stop" ;;
+esac
