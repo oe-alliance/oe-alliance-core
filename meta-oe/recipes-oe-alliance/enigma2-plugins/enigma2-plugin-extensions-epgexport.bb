@@ -1,8 +1,11 @@
-DESCRIPTION = "EPGExport Plugin"
-require conf/license/license-gplv2.inc
+DESCRIPTION = "Exports the EPG of the box as XMLTV files"
+HOMEPAGE = "https://github.com/oe-alliance-plugins/EPGExport"
+LICENSE = "GPL-3.0-or-later"
+LIC_FILES_CHKSUM = "file://../LICENSE.txt;md5=1ebbd3e34237af26da5dc08a4e440464"
+
 require conf/python/python3-compileall.inc
 
-RDEPENDS:${PN} = "python3-backports-lzma"
+RDEPENDS:${PN} = "python3-compression python3-twisted-web python3-xml"
 
 inherit gittag
 
