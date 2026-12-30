@@ -10,7 +10,7 @@ RDEPENDS:${PN} += "mmc-utils"
 PV = "17.1"
 SRCDATE = "20250528"
 SRCDATE_PR = "r0"
-PR:append = ".2"
+PR:append = ".3"
 
 S = "${UNPACKDIR}/platform-util-vuduo4kse"
 
