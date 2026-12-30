@@ -70,9 +70,10 @@ the SoC:
 
 The CPU is fast enough for 1080p25 and at its limit with H.264 1080i60, 4:2:2 and 10 bits. 4K is only possible in hardware.
 
-HDR10 and HLG go to the TV as HDR10 when its EDID has it, otherwise they are converted to SDR. The SDK has no output of
-HLG, and Dolby Vision is locked by a fuse of the SoC. The encoder makes up to two H.264 streams at the same time for
-transcoding, at most 1920x1088.
+HDR10 and HLG work, also in 2160p50 and with HLG in the PiP window. A TV with HDR gets both as HDR10, the display driver
+converts HLG for that. For a TV without HDR it converts both to SDR. Dolby Vision is locked by a fuse of the SoC.
+
+The encoder makes up to two H.264 streams at the same time for transcoding, at most 1920x1088.
 
 ### Sound
 
