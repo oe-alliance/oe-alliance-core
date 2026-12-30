@@ -22,8 +22,8 @@ DVBMEDIASINK_PATCHES = " \
 SRC_URI:append:openbh = " ${DVBMEDIASINK_PATCHES}"
 SRC_URI:append:openvix = " ${DVBMEDIASINK_PATCHES}"
 
-PR:append:openbh = ".6"
-PR:append:openvix = ".6"
+PR:append:openbh = ".7"
+PR:append:openvix = ".7"
 
 inherit gitpkgv
 

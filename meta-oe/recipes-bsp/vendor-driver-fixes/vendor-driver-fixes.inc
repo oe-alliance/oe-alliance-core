@@ -11,7 +11,7 @@ SRC_URI += " \
     file://patch_nexus_hlg.py \
     file://patch_nexus_truehd.py \
     file://patch_dvb_bcm7444_gamma.py \
-    file://patch_dvb_bcm7444_audio.py \
+    file://patch_dvb_vuplus4k_audio.py \
     file://patch_dvb_video_window.py \
     file://patch_dvb_recpump.py \
 "
@@ -34,7 +34,7 @@ vendor_driver_apply_patch() {
             refused=3
             set -- -o "$patch_copy"
             ;;
-        patch_dvb_bcm7444_audio.py|patch_nexus_truehd.py) refused=3 ;;
+        patch_dvb_vuplus4k_audio.py|patch_nexus_truehd.py) refused=3 ;;
         *) refused=2 ;;
     esac
     if ${PYTHON} "${UNPACKDIR}/$patch_script" "$patch_copy" "$@"; then
@@ -99,7 +99,7 @@ do_install:append() {
             bbnote "Vendor driver hash before fixes (${PN})"
             sha256sum "$driver_file"
             vendor_driver_apply_patch patch_dvb_bcm7444_gamma.py "$driver_file"
-            vendor_driver_apply_patch patch_dvb_bcm7444_audio.py "$driver_file" --machine "${MACHINE}"
+            vendor_driver_apply_patch patch_dvb_vuplus4k_audio.py "$driver_file" --machine "${MACHINE}"
             vendor_driver_apply_patch patch_dvb_video_window.py "$driver_file"
             vendor_driver_apply_patch patch_dvb_recpump.py "$driver_file"
             bbnote "Vendor driver hash after fixes (${PN})"
@@ -113,6 +113,7 @@ do_install:append() {
             sha256sum "$driver_file"
             vendor_driver_apply_patch patch_dvb_video_window.py "$driver_file"
             vendor_driver_apply_patch patch_dvb_recpump.py "$driver_file"
+            vendor_driver_apply_patch patch_dvb_vuplus4k_audio.py "$driver_file" --machine "${MACHINE}"
             bbnote "Vendor driver hash after fixes (${PN})"
             sha256sum "$driver_file"
             ;;

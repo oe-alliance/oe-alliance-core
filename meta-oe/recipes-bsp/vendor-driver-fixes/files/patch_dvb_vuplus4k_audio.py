@@ -1,27 +1,33 @@
 #!/usr/bin/env python3
 """
-patch_dvb_bcm7444_audio.py - DD+ and DTS-HD audio fixes for the Vu+ Ultimo 4K
-and Vu+ Duo 4K SE dvb-bcm7444.ko (20250706.r2 driver build).
+patch_dvb_vuplus4k_audio.py - audio fixes for the dvb-bcm*.ko of the Vu+ 4K
+receivers with the DVB proxy driver.
 
-Runs after patch_dvb_bcm7444_gamma.py (HDR) and before
-patch_dvb_video_window.py.  The r2 drivers already send DD+ to the 4x
-compressed HDMI connector; this adds three fixes on top.
+  Solo 4K, Uno 4K, Uno 4K SE, Zero 4K, Duo 4K:  DTS-HD passthrough
+  Ultimo 4K, Duo 4K SE:                         DTS-HD passthrough, DD+ reconnect,
+                                                audio output timebase
 
 DTS-HD passthrough
-  The driver has a DTS-HD mode (AUDIO_SET_BYPASS_MODE 16, codec 13) next to
+  The drivers have a DTS-HD mode (AUDIO_SET_BYPASS_MODE 16, codec 13) next to
   plain DTS (mode 2, codec 9).  This makes that mode usable from the media
   player, which has to ask for it for streams that carry DTS-HD; plain DTS
   stays plain DTS:
     * bcm7335_hdmi_audio_change gives DTS-HD the 16x compressed HDMI
       connector when the receiver supports DTS-HD (or EDID checking is
       bypassed) and the plain compressed one when it does not, so that such
-      a receiver still gets the DTS core; DD+ keeps the 4x connector,
+      a receiver still gets the DTS core.  The drivers chose by a byte of the
+      basic EDID data that says nothing about DTS-HD,
     * brcm_can_hdmi_passthrough allows DTS-HD passthrough when the receiver
       supports DTS or DTS-HD, as it always did for plain DTS.  Without this a
       DTS-only receiver would get no sound from a DTS-HD stream: these
       drivers have no DTS decoder to fall back on.
+  The code is placed in two ways.  In the first five drivers it takes the
+  place of the old choice and of the debug message before it.  In the r2
+  drivers of the Ultimo 4K and Duo 4K SE DD+ comes through the same place, for
+  its 4x connector, and the DD+ reconnect below starts from there: the code is
+  in unused space behind the HDR fix.
 
-DD+ reconnect
+DD+ reconnect (Ultimo 4K, Duo 4K SE)
   DD+ passthrough on the 4x connector stays silent when a channel starts
   before its audio can be decoded: at boot, and on encrypted channels, whose
   audio is still scrambled when the decoders start.  When DD+ is routed to
@@ -33,7 +39,7 @@ DD+ reconnect
   redone during playback.  The code replaces the unused
   BDBG_P_RegisterInstance.
 
-Audio output timebase
+Audio output timebase (Ultimo 4K, Duo 4K SE)
   The driver leaves the HDMI and S/PDIF audio outputs on their default
   timebase 0, which follows the live stream's PCR, while the decoders' STC
   runs on timebase 1, which is free-running.  The two clocks differ by some
@@ -48,17 +54,22 @@ Audio output timebase
   with timebase 1 it is silent.  The code goes into unused space just before
   BDBG_P_RegisterInstance.
 
-Only known driver files are touched.  The input must be the r2 driver with
-the gamma fix, matching the md5 in MACHINES byte for byte, every site is
+Ultimo 4K and Duo 4K SE: only known driver files are touched.  The input must
+be the 20250706.r2 driver with the gamma fix (patch_dvb_bcm7444_gamma.py) and
+nothing else, matching the md5 in MACHINES byte for byte, every site is
 checked before it is changed, and the result must match the expected md5
-before anything is written. An unknown driver build is left unchanged.
-Wrong-machine and verification failures still stop the build.
+before anything is written.  Wrong-machine and verification failures stop the
+build.
+The others: a newer driver is patched too, as long as all of the code around
+the changes is as expected.
+An unknown driver build is left unchanged.
 
-usage: patch_dvb_bcm7444_audio.py [--machine MACHINE] [--check] INPUT [OUTPUT]
+usage: patch_dvb_vuplus4k_audio.py [--machine MACHINE] [--check] INPUT [OUTPUT]
 
-  INPUT      the dvb-bcm7444.ko to patch
+  INPUT      the dvb-bcm*.ko to patch
   OUTPUT     write the result here; without it INPUT is patched in place
-  --machine  refuse the file unless it is the driver for this MACHINE
+  --machine  the MACHINE of the image: an Ultimo 4K or Duo 4K SE driver is refused
+             for any other
   --check    say what would happen, change nothing
 
 exit codes: 0 success, 1 verification failure, 2 usage or I/O error, 3 unknown build
@@ -71,7 +82,7 @@ import struct
 import sys
 import tempfile
 
-# Per machine: the md5 of the r2 driver after patch_dvb_bcm7444_gamma.py, the
+# Ultimo 4K, Duo 4K SE: the md5 of the r2 driver after patch_dvb_bcm7444_gamma.py, the
 # md5 of the result, and where things are.
 MACHINES = (
     dict(
@@ -132,7 +143,7 @@ class Elf:
             st_name, st_value, st_size, st_info, st_other, st_shndx = struct.unpack_from(
                 "<IIIBBH", data, sym["offset"] + i * 16)
             end = data.index(b"\0", strtab + st_name)
-            self.syms.append(dict(name=data[strtab + st_name:end].decode(), value=st_value,
+            self.syms.append(dict(name=data[strtab + st_name:end].decode(), value=st_value, size=st_size,
                                   type=st_info & 15, shndx=st_shndx))
 
     def u32(self, sec, addr):
@@ -160,12 +171,123 @@ class Elf:
         return [i for i, s in enumerate(self.syms)
                 if s["name"] == name and (shndx is None or s["shndx"] == shndx)]
 
+    def func(self, name, size=None):
+        """(symbol index, address) of a function in .text."""
+        hits = [i for i in self.sym_named(name, self.sec[".text"]["index"]) if self.syms[i]["type"] == 2]
+        need(len(hits) == 1, name + " not found")
+        need(size is None or self.syms[hits[0]]["size"] == size, "%s is not of %s bytes" % (name, size))
+        return hits[0], self.syms[hits[0]]["value"]
+
 
 def branch(cond, src, dst):
     return (cond << 28) | (0xa << 24) | (((dst - src - 8) >> 2) & 0xffffff)
 
 
+# DTS-HD on the Solo 4K, Uno 4K, Uno 4K SE, Zero 4K and Duo 4K.
+# bcm7335_hdmi_audio_change, from the passthrough test to the call that gets the connector:
+# (offset, word, mask, call).  sp + 60 is NEXUS_HdmiOutputStatus.
+DTS_CHANGE_SIZE = 692
+DTS_SITE = (
+    (0x98, 0xe28d103c, 0xffffffff, None),                           # add   r1, sp, #60
+    (0x9c, 0xebfffffe, 0xffffffff, "brcm_can_hdmi_passthrough"),
+    (0xa0, 0xe2505000, 0xffffffff, None),                           # subs  r5, r0, #0
+    (0xa4, 0x0a000020, 0xffffffff, None),                           # beq   decoded audio
+    (0xa8, 0xe5945000, 0xfffff000, None),                           # ldr   r5, [r4, #codec]
+    (0xac, 0xe355000d, 0xffffffff, None),                           # cmp   r5, #13
+    (0xb0, 0x13550023, 0xffffffff, None),                           # cmpne r5, #35
+    (0xb4, 0x03a05001, 0xffffffff, None),
+    (0xb8, 0x13a05000, 0xffffffff, None),
+    (0xbc, 0x1a000016, 0xffffffff, None),                           # bne   plain connector
+    (0xc0, 0xe28d1004, 0xffffffff, None),
+    (0xc4, 0xe1a00008, 0xffffffff, None),
+    (0xc8, 0xebfffffe, 0xffffffff, "NEXUS_HdmiOutput_GetBasicEdidData"),
+)
+DTS_NEXT = (
+    (0xf0, 0xebfffffe, 0xffffffff, "NEXUS_AudioDecoder_GetConnector"),
+    (0xf4, 0xe2509000, 0xffffffff, None),                           # subs  r9, r0, #0
+    (0xf8, 0x1a000005, 0xffffffff, None),                           # bne   done
+)
+# 0xcc .. 0xec as the compilers of the vendor ordered them; None: ldr r0, [r4, #decoder]
+DTS_OLD_ADDR = 0xcc
+DTS_OLD = (
+    # (codec), byte, message, printk, byte, decoder, choice
+    (None, 0xe5dd2011, 0xe59f01cc, 0xebfffffe, 0xe5dd3011, None, 0xe3530002, 0x83a01004, 0x93a01003),
+    (None, 0xe59f01d0, 0xe5dd2011, 0xebfffffe, None, 0xe5dd3011, 0xe3530002, 0x83a01004, 0x93a01003),
+)
+DTS_PRINTK = 0xd8
+NOP = 0xe1a00000
+
+
+def dts_new_code(load_decoder):
+    return (0xebfffffe,                                             # bl    proc_get_hdmi_bypass_edid
+            0xe3a01004,                                             # mov   r1, #4        16x: DTS-HD
+            0xe3500000,                                             # cmp   r0, #0
+            0x05dd32c1,                                             # ldrbeq r3, [sp, #705]
+            0x03530000,                                             # cmpeq r3, #0
+            0x03a01002,                                             # moveq r1, #2        1x: core only
+            load_decoder,                                           # ldr   r0, [r4, #decoder]
+            NOP, NOP)
+# sp + 705: audioCodecSupported[13] of the status, the array is at 632
+
+# brcm_can_hdmi_passthrough: the test is found by its two compares
+CAN_SIZE = 160
+CAN_OLD, CAN_NEW, CAN_NEXT = 0xe350001a, 0xe350000d, 0x13500009     # cmp r0, #26 / #13; cmpne r0, #9
+
+
+def dts_expect(elf, rels, base, table):
+    for off, word, mask, call in table:
+        have = rels.get(base + off)
+        name = elf.syms[have[0]]["name"] if have and have[1] == R_ARM_CALL else have
+        need(elf.u32(".text", base + off) & mask == word and name == call,
+             "bcm7335_hdmi_audio_change+0x%x is not as expected" % off)
+
+
+def apply_dts_in_place(elf):
+    """DTS-HD where only DTS-HD uses the choice between 16x and 4x.  False: it is there already."""
+    can = elf.func("brcm_can_hdmi_passthrough", CAN_SIZE)[1]
+    base = elf.func("bcm7335_hdmi_audio_change", DTS_CHANGE_SIZE)[1]
+    rels = {}
+    for off, info, i in elf.rels(".rel.text"):
+        if base <= off < base + DTS_CHANGE_SIZE:
+            need(off not in rels, "unexpected relocation at .text+0x%x" % off)
+            rels[off] = (info >> 8, info & 0xff, i)
+
+    tests = [a for a in range(can, can + CAN_SIZE - 4, 4)
+             if elf.u32(".text", a) in (CAN_OLD, CAN_NEW) and elf.u32(".text", a + 4) == CAN_NEXT]
+    need(len(tests) == 1, "the test for DTS in brcm_can_hdmi_passthrough is not as expected")
+    dts_expect(elf, rels, base, DTS_SITE)
+    dts_expect(elf, rels, base, DTS_NEXT)
+    # further down the function loads the same decoder for the plain connector
+    plain = elf.u32(".text", base + 0x11c)
+    need(plain & 0xfffff000 == 0xe5940000 and elf.u32(".text", base + 0x104) == plain,
+         "the decoder in bcm7335_hdmi_audio_change is not where it was")
+
+    first = base + DTS_OLD_ADDR
+    have = tuple(elf.u32(".text", first + 4 * i) for i in range(9))
+    calls = {off - base: (elf.syms[rel[0]]["name"], rel[1]) for off, rel in rels.items()
+             if first <= off < first + 36}
+    choice = have == dts_new_code(plain) and \
+        calls == {DTS_OLD_ADDR: ("proc_get_hdmi_bypass_edid", R_ARM_CALL)}
+    test = elf.u32(".text", tests[0]) == CAN_NEW
+    if choice and test:
+        return False
+    need(not choice and not test, "DTS-HD is patched in part")
+
+    load_codec = elf.u32(".text", base + 0xa8) & 0xfff | 0xe5941000    # ldr r1, [r4, #codec]
+    known = [tuple(plain if w is None else w for w in (load_codec,) + old[1:]) for old in DTS_OLD]
+    need(have in known, "the connector choice in bcm7335_hdmi_audio_change is not as expected")
+    need(calls == {DTS_PRINTK: ("printk", R_ARM_CALL)}, "the message in bcm7335_hdmi_audio_change is not as expected")
+
+    elf.p32(".text", tests[0], CAN_NEW)
+    for i, word in enumerate(dts_new_code(plain)):
+        elf.p32(".text", first + 4 * i, word)
+    # the relocation of the message becomes the one of the new call
+    elf.set_rel(".rel.text", rels[base + DTS_PRINTK][2], first, elf.func("proc_get_hdmi_bypass_edid")[0], R_ARM_CALL)
+    return True
+
+
 def apply_dts(elf, m):
+    """DTS-HD on the Ultimo 4K and Duo 4K SE, where DD+ uses the choice too."""
     t = m["dts"]
     AL, EQ, NE = 0xe, 0x0, 0x1
     cave = t["cave"]
@@ -347,13 +469,13 @@ def apply_otb(elf, m):
 
 
 def say(text):
-    print("patch_dvb_bcm7444_audio: " + text)
+    print("patch_dvb_vuplus4k_audio: " + text)
     sys.stdout.flush()
 
 
 def fail(text, code=1):
     sys.stdout.flush()
-    print("patch_dvb_bcm7444_audio: ERROR: " + text, file=sys.stderr)
+    print("patch_dvb_vuplus4k_audio: ERROR: " + text, file=sys.stderr)
     sys.exit(code)
 
 
@@ -374,13 +496,35 @@ def write_atomic(path, data, mode_from):
 STEPS = (("DTS-HD", apply_dts), ("DD+ reconnect", apply_dpr), ("audio output timebase", apply_otb))
 
 
+def patch_in_place(args, data):
+    """A driver that is not in MACHINES: DTS-HD alone, if its code is as expected."""
+    if args.machine in [m["name"] for m in MACHINES]:
+        say("Unknown driver %s (md5 %s). Expected the %s driver after the gamma fix." % (
+            args.input, hashlib.md5(data).hexdigest(), args.machine))
+        return 3
+    try:
+        changed = apply_dts_in_place(Elf(data))
+        need(not changed or not apply_dts_in_place(Elf(data)), "the result is not as expected")
+    except (Refused, struct.error, ValueError, IndexError, KeyError) as e:
+        say("%s: %s - NOT patching" % (args.input, e))
+        return 3
+    if args.check:
+        say("%s: %s" % (args.input, "would get: DTS-HD" if changed else "already has the fix"))
+        return 0
+    if changed or args.output:
+        write_atomic(args.output or args.input, data, args.input)
+    say("%s: %s, sha256 %s" % (args.input, "applied: DTS-HD" if changed else "already has the fix",
+                               hashlib.sha256(data).hexdigest()))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(
-        description="Apply the DTS-HD, DD+ reconnect and audio output timebase fixes to the "
-                    "Vu+ Ultimo 4K or Duo 4K SE dvb-bcm7444.ko (after the gamma fix).")
-    ap.add_argument("input", help="dvb-bcm7444.ko to patch")
+        description="Apply the audio fixes to the dvb-bcm*.ko of a Vu+ 4K receiver "
+                    "(Ultimo 4K and Duo 4K SE: after the gamma fix).")
+    ap.add_argument("input", help="dvb-bcm*.ko to patch")
     ap.add_argument("output", nargs="?", help="write the result here instead of patching in place")
-    ap.add_argument("--machine", help="refuse the file unless it is this MACHINE's driver")
+    ap.add_argument("--machine", help="MACHINE of the image")
     ap.add_argument("--check", action="store_true", help="say what would happen, change nothing")
     args = ap.parse_args()
 
@@ -395,9 +539,7 @@ def main():
         if md5 in (m["input"], m["result"]):
             break
     else:
-        known = "\n".join("    %s  %s (r2 + gamma fix)" % (m["input"], m["name"]) for m in MACHINES)
-        say(f"Unknown driver {args.input} (md5 {md5}). Expected a supported driver after the gamma fix.\n{known}")
-        return 3
+        return patch_in_place(args, data)
 
     what = "%s dvb-bcm7444.ko" % m["name"]
     if args.machine and args.machine != m["name"]:
