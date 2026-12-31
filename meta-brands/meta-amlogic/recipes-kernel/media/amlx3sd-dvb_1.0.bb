@@ -1,6 +1,6 @@
 SUMMARY = "Tuner drivers for S905X3 boxes with an internal DVB frontend (e.g. Mecool K5)"
 DESCRIPTION = "Builds dvb_meson.ko (AVL6862/AVL6762, R848, R912, MxL603/608, AV201x, \
-M88RS6060, CXD2878, MxL248 and more) from gtx-dvb-frontends. The module plugs into the \
+M88RS6060, CXD2878, MxL248, GX1137 and more) from gtx-dvb-frontends. The module plugs into the \
 built-in aml_dvb_extern driver and is loaded only on boxes whose device tree \
 enables dvb-extern. Boxes without a tuner (e.g. Mecool KM1) never load it."
 LICENSE = "GPL-2.0-or-later"
@@ -10,8 +10,14 @@ COMPATIBLE_MACHINE = "^amlsd$"
 SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH} \
     file://0001-aml_dvb_extern_wrappers-add-the-mxl248.patch \
     file://0002-aml_dvb_extern_wrappers-attach-the-m88rs6060.patch \
+    file://0003-aml_dvb_extern_wrappers-attach-the-gx1137.patch \
     file://mxl248.c \
     file://mxl248.h \
+    file://gx1137_core.c \
+    file://gx1137_init.h \
+    file://gx1137.h \
+    file://a3500c.c \
+    file://a3500c.h \
     file://Kbuild.amlx3sd \
     file://82-amlx3sd-dvb.rules \
     file://amlx3sd-dvb.conf \
@@ -19,7 +25,7 @@ SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=h
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
-PR = "r2"
+PR = "r3"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 inherit gitpkgv module
@@ -28,6 +34,8 @@ inherit gitpkgv module
 do_configure:prepend() {
     install -m 0644 ${UNPACKDIR}/Kbuild.amlx3sd ${S}/Kbuild
     install -m 0644 ${UNPACKDIR}/mxl248.c ${UNPACKDIR}/mxl248.h ${S}/
+    install -m 0644 ${UNPACKDIR}/gx1137_core.c ${UNPACKDIR}/gx1137_init.h ${UNPACKDIR}/gx1137.h \
+        ${UNPACKDIR}/a3500c.c ${UNPACKDIR}/a3500c.h ${S}/
 }
 
 MAKE_TARGETS = "modules"

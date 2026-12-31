@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 21:30:00 +0100
+Subject: [PATCH] aml_dvb_extern_wrappers: attach the NationalChip GX1137
+
+Satellite tuner of S905X5M boxes such as the Gazal Special One Forever, with an A3500C in front.
+The drivers are gx1137_core.c and a3500c.c.
+
+Upstream-Status: Pending
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+diff --git a/aml_dvb_extern_wrappers.c b/aml_dvb_extern_wrappers.c
+index 604e63f..1dfaf71 100644
+--- a/aml_dvb_extern_wrappers.c
++++ b/aml_dvb_extern_wrappers.c
+@@ -30,6 +30,8 @@
+ #include "cxd2878.h"
+ #include "m88tc6800.h"
+ #include "mxl248.h"
++#include "a3500c.h"
++#include "gx1137.h"
+ 
+ static void aml_dvb_extern_reset(const struct gpio_config *reset)
+ {
+@@ -338,6 +340,33 @@ static struct dvb_frontend *aml_mxl248_attach(const struct demod_config *cfg)
+ 	return mxl248_attach(&mxl248cfg, cfg->i2c_adap);
+ }
+ 
++/*
++ * The kernel has no name for the GX1137, its boards take the "dummy" demodulator, and none for
++ * its tuner, the A3500C. The chip is asked for its number: another box with a dummy loses
++ * nothing.
++ */
++static struct dvb_frontend *aml_gx1137_attach(const struct demod_config *cfg)
++{
++	struct gx1137_config gx1137cfg = {
++		.i2c_address = cfg->i2c_addr >> 1,	/* 8 bit in the device tree */
++	};
++	struct dvb_frontend *fe;
++
++	if (!cfg->i2c_adap)
++		return NULL;
++	aml_dvb_extern_reset(&cfg->reset);
++	fe = gx1137_attach(&gx1137cfg, cfg->i2c_adap);
++	if (!fe)
++		return NULL;
++	if (a3500c_attach(fe, cfg->i2c_adap, A3500C_ADDRESS) && !gx1137_start(fe))
++		return fe;
++	pr_err("GX1137: failed to attach the tuner or to start\n");
++	if (fe->ops.tuner_ops.release)
++		fe->ops.tuner_ops.release(fe);
++	fe->ops.release(fe);
++	return NULL;
++}
++
+ static int __init aml_dvb_extern_wrappers_init(void)
+ {
+ 	int m88rs6060_i2c_register(void);
+@@ -357,6 +386,7 @@ static int __init aml_dvb_extern_wrappers_init(void)
+ 	demod_attach_register_cb(AM_DTV_DEMOD_AVL6221C, aml_avl6221c_attach);
+ 	demod_attach_register_cb(AM_DTV_DEMOD_CXD2878, aml_cxd2878_attach);
+ 	demod_attach_register_cb(AM_DTV_DEMOD_MXL248, aml_mxl248_attach);
++	demod_attach_register_cb(AM_DTV_DEMOD_DUMMY, aml_gx1137_attach);
+ 	return 0;
+ }
+ 
