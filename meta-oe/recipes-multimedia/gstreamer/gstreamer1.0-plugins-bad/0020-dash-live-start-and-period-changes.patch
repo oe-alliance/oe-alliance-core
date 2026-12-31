@@ -1,0 +1,611 @@
+From: OE-Alliance
+Subject: [PATCH] dash: start live streams at once and play through periods
+
+Start: the start of a live stream is the current time minus the
+presentation delay. When the newest fragment of the manifest is older,
+playback only started once a new manifest listed another one, and when
+the position was in the newest one it ran dry. Start at least 5 s before
+the end of the listed fragments, and in a period that has them.
+
+Periods without a start and duration all started at 0, so everything in
+the second one was dropped as being before the segment. Take the end of
+the listed fragments as the end of a live period, and keep the start when
+the periods before it are gone from an updated manifest. Limit seeks to
+the listed fragments when their times do not follow the clock.
+
+The time of the first fragment had the period start twice when playback
+started in a later period, so buffers got wrong timestamps. When several
+periods have no duration take the last one that has started, and the next
+one with fragments when there is none before it.
+
+Period changes:
+- a manifest update while the streams of the next period are prepared
+  updated the finished ones, and left the new ones with freed memory
+- the period start was added twice to the position in the update
+- a period that is only announced is not a next period yet, and streams
+  waiting for an update now notice when it gets fragments
+- advance as well when the last stream to finish was a not-linked one
+
+Upstream-Status: Pending
+
+---
+--- a/ext/dash/gstdashdemux.c
++++ b/ext/dash/gstdashdemux.c
+@@ -339,6 +339,11 @@ enum
+ #define DEFAULT_MAX_VIDEO_FRAMERATE_D     1
+ #define DEFAULT_PRESENTATION_DELAY     "10s"    /* 10s */
+ 
++/* A manifest can be (almost) as far behind the clock as the presentation delay,
++ * or further. The start is at least this far before the end of its newest
++ * fragment */
++#define LIVE_EDGE_DISTANCE          (5 * GST_SECOND)
++
+ /* Clock drift compensation for live streams */
+ #define SLOW_CLOCK_UPDATE_INTERVAL  (1000000 * 30 * 60) /* 30 minutes */
+ #define FAST_CLOCK_UPDATE_INTERVAL  (1000000 * 30)      /* 30 seconds */
+@@ -475,6 +480,7 @@ gst_dash_demux_get_live_seek_range (GstAdaptiveDemux * demux, gint64 * start,
+   GDateTime *mstart;
+   GTimeSpan stream_now;
+   GstClockTime seg_duration;
++  GstClockTime first, end;
+ 
+   if (self->client->mpd_root_node->availabilityStartTime == NULL)
+     return FALSE;
+@@ -513,6 +519,14 @@ gst_dash_demux_get_live_seek_range (GstAdaptiveDemux * demux, gint64 * start,
+      time.
+    */
+   *stop -= seg_duration;
++
++  /* The times of the fragments do not follow the clock when the manifest does
++   * not say when a period started. Only the listed ones can be played then */
++  if (gst_mpd_client_get_listed_range (self->client, &first, &end)
++      && (*start >= (gint64) end || *stop < (gint64) first)) {
++    *start = first;
++    *stop = end;
++  }
+   return TRUE;
+ }
+ 
+@@ -1054,6 +1068,11 @@ gst_dash_demux_setup_streams (GstAdaptiveDemux * demux)
+     }
+   }
+ 
++  if (gst_mpd_client_is_live (dashdemux->client))
++    period_idx =
++        gst_mpd_client_get_playable_period_index (dashdemux->client,
++        period_idx, LIVE_EDGE_DISTANCE);
++
+   if (!gst_mpd_client_set_period_index (dashdemux->client, period_idx) ||
+       !gst_dash_demux_setup_all_streams (dashdemux)) {
+     ret = FALSE;
+@@ -1070,6 +1089,13 @@ gst_dash_demux_setup_streams (GstAdaptiveDemux * demux)
+     gnow = gst_date_time_to_g_date_time (now);
+     gst_mpd_client_seek_to_time (dashdemux->client, gnow);
+     g_date_time_unref (gnow);
++
++    if (gst_mpd_client_seek_before_live_edge (dashdemux->client,
++            LIVE_EDGE_DISTANCE))
++      GST_DEBUG_OBJECT (demux,
++          "The start position is too close to the newest fragment, starting %"
++          GST_TIME_FORMAT " before its end",
++          GST_TIME_ARGS (LIVE_EDGE_DISTANCE));
+   } else {
+     GST_DEBUG_OBJECT (demux, "Seeking to first segment for on-demand stream ");
+ 
+@@ -1465,6 +1491,15 @@ gst_dash_demux_stream_update_fragment_info (GstAdaptiveDemuxStream * stream)
+       dashstream->current_fragment_timestamp = fragment.timestamp;
+       dashstream->current_fragment_duration = stream->fragment.duration =
+           fragment.duration;
++      /* Listed fragments have absolute times, the base class expects them
++       * relative to the period start */
++      if (dashstream->active_stream && dashstream->active_stream->segments) {
++        GstClockTime period_start =
++            gst_mpd_client_get_period_start_time (dashdemux->client);
++
++        stream->fragment.timestamp = fragment.timestamp > period_start ?
++            fragment.timestamp - period_start : 0;
++      }
+       if (stream->demux->segment.rate < 0.0)
+         dashstream->actual_position += fragment.duration;
+       stream->fragment.range_start =
+@@ -2443,7 +2478,8 @@ gst_dash_demux_seek (GstAdaptiveDemux * demux, GstEvent * seek)
+         current_period, GST_TIME_ARGS (current_pos),
+         GST_TIME_ARGS (period->duration), GST_TIME_ARGS (target_pos));
+     if (current_pos <= target_pos
+-        && target_pos <= current_pos + period->duration) {
++        && (!GST_CLOCK_TIME_IS_VALID (period->duration)
++            || target_pos <= current_pos + period->duration)) {
+       break;
+     }
+   }
+@@ -2554,6 +2590,9 @@ gst_dash_demux_update_manifest_data (GstAdaptiveDemux * demux,
+       }
+     }
+ 
++    gst_mpd_client_keep_period_start (new_client,
++        gst_mpd_client_get_period_start_time (dashdemux->client));
++
+     if (!gst_dash_demux_setup_mpdparser_streams (dashdemux, new_client)) {
+       GST_ERROR_OBJECT (demux, "Failed to setup streams on manifest " "update");
+       gst_mpd_client_free (new_client);
+@@ -2561,15 +2600,12 @@ gst_dash_demux_update_manifest_data (GstAdaptiveDemux * demux,
+       return GST_FLOW_ERROR;
+     }
+ 
+-    /* If no pads have been exposed yet, need to use those */
+-    streams = NULL;
+-    if (demux->streams == NULL) {
+-      if (demux->prepared_streams) {
+-        streams = demux->prepared_streams;
+-      }
+-    } else {
++    /* If the pads of the current period have not been exposed yet, need to
++     * use those. The exposed ones are of the period before, and done */
++    if (demux->prepared_streams)
++      streams = demux->prepared_streams;
++    else
+       streams = demux->streams;
+-    }
+ 
+     /* update the streams to preserve the current representation if there is one,
+      * and to play from the next segment */
+@@ -2632,10 +2668,12 @@ gst_dash_demux_update_manifest_data (GstAdaptiveDemux * demux,
+          * usually on the order of nanoseconds so it should be enough.
+          */
+ 
+-        /* _get_next_fragment_timestamp() returned relative timestamp to
+-         * corresponding period start, but _client_stream_seek expects absolute
+-         * MPD time. */
+-        ts += gst_mpd_client_get_period_start_time (dashdemux->client);
++        /* Without a list of fragments, _get_next_fragment_timestamp()
++         * returned relative timestamp to corresponding period start, but
++         * _client_stream_seek expects absolute MPD time. Listed fragments
++         * have absolute times. */
++        if (!demux_stream->active_stream->segments)
++          ts += gst_mpd_client_get_period_start_time (dashdemux->client);
+ 
+         GST_DEBUG_OBJECT (GST_ADAPTIVE_DEMUX_STREAM_PAD (demux_stream),
+             "Current position: %" GST_TIME_FORMAT ", updating to %"
+--- a/ext/dash/gstmpdclient.c
++++ b/ext/dash/gstmpdclient.c
+@@ -1221,6 +1221,130 @@ gst_mpd_client_fetch_external_periods (GstMPDClient * client,
+   return new_periods;
+ }
+ 
++/* Gets the range of the fragments a Period lists, from the start of the Period.
++ * Returns FALSE when there is nothing to play in it (yet). The range is
++ * GST_CLOCK_TIME_NONE when the fragments are not listed one by one. */
++static gboolean
++gst_mpd_client_get_period_range (GstMPDPeriodNode * period,
++    GstClockTime * first, GstClockTime * end)
++{
++  gboolean playable = FALSE, have_video = FALSE;
++  GList *iter;
++
++  *first = *end = GST_CLOCK_TIME_NONE;
++
++  if (period->xlink_href)
++    return TRUE;
++
++  for (iter = period->AdaptationSets; iter; iter = g_list_next (iter)) {
++    GstMPDAdaptationSetNode *adapt_set = iter->data;
++    GstMPDRepresentationNode *representation;
++    GstMPDSegmentTemplateNode *template = NULL;
++    GstMPDMultSegmentBaseNode *mult_seg;
++    GstClockTime set_first = 0, set_end = 0;
++    guint64 time = 0, offset, timescale;
++    gboolean is_video;
++    GList *s;
++
++    if (adapt_set->xlink_href)
++      return TRUE;
++    if (!adapt_set->Representations)
++      continue;
++
++    representation = adapt_set->Representations->data;
++    if (representation->SegmentTemplate)
++      template = representation->SegmentTemplate;
++    else if (adapt_set->SegmentTemplate)
++      template = adapt_set->SegmentTemplate;
++    else
++      template = period->SegmentTemplate;
++
++    if (representation->SegmentBase || representation->SegmentList || !template
++        || !GST_MPD_MULT_SEGMENT_BASE_NODE (template)->SegmentTimeline) {
++      *first = *end = GST_CLOCK_TIME_NONE;
++      return TRUE;
++    }
++
++    mult_seg = GST_MPD_MULT_SEGMENT_BASE_NODE (template);
++    s = g_queue_peek_head_link (&mult_seg->SegmentTimeline->S);
++    if (!s)
++      continue;
++
++    playable = TRUE;
++    is_video =
++        gst_mpdparser_representation_get_mimetype (adapt_set,
++        representation) == GST_STREAM_VIDEO;
++    if (have_video && !is_video)
++      continue;
++
++    offset = mult_seg->SegmentBase->presentationTimeOffset;
++    timescale = mult_seg->SegmentBase->timescale;
++    if (((GstMPDSNode *) s->data)->t > offset)
++      set_first = gst_util_uint64_scale (((GstMPDSNode *) s->data)->t - offset,
++          GST_SECOND, timescale);
++    for (; s; s = g_list_next (s)) {
++      GstMPDSNode *node = s->data;
++
++      /* repeated up to the end of the Period, wherever that is */
++      if (node->r < 0) {
++        *first = *end = GST_CLOCK_TIME_NONE;
++        return TRUE;
++      }
++      if (node->t > 0)
++        time = node->t;
++      time += node->d * (node->r + 1);
++    }
++    if (time > offset)
++      set_end = gst_util_uint64_scale (time - offset, GST_SECOND, timescale);
++
++    /* the video tells where a Period ends */
++    if (is_video && !have_video) {
++      have_video = TRUE;
++      *first = *end = GST_CLOCK_TIME_NONE;
++    }
++    if (!GST_CLOCK_TIME_IS_VALID (*end)) {
++      *first = set_first;
++      *end = set_end;
++    } else {
++      *first = MIN (*first, set_first);
++      *end = MAX (*end, set_end);
++    }
++  }
++
++  return playable;
++}
++
++/**
++ * gst_mpd_client_keep_period_start:
++ * @client: #GstMPDClient of an updated live manifest
++ * @period_start: start of the current Period in the manifest before
++ *
++ * Without a start in the manifest, that of a Period follows from the Periods
++ * before it. These can be gone in the updated manifest.
++ */
++void
++gst_mpd_client_keep_period_start (GstMPDClient * client,
++    GstClockTime period_start)
++{
++  GstStreamPeriod *stream_period = gst_mpd_client_get_stream_period (client);
++  GstMPDPeriodNode *first;
++  GstClockTime diff;
++  GList *iter;
++
++  if (!stream_period || !gst_mpd_client_is_live (client)
++      || period_start <= stream_period->start)
++    return;
++
++  first = client->mpd_root_node->Periods->data;
++  if (first->start != -1)
++    return;
++
++  diff = period_start - stream_period->start;
++  client->first_period_start += diff;
++  for (iter = client->periods; iter; iter = g_list_next (iter))
++    ((GstStreamPeriod *) iter->data)->start += diff;
++}
++
+ gboolean
+ gst_mpd_client_setup_media_presentation (GstMPDClient * client,
+     GstClockTime time, gint period_idx, const gchar * period_id)
+@@ -1335,6 +1459,8 @@ gst_mpd_client_setup_media_presentation (GstMPDClient * client,
+       start = 0;
+     } else if (client->mpd_root_node->type == GST_MPD_FILE_TYPE_DYNAMIC) {
+       /* this should be a live stream, let this pass */
++      if (idx == 0)
++        start = client->first_period_start;
+     } else {
+       /* this is an 'Early Available Period' */
+       goto early;
+@@ -1395,7 +1521,15 @@ gst_mpd_client_setup_media_presentation (GstMPDClient * client,
+         }
+         duration = period_node->duration * GST_MSECOND;
+       } else if (client->mpd_root_node->type == GST_MPD_FILE_TYPE_DYNAMIC) {
+-        /* might be a live file, ignore unspecified duration */
++        GstClockTime first, end;
++
++        /* might be a live file, the next Period follows the last fragment.
++         * This one still grows while the next one is only announced */
++        duration = GST_CLOCK_TIME_NONE;
++        if (gst_mpd_client_get_period_range (next_period_node, &first, &end)
++            && gst_mpd_client_get_period_range (period_node, &first, &end)
++            && GST_CLOCK_TIME_IS_VALID (end) && end > 0)
++          duration = end;
+       } else {
+         /* Invalid MPD file! */
+         goto syntax_error;
+@@ -1414,6 +1548,7 @@ gst_mpd_client_setup_media_presentation (GstMPDClient * client,
+       duration = period_node->duration * GST_MSECOND;
+     } else if (client->mpd_root_node->type == GST_MPD_FILE_TYPE_DYNAMIC) {
+       /* might be a live file, ignore unspecified duration */
++      duration = GST_CLOCK_TIME_NONE;
+     } else {
+       /* Invalid MPD file! */
+       GST_ERROR
+@@ -2511,7 +2646,17 @@ gst_mpd_client_has_next_period (GstMPDClient * client)
+     return FALSE;
+ 
+   next_stream_period =
+-      g_list_nth_data (client->periods, client->period_idx + 1);
++      g_list_nth (client->periods, client->period_idx + 1);
++
++  /* a live manifest can announce a Period before there is anything in it */
++  if (next_stream_period && gst_mpd_client_is_live (client)) {
++    GstStreamPeriod *stream_period = next_stream_period->data;
++    GstClockTime first, end;
++
++    return gst_mpd_client_get_period_range (stream_period->period, &first,
++        &end);
++  }
++
+   return next_stream_period != NULL;
+ }
+ 
+@@ -3010,6 +3155,100 @@ gst_mpd_client_seek_to_time (GstMPDClient * client, GDateTime * time)
+   return ret;
+ }
+ 
++/**
++ * gst_mpd_client_get_listed_range:
++ * @client: #GstMPDClient with active streams
++ * @first: (out): start of the fragments
++ * @end: (out): end of the fragments
++ *
++ * Gets the range of the fragments that all audio and video streams have.
++ *
++ * Returns: %FALSE if the manifest does not list them one by one
++ */
++gboolean
++gst_mpd_client_get_listed_range (GstMPDClient * client, GstClockTime * first,
++    GstClockTime * end)
++{
++  GList *iter;
++
++  *first = 0;
++  *end = GST_CLOCK_TIME_NONE;
++
++  for (iter = client->active_streams; iter; iter = g_list_next (iter)) {
++    GstActiveStream *stream = iter->data;
++    GstMediaSegment *segment;
++
++    if (stream->mimeType != GST_STREAM_VIDEO
++        && stream->mimeType != GST_STREAM_AUDIO)
++      continue;
++    /* without a list of fragments their availability follows the clock */
++    if (!stream->segments || stream->segments->len == 0)
++      return FALSE;
++
++    segment = g_ptr_array_index (stream->segments, stream->segments->len - 1);
++    /* repeated up to the end of the period */
++    if (segment->repeat < 0)
++      return FALSE;
++    *end = MIN (*end, gst_mpd_client_get_segment_end_time (client,
++            stream->segments, segment, stream->segments->len - 1));
++
++    segment = g_ptr_array_index (stream->segments, 0);
++    *first = MAX (*first, segment->start);
++  }
++
++  return GST_CLOCK_TIME_IS_VALID (*end) && *end > *first;
++}
++
++/**
++ * gst_mpd_client_seek_before_live_edge:
++ * @client: #GstMPDClient of a live manifest, after gst_mpd_client_seek_to_time()
++ * @distance: how far before the end of the newest fragment to start
++ *
++ * When the position sought is after the last fragment listed for an audio or
++ * video stream, playback would have to wait for the next manifest although
++ * there are fragments to play. When it is in the last one, playback would run
++ * dry before the next one is there. Moves all streams to @distance before the
++ * end of the fragments that all audio and video streams have.
++ *
++ * Returns: %TRUE if the streams were moved
++ */
++gboolean
++gst_mpd_client_seek_before_live_edge (GstMPDClient * client,
++    GstClockTime distance)
++{
++  GstClockTime edge, first, position = 0;
++  GList *iter;
++
++  if (!gst_mpd_client_get_listed_range (client, &first, &edge))
++    return FALSE;
++
++  for (iter = client->active_streams; iter; iter = g_list_next (iter)) {
++    GstActiveStream *stream = iter->data;
++    GstMediaSegment *segment;
++
++    if (stream->mimeType != GST_STREAM_VIDEO
++        && stream->mimeType != GST_STREAM_AUDIO)
++      continue;
++
++    if (stream->segment_index >= stream->segments->len) {
++      position = GST_CLOCK_TIME_NONE;
++    } else {
++      segment = g_ptr_array_index (stream->segments, stream->segment_index);
++      position = MAX (position, segment->start +
++          segment->duration * stream->segment_repeat_index);
++    }
++  }
++
++  edge = edge - first > distance ? edge - distance : first;
++  if (position <= edge)
++    return FALSE;
++
++  for (iter = client->active_streams; iter; iter = g_list_next (iter))
++    gst_mpd_client_stream_seek (client, iter->data, TRUE, 0, edge, NULL);
++
++  return TRUE;
++}
++
+ gboolean
+ gst_mpd_client_has_isoff_ondemand_profile (GstMPDClient * client)
+ {
+@@ -3111,14 +3350,72 @@ gst_mpd_client_get_period_index_at_time (GstMPDClient * client,
+     if (stream_period->start <= time_offset
+         && (!GST_CLOCK_TIME_IS_VALID (stream_period->duration)
+             || stream_period->start + stream_period->duration > time_offset)) {
++      /* without a duration a later one can have started as well */
+       period_idx = idx;
+-      break;
++      if (GST_CLOCK_TIME_IS_VALID (stream_period->duration))
++        break;
+     }
+   }
+ 
+   return period_idx;
+ }
+ 
++/**
++ * gst_mpd_client_get_playable_period_index:
++ * @client: #GstMPDClient of a live manifest
++ * @period_idx: index of the Period to start in
++ * @min_duration: the least there should be to play
++ *
++ * Returns: @period_idx, or the index of a Period before it when @period_idx is
++ *     only announced or has less than @min_duration of fragments so far, or
++ *     that of the next one with fragments when there is none before it
++ */
++guint
++gst_mpd_client_get_playable_period_index (GstMPDClient * client,
++    guint period_idx, GstClockTime min_duration)
++{
++  guint idx = period_idx, playable = period_idx;
++  gboolean found = FALSE;
++  GstClockTime total = 0;
++
++  while (TRUE) {
++    GstStreamPeriod *stream_period = g_list_nth_data (client->periods, idx);
++    GstClockTime first, end;
++
++    if (stream_period && gst_mpd_client_get_period_range (stream_period->period,
++            &first, &end)) {
++      if (!GST_CLOCK_TIME_IS_VALID (end))
++        return found ? playable : idx;
++      found = TRUE;
++      playable = idx;
++      total += end > first ? end - first : 0;
++      if (total >= min_duration)
++        break;
++    }
++    if (idx == 0)
++      break;
++    idx--;
++  }
++
++  for (idx = period_idx + 1; !found; idx++) {
++    GstStreamPeriod *stream_period;
++    GstClockTime first, end;
++
++    if (!gst_mpd_client_setup_media_presentation (client, GST_CLOCK_TIME_NONE,
++            idx, NULL))
++      break;
++    stream_period = g_list_nth_data (client->periods, idx);
++    if (!stream_period)
++      break;
++    if (gst_mpd_client_get_period_range (stream_period->period, &first, &end)) {
++      found = TRUE;
++      playable = idx;
++    }
++  }
++
++  return playable;
++}
++
+ /* add or set node methods */
+ 
+ gboolean
+--- a/ext/dash/gstmpdclient.h
++++ b/ext/dash/gstmpdclient.h
+@@ -35,6 +35,7 @@ struct _GstMPDClient
+ 
+   GList *periods;                             /* list of GstStreamPeriod */
+   guint period_idx;                           /* index of current Period */
++  GstClockTime first_period_start;            /* start of a first live Period without one */
+ 
+   GList *active_streams;                      /* list of GstActiveStream */
+ 
+@@ -83,12 +84,16 @@ gboolean gst_mpd_client_get_next_header_index (GstMPDClient *client, gchar **uri
+ gboolean gst_mpd_client_is_live (GstMPDClient * client);
+ gboolean gst_mpd_client_stream_seek (GstMPDClient * client, GstActiveStream * stream, gboolean forward, GstSeekFlags flags, GstClockTime ts, GstClockTime * final_ts);
+ gboolean gst_mpd_client_seek_to_time (GstMPDClient * client, GDateTime * time);
++gboolean gst_mpd_client_get_listed_range (GstMPDClient * client, GstClockTime * first, GstClockTime * end);
++gboolean gst_mpd_client_seek_before_live_edge (GstMPDClient * client, GstClockTime distance);
+ GstClockTime gst_mpd_client_get_stream_presentation_offset (GstMPDClient *client, guint stream_idx);
+ gchar** gst_mpd_client_get_utc_timing_sources (GstMPDClient *client, guint methods, GstMPDUTCTimingType *selected_method);
+ GstClockTime gst_mpd_client_get_period_start_time (GstMPDClient *client);
++void gst_mpd_client_keep_period_start (GstMPDClient *client, GstClockTime period_start);
+ 
+ /* Period selection */
+ guint gst_mpd_client_get_period_index_at_time (GstMPDClient * client, GstDateTime * time);
++guint gst_mpd_client_get_playable_period_index (GstMPDClient * client, guint period_idx, GstClockTime min_duration);
+ gboolean gst_mpd_client_set_period_index (GstMPDClient *client, guint period_idx);
+ gboolean gst_mpd_client_set_period_id (GstMPDClient *client, const gchar * period_id);
+ guint gst_mpd_client_get_period_index (GstMPDClient *client);
+--- a/gst-libs/gst/adaptivedemux/gstadaptivedemux.c
++++ b/gst-libs/gst/adaptivedemux/gstadaptivedemux.c
+@@ -2964,6 +2964,16 @@ gst_adaptive_demux_stream_wait_manifest_update (GstAdaptiveDemux * demux,
+     }
+     g_mutex_unlock (&stream->fragment_download_lock);
+ 
++    /* Another stream advanced to the next period, the manifest has nothing for
++     * this one any more */
++    if (demux->prepared_streams
++        && !g_list_find (demux->prepared_streams, stream)) {
++      GST_DEBUG_OBJECT (demux, "Next period started, "
++          "not waiting for manifest update");
++      ret = FALSE;
++      break;
++    }
++
+     /* Got a new fragment or not live anymore? */
+     if (gst_adaptive_demux_stream_update_fragment_info (demux, stream) ==
+         GST_FLOW_OK) {
+@@ -2973,6 +2983,14 @@ gst_adaptive_demux_stream_wait_manifest_update (GstAdaptiveDemux * demux,
+       break;
+     }
+ 
++    /* The manifest did not have the next period yet when we started to wait */
++    if (gst_adaptive_demux_has_next_period (demux)) {
++      GST_DEBUG_OBJECT (demux, "Next period available, "
++          "not waiting for manifest update");
++      ret = FALSE;
++      break;
++    }
++
+     if (!gst_adaptive_demux_is_live (demux)) {
+       GST_DEBUG_OBJECT (demux, "Not live anymore, "
+           "not waiting for manifest update");
+@@ -3889,7 +3907,8 @@ gst_adaptive_demux_stream_download_loop (GstAdaptiveDemuxStream * stream)
+           goto end;
+         }
+         gst_task_stop (stream->download_task);
+-        if (stream->replaced) {
++        if (stream->replaced || (demux->prepared_streams
++                && !g_list_find (demux->prepared_streams, stream))) {
+           goto end;
+         }
+       } else {
+@@ -3921,6 +3940,10 @@ gst_adaptive_demux_stream_download_loop (GstAdaptiveDemuxStream * stream)
+       ret = gst_adaptive_demux_combine_flows (demux);
+       if (ret == GST_FLOW_NOT_LINKED) {
+         GST_ELEMENT_FLOW_ERROR (demux, ret);
++      } else if (ret == GST_FLOW_EOS && !demux->prepared_streams
++          && gst_adaptive_demux_has_next_period (demux)) {
++        /* all the other streams have finished the period already */
++        gst_adaptive_demux_advance_period (demux);
+       }
+     }
+       break;
