@@ -1,11 +1,14 @@
 #!/bin/sh
 #
-# allwinnersd-fp-symbols [hdmi | pvr <disk> | bt <link>]: symbols of the front
+# allwinnersd-fp-symbols [hdmi | pvr <disk> | bt <link> | wifi]: symbols of the front
 # display that follow the hardware, called by udev
 # (zz-allwinnersd-fp-symbols.rules). HDMI lights while a monitor is
 # connected, PVR while a disk (USB, SATA) is there or /media/hdd is mounted,
 # BT while a Bluetooth device is connected. Without an argument all three,
 # when the display driver binds.
+#
+# wifi stays in the background and looks at the signal of the WLAN every ten seconds,
+# for a panel with two WLAN symbols, one of which goes out for a weak one (symbol_wifi_low).
 #
 # During a remove event the device that goes may still be listed: <disk> and
 # <link> name it.
@@ -48,7 +51,30 @@ bt() {
 	set_symbol bt $on
 }
 
+# dBm of the first WLAN in /proc/net/wireless; 5 dB apart, so the symbols do not flicker
+wifi() {
+	low=0
+	while [ -w $LCD/symbol_wifi_low ]; do
+		level=
+		while read -r name status link signal rest; do
+			case "$name" in
+			*:) level=${signal%%.*}; break ;;
+			esac
+		done < /proc/net/wireless
+		case "$level" in
+		-[0-9]*)
+			[ $low = 0 ] && [ "$level" -lt -70 ] && low=1 && set_symbol wifi_low 1
+			[ $low = 1 ] && [ "$level" -gt -65 ] && low=0 && set_symbol wifi_low 0
+			;;
+		esac
+		sleep 10
+	done
+}
+
 case "$1" in
+wifi)
+	wifi
+	;;
 hdmi)
 	hdmi
 	;;
@@ -62,6 +88,7 @@ bt)
 	hdmi
 	pvr
 	bt
+	[ -w $LCD/symbol_wifi_low ] && start-stop-daemon -S -b -q -m -p /run/allwinnersd-fp-wifi.pid -x /bin/sh -- "$0" wifi
 	;;
 esac
 exit 0

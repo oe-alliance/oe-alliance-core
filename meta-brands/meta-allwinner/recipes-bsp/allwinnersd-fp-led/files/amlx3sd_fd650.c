@@ -26,8 +26,11 @@
  *   symbol_timer   "timer": a recording timer set
  *   symbol_play    "play": playing back
  *   symbol_pause   "pause": paused
+ *   symbol_wifi_low  the WLAN is weak. On a panel with two WLAN symbols "wifi-low" is
+ *                  lit while a WLAN is connected, "wifi" as well unless it is weak
  *
- * (allwinnersd-fp-symbols sets HDMI, PVR and BT from udev events; Enigma2's
+ * (allwinnersd-fp-symbols sets HDMI, PVR and BT from udev events and watches the
+ * signal of the WLAN for a panel with two WLAN symbols; Enigma2's
  * VfdSymbols the timer, play and pause, on the boxes it polls for.)
  *
  * Some HT1628 panels (Maxytec Infinity Dark) are wired the other way round: the
@@ -91,12 +94,13 @@ static const char *const setting_names[SETTINGS] = { "vfd", "oled_brightness" };
 
 enum {
 	SYM_COLON, SYM_POWER, SYM_LAN, SYM_WIFI,
-	SYM_HDMI, SYM_AV, SYM_PVR, SYM_BT, SYM_TIMER, SYM_PLAY, SYM_PAUSE, SYMBOLS
+	SYM_HDMI, SYM_AV, SYM_PVR, SYM_BT, SYM_TIMER, SYM_PLAY, SYM_PAUSE,
+	SYM_WIFI_LOW, SYMBOLS
 };
 static const char *const symbol_names[SYMBOLS] = {
 	"colon-bits", "power-bits", "lan-bits", "wifi-bits",
 	"hdmi-bits", "av-bits", "pvr-bits", "bt-bits",
-	"timer-bits", "play-bits", "pause-bits"
+	"timer-bits", "play-bits", "pause-bits", "wifi-low-bits"
 };
 
 /* the files in /proc/stb/lcd that switch a symbol */
@@ -111,8 +115,10 @@ static const struct {
 	{ "symbol_timer", SYM_TIMER },
 	{ "symbol_play", SYM_PLAY },
 	{ "symbol_pause", SYM_PAUSE },
+	{ "symbol_wifi_low", SYM_WIFI_LOW },
 };
 #define SYMBOL_FILES	ARRAY_SIZE(symbol_files)
+#define WIFI_LOW_FILE	(SYMBOL_FILES - 1)	/* not a symbol of its own, see ht1628_update() */
 
 /* a place in the display RAM of the HT1628 */
 struct ram_pos {
@@ -238,9 +244,13 @@ static void ht1628_update(struct fd650 *p, const u8 *digits)
 		ram_set(ram, &p->symbol[SYM_COLON]);
 	if (p->lan)
 		ram_set(ram, &p->symbol[SYM_LAN]);
-	if (p->wifi)
-		ram_set(ram, &p->symbol[SYM_WIFI]);
-	for (i = 0; i < SYMBOL_FILES; i++)
+	/* a panel may have two WLAN symbols: one alone for a weak signal, else both */
+	if (p->wifi) {
+		ram_set(ram, &p->symbol[SYM_WIFI_LOW]);
+		if (!p->switched[WIFI_LOW_FILE])
+			ram_set(ram, &p->symbol[SYM_WIFI]);
+	}
+	for (i = 0; i < WIFI_LOW_FILE; i++)
 		if (p->switched[i])
 			ram_set(ram, &p->symbol[symbol_files[i].symbol]);
 	ht1628_cmd(p, HT_MODE);
@@ -348,9 +358,12 @@ static u8 fd650_grid4(const struct fd650 *p, const u8 *digits)
 		out |= p->symbol[SYM_COLON].bits;
 	if (p->lan)
 		out |= p->symbol[SYM_LAN].bits;
-	if (p->wifi)
-		out |= p->symbol[SYM_WIFI].bits;
-	for (i = 0; i < SYMBOL_FILES; i++)
+	if (p->wifi) {
+		out |= p->symbol[SYM_WIFI_LOW].bits;
+		if (!p->switched[WIFI_LOW_FILE])
+			out |= p->symbol[SYM_WIFI].bits;
+	}
+	for (i = 0; i < WIFI_LOW_FILE; i++)
 		if (p->switched[i])
 			out |= p->symbol[symbol_files[i].symbol].bits;
 	return out;
