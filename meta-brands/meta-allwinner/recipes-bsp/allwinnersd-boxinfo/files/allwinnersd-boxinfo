@@ -68,7 +68,7 @@ ICOMM = {
 }
 # An Allwinner XR819 (allwinnersd-xr819, which starts after this): its firmware, which the
 # driver opens in /lib/firmware/xr819.
-XRADIO = ("t95,t95-max", "amediatech,x96q-lpddr3")
+XRADIO = ("t95,t95-max", "amediatech,x96q-lpddr3", "amediatech,x96q-pro")
 XRADIO_FILES = ("boot_xr819.bin", "fw_xr819.bin", "sdd_xr819.bin")
 UNISOC_FILES = ("wcnmodem.bin", "bt_configure_pskey.ini", "bt_configure_rf.ini")
 MODULE_DIRS = ("vendor/modules", "modules", "vendor/etc/firmware", "etc/firmware", "vendor/etc", "etc",

@@ -42,7 +42,7 @@ SRC_URI:append:allwinnerh6 = " \
 SRC_URI:append:allwinnerh616 = " \
     file://0101-sunxi-H616-add-the-Mutant-XtreamZ.patch \
     file://0102-sunxi-H616-add-the-Axas-A1-HD-4K.patch \
-    file://0104-sunxi-H616-add-the-X96Q-with-LPDDR3.patch \
+    file://0104-sunxi-H616-add-the-X96Q-and-X96Q-Pro.patch \
     "
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 B = "${WORKDIR}/build"
