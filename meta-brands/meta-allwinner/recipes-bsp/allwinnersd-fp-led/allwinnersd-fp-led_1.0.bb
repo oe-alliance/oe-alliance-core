@@ -9,14 +9,16 @@ They bind to the device tree nodes oe-alliance,amlx3sd-rgb-led and \
 oe-alliance,amlx3sd-fd650 or -ht1628, so boards without them never load them. \
 allwinnersd-fp-symbols lights the HDMI, PVR and BT symbols of the display \
 (Infinity Dark) from udev events: a monitor on HDMI, a disk to record on, a \
-Bluetooth device connected."
+Bluetooth device connected; on a panel with two WLAN symbols (X96Q Pro+) one goes out \
+while the signal is weak."
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://amlx3sd_fp_led.c;beginline=1;endline=1;md5=50d2ba0afecd20f74c12a4bdbcfcfe61"
 COMPATIBLE_MACHINE = "^allwinnersd$"
 
 SRC_URI = "file://amlx3sd_fp_led.c file://amlx3sd_fd650.c file://Makefile \
     file://allwinnersd-fp-symbols file://zz-allwinnersd-fp-symbols.rules"
-PR = "r5"
+# r7: two WLAN symbols: both for a good signal, one alone for a weak one
+PR = "r7"
 S = "${UNPACKDIR}"
 
 inherit module

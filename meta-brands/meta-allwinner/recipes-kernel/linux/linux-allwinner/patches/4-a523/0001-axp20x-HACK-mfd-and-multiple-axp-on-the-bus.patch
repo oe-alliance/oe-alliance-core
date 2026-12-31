@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iuncuim <iuncuim@gmail.com>
+Date: Mon, 7 Apr 2025 03:26:59 +0300
+Subject: [PATCH 1/2] axp20x: HACK: mfd and multiple axp on the bus
+
+Signed-off-by: Mikhail Kalashnikov <iuncuim@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2700-axp20x-HACK-mfd-and-multiple-axp-on-the-bus.patch),
+as it applies to linux-allwinner.
+---
+ drivers/mfd/axp20x.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/mfd/axp20x.c b/drivers/mfd/axp20x.c
+index 50df66de24e0687a71fe0695a826a7e953f47b46..3e621f8277899a28422f5c77283c7420c5d0b211 100644
+--- a/drivers/mfd/axp20x.c
++++ b/drivers/mfd/axp20x.c
+@@ -1451,6 +1451,10 @@ int axp20x_device_probe(struct axp20x_dev *axp20x)
+ 
+ 	ret = mfd_add_devices(axp20x->dev, PLATFORM_DEVID_NONE, axp20x->cells,
+ 			      axp20x->nr_cells, NULL, 0, NULL);
++	if (ret) {
++		ret = mfd_add_devices(axp20x->dev, PLATFORM_DEVID_AUTO, axp20x->cells,
++				      axp20x->nr_cells, NULL, 0, NULL);
++	}
+ 
+ 	if (ret) {
+ 		dev_err(axp20x->dev, "failed to add MFD devices: %d\n", ret);
+-- 
+2.43.0
+

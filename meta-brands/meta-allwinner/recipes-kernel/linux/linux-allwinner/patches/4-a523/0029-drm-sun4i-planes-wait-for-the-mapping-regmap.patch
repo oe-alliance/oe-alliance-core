@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 08:07:32 +0000
+Subject: [PATCH] drm/sun4i: planes: wait for the mapping regmap
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun50i_planes.c b/drivers/gpu/drm/sun4i/sun50i_planes.c
+index b29e717a01445b035502b7e8586b39615e2097bf..3db77477a26bcf5649e5e8b876a531788fea50f9 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -209,7 +209,8 @@ static int sun50i_planes_probe(struct platform_device *pdev)
+ 	planes->mapping = dev_get_regmap(&clk_pdev->dev, NULL);
+ 	if (!planes->mapping) {
+ 		platform_device_put(clk_pdev);
+-		return dev_err_probe(dev, -EINVAL, "Unable to get regmap\n");
++		/* the DE clock driver is not bound yet, e.g. waits for its power domain */
++		return dev_err_probe(dev, -EPROBE_DEFER, "Waiting for mapping regmap\n");
+ 	}
+ 
+ 	if (!device_link_add(dev, &clk_pdev->dev,
+-- 
+2.43.0
+

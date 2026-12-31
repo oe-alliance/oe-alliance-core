@@ -1,0 +1,704 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 11:54:54 +0000
+Subject: [PATCH] media: cedrus: H.265 up to 8K on the A523
+
+The engine of the A523 decodes H.265 up to 7680x4352. The display engine
+reads pictures up to 4096 wide only, and only from the first GiB of the
+memory, where the references of an 8K stream (80 MB each) leave no room for
+anything else.
+
+So the primary output writes the whole picture as AFBC to memory of the
+driver, for the references alone, and the scaler of the secondary output
+writes a picture of half the size to the capture buffer: 3840x2160 NV12, or
+P010 with the parameter p010. The capture format says so, players take the
+size from there.
+
+A memory-region of the engine named "references" is the memory for the
+whole pictures. It may lie anywhere in the first 3 GiB. Without one they come
+from the memory of the capture buffers.
+
+The clock goes up to 672 MHz, the one the vendor uses. With DDR3 at 792 MHz
+the engine then makes 19 to 22 pictures a second of 8K, depending on the
+stream: half of the time goes into waiting for the memory. A faster bus
+(480 instead of 396 MHz), other priorities on it and more requests in flight
+made no difference.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.c   |  21 ++--
+ drivers/staging/media/sunxi/cedrus/cedrus.h   |  59 +++++++++-
+ .../staging/media/sunxi/cedrus/cedrus_grab.c  |   3 +-
+ .../staging/media/sunxi/cedrus/cedrus_h265.c  | 106 +++++++++++++++++-
+ .../staging/media/sunxi/cedrus/cedrus_hw.c    |  69 +++++++++++-
+ .../staging/media/sunxi/cedrus/cedrus_hw.h    |   4 +-
+ .../staging/media/sunxi/cedrus/cedrus_video.c |  40 +++++--
+ .../staging/media/sunxi/cedrus/cedrus_video.h |   4 +-
+ .../staging/media/sunxi/cedrus/cedrus_vp9.c   |   2 +-
+ 9 files changed, 269 insertions(+), 39 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
+index cc82789..b7255d7 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
+@@ -35,11 +35,13 @@
+  * Reject sizes beyond the hardware limits, or beyond the capture buffers once
+  * they are allocated, instead of letting the hardware overrun memory and hang.
+  */
+-static int cedrus_check_pic_size(struct cedrus_ctx *ctx, u32 width, u32 height)
++static int cedrus_check_pic_size(struct cedrus_ctx *ctx, u32 width, u32 height,
++				 bool wide)
+ {
+ 	struct vb2_queue *vq;
+ 
+-	if (width > CEDRUS_MAX_WIDTH || height > CEDRUS_MAX_HEIGHT)
++	if (width > (wide ? CEDRUS_WIDE_MAX_WIDTH : CEDRUS_MAX_WIDTH) ||
++	    height > (wide ? CEDRUS_WIDE_MAX_HEIGHT : CEDRUS_MAX_HEIGHT))
+ 		return -EINVAL;
+ 
+ 	/*
+@@ -77,12 +79,13 @@ static int cedrus_try_ctrl(struct v4l2_ctrl *ctrl)
+ 			height *= 2;
+ 		if (cedrus_check_pic_size(ctx,
+ 					  (sps->pic_width_in_mbs_minus1 + 1) * 16,
+-					  height))
++					  height, false))
+ 			return -EINVAL;
+ 	} else if (ctrl->id == V4L2_CID_STATELESS_VP8_FRAME) {
+ 		const struct v4l2_ctrl_vp8_frame *frame = ctrl->p_new.p_vp8_frame;
+ 
+-		if (cedrus_check_pic_size(ctx, frame->width, frame->height))
++		if (cedrus_check_pic_size(ctx, frame->width, frame->height,
++					  false))
+ 			return -EINVAL;
+ 	} else if (ctrl->id == V4L2_CID_STATELESS_HEVC_SPS) {
+ 		const struct v4l2_ctrl_hevc_sps *sps = ctrl->p_new.p_hevc_sps;
+@@ -94,7 +97,8 @@ static int cedrus_try_ctrl(struct v4l2_ctrl *ctrl)
+ 			return -EINVAL;
+ 
+ 		if (cedrus_check_pic_size(ctx, sps->pic_width_in_luma_samples,
+-					  sps->pic_height_in_luma_samples))
++					  sps->pic_height_in_luma_samples,
++					  cedrus_is_capable(ctx, CEDRUS_CAPABILITY_H265_8K)))
+ 			return -EINVAL;
+ 
+ 		bit_depth = max(sps->bit_depth_luma_minus8,
+@@ -896,8 +900,7 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
+ 
+ /*
+  * A523/A527/T527/H728: the engine generation of the H616, with a scaler of its
+- * own for the secondary output. Pictures with 10 bits come out as AFBC or NV12,
+- * P010 is not tested.
++ * own for the secondary output. It decodes H.265 up to 8K.
+  */
+ static const struct cedrus_variant sun55i_a523_cedrus_variant = {
+ 	.capabilities	= CEDRUS_CAPABILITY_UNTILED |
+@@ -906,11 +909,13 @@ static const struct cedrus_variant sun55i_a523_cedrus_variant = {
+ 			  CEDRUS_CAPABILITY_H265_DEC |
+ 			  CEDRUS_CAPABILITY_H265_10_DEC |
+ 			  CEDRUS_CAPABILITY_AFBC_OUT |
++			  CEDRUS_CAPABILITY_P010_OUT |
+ 			  CEDRUS_CAPABILITY_SCALER |
++			  CEDRUS_CAPABILITY_H265_8K |
+ 			  CEDRUS_CAPABILITY_VP8_DEC |
+ 			  CEDRUS_CAPABILITY_VP9_DEC |
+ 			  CEDRUS_CAPABILITY_VC1_DEC,
+-	.mod_rate	= 600000000,
++	.mod_rate	= 672000000,
+ 	.ve_mode_ddr	= VE_MODE_DDR_MODE_BW_256,
+ };
+ 
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
+index d83f402..f307f0c 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -42,6 +42,14 @@
+ #define CEDRUS_CAPABILITY_AFBC_OUT	BIT(10)
+ /* The secondary output goes through the scaler at VE_ENGINE_SCALER. */
+ #define CEDRUS_CAPABILITY_SCALER	BIT(11)
++/* H.265 up to 7680x4352, the picture comes out at half the size */
++#define CEDRUS_CAPABILITY_H265_8K	BIT(12)
++
++#define CEDRUS_MAX_WIDTH		4096U
++#define CEDRUS_MAX_HEIGHT		2304U
++/* the stride of the plane with the low bits has 11 bits */
++#define CEDRUS_WIDE_MAX_WIDTH		7680U
++#define CEDRUS_WIDE_MAX_HEIGHT		4352U
+ 
+ #define CEDRUS_VC1_MIN_WIDTH		128
+ #define CEDRUS_SCALER_MAX_WIDTH		8192
+@@ -145,6 +153,8 @@ struct cedrus_buffer {
+ 			void		*mv_col_buf;
+ 			dma_addr_t	mv_col_buf_dma;
+ 			ssize_t		mv_col_buf_size;
++			/* the whole picture, for the references of 8K */
++			dma_addr_t	recon;
+ 		} h265;
+ 		struct {
+ 			u32		width;
+@@ -154,6 +164,12 @@ struct cedrus_buffer {
+ 	} codec;
+ };
+ 
++struct cedrus_h265_surface {
++	void			*cpu;
++	dma_addr_t		addr;
++	struct cedrus_buffer	*buf;
++};
++
+ struct cedrus_ctx {
+ 	struct v4l2_fh			fh;
+ 	struct cedrus_dev		*dev;
+@@ -185,6 +201,9 @@ struct cedrus_ctx {
+ 			dma_addr_t	neighbor_info_buf_addr;
+ 			void		*entry_points_buf;
+ 			dma_addr_t	entry_points_buf_addr;
++			struct cedrus_h265_surface
++				surface[V4L2_HEVC_DPB_ENTRIES_NUM_MAX + 1];
++			size_t		surface_size;
+ 		} h265;
+ 		struct {
+ 			bool		pair_pending;
+@@ -274,6 +293,8 @@ struct cedrus_dev {
+ 	struct media_pad	pad[2];
+ 	struct platform_device	*pdev;
+ 	struct device		*dev;
++	/* for the memory of the references of 8K, NULL: dev */
++	struct device		*ref_dev;
+ 	struct v4l2_m2m_dev	*m2m_dev;
+ 
+ 	/* Device file mutex */
+@@ -366,6 +387,25 @@ static inline u32 cedrus_dst_2bit_size(unsigned int width, unsigned int height)
+ 	return cedrus_dst_2bit_stride(width) * height * 3 / 2;
+ }
+ 
++/* bytes of an AFBC picture: a header of 16 bytes per 16x16 block, the body */
++static inline u32 cedrus_afbc_size(unsigned int width, unsigned int height,
++				   unsigned int bit_depth)
++{
++	return DIV_ROUND_UP(width, 16) * DIV_ROUND_UP(height + 4, 16) *
++	       ((bit_depth > 8 ? 512 : 384) + 16) + 32 + SZ_1K;
++}
++
++/*
++ * A picture larger than what the display engine reads: the engine keeps the
++ * whole one as AFBC in memory of its own, for the references, and the scaler
++ * of the secondary output writes one of half the size to the capture buffer.
++ */
++static inline bool cedrus_is_downscaled(struct cedrus_ctx *ctx)
++{
++	return ctx->src_fmt.width > CEDRUS_MAX_WIDTH ||
++	       ctx->src_fmt.height > CEDRUS_MAX_HEIGHT;
++}
++
+ static inline bool cedrus_dst_is_p010(struct cedrus_ctx *ctx)
+ {
+ 	return ctx->dst_fmt.pixelformat == V4L2_PIX_FMT_P010;
+@@ -382,9 +422,11 @@ static inline bool cedrus_is_afbc_format(u32 format)
+ 	}
+ }
+ 
++/* what the primary output writes */
+ static inline bool cedrus_dst_is_afbc(struct cedrus_ctx *ctx)
+ {
+-	return cedrus_is_afbc_format(ctx->dst_fmt.pixelformat);
++	return cedrus_is_downscaled(ctx) ||
++	       cedrus_is_afbc_format(ctx->dst_fmt.pixelformat);
+ }
+ 
+ /*
+@@ -407,7 +449,20 @@ static inline struct v4l2_pix_format cedrus_dst_frame_fmt(struct cedrus_ctx *ctx
+ {
+ 	struct v4l2_pix_format fmt = ctx->dst_fmt;
+ 
+-	if (cedrus_dst_is_p010(ctx)) {
++	if (cedrus_is_downscaled(ctx)) {
++		fmt.width = ctx->src_fmt.width;
++		fmt.height = ctx->src_fmt.height;
++		fmt.bytesperline = 0;
++		fmt.sizeimage = cedrus_afbc_size(fmt.width, fmt.height,
++						 ctx->bit_depth);
++		if (ctx->bit_depth > 8) {
++			fmt.pixelformat = V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT;
++			fmt.sizeimage += cedrus_dst_2bit_size(fmt.width,
++							      ALIGN(fmt.height, 16));
++		} else {
++			fmt.pixelformat = V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT;
++		}
++	} else if (cedrus_dst_is_p010(ctx)) {
+ 		fmt.pixelformat = V4L2_PIX_FMT_NV12;
+ 		fmt.bytesperline = ALIGN(fmt.width, CEDRUS_RECON_STRIDE_ALIGN);
+ 	}
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_grab.c b/drivers/staging/media/sunxi/cedrus/cedrus_grab.c
+index 35c242c..d7526d2 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_grab.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_grab.c
+@@ -198,7 +198,8 @@ void cedrus_grab_job(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	if (grab_state == GRAB_ARMED) {
+ 		u32 w = ctx->src_fmt.width, h = ctx->src_fmt.height;
+ 
+-		if (!h265 || !cedrus_dst_is_afbc(ctx)) {
++		if (!h265 || cedrus_is_downscaled(ctx) ||
++		    !cedrus_dst_is_afbc(ctx)) {
+ 			/* linear pictures are read directly */
+ 			grab_error = -EOPNOTSUPP;
+ 			grab_state = GRAB_DONE;
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+index ebbf8f4..32361ad 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+@@ -99,6 +99,77 @@ cedrus_h265_frame_info_mv_col_buf_addr(struct vb2_buffer *buf,
+ 	       field * cedrus_buf->codec.h265.mv_col_buf_size / 2;
+ }
+ 
++/*
++ * The whole picture of 8K lives apart from the capture buffer, which players
++ * hold for long to show it: only the pictures in the DPB need one. Take one
++ * no picture in the DPB has any more, or a new one.
++ */
++static int cedrus_h265_recon_get(struct cedrus_ctx *ctx,
++				 const struct v4l2_ctrl_hevc_decode_params *dec,
++				 struct cedrus_buffer *dst)
++{
++	struct cedrus_h265_surface *surface = ctx->codec.h265.surface;
++	struct device *dev = ctx->dev->ref_dev ?: ctx->dev->dev;
++	struct cedrus_h265_surface *s = NULL;
++	unsigned long used = 0;
++	struct vb2_queue *vq;
++	unsigned int i, j;
++
++	if (dst->codec.h265.recon)
++		return 0;
++
++	vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE);
++	for (i = 0; i < dec->num_active_dpb_entries; i++) {
++		struct vb2_buffer *vb = vb2_find_buffer(vq, dec->dpb[i].timestamp);
++
++		for (j = 0; vb && j < ARRAY_SIZE(ctx->codec.h265.surface); j++)
++			if (surface[j].buf == vb2_to_cedrus_buffer(vb))
++				used |= BIT(j);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(ctx->codec.h265.surface) && !s; i++)
++		if (surface[i].cpu && !(used & BIT(i)))
++			s = &surface[i];
++	for (i = 0; i < ARRAY_SIZE(ctx->codec.h265.surface) && !s; i++)
++		if (!surface[i].cpu)
++			s = &surface[i];
++	if (!s)
++		return -ENOMEM;
++
++	if (!s->cpu) {
++		ctx->codec.h265.surface_size = cedrus_dst_frame_fmt(ctx).sizeimage;
++		s->cpu = dma_alloc_attrs(dev, ctx->codec.h265.surface_size,
++					 &s->addr, GFP_KERNEL,
++					 DMA_ATTR_NO_KERNEL_MAPPING);
++		if (!s->cpu)
++			return -ENOMEM;
++	} else if (s->buf) {
++		s->buf->codec.h265.recon = 0;
++	}
++	s->buf = dst;
++	dst->codec.h265.recon = s->addr;
++
++	return 0;
++}
++
++static void cedrus_h265_recon_free(struct cedrus_ctx *ctx)
++{
++	struct device *dev = ctx->dev->ref_dev ?: ctx->dev->dev;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(ctx->codec.h265.surface); i++) {
++		struct cedrus_h265_surface *s = &ctx->codec.h265.surface[i];
++
++		if (s->buf)
++			s->buf->codec.h265.recon = 0;
++		if (s->cpu)
++			dma_free_attrs(dev, ctx->codec.h265.surface_size,
++				       s->cpu, s->addr,
++				       DMA_ATTR_NO_KERNEL_MAPPING);
++		memset(s, 0, sizeof(*s));
++	}
++}
++
+ static void cedrus_h265_frame_info_write_single(struct cedrus_ctx *ctx,
+ 						unsigned int index,
+ 						bool field_pic,
+@@ -106,7 +177,9 @@ static void cedrus_h265_frame_info_write_single(struct cedrus_ctx *ctx,
+ 						struct vb2_buffer *buf)
+ {
+ 	struct cedrus_dev *dev = ctx->dev;
+-	dma_addr_t dst_luma_addr = cedrus_dst_frame_addr(ctx, buf, 0);
++	dma_addr_t dst_luma_addr = cedrus_is_downscaled(ctx) ?
++				   vb2_to_cedrus_buffer(buf)->codec.h265.recon :
++				   cedrus_dst_frame_addr(ctx, buf, 0);
+ 	dma_addr_t dst_chroma_addr = cedrus_dst_is_afbc(ctx) ?
+ 				     0 : cedrus_dst_frame_addr(ctx, buf, 1);
+ 	dma_addr_t mv_col_buf_addr[2] = {
+@@ -160,7 +233,9 @@ static void cedrus_h265_frame_info_write_dpb(struct cedrus_ctx *ctx,
+ 		 * missing references: the prediction is wrong for a moment,
+ 		 * but every address is valid.
+ 		 */
+-		if (!buf || !vb2_to_cedrus_buffer(buf)->codec.h265.mv_col_buf_size)
++		if (!buf || !vb2_to_cedrus_buffer(buf)->codec.h265.mv_col_buf_size ||
++		    (cedrus_is_downscaled(ctx) &&
++		     !vb2_to_cedrus_buffer(buf)->codec.h265.recon))
+ 			buf = dst_buf;
+ 
+ 		cedrus_h265_frame_info_write_single(ctx, i, dpb[i].field_pic,
+@@ -507,6 +582,12 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 		}
+ 	}
+ 
++	if (cedrus_is_downscaled(ctx)) {
++		ret = cedrus_h265_recon_get(ctx, decode_params, cedrus_buf);
++		if (ret)
++			return ret;
++	}
++
+ 	/* Activate H265 engine. */
+ 	cedrus_engine_enable(ctx);
+ 
+@@ -851,7 +932,7 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 		 * compressed body.
+ 		 */
+ 		if (cedrus_dst_is_afbc(ctx))
+-			reg = ctx->dst_fmt.sizeimage -
++			reg = recon.sizeimage -
+ 			      cedrus_dst_2bit_size(recon.width,
+ 						   ALIGN(recon.height, 16));
+ 		else
+@@ -868,17 +949,19 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	 * P010 capture: the primary output holds the hidden 8-bit NV12
+ 	 * reconstruction surface, the secondary output converts it to the
+ 	 * visible P010 surface.
++	 * 8K: the primary output holds the whole picture as AFBC, the
++	 * secondary output writes the visible one of half the size.
+ 	 */
+-	if (cedrus_dst_is_p010(ctx)) {
++	if (cedrus_dst_is_p010(ctx) || cedrus_is_downscaled(ctx)) {
+ 		struct v4l2_pix_format recon = cedrus_dst_frame_fmt(ctx);
+ 
+ 		cedrus_dst_format_set(dev, &recon);
+-		cedrus_dst_p010_output_set(ctx, &run->dst->vb2_buf);
++		cedrus_dst_second_output_set(ctx, &run->dst->vb2_buf);
+ 	}
+ 
+ 	/* Enable appropriate interruptions. */
+ 	reg = VE_DEC_H265_CTRL_IRQ_MASK;
+-	if (cedrus_dst_is_p010(ctx))
++	if (cedrus_dst_is_p010(ctx) || cedrus_is_downscaled(ctx))
+ 		reg |= VE_DEC_H265_CTRL_ROTATE_SCALE_OUT_EN;
+ 	cedrus_write(dev, VE_DEC_H265_CTRL, reg);
+ 
+@@ -889,6 +972,9 @@ static int cedrus_h265_start(struct cedrus_ctx *ctx)
+ {
+ 	struct cedrus_dev *dev = ctx->dev;
+ 
++	/* shares its place with the state of the other codecs */
++	memset(ctx->codec.h265.surface, 0, sizeof(ctx->codec.h265.surface));
++
+ 	/* Buffer is never accessed by CPU, so we can skip kernel mapping. */
+ 	ctx->codec.h265.neighbor_info_buf =
+ 		dma_alloc_attrs(dev->dev, CEDRUS_H265_NEIGHBOR_INFO_BUF_SIZE,
+@@ -915,6 +1001,13 @@ static int cedrus_h265_start(struct cedrus_ctx *ctx)
+ static void cedrus_h265_buf_cleanup(struct cedrus_ctx *ctx,
+ 				    struct cedrus_buffer *buf)
+ {
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(ctx->codec.h265.surface); i++)
++		if (ctx->codec.h265.surface[i].buf == buf)
++			ctx->codec.h265.surface[i].buf = NULL;
++	buf->codec.h265.recon = 0;
++
+ 	if (buf->codec.h265.mv_col_buf_size > 0) {
+ 		dma_free_attrs(ctx->dev->dev,
+ 			       buf->codec.h265.mv_col_buf_size,
+@@ -942,6 +1035,7 @@ static void cedrus_h265_stop(struct cedrus_ctx *ctx)
+ 
+ 		cedrus_h265_buf_cleanup(ctx, vb2_to_cedrus_buffer(vb));
+ 	}
++	cedrus_h265_recon_free(ctx);
+ 
+ 	dma_free_attrs(dev->dev, CEDRUS_H265_NEIGHBOR_INFO_BUF_SIZE,
+ 		       ctx->codec.h265.neighbor_info_buf,
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+index f53e5b3..9960b7c 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -15,6 +15,7 @@
+ 
+ #include <linux/platform_device.h>
+ #include <linux/of.h>
++#include <linux/of_device.h>
+ #include <linux/of_reserved_mem.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/interrupt.h>
+@@ -80,7 +81,7 @@ int cedrus_engine_enable(struct cedrus_ctx *ctx)
+ 		return -EINVAL;
+ 	}
+ 
+-	if (ctx->src_fmt.width == 4096)
++	if (ctx->src_fmt.width >= 4096)
+ 		reg |= VE_MODE_PIC_WIDTH_IS_4096;
+ 	if (ctx->src_fmt.width > 2048)
+ 		reg |= VE_MODE_PIC_WIDTH_MORE_2048;
+@@ -273,25 +274,29 @@ void cedrus_scaler_set(struct cedrus_dev *dev, u32 in_w, u32 in_h,
+ 	cedrus_scaler_filter(dev, in_h, out_h);
+ }
+ 
+-void cedrus_dst_p010_output_set(struct cedrus_ctx *ctx,
+-				struct vb2_buffer *dst_buf)
++void cedrus_dst_second_output_set(struct cedrus_ctx *ctx,
++				  struct vb2_buffer *dst_buf)
+ {
+ 	struct cedrus_dev *dev = ctx->dev;
++	bool p010 = cedrus_dst_is_p010(ctx);
+ 	u32 stride = ctx->dst_fmt.bytesperline;
+ 	u32 chroma_size = stride * ctx->dst_fmt.height / 2;
+ 	dma_addr_t luma = cedrus_dst_buf_addr(ctx, dst_buf, 0);
+ 	dma_addr_t chroma = cedrus_dst_buf_addr(ctx, dst_buf, 1);
+ 
+-	/* Secondary output: the visible P010 surface. */
++	/* The visible P010 surface, or NV12 for a picture of half the size. */
+ 	cedrus_write(dev, VE_SECONDARY_FB_LINE_STRIDE,
+ 		     VE_PRIMARY_FB_LINE_STRIDE_LUMA(stride) |
+-		     VE_PRIMARY_FB_LINE_STRIDE_CHROMA(stride));
++		     VE_PRIMARY_FB_LINE_STRIDE_CHROMA(p010 ? stride : stride / 2));
+ 	cedrus_write(dev, VE_CHROMA_BUF_LEN,
+ 		     VE_SECONDARY_OUT_FMT_EXT |
+ 		     VE_CHROMA_BUF_LEN_SDRT(chroma_size));
+ 	cedrus_write(dev, VE_PRIMARY_OUT_FMT,
+ 		     VE_PRIMARY_OUT_FMT_NV12 | VE_SECONDARY_OUT_FMT_EXT_NV12);
+ 	cedrus_write(dev, VE_DEC_SECOND_OUT_CTRL, 0);
++	if (dev->capabilities & CEDRUS_CAPABILITY_SCALER)
++		cedrus_scaler_set(dev, ctx->src_fmt.width, ctx->src_fmt.height,
++				  ctx->dst_fmt.width, ctx->dst_fmt.height);
+ 	cedrus_write(dev, VE_DEC_SECOND_OUT_LUMA_ADDR, luma >> 8);
+ 	cedrus_write(dev, VE_DEC_SECOND_OUT_CHROMA_ADDR, chroma >> 8);
+ }
+@@ -422,6 +427,57 @@ int cedrus_hw_resume(struct device *device)
+ 	return ret;
+ }
+ 
++static void cedrus_ref_dev_release(struct device *dev)
++{
++	of_reserved_mem_device_release(dev);
++}
++
++/*
++ * The references of 8K take 80 MB a picture. The memory for them may lie
++ * anywhere, the one for the pictures only where the display engine reaches it:
++ * a second memory-region of the engine, named "references", is for them.
++ */
++static void cedrus_ref_dev_init(struct cedrus_dev *dev)
++{
++	struct device_node *np = dev->dev->of_node;
++	struct device *child;
++
++	if (!(dev->capabilities & CEDRUS_CAPABILITY_H265_8K) ||
++	    of_property_match_string(np, "memory-region-names", "references") < 0)
++		return;
++
++	child = devm_kzalloc(dev->dev, sizeof(*child), GFP_KERNEL);
++	if (!child)
++		return;
++
++	device_initialize(child);
++	dev_set_name(child, "%s:references", dev_name(dev->dev));
++	child->parent = dev->dev;
++	child->coherent_dma_mask = dev->dev->coherent_dma_mask;
++	child->dma_mask = dev->dev->dma_mask;
++	child->release = cedrus_ref_dev_release;
++	/* no device of its own in the tree: inherit how the engine reaches it */
++	of_dma_configure(child, np, true);
++
++	if (!device_add(child)) {
++		if (!of_reserved_mem_device_init_by_name(child, np,
++							 "references")) {
++			dev->ref_dev = child;
++			return;
++		}
++		device_del(child);
++	}
++	put_device(child);
++	dev_warn(dev->dev, "no memory of its own for the references of 8K\n");
++}
++
++static void cedrus_ref_dev_remove(struct cedrus_dev *dev)
++{
++	if (dev->ref_dev)
++		device_unregister(dev->ref_dev);
++	dev->ref_dev = NULL;
++}
++
+ int cedrus_hw_probe(struct cedrus_dev *dev)
+ {
+ 	const struct cedrus_variant *variant;
+@@ -527,6 +583,8 @@ int cedrus_hw_probe(struct cedrus_dev *dev)
+ 			goto err_pm;
+ 	}
+ 
++	cedrus_ref_dev_init(dev);
++
+ 	return 0;
+ 
+ err_pm:
+@@ -541,6 +599,7 @@ int cedrus_hw_probe(struct cedrus_dev *dev)
+ 
+ void cedrus_hw_remove(struct cedrus_dev *dev)
+ {
++	cedrus_ref_dev_remove(dev);
+ 	pm_runtime_disable(dev->dev);
+ 	if (!pm_runtime_status_suspended(dev->dev))
+ 		cedrus_hw_suspend(dev->dev);
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.h b/drivers/staging/media/sunxi/cedrus/cedrus_hw.h
+index d6ca490..683a6d5 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.h
+@@ -25,8 +25,8 @@ void cedrus_engine_reset(struct cedrus_dev *dev);
+ void cedrus_dst_format_set(struct cedrus_dev *dev,
+ 			   struct v4l2_pix_format *fmt);
+ 
+-void cedrus_dst_p010_output_set(struct cedrus_ctx *ctx,
+-				struct vb2_buffer *dst_buf);
++void cedrus_dst_second_output_set(struct cedrus_ctx *ctx,
++				  struct vb2_buffer *dst_buf);
+ 
+ int cedrus_hw_suspend(struct device *device);
+ int cedrus_hw_resume(struct device *device);
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+index a2e0569..d58445a 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+@@ -168,6 +168,11 @@ static bool cedrus_format_is_valid(struct cedrus_ctx *ctx,
+ 
+ 	if (fmt->pixelformat == V4L2_PIX_FMT_P010 && !cedrus_p010)
+ 		return false;
++	/* what the secondary output writes */
++	if ((directions & CEDRUS_DECODE_DST) && cedrus_is_downscaled(ctx) &&
++	    fmt->pixelformat != V4L2_PIX_FMT_P010 &&
++	    fmt->pixelformat != V4L2_PIX_FMT_NV12)
++		return false;
+ 	if (cedrus_is_afbc_format(fmt->pixelformat) && !READ_ONCE(cedrus_afbc))
+ 		return false;
+ 
+@@ -206,7 +211,8 @@ static struct cedrus_format *cedrus_find_format(struct cedrus_ctx *ctx,
+ 	return &cedrus_formats[i];
+ }
+ 
+-void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt)
++/* wide: up to 8K, for a stream whose pictures come out at half the size */
++void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt, bool wide)
+ {
+ 	unsigned int width = pix_fmt->width;
+ 	unsigned int height = pix_fmt->height;
+@@ -216,8 +222,10 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt)
+ 	pix_fmt->field = V4L2_FIELD_NONE;
+ 
+ 	/* Limit to hardware min/max. */
+-	width = clamp(width, CEDRUS_MIN_WIDTH, CEDRUS_MAX_WIDTH);
+-	height = clamp(height, CEDRUS_MIN_HEIGHT, CEDRUS_MAX_HEIGHT);
++	width = clamp(width, CEDRUS_MIN_WIDTH,
++		      wide ? CEDRUS_WIDE_MAX_WIDTH : CEDRUS_MAX_WIDTH);
++	height = clamp(height, CEDRUS_MIN_HEIGHT,
++		       wide ? CEDRUS_WIDE_MAX_HEIGHT : CEDRUS_MAX_HEIGHT);
+ 
+ 	switch (pix_fmt->pixelformat) {
+ 	case V4L2_PIX_FMT_MPEG2_SLICE:
+@@ -230,6 +238,12 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt)
+ 		bytesperline = 0;
+ 		/* Choose some minimum size since this can't be 0 */
+ 		sizeimage = max_t(u32, SZ_1K, sizeimage);
++		/*
++		 * Readers ask for the size of a raw picture, 50 MB for 8K, and
++		 * for some of them. H.265 allows an eighth of that at most.
++		 */
++		if (width > CEDRUS_MAX_WIDTH || height > CEDRUS_MAX_HEIGHT)
++			sizeimage = min_t(u32, sizeimage, width * height * 3 / 8);
+ 		/*
+ 		 * VC-1 over-reads the bitstream a little past the end of a frame
+ 		 * on the last macroblock; pad the source allocation so the bit
+@@ -290,9 +304,7 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt)
+ 		bytesperline = 0;
+ 
+ 		/* AFBC header (one 16-byte entry per 16x16 block) plus body. */
+-		sizeimage = DIV_ROUND_UP(width, 16) *
+-			    DIV_ROUND_UP(height + 4, 16) * (512 + 16) +
+-			    32 + SZ_1K;
++		sizeimage = cedrus_afbc_size(width, height, 10);
+ 
+ 		break;
+ 
+@@ -300,9 +312,7 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt)
+ 		/* Compressed destination, no meaningful line stride. */
+ 		bytesperline = 0;
+ 
+-		sizeimage = DIV_ROUND_UP(width, 16) *
+-			    DIV_ROUND_UP(height + 4, 16) * (384 + 16) +
+-			    32 + SZ_1K;
++		sizeimage = cedrus_afbc_size(width, height, 8);
+ 
+ 		break;
+ 	}
+@@ -397,7 +407,13 @@ static int cedrus_try_fmt_vid_cap_p(struct cedrus_ctx *ctx,
+ 	pix_fmt->pixelformat = fmt->pixelformat;
+ 	pix_fmt->width = ctx->src_fmt.width;
+ 	pix_fmt->height = ctx->src_fmt.height;
+-	cedrus_prepare_format(pix_fmt);
++	if (cedrus_is_downscaled(ctx)) {
++		pix_fmt->width = ALIGN(pix_fmt->width / 2, 2);
++		pix_fmt->height = ALIGN(pix_fmt->height / 2, 2);
++		cedrus_prepare_format(pix_fmt, false);
++		return 0;
++	}
++	cedrus_prepare_format(pix_fmt, false);
+ 
+ 	/*
+ 	 * The VP9 decoder reconstructs into the capture buffer unless it
+@@ -439,7 +455,9 @@ static int cedrus_try_fmt_vid_out_p(struct cedrus_ctx *ctx,
+ 		return -EINVAL;
+ 
+ 	pix_fmt->pixelformat = fmt->pixelformat;
+-	cedrus_prepare_format(pix_fmt);
++	cedrus_prepare_format(pix_fmt,
++			      fmt->pixelformat == V4L2_PIX_FMT_HEVC_SLICE &&
++			      cedrus_is_capable(ctx, CEDRUS_CAPABILITY_H265_8K));
+ 
+ 	return 0;
+ }
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.h b/drivers/staging/media/sunxi/cedrus/cedrus_video.h
+index 9fd3c38..e86c004 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.h
+@@ -26,14 +26,12 @@ struct cedrus_format {
+ 
+ #define CEDRUS_MIN_WIDTH	16U
+ #define CEDRUS_MIN_HEIGHT	16U
+-#define CEDRUS_MAX_WIDTH	4096U
+-#define CEDRUS_MAX_HEIGHT	2304U
+ 
+ extern const struct v4l2_ioctl_ops cedrus_ioctl_ops;
+ 
+ int cedrus_queue_init(void *priv, struct vb2_queue *src_vq,
+ 		      struct vb2_queue *dst_vq);
+-void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt);
++void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt, bool wide);
+ void cedrus_reset_cap_format(struct cedrus_ctx *ctx);
+ void cedrus_reset_out_format(struct cedrus_ctx *ctx);
+ 
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c b/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
+index c34be74..6a3c5eb 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
+@@ -1000,7 +1000,7 @@ static int cedrus_vp9_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 
+ 	cedrus_write(dev, VE_DEC_VP9_SDRT_CTRL, 0);
+ 	if (p010) {
+-		cedrus_dst_p010_output_set(ctx, &run->dst->vb2_buf);
++		cedrus_dst_second_output_set(ctx, &run->dst->vb2_buf);
+ 	} else {
+ 		cedrus_write(dev, VE_DEC_VP9_SDRT_LUMA_ADDR, 0);
+ 		cedrus_write(dev, VE_DEC_VP9_SDRT_CHROMA_ADDR, 0);

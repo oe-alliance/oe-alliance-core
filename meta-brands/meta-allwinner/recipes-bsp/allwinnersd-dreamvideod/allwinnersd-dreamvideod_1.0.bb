@@ -7,7 +7,8 @@ LICENSE = "GPL-2.0-or-later AND LGPL-2.1-or-later"
 LIC_FILES_CHKSUM += "file://${FFMPEG_DIR}/COPYING.LGPLv2.1;md5=eed22b3456132611e3d4aa7a7ec64dac"
 # r12: HDR10 and HLG of VP9 by the transfer the player knows (dreamvideo_state.transfer)
 # r13: the deinterlacer of the H616 (sun50i-di300)
-PR = "r13"
+# r14: AFBC and 8K at half the size on the A523
+PR = "r14"
 
 # A copy of wetek-dreamvideod (meta-wetek): keep both in step.
 COMPATIBLE_MACHINE = "^allwinnersd$"
@@ -36,9 +37,12 @@ SRC_URI = " \
     file://dreamvideod.cpp \
     file://dreamvideod.init \
 "
-# AFBC (H616 only: its kernel shows AFBC on the video layer, the H6 one does
-# not, there Cedrus must keep giving linear pictures)
+# AFBC (H616 and A523: their kernel shows AFBC on the video layer, the one of the
+# H6 does not, there Cedrus must keep giving linear pictures)
 SRC_URI:append:allwinnerh616 = " \
+    file://0002-hwcontext_v4l2request-the-Allwinner-AFBC-formats-without-kernel-headers.patch;patchdir=${FFMPEG_DIR} \
+"
+SRC_URI:append:allwinnera523 = " \
     file://0002-hwcontext_v4l2request-the-Allwinner-AFBC-formats-without-kernel-headers.patch;patchdir=${FFMPEG_DIR} \
 "
 
@@ -125,4 +129,12 @@ do_install() {
     install -d ${D}${bindir} ${D}${sysconfdir}/init.d
     install -m 0755 ${B}/dreamvideod ${D}${bindir}/dreamvideod
     install -m 0755 ${S}/dreamvideod.init ${D}${sysconfdir}/init.d/dreamvideod
+}
+
+# An update stops the service, and update-rc.d starts it again in runlevel S
+# only: no picture until the next start of the box.
+pkg_postinst:${PN}:append() {
+    if [ -z "$D" ]; then
+        ${sysconfdir}/init.d/dreamvideod start
+    fi
 }

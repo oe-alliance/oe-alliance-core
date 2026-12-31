@@ -13,12 +13,13 @@ IMAGE_LINGUAS = ""
 IMAGE_FSTYPES = "cpio.zst"
 NO_RECOMMENDATIONS = "1"
 # sunxi-cir: the IR receiver (the protocol decoders are built in); allwinnersd_wakeup takes
-# the power keys of a taught remote control for crust (H6) or BL31 (H616); the menu goes
+# the power keys of a taught remote control for crust (H6) or BL31 (H616, A523); the menu goes
 # on without it.
 PACKAGE_INSTALL = "base-files base-passwd busybox allwinnersd-initramfs \
     kernel-module-sunxi-cir"
 PACKAGE_INSTALL:append:allwinnerh6 = " allwinnersd-wakeup"
 PACKAGE_INSTALL:append:allwinnerh616 = " allwinnersd-wakeup"
+PACKAGE_INSTALL:append:allwinnera523 = " allwinnersd-wakeup"
 IMAGE_ROOTFS_EXTRA_SPACE = "0"
 
 ROOTFS_POSTPROCESS_COMMAND += "allwinnersd_initramfs_trim"

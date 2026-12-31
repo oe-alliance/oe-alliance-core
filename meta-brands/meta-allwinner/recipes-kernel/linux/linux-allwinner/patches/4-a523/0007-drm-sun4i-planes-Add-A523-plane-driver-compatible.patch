@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Fri, 22 May 2026 16:38:51 +0000
+Subject: [PATCH 2720/2728] drm/sun4i: planes: Add A523 plane driver compatible
+
+Allwinner A523/A527/T527 Display Engine 3.5 exposes 3 VI and 4 UI
+channels (channel IDs 0, 1, 2, 6, 7, 8, 9). Configure the planes
+driver in DE 3.5 mode1 layout: mixer 0 gets one VI plus three UI
+channels {0, 6, 7, 8}; mixer 1 gets two VI plus one UI {2, 1, 9}.
+
+Reuse the planes driver introduced for DE 3.3 with new quirks and a
+new compatible.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2720-drm-sun4i-planes-Add-A523-plane-driver-compatible.patch),
+as it applies to linux-allwinner.
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/drivers/gpu/drm/sun4i/sun50i_planes.c b/drivers/gpu/drm/sun4i/sun50i_planes.c
+index fd0bfa4cbf116ecb37599e64532da78c67b6e15d..b29e717a01445b035502b7e8586b39615e2097bf 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -46,11 +46,37 @@ static const struct sun50i_planes_quirks sun50i_h616_planes_quirks = {
+ 	},
+ };
+ 
++static const struct sun50i_planes_quirks sun55i_a523_planes_quirks = {
++	.def_map = {
++		{
++			.map = {0, 6, 7, 8},
++			.num_ch = 4,
++		},
++		{
++			.map = {2, 1, 9},
++			.num_ch = 3,
++		},
++	},
++	.cfg = {
++		.de_type	= SUN8I_MIXER_DE33,
++		/*
++		 * TODO: All planes support scaling, but driver needs
++		 * improvements to properly support it.
++		 */
++		.scaler_mask    = 0,
++		.scanline_yuv	= 4096,
++	},
++};
++
+ static const struct of_device_id sun50i_planes_of_table[] = {
+ 	{
+ 		.compatible = "allwinner,sun50i-h616-de33-planes",
+ 		.data = &sun50i_h616_planes_quirks
+ 	},
++	{
++		.compatible = "allwinner,sun55i-a523-de35-planes",
++		.data = &sun55i_a523_planes_quirks
++	},
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sun50i_planes_of_table);
+-- 
+2.43.0
+

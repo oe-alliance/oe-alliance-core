@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 08:15:09 +0000
+Subject: [PATCH] drm/sun4i: planes: scaling on the A523
+
+The DE35 has a new scaler (ASU) in its first VI channel, with the functions
+of the edge detecting one of the DE33 behind other register offsets; the
+others are the eight-bit VSU (Allwinner's de352_feat.c, de_vsu.c). The
+seventh UI channel (9) needs MAX_CHANNELS 10.
+
+Without an IOMMU the engine and its register queue only reach the lower DRAM:
+take the memory area the board names for them.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c   |  37 +++++++++--
+ drivers/gpu/drm/sun4i/sun8i_mixer.h     |   3 +-
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.c | 111 +++++++++++++++++++++++++++++++-
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.h |  29 +++++++++
+ 4 files changed, 174 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun50i_planes.c b/drivers/gpu/drm/sun4i/sun50i_planes.c
+index 3db77477a26bcf5649e5e8b876a531788fea50f9..d4350716de83ddf0faa03d73a430d5cee71fbdd0 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -10,6 +10,7 @@
+ #include <linux/of.h>
+ #include <linux/of_graph.h>
+ #include <linux/of_platform.h>
++#include <linux/of_reserved_mem.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
+ 
+@@ -60,11 +61,21 @@ static const struct sun50i_planes_quirks sun55i_a523_planes_quirks = {
+ 	.cfg = {
+ 		.de_type	= SUN8I_MIXER_DE33,
+ 		/*
+-		 * TODO: All planes support scaling, but driver needs
+-		 * improvements to properly support it.
++		 * AFBC of channel 0 is another decompressor than in DE33 and
++		 * not supported yet.
+ 		 */
+-		.scaler_mask    = 0,
+-		.scanline_yuv	= 4096,
++		.scaler_type    = {
++			[0] = SUN50I_SCALER_VI_ASU,
++			[1] = SUN8I_SCALER_VI_8,
++			[2] = SUN8I_SCALER_VI_8,
++			[6] = SUN8I_SCALER_VI_8,
++			[7] = SUN8I_SCALER_VI_8,
++			[8] = SUN8I_SCALER_VI_8,
++			[9] = SUN8I_SCALER_VI_8,
++		},
++		.scanline_yuv	= {4096, 2560, 2048},
++		.scanline_rgb	= {4096, 2560, 2048, 0, 0, 0, 2560, 2560, 2048, 2048},
++		.scanline_ed	= {4096},
+ 	},
+ };
+ 
+@@ -179,6 +190,11 @@ static void sun50i_planes_init_mapping(struct sun50i_planes *planes)
+ 	}
+ }
+ 
++static void sun50i_planes_mem_release(void *data)
++{
++	of_reserved_mem_device_release(data);
++}
++
+ static int sun50i_planes_probe(struct platform_device *pdev)
+ {
+ 	struct platform_device *clk_pdev;
+@@ -195,6 +211,19 @@ static int sun50i_planes_probe(struct platform_device *pdev)
+ 	if (!planes)
+ 		return -ENOMEM;
+ 
++	/*
++	 * Without an IOMMU the DE35 of the A523 only reaches the lower part of
++	 * the DRAM, with the register queue as well. Its single pages would
++	 * come from anywhere, so the board names the area for everything.
++	 */
++	if (of_property_present(dev->of_node, "memory-region")) {
++		ret = devm_add_action_or_reset(dev, sun50i_planes_mem_release, dev);
++		if (!ret)
++			ret = of_reserved_mem_device_init(dev);
++		if (ret)
++			return dev_err_probe(dev, ret, "Cannot use the memory region\n");
++	}
++
+ 	planes->quirks = of_device_get_match_data(dev);
+ 	if (!planes->quirks)
+ 		return dev_err_probe(dev, -EINVAL, "Unable to get quirks\n");
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+index ce60b71ff5d324bdec3f936d61b414de67db7f05..05df52889944c052cd4769b4399a20287bd4b0be 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -155,7 +155,7 @@
+ #define SUN50I_MIXER_CDC0_EN			0xd0000
+ #define SUN50I_MIXER_CDC1_EN			0xd8000
+ 
+-#define MAX_CHANNELS	9
++#define MAX_CHANNELS	10
+ 
+ enum {
+ 	/* First mixer or second mixer with VEP support. */
+@@ -178,6 +178,7 @@ enum sun8i_scaler_type {
+ 	SUN8I_SCALER_VI_8,
+ 	SUN8I_SCALER_VI_10,
+ 	SUN8I_SCALER_VI_ED,
++	SUN50I_SCALER_VI_ASU,
+ };
+ 
+ struct sun8i_rdma;
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+index 087436d18333679c79c99ec995424b1afb926c99..a6f2a467f00d465b06837df98d672056f8b57cba 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+@@ -32,6 +32,25 @@ static const struct reg_region sun8i_vi_scaler_regions[] = {
+ 	{ }
+ };
+ 
++static const struct reg_region sun50i_asu_regions[] = {
++	{ 0x000, 2 },
++	{ 0x010, 1 },
++	{ 0x020, 1 },
++	{ 0x030, 4 },
++	{ 0x040, 2 },
++	{ 0x050, 3 },
++	{ 0x060, 3 },
++	{ 0x070, 3 },
++	{ 0x080, 3 },
++	{ 0x100, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ 0x200, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ 0x300, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ 0x400, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ 0x500, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ 0x600, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ }
++};
++
+ static const u32 lan3coefftab32_left[480] = {
+ 	0x40000000, 0x40fe0000, 0x3ffd0100, 0x3efc0100,
+ 	0x3efb0100, 0x3dfa0200, 0x3cf90200, 0x3bf80200,
+@@ -871,10 +890,14 @@ int sun8i_vi_scaler_init(struct sun8i_layer *layer, struct sun8i_rdma *rdma,
+ 			 void __iomem *reg_base, u32 reg_offset_base)
+ {
+ 	u32 base = sun8i_vi_scaler_base(layer);
++	const struct reg_region *regions = sun8i_vi_scaler_regions;
++
++	if (layer->cfg->scaler_type[layer->channel] == SUN50I_SCALER_VI_ASU)
++		regions = sun50i_asu_regions;
+ 
+ 	layer->scaler_rdma = sun8i_rdma_add_unit(rdma, reg_base + base,
+ 						 reg_offset_base + base, 0x880,
+-						 sun8i_vi_scaler_regions);
++						 regions);
+ 
+ 	return layer->scaler_rdma ? 0 : -ENOMEM;
+ }
+@@ -963,6 +986,86 @@ static void sun8i_vi_scaler_set_coeff_10(struct sun8i_rdma_unit *rdma,
+ 			  &cy[offset], SUN8I_VI_SCALER_COEFF_COUNT);
+ }
+ 
++static void sun50i_asu_set_coeff(struct sun8i_rdma_unit *rdma,
++				 u32 hstep, u32 vstep,
++				 const struct drm_format_info *format)
++{
++	const u32 *ch_left, *ch_right, *cy;
++	int offset;
++
++	if (format->hsub == 1 && format->vsub == 1) {
++		ch_left = lan3coefftab32_left;
++		ch_right = lan3coefftab32_right;
++		cy = lan2coefftab32;
++	} else {
++		ch_left = bicubic8coefftab32_left;
++		ch_right = bicubic8coefftab32_right;
++		cy = bicubic4coefftab32;
++	}
++
++	offset = sun8i_vi_scaler_coef_offset(hstep);
++	sun8i_rdma_memcpy(rdma, SUN50I_SCALER_ASU_YHCOEFF0(0),
++			  &lan3coefftab32_left[offset], SUN8I_VI_SCALER_COEFF_COUNT);
++	sun8i_rdma_memcpy(rdma, SUN50I_SCALER_ASU_YHCOEFF1(0),
++			  &lan3coefftab32_right[offset], SUN8I_VI_SCALER_COEFF_COUNT);
++	offset = sun8i_vi_scaler_coef_offset(vstep);
++	sun8i_rdma_memcpy(rdma, SUN50I_SCALER_ASU_YVCOEFF(0),
++			  &lan2coefftab32[offset], SUN8I_VI_SCALER_COEFF_COUNT);
++
++	offset = sun8i_vi_scaler_coef_offset(hstep / format->hsub);
++	sun8i_rdma_memcpy(rdma, SUN50I_SCALER_ASU_CHCOEFF0(0),
++			  &ch_left[offset], SUN8I_VI_SCALER_COEFF_COUNT);
++	sun8i_rdma_memcpy(rdma, SUN50I_SCALER_ASU_CHCOEFF1(0),
++			  &ch_right[offset], SUN8I_VI_SCALER_COEFF_COUNT);
++	offset = sun8i_vi_scaler_coef_offset(vstep / format->vsub);
++	sun8i_rdma_memcpy(rdma, SUN50I_SCALER_ASU_CVCOEFF(0),
++			  &cy[offset], SUN8I_VI_SCALER_COEFF_COUNT);
++}
++
++/* the steps and phases in the format of the registers */
++static void sun50i_asu_setup(struct sun8i_layer *layer,
++			     u32 src_w, u32 src_h, u32 outsize,
++			     u32 hscale, u32 vscale, u32 hphase, u32 vphase,
++			     u32 chphase, u32 cvphase,
++			     const struct drm_format_info *format)
++{
++	struct sun8i_rdma_unit *rdma = layer->scaler_rdma;
++	u32 mode;
++
++	if (format->hsub == 1 && format->vsub == 1)
++		mode = SUN50I_SCALER_VSU_SCALE_MODE_UI;
++	else if (hscale < SUN8I_VI_SCALER_SCALE_UNIT &&
++		 vscale < SUN8I_VI_SCALER_SCALE_UNIT &&
++		 src_w <= layer->cfg->scanline_ed[layer->channel])
++		mode = SUN50I_SCALER_VSU_SCALE_MODE_ED_SCALE;
++	else
++		mode = SUN50I_SCALER_VSU_SCALE_MODE_NORMAL;
++
++	sun8i_rdma_write(rdma, SUN50I_SCALER_VSU_SCALE_MODE, mode);
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_GLB_ALPHA, 0xff);
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_DIR_THR,
++			 SUN50I_SCALER_ASU_DIR_THR_DEFAULT);
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_PEAKING_EN,
++			 SUN50I_SCALER_ASU_PEAKING_OFF);
++
++	sun8i_rdma_write(rdma, SUN8I_SCALER_VSU_OUTSIZE, outsize);
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_YINSIZE,
++			 SUN8I_VI_SCALER_SIZE(src_w, src_h));
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_YHSTEP, hscale);
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_YVSTEP, vscale);
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_YHPHASE, hphase);
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_YVPHASE, vphase);
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_CINSIZE,
++			 SUN8I_VI_SCALER_SIZE(src_w / format->hsub,
++					      src_h / format->vsub));
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_CHSTEP, hscale / format->hsub);
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_CVSTEP, vscale / format->vsub);
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_CHPHASE, chphase);
++	sun8i_rdma_write(rdma, SUN50I_SCALER_ASU_CVPHASE, cvphase);
++
++	sun50i_asu_set_coeff(rdma, hscale, vscale, format);
++}
++
+ void sun8i_vi_scaler_enable(struct sun8i_layer *layer, bool enable)
+ {
+ 	u32 val;
+@@ -1009,6 +1112,12 @@ void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
+ 		cvphase = vphase;
+ 	}
+ 
++	if (type == SUN50I_SCALER_VI_ASU) {
++		sun50i_asu_setup(layer, src_w, src_h, outsize, hscale, vscale,
++				 hphase, vphase, chphase, cvphase, format);
++		return;
++	}
++
+ 	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
+ 		u32 val;
+ 
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
+index c3c81bbc2cafbdaea50d85a0f9744cfab9bdbd3a..7200882942e8ab1ee0691f0701a83610e2b8d40c 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
+@@ -73,6 +73,35 @@
+ #define SUN50I_SCALER_VSU_ANGLE_SHIFT(x)		(((x) << 16) & 0xF)
+ #define SUN50I_SCALER_VSU_ANGLE_OFFSET(x)		((x) & 0xFF)
+ 
++/*
++ * ASU, the scaler of the first VI channel of DE35 (A523). It does the same as
++ * the one with edge detection of DE33, with other register offsets. Control
++ * and scale mode are where they are in the others.
++ */
++#define SUN50I_SCALER_ASU_GLB_ALPHA		0x04
++#define SUN50I_SCALER_ASU_DIR_THR		0x20
++#define SUN50I_SCALER_ASU_PEAKING_EN		0x30
++#define SUN50I_SCALER_ASU_YINSIZE		0x50
++#define SUN50I_SCALER_ASU_YHSTEP		0x54
++#define SUN50I_SCALER_ASU_YVSTEP		0x58
++#define SUN50I_SCALER_ASU_YHPHASE		0x60
++#define SUN50I_SCALER_ASU_YVPHASE		0x64
++#define SUN50I_SCALER_ASU_CINSIZE		0x70
++#define SUN50I_SCALER_ASU_CHSTEP		0x74
++#define SUN50I_SCALER_ASU_CVSTEP		0x78
++#define SUN50I_SCALER_ASU_CHPHASE		0x80
++#define SUN50I_SCALER_ASU_CVPHASE		0x84
++#define SUN50I_SCALER_ASU_YHCOEFF0(i)		(0x100 + 0x4 * (i))
++#define SUN50I_SCALER_ASU_YHCOEFF1(i)		(0x200 + 0x4 * (i))
++#define SUN50I_SCALER_ASU_YVCOEFF(i)		(0x300 + 0x4 * (i))
++#define SUN50I_SCALER_ASU_CHCOEFF0(i)		(0x400 + 0x4 * (i))
++#define SUN50I_SCALER_ASU_CHCOEFF1(i)		(0x500 + 0x4 * (i))
++#define SUN50I_SCALER_ASU_CVCOEFF(i)		(0x600 + 0x4 * (i))
++
++/* thresholds of the direction detection and peaking off, as in the BSP */
++#define SUN50I_SCALER_ASU_DIR_THR_DEFAULT	0x280414
++#define SUN50I_SCALER_ASU_PEAKING_OFF		BIT(31)
++
+ void sun8i_vi_scaler_enable(struct sun8i_layer *layer, bool enable);
+ int sun8i_vi_scaler_init(struct sun8i_layer *layer, struct sun8i_rdma *rdma,
+ 			 void __iomem *reg_base, u32 reg_offset_base);
+-- 
+2.43.0
+

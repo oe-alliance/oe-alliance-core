@@ -1,0 +1,66 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          allwinnersd-aic8800
+# Required-Start:    udev
+# Default-Start:     S
+# Short-Description: AICSemi AIC8800D80 WLAN and Bluetooth
+### END INIT INFO
+#
+# The AIC8800D80 on SDIO (c8a1:0082) gets its firmware for WLAN and Bluetooth when its
+# drivers load. Bluetooth itself runs over the UART of the box (alias serial1, H4 at
+# 1.5 Mbit/s with flow control); its reset is the rfkill switch "bluetooth" of the device
+# tree (rfkill-gpio), hci0 has its own.
+
+PIDFILE=/run/allwinnersd-aic8800-hciattach.pid
+TTY=/dev/ttyS1
+
+log() {
+	logger -t allwinnersd-aic8800 "$*"
+	echo "allwinnersd-aic8800: $*" > /dev/kmsg
+}
+
+present() {
+	for function in /sys/bus/sdio/devices/*; do
+		[ -e "$function/vendor" ] || continue
+		[ "$(cat "$function/vendor")" = 0xc8a1 ] && [ "$(cat "$function/device")" = 0x0082 ] && return 0
+	done
+	return 1
+}
+
+btSwitch() {
+	for switch in /sys/class/rfkill/rfkill*; do
+		[ "$(cat "$switch/type" 2>/dev/null)" = bluetooth ] || continue
+		[ "$(cat "$switch/name")" = bluetooth ] && echo "$switch" && return
+	done
+}
+
+case "$1" in
+start)
+	present || exit 0
+	modprobe rfkill-gpio
+	switch=$(btSwitch)
+	[ -n "$switch" ] && echo 0 > "$switch/soft"
+	if ! modprobe aic8800_fdrv; then
+		log "the driver does not load: WLAN and Bluetooth stay off"
+		exit 0
+	fi
+	if [ -z "$switch" ] || [ ! -e $TTY ]; then
+		log "no Bluetooth switch or no $TTY"
+		exit 0
+	fi
+	modprobe hci_uart
+	# not btattach: it opens the port at 0 baud with glibc 2.42, and at the right speed
+	# the chip stops at its first long command (0x0c52)
+	start-stop-daemon -S -b -m -p $PIDFILE -x /usr/bin/hciattach -- -n -s 1500000 $TTY any 1500000 flow
+	;;
+stop)
+	start-stop-daemon -K -q -p $PIDFILE -x /usr/bin/hciattach
+	rm -f $PIDFILE
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac
+
+exit 0

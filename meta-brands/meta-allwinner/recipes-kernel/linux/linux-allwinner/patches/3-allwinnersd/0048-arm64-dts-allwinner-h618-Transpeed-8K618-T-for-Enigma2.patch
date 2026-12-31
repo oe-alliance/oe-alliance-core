@@ -1,0 +1,238 @@
+From 88fb2b8d23598f0681b6db96a3fd96144a641b11 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 06:03:05 +0000
+Subject: [PATCH] arm64: dts: allwinner: h618: Transpeed 8K618-T for Enigma2
+
+What the board still lacks for a receiver, from the Android device tree and
+kernel of the box: the FD655 front display, the AP6334 (BCM4334) WLAN and
+Bluetooth and the other two USB hosts. The video engine and the
+deinterlacer go past the IOMMU as on the Mutant XtreamZ.
+
+VCC-DRAM is 1.5 V as under Android (DDR3), not 1.36 V, and the eMMC, which
+is only read, runs at DDR52. The CPU goes up to 1.512 GHz as under Android.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../sun50i-h618-transpeed-8k618-t.dts         | 112 +++++++++++++++++-
+ 1 file changed, 108 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h618-transpeed-8k618-t.dts b/arch/arm64/boot/dts/allwinner/sun50i-h618-transpeed-8k618-t.dts
+index 94a3b8f..b9d808e 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h618-transpeed-8k618-t.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h618-transpeed-8k618-t.dts
+@@ -14,11 +14,17 @@
+ / {
+ 	model = "Transpeed 8K618-T";
+ 	compatible = "transpeed,8k618-t", "allwinner,sun50i-h618";
++	/* ro.product.model of the box's Android (allwinnersd-boxinfo) */
++	oe-alliance,android-model = "8K618-T";
+ 
+ 	aliases {
+ 		ethernet0 = &emac1;
+ 		ethernet1 = &sdio_wifi;
+ 		serial0 = &uart0;
++		/* SD card first: mmcblk0 is the card the image runs from */
++		mmc0 = &mmc0;
++		mmc1 = &mmc1;
++		mmc2 = &mmc2;
+ 	};
+ 
+ 	chosen {
+@@ -36,6 +42,35 @@
+ 		};
+ 	};
+ 
++	/*
++	 * Four digit display, FD655 on two GPIOs: Android "fd628_dev" with
++	 * clock PI11 and data PI12. Its driver writes the digits to 0x68 ..
++	 * 0x6e with the segments a..g on the bits 0..6; the colon is the dot
++	 * of the second digit. The fifth grid is unused, the panel has no
++	 * symbols. The box has no front LED.
++	 */
++	front-display {
++		compatible = "oe-alliance,amlx3sd-fd650";
++		clk-gpios = <&pio 8 11 GPIO_ACTIVE_HIGH>; /* PI11 */
++		dio-gpios = <&pio 8 12 GPIO_ACTIVE_HIGH>; /* PI12 */
++	};
++
++	/*
++	 * The video engine bypasses the IOMMU (see &iommu), so its buffers
++	 * are contiguous: about 16 MiB a 10-bit 4K picture, and FFmpeg holds
++	 * some 20 of them. The engine takes 32-bit addresses: below 4 GiB.
++	 * Reusable: the kernel lends the area to movable pages meanwhile.
++	 */
++	reserved-memory {
++		linux,cma {
++			compatible = "shared-dma-pool";
++			reusable;
++			size = <0x0 0x20000000>;
++			alloc-ranges = <0x0 0x50000000 0x0 0x70000000>;
++			linux,cma-default;
++		};
++	};
++
+ 	reg_vcc5v: vcc5v {
+ 		/* board wide 5V supply directly from the DC input */
+ 		compatible = "regulator-fixed";
+@@ -61,6 +96,7 @@
+ 		pinctrl-0 = <&x32clk_fanout_pin>;
+ 		pinctrl-names = "default";
+ 		reset-gpios = <&pio 6 18 GPIO_ACTIVE_LOW>; /* PG18 */
++		post-power-on-delay-ms = <200>;
+ 	};
+ };
+ 
+@@ -99,6 +135,18 @@
+ 	cpu-supply = <&reg_dcdc2>;
+ };
+ 
++/*
++ * This H618 (chip type 2000) is speed grade 0 here, which ends at 1.416 GHz.
++ * The Android of the box runs it at 1.512 GHz with 1.15 V. At the lower
++ * clocks the voltages of grade 0 are not below those of the Android.
++ */
++&cpu_opp_table {
++	opp-1512000000 {
++		opp-microvolt-speed0 = <1150000>;
++		opp-supported-hw = <0x2b>;
++	};
++};
++
+ &de {
+ 	status = "okay";
+ };
+@@ -111,6 +159,14 @@
+ 	status = "okay";
+ };
+ 
++&ehci2 {
++	status = "okay";
++};
++
++&ehci3 {
++	status = "okay";
++};
++
+ &emac1 {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&rmii_pins>;
+@@ -148,6 +204,15 @@
+ 	status = "okay";
+ };
+ 
++/*
++ * As on the Mutant XtreamZ: the video engine (masters 2 and 3) and the
++ * deinterlacer (master 1) are faster without the IOMMU. The display engine
++ * stays behind it.
++ */
++&iommu {
++	allwinner,bypass-masters = <0x0e>;
++};
++
+ &ir {
+ 	status = "okay";
+ };
+@@ -179,11 +244,17 @@
+ 	non-removable;
+ 	status = "okay";
+ 
++	/* AP6334 (BCM4334) */
+ 	sdio_wifi: wifi@1 {
++		compatible = "brcm,bcm4334-fmac", "brcm,bcm4329-fmac";
+ 		reg = <1>;
+ 	};
+ };
+ 
++/*
++ * eMMC with Android: the image never writes to it. DDR52 is fast enough to
++ * read the firmware of the WLAN; HS200 failed on the X96Q.
++ */
+ &mmc2 {
+ 	vmmc-supply = <&reg_dldo1>;
+ 	vqmmc-supply = <&reg_aldo1>;
+@@ -191,7 +262,6 @@
+ 	non-removable;
+ 	cap-mmc-hw-reset;
+ 	mmc-ddr-1_8v;
+-	mmc-hs200-1_8v;
+ 	status = "okay";
+ };
+ 
+@@ -203,6 +273,14 @@
+ 	status = "okay";
+ };
+ 
++&ohci2 {
++	status = "okay";
++};
++
++&ohci3 {
++	status = "okay";
++};
++
+ &pwm {
+ 	status = "okay";
+ };
+@@ -245,14 +323,15 @@
+ 			reg_dcdc2: dcdc2 {
+ 				regulator-always-on;
+ 				regulator-min-microvolt = <810000>;
+-				regulator-max-microvolt = <1100000>;
++				regulator-max-microvolt = <1150000>;
+ 				regulator-name = "vdd-cpu";
+ 			};
+ 
++			/* DDR3: 1.5 V, as the Android of the box runs it */
+ 			reg_dcdc3: dcdc3 {
+ 				regulator-always-on;
+-				regulator-min-microvolt = <1360000>;
+-				regulator-max-microvolt = <1360000>;
++				regulator-min-microvolt = <1500000>;
++				regulator-max-microvolt = <1500000>;
+ 				regulator-name = "vdd-dram";
+ 			};
+ 		};
+@@ -272,11 +351,27 @@
+ 	status = "okay";
+ };
+ 
++/*
++ * Bluetooth of the AP6334 (Android /dev/ttyAS1). bt_hostwake PG16 is left
++ * out: with it hci_bcm turns on the sleep mode of the controller, which then
++ * does not wake up by bt_wake PG17 and answers no command any more.
++ */
+ &uart1 {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&uart1_pins>, <&uart1_rts_cts_pins>;
+ 	uart-has-rtscts;
+ 	status = "okay";
++
++	bluetooth {
++		compatible = "brcm,bcm4334-bt";
++		clocks = <&rtc CLK_OSC32K_FANOUT>;
++		clock-names = "lpo";
++		vbat-supply = <&reg_vcc3v3>;
++		vddio-supply = <&reg_dldo1>;
++		device-wakeup-gpios = <&pio 6 17 GPIO_ACTIVE_HIGH>; /* PG17 */
++		shutdown-gpios = <&pio 6 19 GPIO_ACTIVE_HIGH>; /* PG19 */
++		max-speed = <1500000>;
++	};
+ };
+ 
+ &usbotg {
+@@ -287,3 +382,12 @@
+ &usbphy {
+ 	status = "okay";
+ };
++
++/* behind no IOMMU, see &iommu */
++&{/soc/video-codec@1c0e000} {
++	/delete-property/ iommus;
++};
++
++&deinterlace {
++	/delete-property/ iommus;
++};
+-- 
+2.43.0
+

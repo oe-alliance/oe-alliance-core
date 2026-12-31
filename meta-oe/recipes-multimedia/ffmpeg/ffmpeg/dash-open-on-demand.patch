@@ -1,0 +1,398 @@
+avformat/dashdec: option to open only the selected representations
+
+All representations of a manifest were opened one after the other before
+the first packet, each with a request for its initialization section and
+one for a segment. With all the video qualities and languages of a
+channel that takes seconds, for streams the caller discards at once.
+
+With dash_open_on_demand=1 the streams are made from the manifest and
+start with AVDISCARD_ALL. The first read after the caller has selected a
+stream opens it, its first packet brings the real parameters. A
+representation the manifest does not describe well enough is opened as
+before. The default is 0: nothing changes for other callers.
+
+AudioChannelConfiguration values of the Dolby scheme (a bit mask) and of
+the MPEG scheme (a table index) are read as channel counts.
+
+Upstream-Status: Pending
+
+---
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -147,6 +147,8 @@
+     int64_t cur_timestamp;
+     int64_t first_pts;
+     int inactive;        /* closed because its streams are discarded or ended */
++    int on_demand;       /* listed from the manifest, no packet returned yet */
++    int listed;          /* its stream was made from the manifest: time base 1/90000 */
+     int ended;           /* read to its end and closed: stays closed until a seek,
+                           * or until the caller discards and selects it again */
+     int unavailable;     /* the seek target Period has no matching track */
+@@ -264,6 +266,8 @@
+     int live_delay;
+     /* Option: reuse HTTP connections for segments and manifest */
+     int http_persistent;
++    /* Option: list the representations from the manifest, open the selected */
++    int open_on_demand;
+     /* Option: the streams of the subtitle representations start discarded */
+     int subtitle_default_discard;
+     AVIOContext *mpd_pb;
+@@ -1291,6 +1295,33 @@
+ }
+ 
+ 
++/* The channels an AudioChannelConfiguration stands for, 0 if not known */
++static int channel_count(const char *scheme, const char *value)
++{
++    /* speaker positions of the Dolby scheme that are a pair, from the first bit */
++    static const uint16_t pairs = 0x0674;
++    char *end;
++    long n;
++
++    if (scheme && strstr(scheme, "dolby") && strlen(value) == 4) {
++        n = strtol(value, &end, 16);
++        return *end || n <= 0 ? 0 : av_popcount(n) + av_popcount(n & pairs);
++    }
++    n = strtol(value, &end, 10);
++    if (end == value || *end || n <= 0 || n > 64)
++        return 0;
++    /* an index into the table of ISO/IEC 23001-8, equal to the count up to 6 */
++    if (scheme && (strstr(scheme, "ChannelConfiguration") || strstr(scheme, "23003:3")))
++        switch (n) {
++        case 7: case 12: case 14: return 8;
++        case 11:                  return 7;
++        case 9:                   return 3;
++        case 10:                  return 4;
++        case 13:                  return 24;
++        }
++    return n;
++}
++
+ static int parse_manifest_representation(AVFormatContext *s, const char *url,
+                                          xmlNodePtr node,
+                                          xmlNodePtr adaptionset_node,
+@@ -1606,7 +1637,6 @@
+     {
+         xmlNodePtr nodes[] = { representation_node, adaptionset_node };
+         xmlNodePtr channel_node = find_child_node_by_name(representation_node, "AudioChannelConfiguration");
+-        char *end;
+         if (!channel_node)
+             channel_node = find_child_node_by_name(adaptionset_node, "AudioChannelConfiguration");
+         val = get_val_from_nodes_tab(nodes, 2, "width");
+@@ -1626,9 +1656,10 @@
+         }
+         val = channel_node ? xmlGetProp(channel_node, "value") : NULL;
+         if (val) {
+-            long channels = strtol(val, &end, 10);
+-            if (!*end && channels > 0 && channels <= 64)
+-                rep->channels = channels;
++            char *scheme = xmlGetProp(channel_node, "schemeIdUri");
++            rep->channels = channel_count(scheme, val);
++            if (scheme)
++                xmlFree(scheme);
+             xmlFree(val);
+         }
+     }
+@@ -2516,6 +2547,7 @@
+ }
+ 
+ static enum AVCodecID manifest_codec_id(const struct representation *rep);
++static int new_manifest_stream(AVFormatContext *s, struct representation *rep);
+ 
+ static enum AVCodecID representation_codec_id(const struct representation *rep)
+ {
+@@ -4042,6 +4074,8 @@
+ 
+ static int copy_init_section(struct representation *rep_dest, struct representation *rep_src)
+ {
++    if (!rep_src->init_sec_buf) /* listed, not opened */
++        return 0;
+     rep_dest->init_sec_buf = av_mallocz(rep_src->init_sec_buf_size);
+     if (!rep_dest->init_sec_buf) {
+         av_log(rep_dest->ctx, AV_LOG_WARNING, "Cannot alloc memory for init_sec_buf\n");
+@@ -4076,6 +4110,58 @@
+             c->subtitles[i]->assoc_stream[j]->discard = AVDISCARD_ALL;
+ }
+ 
++/* open_on_demand: is the manifest enough to list rep without opening it? */
++static int can_list(DASHContext *c, const struct representation *rep)
++{
++    if (!c->open_on_demand || !rep->codecs || strchr(rep->codecs, ',') || rep->dependencyid)
++        return 0;
++    /* other mp4a object types are MP3, AC-3, ... */
++    if (!av_strncasecmp(rep->codecs, "mp4a", 4) &&
++        (av_strncasecmp(rep->codecs, "mp4a.40.", 8) || !strcmp(rep->codecs + 8, "34")))
++        return 0;
++    /* the mov demuxer has no codec for WebVTT in MP4 either */
++    if (rep->type == AVMEDIA_TYPE_SUBTITLE && !av_strncasecmp(rep->codecs, "wvtt", 4))
++        return 1;
++    return manifest_codec_id(rep) != AV_CODEC_ID_NONE;
++}
++
++/* In place of open_demux_for_component(): the stream of rep is made from the
++ * manifest and starts with AVDISCARD_ALL. The first read after the caller has
++ * selected it opens rep, its first packet brings the real parameters. Until
++ * then the stream has the metadata entry "dash_on_demand". */
++static int list_component(AVFormatContext *s, struct representation *rep)
++{
++    AVStream *st;
++    int ret;
++
++    rep->parent = s;
++    rep->cur_seq_no = ((DASHContext *)s->priv_data)->multi_period ?
++                      multi_start_seq_no(s, rep) : calc_cur_seg_no(s, rep);
++    if (!rep->last_seq_no)
++        rep->last_seq_no = calc_max_seg_no(rep, s->priv_data);
++
++    if ((ret = new_manifest_stream(s, rep)) < 0)
++        return ret;
++    st = rep->assoc_stream[0];
++    if (!rep->role)
++        st->disposition |= AV_DISPOSITION_DEFAULT;
++    if (st->codecpar->codec_id == AV_CODEC_ID_AAC) {
++        int object_type = atoi(rep->codecs + 8);
++        if (object_type > 0)
++            st->codecpar->profile = object_type - 1;
++    }
++    sync_stream_frame_rate(rep, st, st, 1, 0);
++    rep->on_demand = rep->listed = 1;
++    return av_dict_set(&st->metadata, "dash_on_demand", "1", 0);
++}
++
++static int open_or_list_component(AVFormatContext *s, struct representation *rep)
++{
++    if (can_list(s->priv_data, rep))
++        return list_component(s, rep);
++    return open_demux_for_component(s, rep);
++}
++
+ static int dash_read_header(AVFormatContext *s)
+ {
+     DASHContext *c = s->priv_data;
+@@ -4172,13 +4258,13 @@
+                 return ret;
+         }
+         rep->stream_index = stream_index;
+-        ret = open_demux_for_component(s, rep);
++        ret = open_or_list_component(s, rep);
+ 
+-        if (ret)
++        if (ret < 0)
+             return ret;
+-        if (rep->ctx->nb_streams == 0)
++        if (rep->nb_assoc_stream == 0)
+             return AVERROR_PATCHWELCOME;
+-        stream_index += rep->ctx->nb_streams;
++        stream_index += rep->nb_assoc_stream;
+     }
+ 
+     if(c->n_audios)
+@@ -4192,13 +4278,13 @@
+                 return ret;
+         }
+         rep->stream_index = stream_index;
+-        ret = open_demux_for_component(s, rep);
++        ret = open_or_list_component(s, rep);
+ 
+-        if (ret)
++        if (ret < 0)
+             return ret;
+-        if (rep->ctx->nb_streams == 0)
++        if (rep->nb_assoc_stream == 0)
+             return AVERROR_PATCHWELCOME;
+-        stream_index += rep->ctx->nb_streams;
++        stream_index += rep->nb_assoc_stream;
+     }
+ 
+     if (c->n_subtitles)
+@@ -4212,13 +4298,13 @@
+                 return ret;
+         }
+         rep->stream_index = stream_index;
+-        ret = open_demux_for_component(s, rep);
++        ret = open_or_list_component(s, rep);
+ 
+-        if (ret)
++        if (ret < 0)
+             return ret;
+-        if (rep->ctx->nb_streams == 0)
++        if (rep->nb_assoc_stream == 0)
+             return AVERROR_PATCHWELCOME;
+-        stream_index += rep->ctx->nb_streams;
++        stream_index += rep->nb_assoc_stream;
+     }
+ 
+     if (!stream_index)
+@@ -4387,7 +4473,7 @@
+                 }
+                 pls->drop_pending = 1;
+                 pls->drop_target  = c->cur_timestamp;
+-            } else if (!by_time) {
++            } else if (!by_time && !(pls->on_demand && c->cur_timestamp == AV_NOPTS_VALUE)) {
+                 /* Catch up */
+                 for (j = 0; j < n; j++) {
+                     pls->cur_seq_no = FFMAX(pls->cur_seq_no, p[j]->cur_seq_no);
+@@ -4396,6 +4482,10 @@
+             ret = reopen_demux_for_component(s, pls, 0);
+             if (ret >= 0)
+                 pls->inactive = 0;
++            else if (pls->on_demand && c->cur_timestamp == AV_NOPTS_VALUE)
++                /* not again with every packet of the others: the caller sees
++                 * that the stream still has "dash_on_demand" */
++                pls->ended = 1;
+             if (ret >= 0 && by_time && pls->n_fragments == 1) {
+                 /* single file: it was opened at its start, seek to the
+                  * playing position (its packets are not shifted) */
+@@ -4497,7 +4587,7 @@
+ 
+     snprintf(start, sizeof(start), "%"PRId64, pls->period_start);
+     snprintf(bitrate, sizeof(bitrate), "%d", pls->bandwidth);
+-    config_changed = codec_parameters_changed(old, ist->codecpar);
++    config_changed = pls->on_demand || codec_parameters_changed(old, ist->codecpar);
+     period_changed = metadata_differs(st->metadata, "dash_period_start", start);
+     catalog_changed = !i &&
+         (metadata_differs(st->metadata, "id", pls->id) ||
+@@ -4527,6 +4617,15 @@
+         if ((ret = avcodec_parameters_copy(copy, ist->codecpar)) < 0 ||
+             (ret = avcodec_parameters_copy(snapshot, ist->codecpar)) < 0)
+             goto end;
++        /* what the manifest said and the initialization section does not */
++        if (pls->on_demand && copy->codec_id == st->codecpar->codec_id) {
++            if (copy->profile == AV_PROFILE_UNKNOWN)
++                copy->profile = st->codecpar->profile;
++            if (copy->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC &&
++                copy->ch_layout.nb_channels == st->codecpar->ch_layout.nb_channels &&
++                (ret = av_channel_layout_copy(&copy->ch_layout, &st->codecpar->ch_layout)) < 0)
++                goto end;
++        }
+     }
+     if (config_changed && extra_changed &&
+         !av_packet_side_data_get(pkt->side_data, pkt->side_data_elems,
+@@ -4551,6 +4650,8 @@
+          (ret = av_dict_set(&metadata, "variant_bitrate",
+                             pls->bandwidth > 0 ? bitrate : NULL, 0)) < 0))
+         goto end;
++    if ((ret = av_dict_set(&metadata, "dash_on_demand", NULL, 0)) < 0)
++        goto end;
+     generation = av_dict_get(st->metadata, "dash_generation", NULL, 0);
+     if ((config_changed || catalog_changed || rate_changed) &&
+         (ret = av_dict_set_int(&metadata, "dash_generation",
+@@ -4563,7 +4664,7 @@
+         ffstream(st)->need_parsing = outer_parsing(ist);
+     }
+     sync_stream_frame_rate(pls, st, ist, 0, period_changed);
+-    if (catalog_changed) {
++    if (catalog_changed || pls->on_demand) {
+         st->disposition = ist->disposition;
+         if (pls->role) {
+             st->disposition &= ~AV_DISPOSITION_DEFAULT;
+@@ -4571,6 +4672,7 @@
+                 st->disposition |= AV_DISPOSITION_DEFAULT;
+         }
+     }
++    pls->on_demand = 0;
+     av_dict_free(&st->metadata);
+     st->metadata = metadata;
+     metadata = NULL;
+@@ -4625,6 +4727,8 @@
+         return AV_CODEC_ID_NONE;
+     if (!av_strncasecmp(rep->codecs, "mp4a", 4))
+         return AV_CODEC_ID_AAC;
++    if (rep->type == AVMEDIA_TYPE_SUBTITLE)
++        return !av_strncasecmp(rep->codecs, "stpp", 4) ? AV_CODEC_ID_TTML : AV_CODEC_ID_NONE;
+     tag = MKTAG(rep->codecs[0], rep->codecs[1], rep->codecs[2], rep->codecs[3]);
+     return ff_codec_get_id(rep->type == AVMEDIA_TYPE_AUDIO ?
+                            ff_codec_movaudio_tags : ff_codec_movvideo_tags, tag);
+@@ -4636,7 +4740,6 @@
+     struct representation *rep = clone_rep(c, src);
+     struct representation ***list;
+     int *count, ret;
+-    AVStream *st;
+ 
+     if (!rep)
+         return AVERROR(ENOMEM);
+@@ -4652,19 +4755,34 @@
+                    c->n_subtitles ? c->subtitles[0]->ts_base : rep->part_offset;
+     rep->last_end = AV_NOPTS_VALUE;
+     rep->cur_timestamp = c->cur_timestamp == AV_NOPTS_VALUE ? 0 : c->cur_timestamp;
++    if ((ret = new_manifest_stream(s, rep)) < 0)
++        goto fail;
++    if ((ret = av_dynarray_add_nofree(list, count, rep)) < 0)
++        goto fail;
++    av_program_add_stream_index(s, 0, rep->stream_index);
++    rep->assoc_stream[0]->event_flags |= AVSTREAM_EVENT_FLAG_METADATA_UPDATED;
++    return 0;
++fail:
++    free_representation(rep);
++    return ret;
++}
++
++/* A stream with what the manifest says about rep, which is not opened: it is
++ * discarded until the caller selects it. */
++static int new_manifest_stream(AVFormatContext *s, struct representation *rep)
++{
++    AVStream *st;
++    int ret;
++
+     rep->inactive = 1;
+     rep->assoc_stream = av_calloc(1, sizeof(*rep->assoc_stream));
+     rep->inner_codecpar = av_calloc(1, sizeof(*rep->inner_codecpar));
+-    if (!rep->assoc_stream || !rep->inner_codecpar) {
+-        ret = AVERROR(ENOMEM);
+-        goto fail;
+-    }
++    if (!rep->assoc_stream || !rep->inner_codecpar)
++        return AVERROR(ENOMEM);
+     rep->nb_assoc_stream = 1;
+     rep->inner_codecpar[0] = avcodec_parameters_alloc();
+-    if (!rep->inner_codecpar[0] || !(st = avformat_new_stream(s, NULL))) {
+-        ret = AVERROR(ENOMEM);
+-        goto fail;
+-    }
++    if (!rep->inner_codecpar[0] || !(st = avformat_new_stream(s, NULL)))
++        return AVERROR(ENOMEM);
+     rep->assoc_stream[0] = st;
+     rep->stream_index = st->index;
+     st->id = st->index;
+@@ -4684,20 +4802,13 @@
+         (ret = av_dict_set(&st->metadata, "language", rep->lang, 0)) < 0 ||
+         (ret = av_dict_set(&st->metadata, "role", rep->role, 0)) < 0 ||
+         (ret = av_dict_set_int(&st->metadata, "dash_generation", 0, 0)) < 0 ||
+-        (ret = av_dict_set_int(&st->metadata, "dash_period_start", src->period_start, 0)) < 0 ||
++        (ret = av_dict_set_int(&st->metadata, "dash_period_start", rep->period_start, 0)) < 0 ||
+         (ret = av_dict_set(&st->metadata, "dash_available", "1", 0)) < 0)
+-        goto fail;
++        return ret;
+     if (rep->bandwidth > 0 &&
+         (ret = av_dict_set_int(&st->metadata, "variant_bitrate", rep->bandwidth, 0)) < 0)
+-        goto fail;
+-    if ((ret = av_dynarray_add_nofree(list, count, rep)) < 0)
+-        goto fail;
+-    av_program_add_stream_index(s, 0, st->index);
+-    st->event_flags |= AVSTREAM_EVENT_FLAG_METADATA_UPDATED;
++        return ret;
+     return 0;
+-fail:
+-    free_representation(rep);
+-    return ret;
+ }
+ 
+ static int update_manifest_codec(struct representation *rep, const struct representation *src)
+@@ -5117,6 +5228,9 @@
+                     continue;
+                 }
+                 tb = cur->assoc_stream[pkt->stream_index]->time_base;
++            } else if (cur->listed) {
++                tb = cur->assoc_stream[pkt->stream_index]->time_base;
++                av_packet_rescale_ts(pkt, cur->ctx->streams[pkt->stream_index]->time_base, tb);
+             }
+             if(cur->n_fragments != 1)
+             {
+@@ -5584,6 +5698,7 @@
+         OFFSET(cenc_decryption_key_url), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, .flags = FLAGS },
+     { "live_delay", "distance to the live edge in seconds when starting a live stream (0 = automatic)", OFFSET(live_delay), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 3600, .flags = FLAGS },
+     { "dash_subtitle_default_discard", "Initially discard all subtitle representations until selected by the caller", OFFSET(subtitle_default_discard), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, .flags = FLAGS },
++    { "dash_open_on_demand", "List the representations from the manifest and open only those the caller selects (AVStream.discard, all start with AVDISCARD_ALL)", OFFSET(open_on_demand), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, .flags = FLAGS },
+     { "http_persistent", "Use persistent HTTP connections", OFFSET(http_persistent), AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, .flags = FLAGS },
+     { "fake_last_subtitle", "Insert fake last subtitle to prevent subtitle stream end befor audio/video", OFFSET(fake_last_subtitle), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 1, .flags = FLAGS },
+     { "max_reload", "Maximum number of manifest reloads in get_current_fragment() before giving up",

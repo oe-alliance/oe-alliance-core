@@ -1,0 +1,96 @@
+From d3a2a8e9233096389b4a45bf8cfc57b86eef3faf Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 08:15:47 +0000
+Subject: [PATCH] sunxi: A523: add the X96Q Pro+ as an allwinnersd board
+
+The X96Q Pro+ is an H728 TV box with 4 GiB DDR3 at 792 MHz, an AXP717 and
+an AXP323 on R_I2C. U-Boot knows it (x96q_pro_plus); TPR11 and TPR12 of its
+DRAM setup differ in the boot0 in the eMMC of this box, the other parameters
+are the same.
+
+Add allwinnersd_x96q_pro_plus_defconfig: DCDC3 1.52 V for DDR3 as the
+Android runs it, not 1.36 V, also in the device tree of U-Boot. It boots
+from the SD card only: the U-Boot environment is never stored, so the
+Android eMMC is left untouched.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm/dts/sun55i-h728-x96qpro+-u-boot.dtsi | 13 ++++++
+ configs/allwinnersd_x96q_pro_plus_defconfig   | 45 +++++++++++++++++++
+ 2 files changed, 58 insertions(+)
+ create mode 100644 arch/arm/dts/sun55i-h728-x96qpro+-u-boot.dtsi
+ create mode 100644 configs/allwinnersd_x96q_pro_plus_defconfig
+
+diff --git a/arch/arm/dts/sun55i-h728-x96qpro+-u-boot.dtsi b/arch/arm/dts/sun55i-h728-x96qpro+-u-boot.dtsi
+new file mode 100644
+index 0000000..50c2c1c
+--- /dev/null
++++ b/arch/arm/dts/sun55i-h728-x96qpro+-u-boot.dtsi
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++#include "sunxi-u-boot.dtsi"
++
++/* U-Boot was loaded from the card: no card detect needed */
++&mmc0 {
++	/delete-property/ cd-gpios;
++};
++
++/* VCC-DRAM: 1.52 V for DDR3, as the Android of the box runs it */
++&reg_dcdc3 {
++	regulator-min-microvolt = <1520000>;
++	regulator-max-microvolt = <1520000>;
++};
+diff --git a/configs/allwinnersd_x96q_pro_plus_defconfig b/configs/allwinnersd_x96q_pro_plus_defconfig
+new file mode 100644
+index 0000000..50fedaa
+--- /dev/null
++++ b/configs/allwinnersd_x96q_pro_plus_defconfig
+@@ -0,0 +1,45 @@
++CONFIG_ARM=y
++CONFIG_ARCH_SUNXI=y
++CONFIG_DEFAULT_DEVICE_TREE="allwinner/sun55i-h728-x96qpro+"
++CONFIG_DRAM_CLK=792
++CONFIG_SPL=y
++CONFIG_DRAM_SUNXI_DX_ODT=0x07070707
++CONFIG_DRAM_SUNXI_DX_DRI=0x0c0c0c0c
++CONFIG_DRAM_SUNXI_CA_DRI=0x0e0e
++CONFIG_DRAM_SUNXI_ODT_EN=0x90909090
++CONFIG_DRAM_SUNXI_TPR0=0x80808080
++CONFIG_DRAM_SUNXI_TPR1=0x06060606
++CONFIG_DRAM_SUNXI_TPR6=0x3380807e
++CONFIG_DRAM_SUNXI_TPR10=0x802f7788
++CONFIG_DRAM_SUNXI_TPR11=0x92919191
++CONFIG_DRAM_SUNXI_TPR12=0x28272527
++CONFIG_MACH_SUN55I_A523=y
++CONFIG_SUNXI_DRAM_A523_DDR3=y
++CONFIG_MMC_SUNXI_SLOT_EXTRA=2
++CONFIG_R_I2C_ENABLE=y
++# CONFIG_SYS_MALLOC_CLEAR_ON_INIT is not set
++CONFIG_SPL_I2C=y
++CONFIG_SPL_SYS_I2C_LEGACY=y
++CONFIG_SYS_I2C_MVTWSI=y
++CONFIG_SYS_I2C_SLAVE=0x7f
++CONFIG_SYS_I2C_SPEED=400000
++CONFIG_REGULATOR_AXP=y
++CONFIG_AXP717_POWER=y
++CONFIG_AXP_DCDC2_VOLT=920
++CONFIG_AXP_DCDC3_VOLT=1520
++# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set
++CONFIG_SPL_LOAD_FIT=y
++CONFIG_SPL_FIT_IMAGE_TINY=y
++CONFIG_BOOTDELAY=0
++CONFIG_USE_PREBOOT=y
++CONFIG_PREBOOT="setenv allwinnersd_profile x96q-pro-plus; setenv allwinnersd_dtb sun55i-h728-x96q-pro-plus.dtb"
++CONFIG_ENV_IS_NOWHERE=y
++# CONFIG_ENV_IS_IN_FAT is not set
++# CONFIG_ENV_IS_IN_EXT4 is not set
++# CONFIG_ENV_IS_IN_MMC is not set
++# CONFIG_CMD_SAVEENV is not set
++# CONFIG_EFI_LOADER is not set
++# CONFIG_USB_EHCI_HCD is not set
++# CONFIG_USB_OHCI_HCD is not set
++# CONFIG_SUN8I_EMAC is not set
++CONFIG_MACPWR=""
+-- 
+2.43.0
+

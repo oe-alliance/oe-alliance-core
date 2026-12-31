@@ -8,7 +8,9 @@ firmware and calibration into /lib/firmware/uwe5622 and /lib/firmware, where its
 open them): the image does not carry them."
 # r4: the firmware of the XR819 (T95 Max)
 # r5: the same on the X96Q; Android partitions in several pieces (after an Android update)
-PR = "r5"
+# r6: the X96Q Pro, a profile of its own
+# r7: the AP6334 of the Transpeed 8K618-T
+PR = "r7"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
 

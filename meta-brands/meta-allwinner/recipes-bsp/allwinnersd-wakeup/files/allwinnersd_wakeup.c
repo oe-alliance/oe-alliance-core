@@ -3,7 +3,7 @@
  * allwinnersd_wakeup: deep standby with wakeup for Enigma2 on allwinnersd boxes.
  *
  * Enigma2 goes to deep standby by powering off. crust, the firmware of the AR100
- * (crust-allwinnersd, H6), or BL31 on the H616, which has no AR100
+ * (crust-allwinnersd, H6), or BL31 on the H616 and the A523, which have no crust
  * (tf-a-allwinnersd), then keeps the PMIC on and starts the box again on a power
  * key of the remote or on the alarm of the RTC.
  *
@@ -66,6 +66,7 @@
 static const char * const rtc_compatibles[] = {
 	"allwinner,sun50i-h6-rtc",
 	"allwinner,sun50i-h616-rtc",
+	"allwinner,sun50i-r329-rtc",	/* A523 */
 };
 
 static void __iomem *rtc_base;

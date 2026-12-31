@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only
 # Pictures of the box and of its remote control in a universal image (one image for the boxes of
-# many makers: amlx3sd, amlx4sd, amlgxlsd, allwinnerh6, allwinnerh616).
+# many makers: amlx3sd, amlx4sd, amlgxlsd, allwinnerh6, allwinnerh616, allwinnera523).
 #
 # Enigma2 and OpenWebif show hardware/<machine>_front.png and the remote control "rcname" of
 # enigma.info. At every start, after the box got its name in enigma.info (S41, amlx3sd-multiboot

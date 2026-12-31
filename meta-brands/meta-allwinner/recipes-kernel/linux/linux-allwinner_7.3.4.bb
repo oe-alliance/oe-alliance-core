@@ -43,6 +43,8 @@ SRC_URI += " \
     file://patches/3-allwinnersd/0020-media-cedrus-emulation-prevention-bytes-in-the-headers-of-the-encoder.patch \
     file://patches/3-allwinnersd/0021-media-cedrus-let-the-H6-encoder-take-sources-up-to-4096x2304.patch \
     file://patches/3-allwinnersd/0045-ASoC-sunxi-avsync-set-the-clock-with-33-bits.patch \
+    file://patches/3-allwinnersd/0049-drm-bridge-dw-hdmi-free-a-DDC-bus-the-display-holds.patch \
+    file://patches/3-allwinnersd/0050-drm-sun4i-e2osd-set-the-output-up-again-for-a-TV-recognised-later.patch \
     "
 # The H6 boxes (machine allwinnerh6): crust waits for the remote and the RTC alarm
 # behind PSCI. The AXP805 can not be switched off by Linux today (its regmap does not
@@ -54,7 +56,8 @@ SRC_URI:append:allwinnerh6 = " \
     "
 # r2: the clock with 33 bits (0045)
 # r3: the T95 Max (0046)
-PR:allwinnerh6 = "r3"
+# r4: sound also when the TV was off or not readable at the start (0049, 0050)
+PR:allwinnerh6 = "r4"
 
 # The H616 boxes (machine allwinnerh616)
 SRC_URI:append:allwinnerh616 = " \
@@ -80,7 +83,8 @@ SRC_URI:append:allwinnerh616 = " \
     file://patches/3-allwinnersd/0042-arm64-dts-allwinner-xtreamz-the-deinterlacer-past-the-IOMMU.patch \
     file://patches/3-allwinnersd/0043-arm64-dts-allwinner-h616-add-the-Axas-A1-HD-4K.patch \
     file://patches/3-allwinnersd/0044-ASoC-sun50i-h616-ahub-mark-the-IEC958-block-start-on.patch \
-    file://patches/3-allwinnersd/0047-arm64-dts-allwinner-h313-add-the-X96Q-with-LPDDR3.patch \
+    file://patches/3-allwinnersd/0047-arm64-dts-allwinner-h313-add-the-X96Q-and-X96Q-Pro.patch \
+    file://patches/3-allwinnersd/0048-arm64-dts-allwinner-h618-Transpeed-8K618-T-for-Enigma2.patch \
     "
 # r1: the Cedrus fixes for UHD (0025-0027), so the boxes update the kernel from the feed
 # r2: the video engine past the IOMMU (0029, 0030)
@@ -104,12 +108,89 @@ SRC_URI:append:allwinnerh616 = " \
 # r16: AC-3 and DTS passed through on HDMI (0044)
 # r17: the clock with 33 bits (0045)
 # r18: the X96Q with LPDDR3 (0047)
-PR:allwinnerh616 = "r18"
+# r19: the X96Q without a display, the X96Q Pro on its own (0047)
+# r20: the Transpeed 8K618-T (0048)
+# r21: sound also when the TV was off or not readable at the start (0049, 0050)
+PR:allwinnerh616 = "r21"
+
+# The A523 boxes (machine allwinnera523): the display, video and audio patches of the H616
+# boxes, then 4-a523: what MiniMyth2 has for the A523 on top of the mainline kernel, and the
+# rest for Enigma2 from 0029 on (display scaling, power off, the X96Q Pro+).
+SRC_URI:append:allwinnera523 = " \
+    file://allwinnera523.cfg \
+    file://patches/3-allwinnersd/0023-drm-sun4i-let-the-in-kernel-video-drive-a-VI-layer-of-the-DE33-mixer.patch \
+    file://patches/3-allwinnersd/0025-media-cedrus-no-stall-on-missing-HEVC-references-and-a-hung-bit-reader.patch \
+    file://patches/3-allwinnersd/0026-media-cedrus-10-bit-pictures-as-NV12-unless-p010-is-set.patch \
+    file://patches/3-allwinnersd/0027-media-cedrus-fill-every-HEVC-frame-info-entry-engine-clock-for-tests.patch \
+    file://patches/3-allwinnersd/0029-iommu-sun50i-let-the-masters-a-board-names-bypass-the-translation.patch \
+    file://patches/3-allwinnersd/0031-drm-sun4i-show-AFBC-pictures-of-Cedrus-on-the-in-kernel-video-layer.patch \
+    file://patches/3-allwinnersd/0032-media-cedrus-AFBC-can-be-switched-off.patch \
+    file://patches/3-allwinnersd/0033-media-cedrus-drm-sun4i-screenshots-of-AFBC-pictures.patch \
+    file://patches/3-allwinnersd/0034-drm-sun4i-HLG-and-HDR10-signalling-for-the-Enigma2-output.patch \
+    file://patches/3-allwinnersd/0035-drm-sun4i-a-black-picture-while-the-video-has-none.patch \
+    file://patches/3-allwinnersd/0036-drm-sun4i-a-picture-goes-back-once-the-display-no-longer-reads-it.patch \
+    file://patches/3-allwinnersd/0037-drm-bridge-dw-hdmi-set-the-sink-up-again-when-it-lost-the-scrambling.patch \
+    file://patches/3-allwinnersd/0038-media-dvb_frontend-report-the-lock-of-a-slow-frontend-when-it-comes.patch \
+    file://patches/3-allwinnersd/0039-drm-sun4i-dreamvideo-the-transfer-the-media-player-knows.patch \
+    file://patches/3-allwinnersd/0041-media-cedrus-the-H.264-encoder-on-the-H616.patch \
+    file://patches/4-a523/0001-axp20x-HACK-mfd-and-multiple-axp-on-the-bus.patch \
+    file://patches/4-a523/0002-regulator-axp20x-force-polyphase-setup-for-axp323.patch \
+    file://patches/4-a523/0003-thermal-drivers-sun8i-add-initial-support-for-ths-v2.patch \
+    file://patches/4-a523/0004-add-initial-cpufreq-support.patch \
+    file://patches/4-a523/0005-clk-sunxi-ng-ccu-sun55i-make-mmc-high-speed-working.patch \
+    file://patches/4-a523/0006-drm-sun4i-tcon-Add-support-for-R40-LCD.patch \
+    file://patches/4-a523/0007-drm-sun4i-planes-Add-A523-plane-driver-compatible.patch \
+    file://patches/4-a523/0008-drm-sun4i-mixer-Add-A523-mixer-compatible.patch \
+    file://patches/4-a523/0009-drm-sun4i-tcon-top-Add-A523-TCON-TOP-support.patch \
+    file://patches/4-a523/0010-drm-sun4i-tcon-Add-A523-TCON-LCD-and-TV-compatibles.patch \
+    file://patches/4-a523/0011-drm-sun4i-Add-A523-HDMI-PHY-driver.patch \
+    file://patches/4-a523/0012-drm-sun4i-Add-A523-dw-hdmi-compatible.patch \
+    file://patches/4-a523/0013-drm-sun4i-Add-compatible-for-A523-display-engine.patch \
+    file://patches/4-a523/0014-drm-sun4i-tcon-top-Program-DE35-DE-to-TCON-mux-on-A5.patch \
+    file://patches/4-a523/0015-drm-sun4i-tcon-Don-t-set-HDMI-pad-select-on-A523-TCON-TV.patch \
+    file://patches/4-a523/0016-media-sun50i-di300-Add-A523-support.patch \
+    file://patches/4-a523/0017-arm64-dtsi-allwinner-add-gmac1-fixup-gmac0-in-a523.patch \
+    file://patches/4-a523/0018-arm64-dtsi-allwinner-add-ths-support-v2.patch \
+    file://patches/4-a523/0019-arm64-dtsi-allwinner-add-cpufreq-support.patch \
+    file://patches/4-a523/0020-arm64-dtsi-allwinner-a523-Add-display-pipeline.patch \
+    file://patches/4-a523/0021-arm64-dtsi-allwinner-a523-Add-HDMI-audio.patch \
+    file://patches/4-a523/0022-arm64-dtsi-allwinner-a523-Add-video-engine.patch \
+    file://patches/4-a523/0023-arm64-dtsi-allwinner-a523-fix-EPHY-25MHz-clock-fanout-pins.patch \
+    file://patches/4-a523/0024-arm64-dtsi-allwinner-a523-add-gpu-dvfs.patch \
+    file://patches/4-a523/0025-arm64-dtsi-allwinner-a523-add-cpu-dvfs-energy-models.patch \
+    file://patches/4-a523/0026-arm64-dtsi-allwinner-a523-Add-deinterlacer.patch \
+    file://patches/4-a523/0027-arm64-dts-allwinner-h728-x96q-pro-plus-improvements.patch \
+    file://patches/4-a523/0028-net-phy-Add-Maxio-MAE0621A-support.patch \
+    file://patches/4-a523/0029-drm-sun4i-planes-wait-for-the-mapping-regmap.patch \
+    file://patches/4-a523/0030-clk-sunxi-ng-a523-keep-the-IOMMU-clock-running.patch \
+    file://patches/4-a523/0031-media-cedrus-add-the-A523.patch \
+    file://patches/4-a523/0032-net-stmmac-dwmac-sun55i-25-MHz-clock-of-the-PHY.patch \
+    file://patches/3-allwinnersd/0040-mfd-axp20x-power-off-after-the-firmware.patch \
+    file://patches/4-a523/0033-mfd-axp20x-power-off-the-AXP717.patch \
+    file://patches/4-a523/0034-ASoC-sun4i-i2s-all-lanes-of-the-HDMI-output-on-the-R329-variant.patch \
+    file://patches/4-a523/0035-drm-sun4i-planes-scaling-on-the-A523.patch \
+    file://patches/4-a523/0036-arm64-dts-allwinner-h728-X96Q-Pro-plus-for-Enigma2.patch \
+    file://patches/4-a523/0037-drm-sun4i-AFBC-pictures-on-the-A523.patch \
+    file://patches/4-a523/0038-media-cedrus-change-the-engine-clock-while-it-is-off.patch \
+    file://patches/4-a523/0039-media-cedrus-the-scaler-of-the-secondary-output-on-t.patch \
+    file://patches/4-a523/0040-media-cedrus-H.265-up-to-8K-on-the-A523.patch \
+    file://patches/4-a523/0041-arm64-dts-allwinner-x96q-pro-plus-memory-for-the-ref.patch \
+    file://patches/4-a523/0042-clk-sunxi-ng-a523-the-GPU-clock-has-no-divider.patch \
+    "
+# r2: power off through PSCI before the AXP717, so BL31 can wait for the remote and the RTC
+#     alarm (3-allwinnersd/0040)
+# r3: the GPU no longer runs at up to 1125 MHz and stops (4-a523/0042)
+PR:allwinnera523 = "r3"
 
 S = "${UNPACKDIR}/linux-${PV}"
 B = "${WORKDIR}/build"
 
 LINUX_VERSION = "${PV}"
+
+# before the general part in this file, so it runs after it
+do_configure:prepend:allwinnera523() {
+    ${S}/scripts/kconfig/merge_config.sh -m -O ${B} ${B}/.config ${UNPACKDIR}/allwinnera523.cfg
+}
 
 do_configure:prepend() {
     install -m 0644 ${UNPACKDIR}/libreelec-allwinner.config ${B}/.config

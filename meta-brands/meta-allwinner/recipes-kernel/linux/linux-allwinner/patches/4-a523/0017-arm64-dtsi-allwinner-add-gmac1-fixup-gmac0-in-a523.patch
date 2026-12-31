@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Subject: [PATCH] arm64 dtsi allwinner add gmac1 fixup gmac0 in a523
+
+Patch from MiniMyth2 project
+
+Developed-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Signed-off-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2800-arm64-dtsi-allwinner-add-gmac1-fixup-gmac0-in-a523.patch),
+as it applies to linux-allwinner.
+---
+ arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi | 20 ++++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+index 85ef492ffeae791026de0d5f69c7115d8eabab4c..f9fcc61e98fbca5abaa2176ec5115f565012e5bc 100644
+--- a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+@@ -309,6 +309,22 @@ spi0_wp_pj_pin: spi0-wp-pj-pin {
+ 				allwinner,pinmux = <5>;
+ 			};
+ 
++			rgmii0_25m_pin: rgmii0-25m-pin {
++				pins = "PH13";
++				allwinner,pinmux = <5>;
++				function = "gmac0";
++				drive-strength = <40>;
++				bias-disable;
++			};
++
++			rgmii1_25m_pin: rgmii1-25m-pin {
++				pins = "PJ10";
++				allwinner,pinmux = <5>;
++				function = "gmac1";
++				drive-strength = <40>;
++				bias-disable;
++			};
++
+ 			uart0_pb_pins: uart0-pb-pins {
+ 				pins = "PB9", "PB10";
+ 				allwinner,pinmux = <2>;
+@@ -835,8 +851,8 @@ gmac0: ethernet@4500000 {
+ 			compatible = "allwinner,sun55i-a523-gmac0",
+ 				     "allwinner,sun50i-a64-emac";
+ 			reg = <0x04500000 0x10000>;
+-			clocks = <&ccu CLK_BUS_EMAC0>;
+-			clock-names = "stmmaceth";
++			clocks = <&ccu CLK_BUS_EMAC0>, <&ccu CLK_EMAC0_25M>;
++			clock-names = "stmmaceth", "emac25m";
+ 			resets = <&ccu RST_BUS_EMAC0>;
+ 			reset-names = "stmmaceth";
+ 			interrupts = <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>;
+-- 
+2.43.0
+

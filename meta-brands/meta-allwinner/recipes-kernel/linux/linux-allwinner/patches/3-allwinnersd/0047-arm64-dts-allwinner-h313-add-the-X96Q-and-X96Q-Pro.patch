@@ -1,58 +1,68 @@
-From 5abdf166d071495f0d1744002baa830a6a3570ae Mon Sep 17 00:00:00 2001
+From 6ae6fd07ce54216f86deefb3dcc3204cfa71523a Mon Sep 17 00:00:00 2001
 From: atvcaptain <openatv@gmail.com>
-Date: Sun, 27 Dec 2026 19:43:04 +0000
-Subject: [PATCH] arm64: dts: allwinner: h313: add the X96Q with LPDDR3
+Date: Thu, 31 Dec 2026 05:23:26 +0000
+Subject: [PATCH] arm64: dts: allwinner: h313: add the X96Q and X96Q Pro with
+ LPDDR3
 
-H313 (chip type 5c00) TV box, the board layout of the Axas A1 HD 4K:
+H313 (chip type 5c00) TV boxes, the board layout of the Axas A1 HD 4K:
 AXP1530 (the AXP313A), AC200 EPHY, the same pins for microSD, WLAN, USB
-and the remote control. Different are 2 GB LPDDR3 at 1.2 V, an XR819
-WLAN and a TM1628 front display. It has no front LED. Not the X96Q of
-sun50i-h313-x96q.dts, which has DDR3 at 1.5 V and an AXP305.
+and the remote control. Different are 2 GB LPDDR3 at 1.2 V and an XR819
+WLAN. The X96Q Pro (Android "X96Q_PRO1") has a TM1628 front display, the
+X96Q a LED, blue or red, on PH6. Not the X96Q of sun50i-h313-x96q.dts,
+which has DDR3 at 1.5 V and an AXP305.
 
-Pins and voltages from the Android device tree of the box. The CPU table
-is the common one: its values for chip type 5c00 are those of the Android.
+Pins and voltages from the Android device trees of the boxes. The CPU
+table is the common one: its values for chip type 5c00 are those of the
+Android.
+
+The eMMC runs at DDR52: at HS200 the DF4016 of the X96Q did not start
+(error -110), so the firmware of the WLAN could not be read from it.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- arch/arm64/boot/dts/allwinner/Makefile        |   1 +
- .../dts/allwinner/sun50i-h313-x96q-lpddr3.dts | 425 ++++++++++++++++++
- 2 files changed, 426 insertions(+)
+ arch/arm64/boot/dts/allwinner/Makefile        |   2 +
+ .../sun50i-h313-x96q-lpddr3-common.dtsi       | 403 ++++++++++++++++++
+ .../dts/allwinner/sun50i-h313-x96q-lpddr3.dts |  29 ++
+ .../dts/allwinner/sun50i-h313-x96q-pro.dts    |  36 ++
+ 4 files changed, 470 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-lpddr3-common.dtsi
  create mode 100644 arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-lpddr3.dts
+ create mode 100644 arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-pro.dts
 
 diff --git a/arch/arm64/boot/dts/allwinner/Makefile b/arch/arm64/boot/dts/allwinner/Makefile
-index 1fa8585..444d827 100644
+index 5d1c5d6..ca3aca9 100644
 --- a/arch/arm64/boot/dts/allwinner/Makefile
 +++ b/arch/arm64/boot/dts/allwinner/Makefile
-@@ -50,6 +50,7 @@ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-tanix-tx6.dtb
+@@ -53,6 +53,8 @@ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-tanix-tx6.dtb
  dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h6-tanix-tx6-mini.dtb
  dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h313-tanix-tx1.dtb
  dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h313-x96q.dtb
 +dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h313-x96q-lpddr3.dtb
++dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h313-x96q-pro.dtb
  dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-axas-a1.dtb
  dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-bigtreetech-cb1-manta.dtb
  dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-bigtreetech-pi.dtb
-diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-lpddr3.dts b/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-lpddr3.dts
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-lpddr3-common.dtsi b/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-lpddr3-common.dtsi
 new file mode 100644
-index 0000000..c1d94ba
+index 0000000..f50badc
 --- /dev/null
-+++ b/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-lpddr3.dts
-@@ -0,0 +1,425 @@
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-lpddr3-common.dtsi
+@@ -0,0 +1,403 @@
 +// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 +/*
-+ * Amediatech X96Q, the boards with LPDDR3: Allwinner H313 (H616 family, chip
-+ * type 5c00) TV box. 2 GiB LPDDR3 at 1.2 V, 16 GB eMMC, microSD, AXP1530 PMIC
-+ * (the AXP313A) on R_I2C, 100 Mbit/s LAN on the AC200 EPHY, XR819 WLAN (SDIO,
-+ * mmc1), TM1628 front display, IR receiver, HDMI.
++ * Amediatech X96Q and X96Q Pro, the boards with LPDDR3: Allwinner H313 (H616
++ * family, chip type 5c00) TV boxes. 2 GiB LPDDR3 at 1.2 V, 16 GB eMMC, microSD,
++ * AXP1530 PMIC (the AXP313A) on R_I2C, 100 Mbit/s LAN on the AC200 EPHY, XR819
++ * WLAN (SDIO, mmc1), IR receiver, HDMI. The X96Q has a LED of two colours, the
++ * X96Q Pro a front display instead.
 + *
 + * Not the X96Q of sun50i-h313-x96q.dts, which has DDR3 at 1.5 V and an AXP305.
-+ * The same Android ("X96Q_PRO1") also runs boards with DDR3 and tells them by
-+ * strap pins, so the name of the box does not tell its memory.
++ * The same Android also runs boards with DDR3 and tells them by strap pins, so
++ * the name of the box does not tell its memory.
 + *
-+ * The values come from the Android device tree of the box: DCDC1 VDD-GPU/SYS,
++ * The values come from the Android device trees of the boxes: DCDC1 VDD-GPU/SYS,
 + * DCDC2 VDD-CPU, DCDC3 VCC-DRAM (1.2 V, LPDDR3), ALDO1 1.8 V, DLDO1 3.3 V.
 + */
-+
-+/dts-v1/;
 +
 +#include "sun50i-h616.dtsi"
 +#include "sun50i-h616-cpu-opp.dtsi"
@@ -62,13 +72,6 @@ index 0000000..c1d94ba
 +#include <dt-bindings/interrupt-controller/irq.h>
 +
 +/ {
-+	model = "X96Q (LPDDR3)";
-+	compatible = "amediatech,x96q-lpddr3", "allwinner,sun50i-h616";
-+	/* the names for Enigma2 and ro.product.model of the box's Android (allwinnersd-boxinfo) */
-+	oe-alliance,brand = "Amediatech";
-+	oe-alliance,model = "X96Q";
-+	oe-alliance,android-model = "X96Q_PRO1";
-+
 +	aliases {
 +		ethernet0 = &emac1;
 +		ethernet1 = &sdio_wifi;
@@ -92,24 +95,6 @@ index 0000000..c1d94ba
 +				remote-endpoint = <&hdmi_out_con>;
 +			};
 +		};
-+	};
-+
-+	/*
-+	 * TM1628 on three GPIOs (Android "meson-vfd"). The lines of the digits
-+	 * are those of its driver in the Android kernel, the symbols were
-+	 * tried one by one on the panel.
-+	 */
-+	front-display {
-+		compatible = "oe-alliance,amlx3sd-ht1628";
-+		dio-gpios = <&pio 2 2 GPIO_ACTIVE_HIGH>; /* PC2 */
-+		clk-gpios = <&pio 2 7 GPIO_ACTIVE_HIGH>; /* PC7 */
-+		stb-gpios = <&pio 2 12 GPIO_ACTIVE_HIGH>; /* PC12 */
-+		digit-segs = <8 7 6 5>;
-+		colon-ram = <8 0x08>;
-+		/* unused: APPS <0 0x08>, SETUP <2 0x08>, CARD <6 0x08> */
-+		pvr-ram = <4 0x08>;	/* USB */
-+		hdmi-ram = <10 0x08>;	/* HD */
-+		av-ram = <12 0x08>;	/* CVBS */
 +	};
 +
 +	reg_vcc5v: vcc5v {
@@ -339,6 +324,11 @@ index 0000000..c1d94ba
 +	};
 +};
 +
++/*
++ * DDR52 only: at HS200 the eMMC of the X96Q (DF4016) stops answering while it
++ * starts (error -110). Android runs it at 100 MHz with sample delays of the
++ * board. The eMMC is only read, for the firmware of the WLAN and the names.
++ */
 +&mmc2 {
 +	vmmc-supply = <&reg_dldo1>;
 +	vqmmc-supply = <&reg_aldo1>;
@@ -346,7 +336,6 @@ index 0000000..c1d94ba
 +	non-removable;
 +	cap-mmc-hw-reset;
 +	mmc-ddr-1_8v;
-+	mmc-hs200-1_8v;
 +	status = "okay";
 +};
 +
@@ -462,6 +451,80 @@ index 0000000..c1d94ba
 +&deinterlace {
 +	/delete-property/ iommus;
 +};
--- 
-2.43.0
-
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-lpddr3.dts b/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-lpddr3.dts
+new file mode 100644
+index 0000000..dfc444a
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-lpddr3.dts
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Amediatech X96Q with LPDDR3: no front display, a LED of two colours.
++ * Not the X96Q of sun50i-h313-x96q.dts, which has DDR3 at 1.5 V.
++ */
++
++/dts-v1/;
++
++#include "sun50i-h313-x96q-lpddr3-common.dtsi"
++
++/ {
++	model = "X96Q (LPDDR3)";
++	compatible = "amediatech,x96q-lpddr3", "allwinner,sun50i-h616";
++	/* the names for Enigma2 and ro.product.model of the box's Android (allwinnersd-boxinfo) */
++	oe-alliance,brand = "Amediatech";
++	oe-alliance,model = "X96Q";
++	oe-alliance,android-model = "X96Q";
++
++	/*
++	 * PH6 low blue, high red (Android "normal_led"); it is never dark. The
++	 * second pin of Android, PH7 "standby_led", changes nothing.
++	 */
++	rgb-led {
++		compatible = "oe-alliance,amlx3sd-rgb-led";
++		blue-gpios = <&pio 7 6 GPIO_ACTIVE_LOW>; /* PH6 */
++		off-color = <0xff0000>;
++		default-color = <0x0000ff>;
++	};
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-pro.dts b/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-pro.dts
+new file mode 100644
+index 0000000..cdbd4ed
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q-pro.dts
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Amediatech X96Q Pro with LPDDR3 (Android "X96Q_PRO1"): TM1628 front display,
++ * no front LED. Not the X96Q Pro+, which has an H728.
++ */
++
++/dts-v1/;
++
++#include "sun50i-h313-x96q-lpddr3-common.dtsi"
++
++/ {
++	model = "X96Q Pro (LPDDR3)";
++	compatible = "amediatech,x96q-pro", "allwinner,sun50i-h616";
++	/* the names for Enigma2 and ro.product.model of the box's Android (allwinnersd-boxinfo) */
++	oe-alliance,brand = "Amediatech";
++	oe-alliance,model = "X96Q Pro";
++	oe-alliance,android-model = "X96Q_PRO1";
++
++	/*
++	 * TM1628 on three GPIOs (Android "meson-vfd"). The lines of the digits
++	 * are those of its driver in the Android kernel, the symbols were
++	 * tried one by one on the panel.
++	 */
++	front-display {
++		compatible = "oe-alliance,amlx3sd-ht1628";
++		dio-gpios = <&pio 2 2 GPIO_ACTIVE_HIGH>; /* PC2 */
++		clk-gpios = <&pio 2 7 GPIO_ACTIVE_HIGH>; /* PC7 */
++		stb-gpios = <&pio 2 12 GPIO_ACTIVE_HIGH>; /* PC12 */
++		digit-segs = <8 7 6 5>;
++		colon-ram = <8 0x08>;
++		/* unused: APPS <0 0x08>, SETUP <2 0x08>, CARD <6 0x08> */
++		pvr-ram = <4 0x08>;	/* USB */
++		hdmi-ram = <10 0x08>;	/* HD */
++		av-ram = <12 0x08>;	/* CVBS */
++	};
++};

@@ -51,9 +51,10 @@ KEYS = ("brand", "manufacturer", "model", "device")
 MIN_SIZE = 64 << 20  # smaller partitions hold no Android file system
 
 # The WLAN/BT module of a box profile (root compatible of its device tree): Android's name of
-# the module (wlan.hardware.info), the brcmfmac file name and the Bluetooth controller name.
+# its NVRAM and its Bluetooth patch, the brcmfmac file name and the Bluetooth controller name.
 MODULES = {
-	"maxytec,infinity-dark": ("hs2735", "brcmfmac4339-sdio", "BCM4335C0"),
+	"maxytec,infinity-dark": ("nvram_hs2735.txt", "hs2735.hcd", "brcmfmac4339-sdio", "BCM4335C0"),
+	"transpeed,8k618-t": ("nvram_ap6334.txt", "BCM4334B0.hcd", "brcmfmac4334-sdio", "BCM4334B0"),
 }
 # A Unisoc UWE5622 (allwinnersd-uwe5622, which starts after this): the WLAN calibration of the
 # box, which sprdwl_ng opens in /lib/firmware itself; the firmware, which uwe5622_bsp_sdio
@@ -68,7 +69,7 @@ ICOMM = {
 }
 # An Allwinner XR819 (allwinnersd-xr819, which starts after this): its firmware, which the
 # driver opens in /lib/firmware/xr819.
-XRADIO = ("t95,t95-max", "amediatech,x96q-lpddr3")
+XRADIO = ("t95,t95-max", "amediatech,x96q-lpddr3", "amediatech,x96q-pro")
 XRADIO_FILES = ("boot_xr819.bin", "fw_xr819.bin", "sdd_xr819.bin")
 UNISOC_FILES = ("wcnmodem.bin", "bt_configure_pskey.ini", "bt_configure_rf.ini")
 MODULE_DIRS = ("vendor/modules", "modules", "vendor/etc/firmware", "etc/firmware", "vendor/etc", "etc",
@@ -416,9 +417,9 @@ def missingModuleFiles():
 	"""{Android file name: target} of the module files not copied yet."""
 	board = boardCompatible()
 	if board in MODULES:
-		module, wlan, bluetooth = MODULES[board]
-		targets = {f"nvram_{module}.txt": f"{FIRMWARE}/{wlan}.{board}.txt",
-		           f"{module}.hcd": f"{FIRMWARE}/{bluetooth}.{board}.hcd"}
+		nvram, patch, wlan, bluetooth = MODULES[board]
+		targets = {nvram: f"{FIRMWARE}/{wlan}.{board}.txt",
+		           patch: f"{FIRMWARE}/{bluetooth}.{board}.hcd"}
 	elif board in UNISOC:
 		targets = {name: f"{FIRMWARE_UNISOC}/{name}" for name in UNISOC_FILES}
 		targets[UNISOC[board]] = f"/lib/firmware/{UNISOC[board]}"
