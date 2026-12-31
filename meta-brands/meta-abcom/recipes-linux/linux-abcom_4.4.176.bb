@@ -11,7 +11,7 @@ SRCDATE = "20210920"
 
 inherit kernel machine_kernel_pr kernel-fixups
 
-MACHINE_KERNEL_PR:append = "12"
+MACHINE_KERNEL_PR:append = "13"
 
 SRC_URI[md5sum] = "261fd4b3d11cf2e593abb1706033fe1c"
 SRC_URI[sha256sum] = "6448ea7093cea5e30fcd9ceea357eee3ad98d1b3e7a2367a41fae990f39468e8"
@@ -23,6 +23,7 @@ SRC_URI = "https://source.mynonpublic.com/abcom/abcom-linux-${PV}-${SRCDATE}-${A
 	${KERNEL_PATCH_BINUTILS241_V3} \
 	${KERNEL_PATCH_WIFI_CFG80211} \
 	file://block2mtd.patch \
+	${KERNEL_PATCH_HISI_MMC_HS400_44} \
 	${KERNEL_PATCH_WIFI_EXTAUTH_44} \
 	${KERNEL_PATCH_WIFI_MT7601U_MFP} \
 	${KERNEL_PATCH_WIFI_RT2800_MFP_44} \
