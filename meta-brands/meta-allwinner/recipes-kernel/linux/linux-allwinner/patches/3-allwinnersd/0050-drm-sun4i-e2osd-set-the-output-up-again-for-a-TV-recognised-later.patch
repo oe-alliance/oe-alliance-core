@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 10:30:00 +0100
+Subject: [PATCH] drm/sun4i: e2osd: set the output up again for a TV recognised later
+
+dw-hdmi picks HDMI or DVI, and with it the sound, from the last EDID when the
+output is enabled. If the TV was off or its EDID could not be read at the
+start, the output ran in DVI mode, and a hotplug with the EDID did not change
+that, as the mode stayed the same: picture without sound until the next
+change of the resolution.
+
+Remember what the EDID says and make a mode set of the commit when it changed.
+A TV that is switched off keeps the setup of its last EDID.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_e2osd.c |   24 +++++++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+--- a/drivers/gpu/drm/sun4i/sun4i_e2osd.c
++++ b/drivers/gpu/drm/sun4i/sun4i_e2osd.c
+@@ -110,6 +110,10 @@ MODULE_IMPORT_NS("DMA_BUF");
+ #define E2OSD_MANUAL_DELAY	(HZ / 2)
+ #define MODE_NAME_LEN	16
+ 
++/* the display takes HDMI (else DVI) and sound */
++#define SINK_HDMI	BIT(0)
++#define SINK_AUDIO	BIT(1)
++
+ /*
+  * FBIO_E2OSD_GET_DMABUF: the scanout buffer as a dma-buf, for a GPU to
+  * render the OSD pages into (Panfrost). Writes that way bypass
+@@ -225,6 +229,8 @@ struct sun4i_e2osd {
+ 	struct drm_connector *connector;
+ 	struct drm_display_mode mode;
+ 	bool mode_valid;
++	/* SINK_*: what the last EDID says, and what the output was set up for */
++	u8 sink, sink_set;
+ 	char mode_name[MODE_NAME_LEN];
+ 	/* the OSD page shown, as fbdev sets it */
+ 	unsigned int xres, yres, yoffset;
+@@ -321,6 +327,7 @@ static void e2osd_mode_name(struct sun4i_e2osd *osd,
+ /* caller holds osd->lock: find the HDMI connector and ask the sink */
+ static void e2osd_probe(struct sun4i_e2osd *osd)
+ {
++	const struct drm_display_info *info;
+ 	struct drm_device *dev = osd->drm;
+ 	struct drm_connector_list_iter iter;
+ 	struct drm_connector *connector;
+@@ -338,10 +345,17 @@ static void e2osd_probe(struct sun4i_e2osd *osd)
+ 		}
+ 		drm_connector_list_iter_end(&iter);
+ 	}
+-	if (osd->connector)
++	if (osd->connector) {
+ 		osd->connector->funcs->fill_modes(osd->connector,
+ 						  dev->mode_config.max_width,
+ 						  dev->mode_config.max_height);
++		/* a TV that is off keeps the setup of its last EDID */
++		if (osd->connector->edid_blob_ptr) {
++			info = &osd->connector->display_info;
++			osd->sink = (info->is_hdmi ? SINK_HDMI : 0) |
++				    (info->has_audio ? SINK_AUDIO : 0);
++		}
++	}
+ 	mutex_unlock(&dev->mode_config.mutex);
+ }
+ 
+@@ -580,6 +594,12 @@ retry:
+ 	if (ret)
+ 		goto backoff;
+ 	crtc_state->active = true;
++	/*
++	 * dw-hdmi picks HDMI or DVI, and with it the sound, when the output is
++	 * enabled: a TV that was off or not read until now takes a mode set.
++	 */
++	if (osd->sink != osd->sink_set)
++		crtc_state->mode_changed = true;
+ 
+ 	/* the HDMI output only; others leave the CRTC */
+ 	drm_connector_list_iter_begin(dev, &iter);
+@@ -636,6 +656,8 @@ backoff:
+ 		drm_modeset_backoff(&ctx);
+ 		goto retry;
+ 	}
++	if (!ret)
++		osd->sink_set = osd->sink;
+ 	drm_atomic_commit_put(state);
+ out_ctx:
+ 	drm_modeset_drop_locks(&ctx);

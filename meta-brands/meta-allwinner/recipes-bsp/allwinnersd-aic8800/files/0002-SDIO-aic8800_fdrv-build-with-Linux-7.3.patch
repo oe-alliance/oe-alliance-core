@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 09:50:00 +0000
+Subject: [PATCH] SDIO: aic8800_fdrv: build with Linux 7.3
+
+cfg80211 of 7.3 makes the cookies of remain_on_channel, mgmt_tx and the
+station probe itself and hands them to the driver, which has to give them
+back with its events. Keep the cookie with the request (RoC element, TX
+header, probe) and report that one; older kernels get the ones of the driver
+as before. probe_client is probe_peer now, and cfg80211_probe_status() wants
+the link (-1, no MLO).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_defs.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_defs.h
+@@ -581,6 +581,7 @@
+ 
+ /* Structure that will contains all RoC information received from cfg80211 */
+ struct rwnx_roc_elem {
++	u64 cookie; /* of the request, for cfg80211 */
+ 	struct wireless_dev *wdev;
+ 	struct ieee80211_channel *chan;
+ 	unsigned int duration;
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
+@@ -3246,7 +3246,9 @@
+ 	   spin_unlock_bh(&rwnx_vif->rwnx_hw->cb_lock);
+ 
+        printk("sta %pM found = %d\n", mac, found);
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++       cfg80211_probe_status(rwnx_vif->ndev, mac, rwnx_vif->sta_probe.probe_id, -1, found, 0, false, GFP_ATOMIC);
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0)
+        if(found)
+                cfg80211_probe_status(rwnx_vif->ndev, mac, (u64)rwnx_vif->sta_probe.probe_id, 1, 0, false, GFP_ATOMIC);
+        else
+@@ -3748,7 +3750,11 @@
+  *	later passes to cfg80211_probe_status().
+  */
+ int rwnx_cfg80211_probe_client(struct wiphy *wiphy, struct net_device *dev,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++			const u8 *peer, u64 cookie)
++#else
+ 			const u8 *peer, u64 *cookie)
++#endif
+ {
+ //       struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+        struct rwnx_vif *vif = netdev_priv(dev);
+@@ -3771,9 +3777,14 @@
+ 
+ 
+        memcpy(vif->sta_probe.sta_mac_addr, peer, 6);
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++       vif->sta_probe.probe_id = cookie;
++#endif
+        queue_work(vif->sta_probe.apmprobesta_wq, &vif->sta_probe.apmprobestaWork);
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+        *cookie = vif->sta_probe.probe_id;
++#endif
+ 
+        return 0;
+ 
+@@ -4020,6 +4031,11 @@
+ 	roc_elem->duration = duration;
+ 	roc_elem->mgmt_roc = mgmt_roc_flag;
+ 	roc_elem->on_chan = false;
++	/* cfg80211 gives the cookie since 7.3, the driver made it before */
++#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
++	*cookie = (u64)(rwnx_hw->roc_cookie_cnt);
++#endif
++	roc_elem->cookie = *cookie;
+ 
+ 	/* Initialize the OFFCHAN TX queue to allow off-channel transmissions */
+ 	rwnx_txq_offchan_init(rwnx_vif);
+@@ -4030,8 +4046,6 @@
+ 
+ 	/* If no error, keep all the information for handling of end of procedure */
+ 	if (error == 0) {
+-		/* Set the cookie value */
+-		*cookie = (u64)(rwnx_hw->roc_cookie_cnt);
+ 		if (roc_cfm.status) {
+ 			// failed to roc
+ 			rwnx_hw->roc_elem = NULL;
+@@ -4053,7 +4067,12 @@
+ static int
+ rwnx_cfg80211_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 								struct ieee80211_channel *chan,
+-								unsigned int duration, u64 *cookie
++								unsigned int duration,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++								u64 cookie
++#else
++								u64 *cookie
++#endif
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+ 								/*
+ 								 * 7.2 added an optional receive address filter for the off-channel
+@@ -4065,7 +4084,11 @@
+ #endif
+ 								)
+ {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++	return rwnx_cfg80211_remain_on_channel_(wiphy, wdev, chan, duration, &cookie, false);
++#else
+ 	return rwnx_cfg80211_remain_on_channel_(wiphy, wdev, chan, duration, cookie, false);
++#endif
+ }
+ 
+ /**
+@@ -4207,7 +4230,11 @@
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
+ static int rwnx_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 								 struct cfg80211_mgmt_tx_params *params,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++								 u64 cookie)
++#else
+ 								 u64 *cookie)
++#endif
+ #else
+ static int rwnx_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 								 struct ieee80211_channel *channel, bool offchan,
+@@ -4295,7 +4322,7 @@
+ 			return -EINVAL;
+ 		}
+ 	} else {
+-		u64 cookie;
++		u64 cookie = 0;
+ 		int error;
+ 
+ 		printk("mgmt rx remain on chan\n");
+@@ -4317,7 +4344,9 @@
+ 	#endif
+ 
+ send_frame:
+-	#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
++	#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0))
++	return rwnx_start_mgmt_xmit(rwnx_vif, rwnx_sta, params, offchan, &cookie);
++	#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
+ 	return rwnx_start_mgmt_xmit(rwnx_vif, rwnx_sta, params, offchan, cookie);
+ 	#else
+ 	return rwnx_start_mgmt_xmit(rwnx_vif, rwnx_sta, channel, offchan, wait, buf, len, no_cck, dont_wait_for_ack, cookie);
+@@ -5511,7 +5540,11 @@
+ 	.change_beacon = rwnx_cfg80211_change_beacon,
+ 	.stop_ap = rwnx_cfg80211_stop_ap,
+ 	.set_monitor_channel = rwnx_cfg80211_set_monitor_channel,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++	.probe_peer = rwnx_cfg80211_probe_client,
++#else
+ 	.probe_client = rwnx_cfg80211_probe_client,
++#endif
+ //	.mgmt_frame_register = rwnx_cfg80211_mgmt_frame_register,
+ 	.set_wiphy_params = rwnx_cfg80211_set_wiphy_params,
+ 	.set_txq_params = rwnx_cfg80211_set_txq_params,
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_rx.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_rx.c
+@@ -121,7 +121,7 @@
+ 			/* If mgmt_roc is true, remain on channel has been started by ourself */
+ 			if (!roc_elem->mgmt_roc) {
+ 				/* Inform the host that we have switch on the indicated off-channel */
+-				cfg80211_ready_on_channel(roc_elem->wdev, (u64)(rwnx_hw->roc_cookie_cnt),
++				cfg80211_ready_on_channel(roc_elem->wdev, roc_elem->cookie,
+ 									  roc_elem->chan, roc_elem->duration, GFP_ATOMIC);
+ 			}
+ 
+@@ -230,7 +230,7 @@
+ 	/* If RoC has been cancelled before we switched on channel, do not call cfg80211 */
+ 	if (!roc_elem->mgmt_roc && roc_elem->on_chan) {
+ 		/* Inform the host that off-channel period has expired */
+-		cfg80211_remain_on_channel_expired(roc_elem->wdev, (u64)(rwnx_hw->roc_cookie_cnt),
++		cfg80211_remain_on_channel_expired(roc_elem->wdev, roc_elem->cookie,
+ 										   roc_elem->chan, GFP_ATOMIC);
+ 	}
+ 
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tdls.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tdls.c
+@@ -759,7 +759,7 @@
+ 					  initiator, extra_ies, extra_ies_len, oper_class, chandef);
+ 
+ 	if (action_code == WLAN_PUB_ACTION_TDLS_DISCOVER_RES) {
+-		u64 cookie;
++		u64 cookie = 0;
+ 		#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
+ 		struct cfg80211_mgmt_tx_params params;
+ 
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tx.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tx.c
+@@ -2188,7 +2188,10 @@
+ 		return -ENOMEM;
+ 	}
+ 
++	/* cfg80211 gives the cookie since 7.3, the driver made it before */
++#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+ 	*cookie = (unsigned long)skb;
++#endif
+ 
+ 	/*
+ 	 * Move skb->data pointer in order to reserve room for rwnx_txhdr
+@@ -2263,6 +2266,7 @@
+ #endif
+     sw_txhdr->raw_frame = 0;
+     sw_txhdr->fixed_rate = 0;
++	sw_txhdr->cookie = *cookie;
+ 
+ 	//----------------------------------------------------------------------
+ 
+@@ -2382,7 +2386,7 @@
+ #endif
+ 		/* Confirm transmission to CFG80211 */
+ 		cfg80211_mgmt_tx_status(&sw_txhdr->rwnx_vif->wdev,
+-								(unsigned long)skb,
++								sw_txhdr->cookie,
+ 								(skb->data + sw_txhdr->headroom),
+ 								sw_txhdr->frame_len,
+ 								rwnx_txst.acknowledged,
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tx.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tx.h
+@@ -114,6 +114,7 @@
+  * @desc Buffer description that will be copied in shared mem for FW
+  */
+ struct rwnx_sw_txhdr {
++	u64 cookie; /* of a management frame, for cfg80211 */
+ 	struct rwnx_sta *rwnx_sta;
+ 	struct rwnx_vif *rwnx_vif;
+ 	struct rwnx_txq *txq;

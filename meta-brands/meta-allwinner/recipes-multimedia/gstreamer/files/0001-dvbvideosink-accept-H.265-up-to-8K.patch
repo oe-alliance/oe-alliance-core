@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 11:55:06 +0000
+Subject: [PATCH] dvbvideosink: accept H.265 up to 8K
+
+The caps ended at 4096: an 8K file did not play at all, the player reported a
+missing plugin. What a decoder makes of it is the matter of its driver.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+ gstdvbvideosink.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/gstdvbvideosink.c b/gstdvbvideosink.c
+index a9a8dea..be3699b 100644
+--- a/gstdvbvideosink.c
++++ b/gstdvbvideosink.c
+@@ -1008,6 +1008,11 @@ static GstFlowReturn dream_render_raw(GstDVBVideoSink *self, GstBuffer *buffer)
+   "width = (int) [ 16, 4096 ], " \
+   "height = (int) [ 16, 4096 ] "
+ 
++/* 8K: 7680x4320, up to 8192x4320 */
++#define H265_VIDEO_CAPS \
++  "width = (int) [ 16, 8192 ], " \
++  "height = (int) [ 16, 8192 ] "
++
+ #define MPEG4V2_LIMITED_CAPS \
+   "width = (int) [ 16, 800 ], " \
+   "height = (int) [ 16, 600 ], " \
+@@ -1051,7 +1056,7 @@ GST_STATIC_PAD_TEMPLATE (
+ 		VIDEO_CAPS "; "
+ #ifdef HAVE_H265
+ 	"video/x-h265, "
+-		VIDEO_CAPS "; "
++		H265_VIDEO_CAPS "; "
+ 	"video/x-h265, "
+ 		"alignment = (string) nal; "
+ #endif

@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 16:10:00 +0100
+Subject: [PATCH] clk: sunxi-ng: a523: the GPU clock has no divider
+
+The GPU of the A523 stopped after some seconds of load (Kodi) and could not
+be reset any more, panfrost tried it for ever.
+
+The M field of the GPU clock was taken for a divider, but it masks M of 16
+cycles: the clock runs at parent * (16 - M) / 16. With PLL_GPU at 1200 MHz the
+600 MHz of the OPP table were 1125 MHz. Measured with the cycle counter of the
+GPU: 525 MHz instead of 200, 563 MHz instead of 300.
+
+Keep M at 0 and choose the rate with the mux, from the fixed 600, 400, 300
+and 200 MHz of PLL_PERIPH0. The 150 MHz step goes.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../arm64/boot/dts/allwinner/sun55i-a523.dtsi | 10 +++-----
+ drivers/clk/sunxi-ng/ccu-sun55i-a523.c        | 23 +++++++++++++++----
+ 2 files changed, 21 insertions(+), 12 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+index 03fdc02..d2365e7 100644
+--- a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+@@ -171,19 +171,15 @@ timer {
+ 	 * GPU OPPs from the BSP (sun55iw3p1.dtsi): all at 0.9 V for every
+ 	 * speed bin up to 600 MHz; 648/696/744 MHz are bin-dependent and left
+ 	 * out. The rates map onto the fixed pll-periph0 outputs (600/400/300/
+-	 * 200 MHz, 150 = 300 / 2), so changing them never needs pll-gpu, which
+-	 * can't be retuned while it is running (CLK_SET_RATE_GATE).
++	 * 200 MHz), so changing them never needs pll-gpu, which can't be
++	 * retuned while it is running (CLK_SET_RATE_GATE). The 150 MHz of the
++	 * BSP would need it: the clock has no divider.
+ 	 * VDD-GPU is shared with VDD-SYS on all known boards and kept fixed at
+ 	 * 0.92 V, so this is frequency-only scaling.
+ 	 */
+ 	gpu_opp_table: opp-table-gpu {
+ 		compatible = "operating-points-v2";
+ 
+-		opp-150000000 {
+-			opp-hz = /bits/ 64 <150000000>;
+-			opp-microvolt = <920000 900000 950000>;
+-		};
+-
+ 		opp-200000000 {
+ 			opp-hz = /bits/ 64 <200000000>;
+ 			opp-microvolt = <920000 900000 950000>;
+diff --git a/drivers/clk/sunxi-ng/ccu-sun55i-a523.c b/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
+index 1a8d7bc..25531bb 100644
+--- a/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
++++ b/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
+@@ -450,11 +450,19 @@ static const struct clk_hw *gpu_parents[] = {
+ 	&pll_periph0_200M_clk.hw,
+ };
+ 
+-static SUNXI_CCU_M_HW_WITH_MUX_GATE(gpu_clk, "gpu", gpu_parents, 0x670,
+-				    0, 4,	/* M */
+-				    24, 3,	/* mux */
+-				    BIT(31),	/* gate */
+-				    CLK_SET_RATE_PARENT);
++/*
++ * The M field is no divider: it masks M of 16 cycles, so the clock runs at
++ * parent * (16 - M) / 16. Measured with the cycle counter of the GPU: 600 MHz
++ * and M = 2 gave 525 MHz, M = 1 gave 563 MHz. Keep it at 0 (see the probe) and
++ * take the rates from the fixed outputs of PLL_PERIPH0. PLL_GPU can not change
++ * its rate while it runs.
++ */
++#define SUN55I_A523_GPU_CLK_REG		0x670
++static SUNXI_CCU_MUX_HW_WITH_GATE(gpu_clk, "gpu", gpu_parents,
++				  SUN55I_A523_GPU_CLK_REG,
++				  24, 3,	/* mux */
++				  BIT(31),	/* gate */
++				  0);
+ 
+ static SUNXI_CCU_GATE_HWS(bus_gpu_clk, "bus-gpu", ahb_hws, 0x67c, BIT(0), 0);
+ 
+@@ -1680,6 +1688,11 @@ static int sun55i_a523_ccu_probe(struct platform_device *pdev)
+ 	val &= ~(BIT(1) | BIT(0));
+ 	writel(val, reg + SUN55I_A523_PLL_AUDIO0_REG);
+ 
++	/* The GPU clock masks no cycles */
++	val = readl(reg + SUN55I_A523_GPU_CLK_REG);
++	val &= ~GENMASK(3, 0);
++	writel(val, reg + SUN55I_A523_GPU_CLK_REG);
++
+ 	ret = devm_sunxi_ccu_probe(&pdev->dev, reg, &sun55i_a523_ccu_desc);
+ 	if (ret)
+ 		return ret;
+-- 
+2.43.0
+

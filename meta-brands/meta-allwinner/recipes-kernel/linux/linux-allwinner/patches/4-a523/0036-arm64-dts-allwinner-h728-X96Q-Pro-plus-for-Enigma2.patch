@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 08:15:10 +0000
+Subject: [PATCH] arm64: dts: allwinner: h728: X96Q Pro+ for Enigma2
+
+On top of the mainline device tree: front display, HDMI sound card of the
+player, WLAN and Bluetooth, DRAM voltage, CPU steps and eMMC mode as under the
+Android of the box, video memory in the first GiB.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/allwinner/Makefile             |   1 +
+ .../dts/allwinner/sun55i-h728-x96q-pro-plus.dts    | 181 +++++++++++++++++++++
+ 2 files changed, 182 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/allwinner/sun55i-h728-x96q-pro-plus.dts
+
+diff --git a/arch/arm64/boot/dts/allwinner/Makefile b/arch/arm64/boot/dts/allwinner/Makefile
+index e19bebd15f99017b2ef1e7442e1ae3cbaf25b8cb..9431bbc30ddb91439097e4177461105b31efbe63 100644
+--- a/arch/arm64/boot/dts/allwinner/Makefile
++++ b/arch/arm64/boot/dts/allwinner/Makefile
+@@ -67,5 +67,6 @@ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h700-anbernic-rg35xx-plus.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h700-anbernic-rg35xx-sp.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun55i-a527-cubie-a5e.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun55i-h728-x96qpro+.dtb
++dtb-$(CONFIG_ARCH_SUNXI) += sun55i-h728-x96q-pro-plus.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun55i-t527-avaota-a1.dtb
+ dtb-$(CONFIG_ARCH_SUNXI) += sun55i-t527-orangepi-4a.dtb
+diff --git a/arch/arm64/boot/dts/allwinner/sun55i-h728-x96q-pro-plus.dts b/arch/arm64/boot/dts/allwinner/sun55i-h728-x96q-pro-plus.dts
+new file mode 100644
+index 0000000000000000000000000000000000000000..742e6953c5ea98da871481310c8bff8078f9b406
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun55i-h728-x96q-pro-plus.dts
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/*
++ * X96Q Pro+ for Enigma2: Allwinner H728 (A523 family, the Android says A527),
++ * 4 GB DDR3, 32 GB eMMC, AXP717 and AXP323 PMIC, Gigabit LAN (Maxio
++ * MAE0621A), AIC8800D80 WLAN and Bluetooth, TM1628 front display.
++ *
++ * The mainline device tree of the board and what a receiver needs beyond it,
++ * from the device tree and the regulators of the running Android 14 of the
++ * box (read only, 31.12.2026).
++ */
++
++#include "sun55i-h728-x96qpro+.dts"
++
++/ {
++	model = "X96Q Pro+";
++	/*
++	 * ro.product.model of the box's Android (allwinnersd-boxinfo): the
++	 * one of Google's ADT-3, only ro.build.display.id says X96QProPlus.
++	 */
++	oe-alliance,android-model = "ADT-3";
++
++	aliases {
++		/* SD card first: mmcblk0 is the card the image runs from */
++		mmc0 = &mmc0;
++		mmc1 = &mmc1;
++		mmc2 = &mmc2;
++		serial1 = &uart1; /* Bluetooth, for btattach */
++	};
++
++	/*
++	 * Four digit display, TM1628 on three GPIOs, wired as on the X96Q Pro:
++	 * the grids 1..7 carry the segments a..g, the digits are on the segment
++	 * lines 8, 7, 6 and 5, left to right, the colon and the symbols are on
++	 * line 4 (tried one by one on the panel).
++	 */
++	front-display {
++		compatible = "oe-alliance,amlx3sd-ht1628";
++		dio-gpios = <&pio 1 1 GPIO_ACTIVE_HIGH>; /* PB1 */
++		clk-gpios = <&pio 1 2 GPIO_ACTIVE_HIGH>; /* PB2 */
++		stb-gpios = <&pio 1 3 GPIO_ACTIVE_HIGH>; /* PB3 */
++		digit-segs = <8 7 6 5>;
++		colon-ram = <8 0x08>;
++		/* unused: CARD <2 0x08>, APPS <10 0x08> */
++		pvr-ram = <0 0x08>;	/* USB */
++		lan-ram = <12 0x08>;
++		wifi-ram = <4 0x08>;	/* strong */
++		wifi-low-ram = <6 0x08>;	/* weak */
++	};
++
++	/* VCC-WIFI behind a switch (Android rfkill "power_en") */
++	reg_wifi: regulator-wifi {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc-wifi";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		vin-supply = <&reg_aldo3>;
++		enable-active-high;
++		gpio = <&r_pio 0 7 GPIO_ACTIVE_HIGH>; /* PL7 */
++	};
++
++	/* USB ports: Android "usb-vbus" */
++	reg_usb_vbus: regulator-usb-vbus {
++		compatible = "regulator-fixed";
++		regulator-name = "usb-vbus";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		vin-supply = <&reg_vcc5v>;
++		enable-active-high;
++		gpio = <&r_pio 0 6 GPIO_ACTIVE_HIGH>; /* PL6 */
++		regulator-always-on;
++	};
++
++	/* "sunxi-hdmi", the card Enigma2 and dreamaudiod play on */
++	sound-hdmi-dvb {
++		compatible = "allwinner,sun8i-a83t-hdmi-audio";
++		audio-cpu = <&i2s2>;
++		audio-codec = <&hdmi>;
++	};
++
++	/* wlan_regon and chip_en; the Bluetooth part has its reset on PM2 */
++	wifi_pwrseq: wifi-pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		clocks = <&rtc CLK_OSC32K_FANOUT>;
++		clock-names = "ext_clock";
++		reset-gpios = <&r_pio 1 5 GPIO_ACTIVE_LOW>, /* PM5 */
++			      <&r_pio 1 1 GPIO_ACTIVE_LOW>; /* PM1 */
++		post-power-on-delay-ms = <200>;
++	};
++
++	/* reset of the Bluetooth part: allwinnersd-aic8800 releases it */
++	rfkill-bt {
++		compatible = "rfkill-gpio";
++		label = "bluetooth";
++		radio-type = "bluetooth";
++		shutdown-gpios = <&r_pio 1 2 GPIO_ACTIVE_HIGH>; /* PM2 */
++		default-blocked;
++	};
++
++	/delete-node/ openvfd;
++
++	/*
++	 * Without an IOMMU the display engine only reaches the first GiB of
++	 * the DRAM, the video engine needs contiguous buffers: about 12 MiB
++	 * for a 4K picture, and FFmpeg holds some 20 of them.
++	 * Reusable: the kernel lends the area to movable pages meanwhile.
++	 */
++	reserved-memory {
++		/delete-node/ linux,cma;
++
++		cma: video-pool {
++			compatible = "shared-dma-pool";
++			reusable;
++			size = <0x0 0x20000000>;
++			alloc-ranges = <0x0 0x40000000 0x0 0x40000000>;
++			linux,cma-default;
++		};
++	};
++};
++
++/*
++ * The Android of this box runs its little cluster at 1.008 GHz at most, the
++ * chip is one of the grades without the higher steps. The voltage is the one
++ * of the slower of these two grades.
++ */
++&cpu0_opp_table {
++	/delete-node/ opp-1104000000;
++	/delete-node/ opp-1224000000;
++	/delete-node/ opp-1320000000;
++	/delete-node/ opp-1416000000;
++
++	opp-1008000000 {
++		opp-microvolt = <960000>;
++	};
++};
++
++/* 1.22 V, above what the supply may give, and only for another grade */
++&cpu1_opp_table {
++	/delete-node/ opp-1992000000;
++};
++
++/* AIC8800D80 (SDIO c8a1:0082), wake to the host on PM0 */
++&mmc1 {
++	vmmc-supply = <&reg_wifi>;
++	vqmmc-supply = <&reg_bldo1>;
++	mmc-pwrseq = <&wifi_pwrseq>;
++	bus-width = <4>;
++	non-removable;
++	keep-power-in-suspend;
++	status = "okay";
++};
++
++/*
++ * eMMC with Android: the image never writes to it. DDR52 is fast enough to
++ * read from it; HS200 failed on the X96Q.
++ */
++&mmc2 {
++	/delete-property/ mmc-hs200-1_8v;
++};
++
++/* everything the display engine reads comes from the area it reaches */
++&planes {
++	memory-region = <&cma>;
++};
++
++/* DDR3: 1.52 V, as the Android of the box runs it, not 1.36 V */
++&reg_dcdc3 {
++	regulator-min-microvolt = <1520000>;
++	regulator-max-microvolt = <1520000>;
++};
++
++&sound_hdmi {
++	status = "disabled";
++};
++
++/* Bluetooth of the AIC8800D80, ready once the WLAN driver loaded its patches */
++&uart1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart1_pins>, <&uart1_rts_cts_pins>;
++	uart-has-rtscts;
++	status = "okay";
++};
+-- 
+2.43.0
+

@@ -1,5 +1,6 @@
 # The Allwinner SD family: Enigma2 SD card images for Allwinner Android boxes on the mainline
-# kernel. Shared by allwinnerh6 (H6) and allwinnerh616 (H616/H618). Every machine of the family
+# kernel. Shared by allwinnerh6 (H6), allwinnerh616 (H616/H618) and allwinnera523
+# (A523/A527/T527/H728). Every machine of the family
 # has the override "allwinnersd", so the allwinnersd recipes and the ":allwinnersd" settings of
 # other layers serve it; what one SoC needs goes into its machine conf (override of the machine).
 # The machine conf sets MACHINE_NAME, KERNEL_DEVICETREE, the box profiles and what depends on the
@@ -57,7 +58,7 @@ MACHINE_EXTRA_RDEPENDS += "allwinnersd-multiboot"
 # Grows the root file system to the end of the SD card or USB stick; slots: the boot menu does it.
 MACHINE_EXTRA_RDEPENDS += "resizerootfs"
 
-# GPU (Mali-T720 on the H6, Mali-G31 on the H616) through Panfrost. GLES for Enigma2 comes with
+# GPU (Mali-T720 on the H6, Mali-G31 on the H616, Mali-G57 on the A523) through Panfrost. GLES for Enigma2 comes with
 # 8.1; Mesa serves Kodi and RetroArch.
 PACKAGECONFIG:append:pn-mesa = " gallium panfrost libclc"
 MACHINE_EXTRA_RRECOMMENDS += "libgallium libegl-mesa libgles2-mesa libgbm"

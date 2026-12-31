@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Subject: [PATCH] arm64 dtsi allwinner a523 add gpu dvfs
+
+Patch from MiniMyth2 project
+
+Developed-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Signed-off-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2807-arm64-dtsi-allwinner-a523-add-gpu-dvfs.patch),
+as it applies to linux-allwinner.
+---
+ arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi | 59 +++++++++++++++++++++++++-
+ 1 file changed, 58 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+index 7c0a0af636d104b8a199a64adc408cfdfe0ede99..dec1df8145b02c62abf032fe75bf3ce1a8b468b8 100644
+--- a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+@@ -151,6 +151,44 @@ timer {
+ 			     <GIC_PPI 12 IRQ_TYPE_LEVEL_HIGH>;
+ 	};
+ 
++	/*
++	 * GPU OPPs from the BSP (sun55iw3p1.dtsi): all at 0.9 V for every
++	 * speed bin up to 600 MHz; 648/696/744 MHz are bin-dependent and left
++	 * out. The rates map onto the fixed pll-periph0 outputs (600/400/300/
++	 * 200 MHz, 150 = 300 / 2), so changing them never needs pll-gpu, which
++	 * can't be retuned while it is running (CLK_SET_RATE_GATE).
++	 * VDD-GPU is shared with VDD-SYS on all known boards and kept fixed at
++	 * 0.92 V, so this is frequency-only scaling.
++	 */
++	gpu_opp_table: opp-table-gpu {
++		compatible = "operating-points-v2";
++
++		opp-150000000 {
++			opp-hz = /bits/ 64 <150000000>;
++			opp-microvolt = <920000 900000 950000>;
++		};
++
++		opp-200000000 {
++			opp-hz = /bits/ 64 <200000000>;
++			opp-microvolt = <920000 900000 950000>;
++		};
++
++		opp-300000000 {
++			opp-hz = /bits/ 64 <300000000>;
++			opp-microvolt = <920000 900000 950000>;
++		};
++
++		opp-400000000 {
++			opp-hz = /bits/ 64 <400000000>;
++			opp-microvolt = <920000 900000 950000>;
++		};
++
++		opp-600000000 {
++			opp-hz = /bits/ 64 <600000000>;
++			opp-microvolt = <920000 900000 950000>;
++		};
++	};
++
+ 	de: display-engine {
+ 		compatible = "allwinner,sun55i-a523-display-engine";
+ 		allwinner,pipelines = <&mixer0>, <&mixer1>;
+@@ -173,8 +211,10 @@ gpu: gpu@1800000 {
+ 			interrupt-names = "job", "mmu", "gpu";
+ 			clocks = <&ccu CLK_GPU>, <&ccu CLK_BUS_GPU>;
+ 			clock-names = "core", "bus";
++			operating-points-v2 = <&gpu_opp_table>;
+ 			power-domains = <&pck600 PD_GPU>;
+ 			resets = <&ccu RST_BUS_GPU>;
++			#cooling-cells = <2>;
+ 			status = "disabled";
+ 		};
+ 
+@@ -1862,12 +1902,29 @@ gpu-thermal {
+ 			sustainable-power = <2400>;
+ 
+ 			trips {
+-				gpu_temp_critical: gpu-trip-0 {
++				gpu_threshold: gpu-trip-0 {
++					temperature = <60000>;
++					type = "passive";
++					hysteresis = <0>;
++				};
++				gpu_target: gpu-trip-1 {
++					temperature = <90000>;
++					type = "passive";
++					hysteresis = <0>;
++				};
++				gpu_temp_critical: gpu-trip-2 {
+ 					temperature = <110000>;
+ 					type = "critical";
+ 					hysteresis = <0>;
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&gpu_target>;
++					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		ddr-thermal {
+-- 
+2.43.0
+

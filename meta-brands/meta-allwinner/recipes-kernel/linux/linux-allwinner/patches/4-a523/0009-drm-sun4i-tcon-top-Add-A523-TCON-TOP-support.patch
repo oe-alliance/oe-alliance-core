@@ -1,0 +1,240 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Fri, 27 Nov 2026 11:39:57 +0000
+Subject: [PATCH 2722/2728] drm/sun4i: tcon-top: Add A523 TCON TOP support
+
+The A523 display interface top (DPSS top) has the same control
+register at offset 0x1C as previous TCON TOPs, but the DE port ->
+TCON mux fields are 4-bit wide (DE0 at bits 3:0, DE1 at bits 7:4)
+instead of the 2-bit fields used on R40 / D1 / H6 / H616. It can
+route to five TCONs (TCON_LCD0, TCON_LCD1, TCON_TV0, TCON_TV1 and
+TCON_LCD2) and the TCON TV1 clock gate is at bit 21 instead of 24
+(layout taken from vendor BSP, lowlevel_v35x tcon_clk_gate).
+
+Keep the mux masks and the number of TCONs in the tcon_top state and
+let quirks override them, together with the TV1 gate bit. Quirks
+which don't set them (R40, D1, H6, H616) fall back to the current
+values, so register programming on those SoCs, including parking of
+the other mixer, is unchanged.
+
+A523 exposes TV0, TV1 and DSI clock gates and routes from both
+mixers, so set the has_tcon_tv1 and has_dsi quirks.
+
+The second A523 top block has no mux and no clock gates. Add a
+no_mux quirk for it, which only handles bus clock and reset and
+turns sun8i_tcon_top_de_config() / sun8i_tcon_top_set_hdmi_src()
+into no-ops.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2722-drm-sun4i-tcon-top-Add-A523-TCON-TOP-support.patch),
+as it applies to linux-allwinner.
+---
+ drivers/gpu/drm/sun4i/sun8i_tcon_top.c | 76 +++++++++++++++++++++++++++++-----
+ drivers/gpu/drm/sun4i/sun8i_tcon_top.h |  7 ++++
+ 2 files changed, 72 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun8i_tcon_top.c b/drivers/gpu/drm/sun4i/sun8i_tcon_top.c
+index b9aea4fae75d4936bf52569ac84bc58f7b71b96e..d63f32251994d5b0ad30a67c269de6392ea5456d 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_tcon_top.c
++++ b/drivers/gpu/drm/sun4i/sun8i_tcon_top.c
+@@ -18,6 +18,18 @@
+ struct sun8i_tcon_top_quirks {
+ 	bool has_tcon_tv1;
+ 	bool has_dsi;
++	/*
++	 * Block has no DE -> TCON mux and no clock gates. Only bus clock
++	 * and reset are handled.
++	 */
++	bool no_mux;
++	/* DE -> TCON mux fields. If zero, R40 / H6 layout is used. */
++	u32 port_de0_msk;
++	u32 port_de1_msk;
++	/* Number of TCONs selectable by the mux. If zero, 4 is used. */
++	u8 num_tcons;
++	/* TCON TV1 clock gate bit. If zero, R40 / H6 bit is used. */
++	u8 tv1_gate_bit;
+ };
+ 
+ static bool sun8i_tcon_top_node_is_tcon_top(struct device_node *node)
+@@ -25,7 +37,8 @@ static bool sun8i_tcon_top_node_is_tcon_top(struct device_node *node)
+ 	return !!of_match_node(sun8i_tcon_top_of_table, node);
+ }
+ 
+-static unsigned int sun8i_tcon_top_get_tcon_map(struct device_node *node)
++static unsigned int sun8i_tcon_top_get_tcon_map(struct device_node *node,
++						unsigned int num_tcons)
+ {
+ 	static const u32 out_ports[] = {
+ 		TCON_TOP_MIXER0_OUT_PORT,
+@@ -46,7 +59,7 @@ static unsigned int sun8i_tcon_top_get_tcon_map(struct device_node *node)
+ 			if (of_graph_parse_endpoint(ep, &endpoint))
+ 				continue;
+ 
+-			if (endpoint.id < TCON_TOP_PORT_TCON_NUM)
++			if (endpoint.id < num_tcons)
+ 				map |= BIT(endpoint.id);
+ 		}
+ 
+@@ -63,7 +76,7 @@ static unsigned int sun8i_tcon_top_park_index(struct sun8i_tcon_top *tcon_top,
+ 
+ 	candidates = tcon_top->tcon_map & ~BIT(tcon);
+ 	if (!candidates)
+-		candidates = GENMASK(TCON_TOP_PORT_TCON_NUM - 1, 0) & ~BIT(tcon);
++		candidates = GENMASK(tcon_top->num_tcons - 1, 0) & ~BIT(tcon);
+ 
+ 	return ffs(candidates) - 1;
+ }
+@@ -79,6 +92,9 @@ int sun8i_tcon_top_set_hdmi_src(struct device *dev, int tcon)
+ 		return -EINVAL;
+ 	}
+ 
++	if (tcon_top->no_mux)
++		return 0;
++
+ 	if (tcon < 2 || tcon > 3) {
+ 		dev_err(dev, "TCON index must be 2 or 3!\n");
+ 		return -EINVAL;
+@@ -114,13 +130,16 @@ int sun8i_tcon_top_de_config(struct device *dev, int mixer, int tcon)
+ 		return -EINVAL;
+ 	}
+ 
+-	if (tcon < 0 || tcon >= TCON_TOP_PORT_TCON_NUM) {
++	if (tcon < 0 || tcon >= tcon_top->num_tcons) {
+ 		dev_err(dev, "TCON index is invalid!\n");
+ 		return -EINVAL;
+ 	}
+ 
+-	mixer_msk = mixer ? TCON_TOP_PORT_DE1_MSK : TCON_TOP_PORT_DE0_MSK;
+-	other_msk = mixer ? TCON_TOP_PORT_DE0_MSK : TCON_TOP_PORT_DE1_MSK;
++	if (tcon_top->no_mux)
++		return 0;
++
++	mixer_msk = mixer ? tcon_top->port_de1_msk : tcon_top->port_de0_msk;
++	other_msk = mixer ? tcon_top->port_de0_msk : tcon_top->port_de1_msk;
+ 
+ 	spin_lock_irqsave(&tcon_top->reg_lock, flags);
+ 
+@@ -193,7 +212,12 @@ static int sun8i_tcon_top_bind(struct device *dev, struct device *master,
+ 		return -ENOMEM;
+ 	clk_data->num = CLK_NUM;
+ 	tcon_top->clk_data = clk_data;
+-	tcon_top->tcon_map = sun8i_tcon_top_get_tcon_map(dev->of_node);
++	tcon_top->num_tcons = quirks->num_tcons ?: TCON_TOP_PORT_TCON_NUM;
++	tcon_top->tcon_map = sun8i_tcon_top_get_tcon_map(dev->of_node,
++							 tcon_top->num_tcons);
++	tcon_top->no_mux = quirks->no_mux;
++	tcon_top->port_de0_msk = quirks->port_de0_msk ?: TCON_TOP_PORT_DE0_MSK;
++	tcon_top->port_de1_msk = quirks->port_de1_msk ?: TCON_TOP_PORT_DE1_MSK;
+ 
+ 	spin_lock_init(&tcon_top->reg_lock);
+ 
+@@ -226,6 +250,11 @@ static int sun8i_tcon_top_bind(struct device *dev, struct device *master,
+ 		goto err_assert_reset;
+ 	}
+ 
++	if (tcon_top->no_mux) {
++		dev_set_drvdata(dev, tcon_top);
++		return 0;
++	}
++
+ 	writel(0, regs + TCON_TOP_PORT_SEL_REG);
+ 	writel(0, regs + TCON_TOP_GATE_SRC_REG);
+ 
+@@ -247,6 +276,7 @@ static int sun8i_tcon_top_bind(struct device *dev, struct device *master,
+ 		clk_data->hws[CLK_TCON_TOP_TV1] =
+ 			sun8i_tcon_top_register_gate(dev, "tcon-tv1", regs,
+ 						     &tcon_top->reg_lock,
++						     quirks->tv1_gate_bit ?:
+ 						     TCON_TOP_TCON_TV1_GATE, i++);
+ 
+ 	if (quirks->has_dsi)
+@@ -288,10 +318,12 @@ static void sun8i_tcon_top_unbind(struct device *dev, struct device *master,
+ 	struct clk_hw_onecell_data *clk_data = tcon_top->clk_data;
+ 	int i;
+ 
+-	of_clk_del_provider(dev->of_node);
+-	for (i = 0; i < CLK_NUM; i++)
+-		if (clk_data->hws[i])
+-			clk_hw_unregister_gate(clk_data->hws[i]);
++	if (!tcon_top->no_mux) {
++		of_clk_del_provider(dev->of_node);
++		for (i = 0; i < CLK_NUM; i++)
++			if (clk_data->hws[i])
++				clk_hw_unregister_gate(clk_data->hws[i]);
++	}
+ 
+ 	clk_disable_unprepare(tcon_top->bus);
+ 	reset_control_assert(tcon_top->rst);
+@@ -329,6 +361,20 @@ static const struct sun8i_tcon_top_quirks sun50i_h616_tcon_top_quirks = {
+ 	.has_tcon_tv1	= true,
+ };
+ 
++static const struct sun8i_tcon_top_quirks sun55i_a523_tcon_top_quirks = {
++	.has_tcon_tv1	= true,
++	.has_dsi	= true,
++	.port_de0_msk	= A523_TCON_TOP_PORT_DE0_MSK,
++	.port_de1_msk	= A523_TCON_TOP_PORT_DE1_MSK,
++	/* TCON_LCD0, TCON_LCD1, TCON_TV0, TCON_TV1, TCON_LCD2 */
++	.num_tcons	= 5,
++	.tv1_gate_bit	= A523_TCON_TOP_TCON_TV1_GATE,
++};
++
++static const struct sun8i_tcon_top_quirks sun55i_a523_tcon_top1_quirks = {
++	.no_mux		= true,
++};
++
+ /* sun4i_drv uses this list to check if a device node is a TCON TOP */
+ const struct of_device_id sun8i_tcon_top_of_table[] = {
+ 	{
+@@ -347,6 +393,14 @@ const struct of_device_id sun8i_tcon_top_of_table[] = {
+ 		.compatible = "allwinner,sun50i-h616-tcon-top",
+ 		.data = &sun50i_h616_tcon_top_quirks
+ 	},
++	{
++		.compatible = "allwinner,sun55i-a523-tcon-top",
++		.data = &sun55i_a523_tcon_top_quirks
++	},
++	{
++		.compatible = "allwinner,sun55i-a523-tcon-top1",
++		.data = &sun55i_a523_tcon_top1_quirks
++	},
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, sun8i_tcon_top_of_table);
+diff --git a/drivers/gpu/drm/sun4i/sun8i_tcon_top.h b/drivers/gpu/drm/sun4i/sun8i_tcon_top.h
+index 2b887470a49f8bf9a231ac9f67cb98ddb6009167..58d7b6326e7cdd0f87f06f9bedd6ee14fd54554b 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_tcon_top.h
++++ b/drivers/gpu/drm/sun4i/sun8i_tcon_top.h
+@@ -14,6 +14,8 @@
+ #define TCON_TOP_PORT_SEL_REG		0x1C
+ #define TCON_TOP_PORT_DE0_MSK			GENMASK(1, 0)
+ #define TCON_TOP_PORT_DE1_MSK			GENMASK(5, 4)
++#define A523_TCON_TOP_PORT_DE0_MSK		GENMASK(3, 0)
++#define A523_TCON_TOP_PORT_DE1_MSK		GENMASK(7, 4)
+ #define TCON_TOP_PORT_TCON_NUM			4
+ 
+ #define TCON_TOP_MIXER0_OUT_PORT		1
+@@ -22,6 +24,7 @@
+ #define TCON_TOP_GATE_SRC_REG		0x20
+ #define TCON_TOP_HDMI_SRC_MSK			GENMASK(29, 28)
+ #define TCON_TOP_TCON_TV1_GATE			24
++#define A523_TCON_TOP_TCON_TV1_GATE		21
+ #define TCON_TOP_TCON_TV0_GATE			20
+ #define TCON_TOP_TCON_DSI_GATE			16
+ 
+@@ -34,6 +37,10 @@ struct sun8i_tcon_top {
+ 	struct reset_control		*rst;
+ 
+ 	unsigned int			tcon_map;
++	unsigned int			num_tcons;
++	u32				port_de0_msk;
++	u32				port_de1_msk;
++	bool				no_mux;
+ 
+ 	/*
+ 	 * spinlock is used to synchronize access to same
+-- 
+2.43.0
+

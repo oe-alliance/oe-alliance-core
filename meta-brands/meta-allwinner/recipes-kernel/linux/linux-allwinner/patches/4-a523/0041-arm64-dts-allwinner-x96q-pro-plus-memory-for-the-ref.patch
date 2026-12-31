@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 11:54:54 +0000
+Subject: [PATCH] arm64: dts: allwinner: x96q-pro-plus: memory for the
+ references of 8K
+
+512 MiB above the first GiB, for the whole pictures the video engine keeps
+of an 8K stream. The memory is there for everything else as well while
+nothing of that size plays.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+ arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi  |  2 +-
+ .../dts/allwinner/sun55i-h728-x96q-pro-plus.dts | 17 +++++++++++++++++
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+index e8e8341..03fdc02 100644
+--- a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+@@ -234,7 +234,7 @@ gpu: gpu@1800000 {
+ 			status = "disabled";
+ 		};
+ 
+-		video-codec@1c0e000 {
++		ve: video-codec@1c0e000 {
+ 			compatible = "allwinner,sun55i-a523-video-engine";
+ 			reg = <0x01c0e000 0x1000>;
+ 			clocks = <&ccu CLK_BUS_VE>, <&ccu CLK_VE>,
+diff --git a/arch/arm64/boot/dts/allwinner/sun55i-h728-x96q-pro-plus.dts b/arch/arm64/boot/dts/allwinner/sun55i-h728-x96q-pro-plus.dts
+index c77397f..4bc38a9 100644
+--- a/arch/arm64/boot/dts/allwinner/sun55i-h728-x96q-pro-plus.dts
++++ b/arch/arm64/boot/dts/allwinner/sun55i-h728-x96q-pro-plus.dts
+@@ -114,6 +114,18 @@ cma: video-pool {
+ 			alloc-ranges = <0x0 0x40000000 0x0 0x40000000>;
+ 			linux,cma-default;
+ 		};
++
++		/*
++		 * H.265 in 8K keeps up to six whole pictures of 81 MiB for the
++		 * prediction. Only the video engine reads them, it reaches
++		 * all of the first 3 GiB.
++		 */
++		ve_references: video-references {
++			compatible = "shared-dma-pool";
++			reusable;
++			size = <0x0 0x20000000>;
++			alloc-ranges = <0x0 0x80000000 0x0 0x80000000>;
++		};
+ 	};
+ };
+ 
+@@ -162,6 +174,11 @@ &planes {
+ 	memory-region = <&cma>;
+ };
+ 
++&ve {
++	memory-region = <&cma>, <&ve_references>;
++	memory-region-names = "pictures", "references";
++};
++
+ /* DDR3: 1.52 V, as the Android of the box runs it, not 1.36 V */
+ &reg_dcdc3 {
+ 	regulator-min-microvolt = <1520000>;

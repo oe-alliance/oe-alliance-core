@@ -77,7 +77,7 @@ BLKFLSBUF = 0x1261
 # Boards whose eMMC belongs to the user: no Android, their U-Boot reads boot.ini.
 OWN_EMMC_BOARDS = ("hardkernel,odroid-n2", "hardkernel,odroid-n2-plus")
 # Boards without an Android and without a setup of the eMMC: it is only read.
-NO_ANDROID_BOARDS = OWN_EMMC_BOARDS + ("hardkernel,odroid-c2",)
+NO_ANDROID_BOARDS = OWN_EMMC_BOARDS + ("hardkernel,odroid-c2", "hardkernel,odroid-c5")
 # Boards whose U-Boot runs the boot.scr of this image: it starts another system by the block NEXT_BLOCK.
 SCRIPT_BOARDS = ("hardkernel,odroid-c2",)
 SYSTEMS = {"coreelec": "CoreELEC", "libreelec": "LibreELEC", "ubuntu": "Ubuntu"}

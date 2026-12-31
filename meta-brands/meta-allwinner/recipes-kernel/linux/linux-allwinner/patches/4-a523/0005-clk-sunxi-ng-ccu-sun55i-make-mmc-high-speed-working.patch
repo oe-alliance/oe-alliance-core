@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iuncuim <iuncuim@gmail.com>
+Date: Wed, 27 Aug 2025 16:41:46 +0800
+Subject: [PATCH] DRAFT: amr64: a523: make emmc work
+
+Signed-off-by: Mikhail Kalashnikov <iuncuim@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2705-clk-sunxi-ng-ccu-sun55i-make-mmc-high-speed-working.patch),
+as it applies to linux-allwinner.
+---
+ drivers/clk/sunxi-ng/ccu-sun55i-a523.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/clk/sunxi-ng/ccu-sun55i-a523.c b/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
+index 20dad06b37ca317cdeefdec0d6f1152950d7e195..6029db892fff93f309034dcd369052bc0af3a9ca 100644
+--- a/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
++++ b/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
+@@ -120,7 +120,7 @@ static const struct clk_hw *pll_periph0_150M_hws[] = {
+ 
+ #define SUN55I_A523_PLL_PERIPH1_REG	0x028
+ static struct ccu_nm pll_periph1_4x_clk = {
+-	.enable		= BIT(27),
++	.enable		= BIT(27) | BIT(30) | BIT(31),
+ 	.lock		= BIT(28),
+ 	.n		= _SUNXI_CCU_MULT_MIN(8, 8, 11),
+ 	.m		= _SUNXI_CCU_DIV(1, 1), /* input divider */
+@@ -128,7 +128,8 @@ static struct ccu_nm pll_periph1_4x_clk = {
+ 		.reg		= 0x028,
+ 		.hw.init	= CLK_HW_INIT_PARENTS_DATA("pll-periph1-4x",
+ 							   osc24M, &ccu_nm_ops,
+-							   CLK_SET_RATE_GATE),
++							   CLK_SET_RATE_UNGATE |
++							   CLK_IS_CRITICAL),
+ 	},
+ };
+ 
+@@ -677,10 +678,10 @@ static SUNXI_CCU_MP_MUX_GATE_POSTDIV_DUALDIV(mmc1_clk, "mmc1", nand_mmc_parents,
+ 
+ static const struct clk_parent_data mmc2_parents[] = {
+ 	{ .fw_name = "hosc" },
++	{ .hw = &pll_periph1_600M_clk.hw },
+ 	{ .hw = &pll_periph0_800M_clk.common.hw },
+ 	{ .hw = &pll_periph0_600M_clk.hw },
+ 	{ .hw = &pll_periph1_800M_clk.common.hw },
+-	{ .hw = &pll_periph1_600M_clk.hw },
+ };
+ 
+ static SUNXI_CCU_MP_MUX_GATE_POSTDIV_DUALDIV(mmc2_clk, "mmc2", mmc2_parents,
+-- 
+2.43.0
+

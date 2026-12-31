@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Subject: [PATCH] arm64 dtsi allwinner a523 Add deinterlacer
+
+Patch from MiniMyth2 project
+
+Developed-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Signed-off-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+
+Patch from MiniMyth2 project
+
+Developed-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+
+arm64: dts: allwinner: a523: Add deinterlacer (DI300)
+
+Same DI300 block as on H616 (BSP: sun55iw3 builds drv_div3x/di300).
+BSP node: 0x05400000, SPI 88, CLK_DI/CLK_BUS_DI, RST_BUS_DI, PD VO0.
+The BSP also routes it through the IOMMU (master 6), which is kept in
+bypass on mainline, so the node has no iommus property.
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2809-arm64-dtsi-allwinner-a523-Add-deinterlacer.patch),
+as it applies to linux-allwinner.
+---
+ arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+index c258f05d4d5ce22b5cd4044d9eeb250a23ed152d..1dcd2548985873f80f5a1b8e192265161c2c28e6 100644
+--- a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+@@ -1189,6 +1189,17 @@ mixer1_out_tcon_top_mixer1: endpoint {
+ 			};
+ 		};
+ 
++		deinterlace: deinterlace@5400000 {
++			compatible = "allwinner,sun55i-a523-deinterlace",
++				     "allwinner,sun50i-h616-deinterlace";
++			reg = <0x05400000 0x40000>;
++			interrupts = <GIC_SPI 88 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_DI>, <&ccu CLK_DI>;
++			clock-names = "bus", "mod";
++			resets = <&ccu RST_BUS_DI>;
++			power-domains = <&pck600 PD_VO0>;
++		};
++
+ 		tcon_top: tcon-top@5500000 {
+ 			compatible = "allwinner,sun55i-a523-tcon-top";
+ 			reg = <0x5500000 0x1000>;
+-- 
+2.43.0
+

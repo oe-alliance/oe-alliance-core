@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Subject: [PATCH] arm64 dtsi allwinner a523 add cpu dvfs energy models
+
+Patch from MiniMyth2 project
+
+Developed-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Signed-off-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2808-arm64-dtsi-allwinner-a523-add-cpu-dvfs-energy-models.patch),
+as it applies to linux-allwinner.
+---
+ arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+index dec1df8145b02c62abf032fe75bf3ce1a8b468b8..c258f05d4d5ce22b5cd4044d9eeb250a23ed152d 100644
+--- a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+@@ -32,6 +32,8 @@ cpu0: cpu@0 {
+ 			reg = <0x000>;
+ 			enable-method = "psci";
+ 			clocks = <&ccu_cpu CLK_CPUL>;
++			capacity-dmips-mhz = <922>;
++			dynamic-power-coefficient = <286>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -41,6 +43,8 @@ cpu1: cpu@100 {
+ 			reg = <0x100>;
+ 			enable-method = "psci";
+ 			clocks = <&ccu_cpu CLK_CPUL>;
++			capacity-dmips-mhz = <922>;
++			dynamic-power-coefficient = <286>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -50,6 +54,8 @@ cpu2: cpu@200 {
+ 			reg = <0x200>;
+ 			enable-method = "psci";
+ 			clocks = <&ccu_cpu CLK_CPUL>;
++			capacity-dmips-mhz = <922>;
++			dynamic-power-coefficient = <286>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -59,6 +65,8 @@ cpu3: cpu@300 {
+ 			reg = <0x300>;
+ 			enable-method = "psci";
+ 			clocks = <&ccu_cpu CLK_CPUL>;
++			capacity-dmips-mhz = <922>;
++			dynamic-power-coefficient = <286>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -68,6 +76,8 @@ cpu4: cpu@400 {
+ 			reg = <0x400>;
+ 			enable-method = "psci";
+ 			clocks = <&ccu_cpu CLK_CPUB>;
++			capacity-dmips-mhz = <1024>;
++			dynamic-power-coefficient = <354>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -77,6 +87,8 @@ cpu5: cpu@500 {
+ 			reg = <0x500>;
+ 			enable-method = "psci";
+ 			clocks = <&ccu_cpu CLK_CPUB>;
++			capacity-dmips-mhz = <1024>;
++			dynamic-power-coefficient = <354>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -86,6 +98,8 @@ cpu6: cpu@600 {
+ 			reg = <0x600>;
+ 			enable-method = "psci";
+ 			clocks = <&ccu_cpu CLK_CPUB>;
++			capacity-dmips-mhz = <1024>;
++			dynamic-power-coefficient = <354>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -95,6 +109,8 @@ cpu7: cpu@700 {
+ 			reg = <0x700>;
+ 			enable-method = "psci";
+ 			clocks = <&ccu_cpu CLK_CPUB>;
++			capacity-dmips-mhz = <1024>;
++			dynamic-power-coefficient = <354>;
+ 			#cooling-cells = <2>;
+ 		};
+ 	};
+-- 
+2.43.0
+

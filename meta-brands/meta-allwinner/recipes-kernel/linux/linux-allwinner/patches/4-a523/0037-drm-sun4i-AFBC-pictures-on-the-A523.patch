@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 11:12:06 +0000
+Subject: [PATCH] drm/sun4i: AFBC pictures on the A523
+
+VI channel 0 of the display engine of the A523 (DE3.5) has the AFBC
+decompressor of the H616 at the same place. Its format register also wants
+the layout of the superblocks, 1 for 4:2:0 and 2 for 4:2:2. With the 0 of
+the H616 it reads a few bytes and stops: a black layer.
+
+With AFBC the engine decodes 10-bit H.265 in 2160p50 at the full 50
+pictures a second, with NV12 it was about 45.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sun4i/sun50i_afbc.c   | 13 +++++++++----
+ drivers/gpu/drm/sun4i/sun50i_afbc.h   |  1 +
+ drivers/gpu/drm/sun4i/sun50i_planes.c |  6 ++----
+ drivers/gpu/drm/sun4i/sun8i_mixer.h   |  3 +++
+ 4 files changed, 15 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun50i_afbc.c b/drivers/gpu/drm/sun4i/sun50i_afbc.c
+index ab3b04f..4c25d0d 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_afbc.c
++++ b/drivers/gpu/drm/sun4i/sun50i_afbc.c
+@@ -22,6 +22,7 @@ struct sun50i_afbc_format {
+ 	u8 hw_format;
+ 	u8 sbs0;
+ 	u8 sbs1;
++	u8 sb_layout;	/* 1: 4:2:0, 2: 4:2:2 */
+ 	u16 alpha;
+ 	u16 yr;
+ 	u16 ug;
+@@ -79,25 +80,25 @@ static const struct sun50i_afbc_format sun50i_afbc_formats[] = {
+ 	}, {
+ 		.format = DRM_FORMAT_YUV420_8BIT,
+ 		.hw_format = SUN50I_AFBC_YUV420,
+-		.sbs0 = 1, .sbs1 = 1,
++		.sbs0 = 1, .sbs1 = 1, .sb_layout = 1,
+ 		.yr = 255, .ug = 128, .vb = 128,
+ 		.split = true,
+ 	}, {
+ 		.format = DRM_FORMAT_YUYV,
+ 		.hw_format = SUN50I_AFBC_YUV422,
+-		.sbs0 = 1, .sbs1 = 2,
++		.sbs0 = 1, .sbs1 = 2, .sb_layout = 2,
+ 		.yr = 255, .ug = 128, .vb = 128,
+ 		.split = true,
+ 	}, {
+ 		.format = DRM_FORMAT_YUV420_10BIT,
+ 		.hw_format = SUN50I_AFBC_P010,
+-		.sbs0 = 1, .sbs1 = 2,
++		.sbs0 = 1, .sbs1 = 2, .sb_layout = 1,
+ 		.yr = 1023, .ug = 512, .vb = 512,
+ 		.split = true,
+ 	}, {
+ 		.format = DRM_FORMAT_Y210,
+ 		.hw_format = SUN50I_AFBC_P210,
+-		.sbs0 = 2, .sbs1 = 3,
++		.sbs0 = 2, .sbs1 = 3, .sb_layout = 2,
+ 		.yr = 1023, .ug = 512, .vb = 512,
+ 		.split = true,
+ 	},
+@@ -251,6 +252,8 @@ void sun50i_afbc_atomic_update(struct sun8i_layer *layer,
+ 	val = SUN50I_FBD_FMT_SBS1(fmt->sbs1) |
+ 	      SUN50I_FBD_FMT_SBS0(fmt->sbs0) |
+ 	      SUN50I_FBD_FMT_IN_FMT(fmt->hw_format);
++	if (layer->cfg->afbc_sb_layout)
++		val |= SUN50I_FBD_FMT_SB_LAYOUT(fmt->sb_layout);
+ 	if (ytr)
+ 		val |= SUN50I_FBD_FMT_YUV_TRAN;
+ 	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_FMT, val);
+@@ -329,6 +332,8 @@ int sun50i_afbc_ext_setup(struct sun8i_layer *layer, u32 format,
+ 	val = SUN50I_FBD_FMT_SBS1(fmt->sbs1) |
+ 	      SUN50I_FBD_FMT_SBS0(fmt->sbs0) |
+ 	      SUN50I_FBD_FMT_IN_FMT(fmt->hw_format);
++	if (layer->cfg->afbc_sb_layout)
++		val |= SUN50I_FBD_FMT_SB_LAYOUT(fmt->sb_layout);
+ 	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_FMT, val);
+ 
+ 	sun8i_rdma_write(layer->afbc_rdma, SUN50I_FBD_OVL_SIZE,
+diff --git a/drivers/gpu/drm/sun4i/sun50i_afbc.h b/drivers/gpu/drm/sun4i/sun50i_afbc.h
+index 9ec9435..1bd6d04 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_afbc.h
++++ b/drivers/gpu/drm/sun4i/sun50i_afbc.h
+@@ -48,6 +48,7 @@
+ #define SUN50I_FBD_FMT			0x18
+ #define SUN50I_FBD_FMT_SBS1(v)		((v) << 18)
+ #define SUN50I_FBD_FMT_SBS0(v)		((v) << 16)
++#define SUN50I_FBD_FMT_SB_LAYOUT(v)	((v) << 8)
+ #define SUN50I_FBD_FMT_YUV_TRAN		BIT(7)
+ #define SUN50I_FBD_FMT_IN_FMT(v)	((v) << 0)
+ 
+diff --git a/drivers/gpu/drm/sun4i/sun50i_planes.c b/drivers/gpu/drm/sun4i/sun50i_planes.c
+index d435071..bf5f1d0 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -60,10 +60,8 @@ static const struct sun50i_planes_quirks sun55i_a523_planes_quirks = {
+ 	},
+ 	.cfg = {
+ 		.de_type	= SUN8I_MIXER_DE33,
+-		/*
+-		 * AFBC of channel 0 is another decompressor than in DE33 and
+-		 * not supported yet.
+-		 */
++		.afbc_mask	= BIT(0),
++		.afbc_sb_layout	= 1,
+ 		.scaler_type    = {
+ 			[0] = SUN50I_SCALER_VI_ASU,
+ 			[1] = SUN8I_SCALER_VI_8,
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+index 05df528..5e5ccb4 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -196,6 +196,8 @@ struct sun8i_rdma;
+  *	mode.
+  * @de2_fcc_alpha: use FCC for missing DE2 VI alpha capability
+  *	Most DE2 cores has FCC. If number of VI planes is one, enable this.
++ * @afbc_sb_layout: the AFBC decompressor needs the layout of the superblocks
++ *	in its format register (DE3.5), else it does not start.
+  */
+ struct sun8i_layer_cfg {
+ 	unsigned int	vi_scaler_num;
+@@ -207,6 +209,7 @@ struct sun8i_layer_cfg {
+ 	unsigned int	scanline_rgb[MAX_CHANNELS];
+ 	unsigned int	scanline_ed[MAX_CHANNELS];
+ 	unsigned int	de2_fcc_alpha : 1;
++	unsigned int	afbc_sb_layout : 1;
+ };
+ 
+ /**

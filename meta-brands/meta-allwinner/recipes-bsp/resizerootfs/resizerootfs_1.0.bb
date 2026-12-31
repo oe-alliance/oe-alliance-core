@@ -3,7 +3,7 @@ DESCRIPTION = "The image has a small root partition. The first start grows it to
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-COMPATIBLE_MACHINE = "^(allwinnerh6|allwinnerh616)$"
+COMPATIBLE_MACHINE = "^(allwinnerh6|allwinnerh616|allwinnera523)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 INHIBIT_DEFAULT_DEPS = "1"
 

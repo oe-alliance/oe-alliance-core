@@ -1,0 +1,27 @@
+mmc: set the host to HS timing before switching the card from HS200
+
+On some pulse4k boxes the switch fails with -110 when the host is still in
+HS200 timing. Use the order of the 4.4.35 kernel.
+
+--- a/drivers/mmc/core/mmc.c
++++ b/drivers/mmc/core/mmc.c
+@@ -1092,6 +1092,9 @@
+ 	if (host->caps & MMC_CAP_WAIT_WHILE_BUSY)
+ 		send_status = false;
+ 
++	/* Set host controller to HS timing */
++	mmc_set_timing(card->host, MMC_TIMING_MMC_HS);
++
+ 	/* Reduce frequency to HS frequency */
+ 	max_dtr = card->ext_csd.hs_max_dtr;
+ 	mmc_set_clock(host, max_dtr);
+@@ -1108,9 +1111,6 @@
+ 		return err;
+ 	}
+ 
+-	/* Set host controller to HS timing */
+-	mmc_set_timing(card->host, MMC_TIMING_MMC_HS);
+-
+ 	if (!send_status) {
+ 		err = mmc_switch_status(card);
+ 		if (err)

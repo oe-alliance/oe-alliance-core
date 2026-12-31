@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 08:07:32 +0000
+Subject: [PATCH] media: cedrus: add the A523
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.c       | 24 +++++++++++++++++++++++
+ drivers/staging/media/sunxi/cedrus/cedrus.h       |  2 ++
+ drivers/staging/media/sunxi/cedrus/cedrus_video.c |  8 ++++++--
+ 3 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
+index e737ef444c63e2db5dbf2db3b6d67ac265d823ed..2a15053a857c7eac5eb383ac247ec8f2dd52fc8a 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
+@@ -865,6 +865,7 @@ static const struct cedrus_variant sun50i_h6_cedrus_variant = {
+ 			  CEDRUS_CAPABILITY_H265_10_DEC |
+ 			  CEDRUS_CAPABILITY_VP8_DEC |
+ 			  CEDRUS_CAPABILITY_VC1_DEC |
++			  CEDRUS_CAPABILITY_AFBC_OUT |
+ 			  CEDRUS_CAPABILITY_H264_ENC,
+ 	.mod_rate	= 648000000,
+ 	.enc_quirks	= CEDRUS_ENC_QUIRK_MV_BUF |
+@@ -881,6 +882,7 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
+ 			  CEDRUS_CAPABILITY_VP9_DEC |
+ 			  CEDRUS_CAPABILITY_VC1_DEC |
+ 			  CEDRUS_CAPABILITY_P010_OUT |
++			  CEDRUS_CAPABILITY_AFBC_OUT |
+ 			  CEDRUS_CAPABILITY_H264_ENC,
+ 	.mod_rate	= 600000000,
+ 	.ve_mode_ddr	= VE_MODE_DDR_MODE_BW_256,
+@@ -892,6 +894,24 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
+ 			  CEDRUS_ENC_QUIRK_RATIO_4_12,
+ };
+ 
++/*
++ * A523/A527/T527/H728: the engine generation of the H616. Its secondary output
++ * never completes when it has to write P010, so pictures with 10 bits come out as
++ * NV12. AFBC pictures are not offered until the display side reads them.
++ */
++static const struct cedrus_variant sun55i_a523_cedrus_variant = {
++	.capabilities	= CEDRUS_CAPABILITY_UNTILED |
++			  CEDRUS_CAPABILITY_MPEG2_DEC |
++			  CEDRUS_CAPABILITY_H264_DEC |
++			  CEDRUS_CAPABILITY_H265_DEC |
++			  CEDRUS_CAPABILITY_H265_10_DEC |
++			  CEDRUS_CAPABILITY_VP8_DEC |
++			  CEDRUS_CAPABILITY_VP9_DEC |
++			  CEDRUS_CAPABILITY_VC1_DEC,
++	.mod_rate	= 600000000,
++	.ve_mode_ddr	= VE_MODE_DDR_MODE_BW_256,
++};
++
+ static const struct of_device_id cedrus_dt_match[] = {
+ 	{
+ 		.compatible = "allwinner,sun4i-a10-video-engine",
+@@ -941,6 +961,10 @@ static const struct of_device_id cedrus_dt_match[] = {
+ 		.compatible = "allwinner,sun50i-h616-video-engine",
+ 		.data = &sun50i_h616_cedrus_variant,
+ 	},
++	{
++		.compatible = "allwinner,sun55i-a523-video-engine",
++		.data = &sun55i_a523_cedrus_variant,
++	},
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, cedrus_dt_match);
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
+index 672a977de05293ec0438518039c97637ecdf8427..bdb406c47d8f77d3cd24611bc7ef1e37166c1e55 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -38,6 +38,8 @@
+ #define CEDRUS_CAPABILITY_VC1_DEC	BIT(7)
+ #define CEDRUS_CAPABILITY_P010_OUT	BIT(8)
+ #define CEDRUS_CAPABILITY_H264_ENC	BIT(9)
++/* The display side reads AFBC pictures of this engine. */
++#define CEDRUS_CAPABILITY_AFBC_OUT	BIT(10)
+ 
+ #define CEDRUS_VC1_MIN_WIDTH		128
+ 
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+index ace0fff2079afc651930893d21b9a2f2cbed9d64..a2e0569c349bc590e94207dfb3bc7d54fe6770fc 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+@@ -65,6 +65,7 @@ static struct cedrus_format cedrus_formats[] = {
+ 		.pixelformat	= V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT,
+ 		.directions	= CEDRUS_DECODE_DST,
+ 		.capabilities	= CEDRUS_CAPABILITY_UNTILED |
++				  CEDRUS_CAPABILITY_AFBC_OUT |
+ 				  CEDRUS_CAPABILITY_H265_10_DEC,
+ 		.depth		= 10,
+ 		.src_format	= V4L2_PIX_FMT_HEVC_SLICE,
+@@ -72,7 +73,8 @@ static struct cedrus_format cedrus_formats[] = {
+ 	{
+ 		.pixelformat	= V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT,
+ 		.directions	= CEDRUS_DECODE_DST,
+-		.capabilities	= CEDRUS_CAPABILITY_UNTILED,
++		.capabilities	= CEDRUS_CAPABILITY_UNTILED |
++				  CEDRUS_CAPABILITY_AFBC_OUT,
+ 		.depth		= 10,
+ 		.src_format	= V4L2_PIX_FMT_VP9_FRAME,
+ 	},
+@@ -80,6 +82,7 @@ static struct cedrus_format cedrus_formats[] = {
+ 		.pixelformat	= V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT,
+ 		.directions	= CEDRUS_DECODE_DST,
+ 		.capabilities	= CEDRUS_CAPABILITY_UNTILED |
++				  CEDRUS_CAPABILITY_AFBC_OUT |
+ 				  CEDRUS_CAPABILITY_H265_10_DEC,
+ 		.depth		= 8,
+ 		.src_format	= V4L2_PIX_FMT_HEVC_SLICE,
+@@ -87,7 +90,8 @@ static struct cedrus_format cedrus_formats[] = {
+ 	{
+ 		.pixelformat	= V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT,
+ 		.directions	= CEDRUS_DECODE_DST,
+-		.capabilities	= CEDRUS_CAPABILITY_UNTILED,
++		.capabilities	= CEDRUS_CAPABILITY_UNTILED |
++				  CEDRUS_CAPABILITY_AFBC_OUT,
+ 		.depth		= 8,
+ 		.src_format	= V4L2_PIX_FMT_VP9_FRAME,
+ 	},
+-- 
+2.43.0
+

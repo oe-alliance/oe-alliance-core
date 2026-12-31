@@ -9,7 +9,7 @@
 #
 # Wakeup from deep standby (power off): the KEY_POWER keys of the keymap in use (1. or 2.)
 # go through allwinnersd_wakeup into the RTC, where they stay until the power is cut, for
-# crust (H6, which knows the original remote anyway) and BL31 (H616); without a keymap
+# crust (H6, which knows the original remote anyway) and BL31 (H616, A523); without a keymap
 # they are cleared there.
 
 # NEC frames of the KEY_POWER keys of a keymap, at most four, separated by commas: address,

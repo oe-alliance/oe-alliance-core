@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 11:12:07 +0000
+Subject: [PATCH] media: cedrus: the scaler of the secondary output on the A523
+
+The secondary output of the video engine of the A523 passes a scaler at
+0xf00, an unscaled picture as well. Without the sizes, the steps and a line
+buffer in memory the engine never finished such a picture: the grab of an
+AFBC picture ended in the watchdog, and the pictures after it were late.
+
+Set the scaler up for the grab, with filters for smaller pictures too, and
+offer AFBC, which the display engine reads now.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.c   |  8 +-
+ drivers/staging/media/sunxi/cedrus/cedrus.h   |  7 ++
+ .../staging/media/sunxi/cedrus/cedrus_grab.c  |  4 +
+ .../staging/media/sunxi/cedrus/cedrus_hw.c    | 86 +++++++++++++++++++
+ .../staging/media/sunxi/cedrus/cedrus_hw.h    |  2 +
+ .../staging/media/sunxi/cedrus/cedrus_regs.h  | 17 ++++
+ 6 files changed, 121 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
+index 2a15053..cc82789 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
+@@ -895,9 +895,9 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
+ };
+ 
+ /*
+- * A523/A527/T527/H728: the engine generation of the H616. Its secondary output
+- * never completes when it has to write P010, so pictures with 10 bits come out as
+- * NV12. AFBC pictures are not offered until the display side reads them.
++ * A523/A527/T527/H728: the engine generation of the H616, with a scaler of its
++ * own for the secondary output. Pictures with 10 bits come out as AFBC or NV12,
++ * P010 is not tested.
+  */
+ static const struct cedrus_variant sun55i_a523_cedrus_variant = {
+ 	.capabilities	= CEDRUS_CAPABILITY_UNTILED |
+@@ -905,6 +905,8 @@ static const struct cedrus_variant sun55i_a523_cedrus_variant = {
+ 			  CEDRUS_CAPABILITY_H264_DEC |
+ 			  CEDRUS_CAPABILITY_H265_DEC |
+ 			  CEDRUS_CAPABILITY_H265_10_DEC |
++			  CEDRUS_CAPABILITY_AFBC_OUT |
++			  CEDRUS_CAPABILITY_SCALER |
+ 			  CEDRUS_CAPABILITY_VP8_DEC |
+ 			  CEDRUS_CAPABILITY_VP9_DEC |
+ 			  CEDRUS_CAPABILITY_VC1_DEC,
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
+index bdb406c..d83f402 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -40,8 +40,11 @@
+ #define CEDRUS_CAPABILITY_H264_ENC	BIT(9)
+ /* The display side reads AFBC pictures of this engine. */
+ #define CEDRUS_CAPABILITY_AFBC_OUT	BIT(10)
++/* The secondary output goes through the scaler at VE_ENGINE_SCALER. */
++#define CEDRUS_CAPABILITY_SCALER	BIT(11)
+ 
+ #define CEDRUS_VC1_MIN_WIDTH		128
++#define CEDRUS_SCALER_MAX_WIDTH		8192
+ 
+ /*
+  * The VP9 decoder takes its reconstruction addresses in 1 KiB units, so
+@@ -293,6 +296,10 @@ struct cedrus_dev {
+ 	/* Codec of the last job, to reset the decoder on codec switches */
+ 	struct cedrus_dec_ops	*last_codec;
+ 
++	/* Lines the scaler of the secondary output keeps */
++	void			*scaler_buf;
++	dma_addr_t		scaler_buf_dma;
++
+ 	/* H.264 encoder video device, on the same mem2mem queue */
+ 	struct video_device	vfd_enc;
+ 	struct mutex		enc_mutex;
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_grab.c b/drivers/staging/media/sunxi/cedrus/cedrus_grab.c
+index ca97523..35c242c 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_grab.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_grab.c
+@@ -23,6 +23,7 @@
+ 
+ #include "cedrus.h"
+ #include "cedrus_grab.h"
++#include "cedrus_hw.h"
+ #include "cedrus_regs.h"
+ 
+ /* the largest picture of the engine */
+@@ -160,6 +161,9 @@ static void cedrus_grab_program(struct cedrus_ctx *ctx)
+ 		     reg | VE_SECONDARY_OUT_FMT_EXT_NV12);
+ 	/* neither scaled nor rotated */
+ 	cedrus_write(dev, VE_DEC_SECOND_OUT_CTRL, 0);
++	if (dev->capabilities & CEDRUS_CAPABILITY_SCALER)
++		cedrus_scaler_set(dev, grab_pic.width, grab_pic.height,
++				  grab_pic.width, grab_pic.height);
+ 	cedrus_write(dev, VE_DEC_SECOND_OUT_LUMA_ADDR, luma >> 8);
+ 	cedrus_write(dev, VE_DEC_SECOND_OUT_CHROMA_ADDR, chroma >> 8);
+ 	if (ctx->bit_depth > 8) {
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+index 1487b55..f53e5b3 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -199,6 +199,80 @@ void cedrus_dst_format_set(struct cedrus_dev *dev,
+  * bit in the function control register.  Shared by the VP9 and H.265
+  * decoders, which drive the same video engine.
+  */
++/*
++ * Filters of the scaler: 32 phases with 4 taps of 1/128. The cubic one of
++ * Catmull and Rom keeps an unscaled picture sharp, the B-spline and the
++ * triangle take away what a smaller picture cannot show.
++ */
++static const u32 cedrus_scaler_coef[3][32] = {
++	{	/* up to 1.25:1 */
++		0x00017f00, 0x00037ffe, 0x00057ffc, 0xff087efb,
++		0xff0c7bfa, 0xff1078f9, 0xfe1476f8, 0xfe1873f7,
++		0xfd1d6ff7, 0xfc226bf7, 0xfc2766f7, 0xfb2c62f7,
++		0xfa325df7, 0xfa3758f7, 0xf93d53f7, 0xf9424df8,
++		0xf84848f8, 0xf84d42f9, 0xf7533df9, 0xf75837fa,
++		0xf75d32fa, 0xf7622cfb, 0xf76627fc, 0xf76b22fc,
++		0xf76f1dfd, 0xf77318fe, 0xf87614fe, 0xf97810ff,
++		0xfa7b0cff, 0xfb7e08ff, 0xfc7f0500, 0xfe7f0300,
++	}, {	/* up to 1.75:1 */
++		0x00155615, 0x00175613, 0x001a5412, 0x001c5410,
++		0x001e540e, 0x0021520d, 0x0023520b, 0x0026500a,
++		0x00284f09, 0x002b4d08, 0x012e4a07, 0x01304906,
++		0x01334705, 0x01364504, 0x02384204, 0x023b4003,
++		0x033d3d03, 0x03403b02, 0x04423802, 0x04453601,
++		0x05473301, 0x06493001, 0x074a2e01, 0x084d2b00,
++		0x094f2800, 0x0a502600, 0x0b522300, 0x0d522100,
++		0x0e541e00, 0x10541c00, 0x12541a00, 0x13561700,
++	}, {	/* smaller */
++		0x00204020, 0x01213f1f, 0x02223e1e, 0x03233d1d,
++		0x04243c1c, 0x05253b1b, 0x06263a1a, 0x07273919,
++		0x08283818, 0x09293717, 0x0a2a3616, 0x0b2b3515,
++		0x0c2c3414, 0x0d2d3313, 0x0e2e3212, 0x0f2f3111,
++		0x10303010, 0x11312f0f, 0x12322e0e, 0x13332d0d,
++		0x14342c0c, 0x15352b0b, 0x16362a0a, 0x17372909,
++		0x18382808, 0x19392707, 0x1a3a2606, 0x1b3b2505,
++		0x1c3c2404, 0x1d3d2303, 0x1e3e2202, 0x1f3f2101,
++	},
++};
++
++static void cedrus_scaler_filter(struct cedrus_dev *dev, u32 in, u32 out)
++{
++	const u32 *coef = cedrus_scaler_coef[4 * in < 5 * out ? 0 :
++					     4 * in < 7 * out ? 1 : 2];
++	unsigned int i;
++
++	for (i = 0; i < 32; i++)
++		cedrus_write(dev, VE_SCALER_COEF_DATA, coef[i]);
++}
++
++/*
++ * The scaler every picture of the secondary output passes on the A523, an
++ * unscaled one as well: without sizes and a line buffer the engine never
++ * finishes the picture.
++ */
++void cedrus_scaler_set(struct cedrus_dev *dev, u32 in_w, u32 in_h,
++		       u32 out_w, u32 out_h)
++{
++	u32 reg;
++
++	cedrus_write(dev, VE_SCALER_OUT_SIZE, VE_SCALER_HV(out_w, out_h));
++	cedrus_write(dev, VE_SCALER_STEP,
++		     VE_SCALER_HV(DIV_ROUND_CLOSEST(in_w << 12, out_w) - 1,
++				  DIV_ROUND_CLOSEST(in_h << 12, out_h) - 1));
++	cedrus_write(dev, VE_SCALER_INV_STEP,
++		     VE_SCALER_HV(DIV_ROUND_CLOSEST(out_w << 12, in_w) - 1,
++				  DIV_ROUND_CLOSEST(out_h << 12, in_h) - 1));
++	cedrus_write(dev, VE_SCALER_LINE_BUF_ADDR,
++		     VE_SCALER_LINE_BUF_ADDR_BASE(dev->scaler_buf_dma));
++
++	reg = cedrus_read(dev, VE_SCALER_COEF_INDEX) & ~GENMASK(11, 2);
++	cedrus_write(dev, VE_SCALER_COEF_INDEX,
++		     reg | VE_SCALER_COEF_INDEX_FILTER);
++	/* the index moves on: horizontal, then vertical */
++	cedrus_scaler_filter(dev, in_w, out_w);
++	cedrus_scaler_filter(dev, in_h, out_h);
++}
++
+ void cedrus_dst_p010_output_set(struct cedrus_ctx *ctx,
+ 				struct vb2_buffer *dst_buf)
+ {
+@@ -427,6 +501,18 @@ int cedrus_hw_probe(struct cedrus_dev *dev)
+ 		goto err_sram;
+ 	}
+ 
++	if (dev->capabilities & CEDRUS_CAPABILITY_SCALER) {
++		/* 6 bytes for every pixel of a line */
++		dev->scaler_buf = dmam_alloc_coherent(dev->dev,
++						      6 * CEDRUS_SCALER_MAX_WIDTH,
++						      &dev->scaler_buf_dma,
++						      GFP_KERNEL);
++		if (!dev->scaler_buf) {
++			ret = -ENOMEM;
++			goto err_sram;
++		}
++	}
++
+ 	ret = clk_set_rate(dev->mod_clk, variant->mod_rate);
+ 	if (ret) {
+ 		dev_err(dev->dev, "Failed to set clock rate\n");
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.h b/drivers/staging/media/sunxi/cedrus/cedrus_hw.h
+index 00dda91..d6ca490 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.h
+@@ -18,6 +18,8 @@
+ 
+ int cedrus_engine_enable(struct cedrus_ctx *ctx);
+ void cedrus_engine_disable(struct cedrus_dev *dev);
++void cedrus_scaler_set(struct cedrus_dev *dev, u32 in_w, u32 in_h,
++		       u32 out_w, u32 out_h);
+ void cedrus_engine_reset(struct cedrus_dev *dev);
+ 
+ void cedrus_dst_format_set(struct cedrus_dev *dev,
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
+index 3eecb76..b5e30da 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
+@@ -35,6 +35,7 @@
+ #define VE_ENGINE_DEC_H265			0x500
+ #define VE_ENGINE_ENC_ISP			0xa00
+ #define VE_ENGINE_ENC_H264			0xb00
++#define VE_ENGINE_SCALER			0xf00
+ 
+ #define VE_MODE					0x00
+ 
+@@ -995,6 +996,22 @@
+ #define VE_DEC_SECOND_OUT_LUMA_ADDR	(VE_ENGINE_DEC_H265 + 0x54)
+ #define VE_DEC_SECOND_OUT_CHROMA_ADDR	(VE_ENGINE_DEC_H265 + 0x58)
+ 
++/*
++ * A523: the secondary output goes through a scaler of its own, in steps of
++ * 1/4096 instead of the fixed ratios in VE_DEC_SECOND_OUT_CTRL.
++ */
++#define VE_SCALER_OUT_SIZE		(VE_ENGINE_SCALER + 0x10)
++#define VE_SCALER_STEP			(VE_ENGINE_SCALER + 0x14)
++#define VE_SCALER_INV_STEP		(VE_ENGINE_SCALER + 0x18)
++/* horizontal in the upper half, vertical in the lower one */
++#define VE_SCALER_HV(h, v)			((u32)(h) << 16 | (v))
++#define VE_SCALER_LINE_BUF_ADDR		(VE_ENGINE_SCALER + 0xe4)
++/* 1 KiB aligned, from bit 2 on; a wrong one overwrites foreign memory */
++#define VE_SCALER_LINE_BUF_ADDR_BASE(a)		((u32)((a) >> 10) << 2)
++#define VE_SCALER_COEF_INDEX		(VE_ENGINE_SCALER + 0xf8)
++#define VE_SCALER_COEF_INDEX_FILTER		0xd00
++#define VE_SCALER_COEF_DATA		(VE_ENGINE_SCALER + 0xfc)
++
+ /* Convert the secondary output to P010; same bit for VP9 and H.265. */
+ #define VE_DEC_10BIT_CFG_P010		BIT(12)
+ 

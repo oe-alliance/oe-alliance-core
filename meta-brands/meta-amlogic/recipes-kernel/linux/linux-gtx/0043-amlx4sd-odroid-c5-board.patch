@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 18:00:00 +0100
+Subject: [PATCH] amlx4sd: Hardkernel ODROID-C5 board
+
+The S905X5M (S7D) runs the driver stack of the S905X4. The board file is that of CoreELEC, with
+the demux of the amlx4sd image and with its LEDs: GPIODV_5 (blue) and GPIODV_6 (red), as the
+U-Boot of the board switches them.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+diff --git a/arch/arm64/boot/dts/amlogic/s7d_s905x5m_odroid_c5_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_odroid_c5_amlx4sd.dts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_odroid_c5_amlx4sd.dts
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* Hardkernel ODROID-C5 (S905X5M, S7D, 4 GB, 1 Gbit/s Ethernet) in the amlx4sd image. */
++#include "../../../../../common_drivers/arch/arm64/boot/dts/amlogic/s7d_s905x5m_odroid_c5.dts"
++#include "amlx4sd.dtsi"
++
++/ {
++	model = "Hardkernel ODROID-C5";
++	compatible = "hardkernel,odroid-c5", "oe-alliance,amlx4sd", "amlogic, s7d";
++	coreelec-dt-id = "s7d_s905x5m_odroid_c5";
++
++	/* As on the S7: the CoreELEC files have no demux, the S7D uses the SC2 driver. */
++	dvb-demux {
++		compatible = "amlogic sc2, dvb-demux";
++		dev_name = "dvb-demux";
++		reg = <0x0 0xfe000000 0x0 0x480000>;
++		tsn_from = "demod";
++	};
++
++	/* The CoreELEC file names neither the driver nor the pin of the blue LED. */
++	gpioleds {
++		compatible = "gpio-leds";
++
++		sys_led {
++			label = "blue:heartbeat";
++			gpios = <&gpio GPIODV_5 GPIO_ACTIVE_HIGH>;
++		};
++
++		red_led {
++			label = "red:power";
++		};
++	};
++};

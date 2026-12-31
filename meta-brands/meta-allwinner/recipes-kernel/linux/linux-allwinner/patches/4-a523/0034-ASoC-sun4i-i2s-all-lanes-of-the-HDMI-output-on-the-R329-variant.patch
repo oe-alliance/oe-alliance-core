@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 08:15:09 +0000
+Subject: [PATCH] ASoC: sun4i-i2s: all lanes of the HDMI output on the R329 variant
+
+The I2S2 of the A523 is of this variant and wired to the HDMI transmitter:
+set its lanes and channel maps up as the H6 does for multichannel PCM.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ sound/soc/sunxi/sun4i-i2s.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/sound/soc/sunxi/sun4i-i2s.c b/sound/soc/sunxi/sun4i-i2s.c
+index 9b205eb5d0f38157612a509e44c0f792f371a666..680b6c10b95efbcf093df9296fb8b01c52e4ab17 100644
+--- a/sound/soc/sunxi/sun4i-i2s.c
++++ b/sound/soc/sunxi/sun4i-i2s.c
+@@ -1698,6 +1698,7 @@ static const struct sun4i_i2s_quirks sun50i_r329_i2s_quirks = {
+ 	.get_sr			= sun8i_i2s_get_sr_wss,
+ 	.get_wss		= sun8i_i2s_get_sr_wss,
+ 	.set_chan_cfg		= sun50i_h6_i2s_set_chan_cfg,
++	.set_hdmi_tx		= sun50i_h6_i2s_set_hdmi_tx,
+ 	.set_fmt		= sun50i_h6_i2s_set_soc_fmt,
+ };
+ 
+-- 
+2.43.0
+

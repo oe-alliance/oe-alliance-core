@@ -1,11 +1,11 @@
-# X96Q: original remote (NEC, address 0x01), for Enigma2.
+# X96Q and X96Q Pro: original remote (NEC, address 0x01), for Enigma2.
 # From the Android keylayout customer_ir_fe01.kl of the box, whose power key is the first one of
 # its standby list; not tried on the box yet. Another remote can be taught in the boot menu.
 # Keys without an Enigma2 counterpart of their own:
 #   Back -> exit, Home -> favourites, Mouse -> EPG, Browser -> teletext, F1..F4 -> colours,
 #   delete -> KEY_BACK (deletes in input fields).
 [[protocols]]
-name = "allwinnersd-x96q-lpddr3"
+name = "allwinnersd-x96q"
 protocol = "nec"
 variant = "nec"
 [protocols.scancodes]

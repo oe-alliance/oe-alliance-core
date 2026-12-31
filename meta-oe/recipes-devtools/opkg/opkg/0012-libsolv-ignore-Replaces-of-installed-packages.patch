@@ -10,22 +10,91 @@ Replaces only matters while a package gets installed, so do not pass it on
 for packages that are already installed. This restores the classic behavior
 of opkg with its internal solver.
 
+The exception are alternatives: two packages of the feed that replace each
+other, e.g. two variants of the same program. Without the Replaces of the
+installed one, every upgrade would switch to the other one. A package that
+also provides the name of the installed one is still its successor.
+
 Upstream-Status: Pending
 Signed-off-by: Schimmelreiter <Schimmelreiter@users.noreply.github.com>
 ---
 --- a/libopkg/solvers/libsolv/opkg_solver_libsolv.c
 +++ b/libopkg/solvers/libsolv/opkg_solver_libsolv.c
-@@ -519,8 +519,11 @@
+@@ -414,6 +414,57 @@
+     return dependId;
+ }
+ 
++/* Check if a feed still offers any version of the package. */
++static int pkg_is_offered(abstract_pkg_t *ab_pkg)
++{
++    unsigned int i;
++
++    for (i = 0; ab_pkg->pkgs && i < ab_pkg->pkgs->len; i++) {
++        if (ab_pkg->pkgs->pkgs[i]->src)
++            return 1;
++    }
++
++    return 0;
++}
++
++/* Check if an installed package replaces this name because it belongs to an
++ * alternative and not to a successor: a feed offers both packages and they
++ * replace each other. A successor provides the name of the installed package
++ * as well, or the name is just a former one that both replace. */
++static int replaces_alternative(pkg_t *pkg, abstract_pkg_t *name)
++{
++    unsigned int i, j, k;
++
++    if (!name->provided_by || !pkg_is_offered(pkg->parent))
++        return 0;
++
++    for (i = 0; i < name->provided_by->len; i++) {
++        abstract_pkg_t *ab_other = name->provided_by->pkgs[i];
++
++        if (ab_other == pkg->parent || !ab_other->pkgs)
++            continue;
++        for (j = 0; j < ab_other->pkgs->len; j++) {
++            pkg_t *other = ab_other->pkgs->pkgs[j];
++            int successor = 0;
++
++            if (!other->src || !pkg_replaces(other, pkg))
++                continue;
++            for (k = 0; k < other->provides_count; k++) {
++                if (other->provides[k] == pkg->parent)
++                    successor = 1;
++            }
++            for (k = 0; k < other->replaces_count; k++) {
++                if (other->replaces[k].possibilities[0]->pkg == name)
++                    successor = 1;
++            }
++            if (!successor)
++                return 1;
++        }
++    }
++
++    return 0;
++}
++
+ static void pkg2solvable(pkg_t *pkg, Solvable *solvable_out, int installed)
+ {
+     if (!solvable_out) {
+@@ -519,11 +570,18 @@
          pool_rel2id(pool, nameId, versionId, REL_EQ, 1),
          0);
  
 -    /* set solvable obsoletes. Obsoletes is libsolv's equivalent of Replaces*/
--    if (pkg->replaces_count) {
 +    /* set solvable obsoletes. Obsoletes is libsolv's equivalent of Replaces.
 +       Replaces only matters while a package gets installed. If an installed
 +       package kept it, it would rule out the successor that replaces it
-+       whenever both provide the same former name. */
-+    if (!installed && pkg->replaces_count) {
++       whenever both provide the same former name. Alternatives that replace
++       each other need it, or an upgrade would switch between them. */
+     if (pkg->replaces_count) {
          for (i = 0; i < pkg->replaces_count; i++) {
              compound_depend_t dep = pkg->replaces[i];
  
++            if (installed && !replaces_alternative(pkg, dep.possibilities[0]->pkg))
++                continue;
++
+             Id replacesId = dep2id(pool, &dep, 0);
+             opkg_msg(DEBUG2, "%s replaces %s\n", pkg->name,
+                      pool_dep2str(pool, replacesId));

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 11:12:06 +0000
+Subject: [PATCH] media: cedrus: change the engine clock while it is off
+
+The PLL of the video engine of the A523 refuses another rate while a
+consumer has it on, the ve_rate parameter had no effect there.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus_dec.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
+index 7705f44..bc799df 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
+@@ -40,12 +40,18 @@ static void cedrus_apply_ve_rate(struct cedrus_dev *dev)
+ {
+ 	static unsigned int applied;
+ 	unsigned int rate = READ_ONCE(cedrus_ve_rate);
++	int ret;
+ 
+ 	if (!rate || rate == applied)
+ 		return;
+ 
+ 	applied = rate;
+-	if (clk_set_rate(dev->mod_clk, rate))
++	/* the PLL of the A523 changes its rate only while it is off */
++	clk_disable_unprepare(dev->mod_clk);
++	ret = clk_set_rate(dev->mod_clk, rate);
++	if (clk_prepare_enable(dev->mod_clk))
++		dev_err(dev->dev, "cannot enable the engine clock\n");
++	if (ret)
+ 		dev_err(dev->dev, "cannot set the engine clock to %u Hz\n", rate);
+ 	else
+ 		dev_info(dev->dev, "engine clock %lu Hz\n",

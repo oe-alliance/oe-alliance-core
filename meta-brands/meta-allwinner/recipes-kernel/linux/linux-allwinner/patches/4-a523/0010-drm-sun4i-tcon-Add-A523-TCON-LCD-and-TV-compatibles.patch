@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Fri, 22 May 2026 16:41:55 +0000
+Subject: [PATCH 2723/2728] drm/sun4i: tcon: Add A523 TCON LCD and TV
+ compatibles
+
+A523 reuses the R40 TCON LCD register layout for TCON_LCD0/1/2 and
+the H616 TCON TV layout (pad_sel at BIT(1) of TCON_GCTL) for the
+HDMI / eDP TCONs. Bind both new compatibles to the respective quirks.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2723-drm-sun4i-tcon-Add-A523-TCON-LCD-and-TV-compatibles.patch),
+as it applies to linux-allwinner.
+---
+ drivers/gpu/drm/sun4i/sun4i_tcon.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_tcon.c b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+index 3e23b94ac655e21728d078d3c21c9d252da9766b..0064b69fc4254c62a4b011adb10de06d2ec3e931 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
++++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+@@ -1590,6 +1590,8 @@ const struct of_device_id sun4i_tcon_of_table[] = {
+ 	{ .compatible = "allwinner,sun20i-d1-tcon-lcd", .data = &sun20i_d1_lcd_quirks },
+ 	{ .compatible = "allwinner,sun20i-d1-tcon-tv", .data = &sun8i_r40_tv_quirks },
+ 	{ .compatible = "allwinner,sun50i-h616-tcon-tv", .data = &sun50i_h616_tv_quirks },
++	{ .compatible = "allwinner,sun55i-a523-tcon-lcd", .data = &sun8i_r40_lcd_quirks },
++	{ .compatible = "allwinner,sun55i-a523-tcon-tv", .data = &sun50i_h616_tv_quirks },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sun4i_tcon_of_table);
+-- 
+2.43.0
+
