@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iuncuim <iuncuim@gmail.com>
+Date: Sun, 6 Jul 2025 06:21:13 +0300
+Subject: [PATCH] Update sun55i-a527-cubie-a5e.dts, sun55i-h728-x96qpro+.dts,
+ and 3 more files...
+
+Signed-off-by: Mikhail Kalashnikov <iuncuim@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2701-regulator-axp20x-force-polyphase-setup-for-axp323.patch),
+as it applies to linux-allwinner.
+---
+ drivers/regulator/axp20x-regulator.c | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/drivers/regulator/axp20x-regulator.c b/drivers/regulator/axp20x-regulator.c
+index f6c3f5e77f7caefe4c4dcac2691dd365e964acb5..c67b3e27577d9af4344afbd24cd7ee7d636ef8af 100644
+--- a/drivers/regulator/axp20x-regulator.c
++++ b/drivers/regulator/axp20x-regulator.c
+@@ -1481,6 +1481,23 @@ static int axp20x_set_dcdc_workmode(struct regulator_dev *rdev, int id, u32 work
+ 	return regmap_update_bits(rdev->regmap, reg, mask, workmode);
+ }
+ 
++static int axp20x_force_polyphase_setup(struct axp20x_dev *axp20x, int id)
++{
++	switch (axp20x->variant) {
++	case AXP323_ID:
++		switch (id) {
++		case AXP313A_DCDC2:
++			regmap_write(axp20x->regmap, AXP323_DCDC_MODE_CTRL2, BIT(1));
++		}
++		break;
++	default:
++		/* should not happen */
++		WARN_ON(1);
++		return -EINVAL;
++	}
++	return 0;
++}
++
+ /*
+  * This function checks whether a regulator is part of a poly-phase
+  * output setup based on the registers settings. Returns true if it is.
+@@ -1704,6 +1721,15 @@ static int axp20x_regulator_probe(struct platform_device *pdev)
+ 					rdev->desc->name);
+ 		}
+ 
++		/*
++		 * Currently only the AXP323 needs to force dual phase setup.
++		 */
++		if (of_property_read_bool(rdev->dev.of_node,
++					   "x-powers,force-polyfase-mode"))
++			if (axp20x_force_polyphase_setup(axp20x, i))
++				dev_err(&pdev->dev, "Failed to set polifase mode on %s\n",
++					rdev->desc->name);
++
+ 		/*
+ 		 * Save AXP22X DCDC1 / DCDC5 / AXP15060 ALDO1 regulator names for later.
+ 		 */
+-- 
+2.43.0
+

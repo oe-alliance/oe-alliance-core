@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 08:07:33 +0000
+Subject: [PATCH] net: stmmac: dwmac-sun55i: 25 MHz clock of the PHY
+---
+ drivers/net/ethernet/stmicro/stmmac/dwmac-sun55i.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun55i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun55i.c
+index 862df173d963f73bbbcdccd9a567613d75dd6d63..b2585fa9867cfd9f2e5a2f4aa4b1c2e2593447f1 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun55i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun55i.c
+@@ -108,6 +108,7 @@ static int sun55i_gmac200_probe(struct platform_device *pdev)
+ 	struct stmmac_resources stmmac_res;
+ 	struct device *dev = &pdev->dev;
+ 	struct clk *clk;
++	struct clk *emac_25m_clk;
+ 	int ret;
+ 
+ 	ret = stmmac_get_platform_resources(pdev, &stmmac_res);
+@@ -131,6 +132,13 @@ static int sun55i_gmac200_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, PTR_ERR(clk),
+ 				     "Failed to get or enable MBUS clock\n");
+ 
++	if (of_property_read_bool(pdev->dev.of_node,"use-25m-clk")) {
++		emac_25m_clk = devm_clk_get_enabled(dev, "emac25m");
++		if (IS_ERR(emac_25m_clk))
++			return dev_err_probe(dev, PTR_ERR(emac_25m_clk),
++					     "Failed to get or enable 25M PHY clock\n");
++	}
++
+ 	ret = devm_regulator_get_enable_optional(dev, "phy");
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Failed to get or enable PHY supply\n");
+-- 
+2.43.0
+

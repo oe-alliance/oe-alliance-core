@@ -49,6 +49,7 @@ ANDROID = "android"
 ANDROID_RECORD = "bootcmd=allwinnersd android"
 EGON_SECTORS = (16, 256)  # boot0 and its copy, as the boot ROM reads them
 EGON_STAMP = 0x5f0a6c39
+EGON_MAX = 120 * 1024  # up to the copy; the boot0 of the A523 has 68 KiB
 MMC_IOC_CMD = 0xc048b300  # _IOWR(MMC_BLOCK_MAJOR, 0, struct mmc_ioc_cmd)
 MMC_IOC_CMD_STRUCT = Struct("<iiII4I8IQ")  # struct mmc_ioc_cmd, 72 bytes
 MMC_GO_INACTIVE_STATE = 15
@@ -240,7 +241,7 @@ def androidOnEmmc():
 		with open(device(disk), "rb") as source:
 			for sector in EGON_SECTORS:
 				source.seek(sector * 512)
-				if egonValid(source.read(0x10000)):
+				if egonValid(source.read(EGON_MAX)):
 					return True
 	except OSError as error:
 		log(f"Android boot0: {error}")

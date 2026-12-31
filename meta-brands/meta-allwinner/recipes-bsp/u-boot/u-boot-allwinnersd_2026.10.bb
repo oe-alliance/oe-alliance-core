@@ -45,6 +45,10 @@ SRC_URI:append:allwinnerh616 = " \
     file://0104-sunxi-H616-add-the-X96Q-and-X96Q-Pro.patch \
     file://0105-sunxi-H616-add-the-Transpeed-8K618-T.patch \
     "
+# The A523 boxes (machine allwinnera523)
+SRC_URI:append:allwinnera523 = " \
+    file://0106-sunxi-A523-add-the-X96Q-Pro-plus.patch \
+    "
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 B = "${WORKDIR}/build"
 
@@ -54,7 +58,7 @@ inherit deploy python3native pkgconfig
 # tools (mkimage) build against OpenSSL and GnuTLS.
 DEPENDS += "bc-native bison-native flex-native dtc-native python3-pyelftools-native \
     python3-setuptools-native swig-native openssl-native gnutls-native tf-a-allwinnersd"
-# crust only on the H6: the H616 has no AR100.
+# crust only on the H6: the H616 has no AR100, the A523 another core (RISC-V).
 DEPENDS:append:allwinnerh6 = " crust-allwinnersd"
 
 ALLWINNERSD_PROFILES ??= "infinity-dark"
@@ -74,6 +78,8 @@ do_compile() {
         oe_runmake -C ${S} O=${B}/$profile $defconfig
         if grep -q '^CONFIG_MACH_SUN50I_H616=y' ${B}/$profile/.config; then
             plat=sun50i_h616
+        elif grep -q '^CONFIG_MACH_SUN55I_A523=y' ${B}/$profile/.config; then
+            plat=sun55i_a523
         else
             plat=sun50i_h6
         fi

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Fri, 22 May 2026 16:53:18 +0000
+Subject: [PATCH 2726/2728] drm/sun4i: Add compatible for A523 display engine
+
+Enable the A523/A527/T527 display engine pipeline by adding the
+respective compatible to sun4i_drv.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2726-drm-sun4i-Add-compatible-for-A523-display-engine.patch),
+as it applies to linux-allwinner.
+---
+ drivers/gpu/drm/sun4i/sun4i_drv.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_drv.c b/drivers/gpu/drm/sun4i/sun4i_drv.c
+index 18cc0cb0a89c53b5bd5fd6e9cecab8de33deb6d4..1a300b93f22a0bc534fc430e91e2730cf954a5ff 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_drv.c
++++ b/drivers/gpu/drm/sun4i/sun4i_drv.c
+@@ -476,6 +476,7 @@ static const struct of_device_id sun4i_drv_of_table[] = {
+ 	{ .compatible = "allwinner,sun50i-a64-display-engine" },
+ 	{ .compatible = "allwinner,sun50i-h6-display-engine" },
+ 	{ .compatible = "allwinner,sun50i-h616-display-engine" },
++	{ .compatible = "allwinner,sun55i-a523-display-engine" },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sun4i_drv_of_table);
+-- 
+2.43.0
+

@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 08:07:32 +0000
+Subject: [PATCH] clk: sunxi-ng: a523: keep the IOMMU clock running
+---
+ drivers/clk/sunxi-ng/ccu-sun55i-a523.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/sunxi-ng/ccu-sun55i-a523.c b/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
+index 6029db892fff93f309034dcd369052bc0af3a9ca..1a8d7bc341a0e09518687e79fb4efb50d3829971 100644
+--- a/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
++++ b/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
+@@ -585,13 +585,18 @@ static const struct clk_parent_data iommu_parents[] = {
+ 	{ .fw_name = "hosc" },
+ };
+ 
++/*
++ * The IOMMU masters (e.g. the display engine) reach the DRAM through the IOMMU
++ * even when it does not translate. Without its clock they stall, so keep it
++ * running until an IOMMU driver claims it.
++ */
+ static SUNXI_CCU_MP_DATA_WITH_MUX_GATE_FEAT(iommu_clk, "iommu", iommu_parents,
+ 					    0x7b0,
+ 					    0, 5,	/* M */
+ 					    0, 0,	/* no P */
+ 					    24, 3,	/* mux */
+ 					    BIT(31),	/* gate */
+-					    CLK_SET_RATE_PARENT,
++					    CLK_SET_RATE_PARENT | CLK_IS_CRITICAL,
+ 					    CCU_FEATURE_UPDATE_BIT);
+ 
+ static SUNXI_CCU_GATE_HWS(bus_iommu_clk, "bus-iommu", apb0_hws, 0x7bc,
+-- 
+2.43.0
+

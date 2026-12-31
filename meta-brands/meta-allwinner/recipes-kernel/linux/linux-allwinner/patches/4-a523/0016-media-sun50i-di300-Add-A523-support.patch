@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Date: Sun, 6 Dec 2026 13:00:00 +0100
+Subject: [PATCH] media: sun50i-di300: Add A523 support
+
+The A523/T527 deinterlacer is the same DI300 block as on H616: the
+vendor BSP builds the identical di300 low level code for sun50iw9 (H616)
+and sun55iw3 (A523), without any SoC specific branches.
+
+Add the A523 compatible. The DT node also lists the H616 one as a
+fallback.
+
+Patch from MiniMyth2 project
+
+Developed-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Signed-off-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2741-media-sun50i-di300-Add-A523-support.patch),
+as it applies to linux-allwinner.
+---
+ drivers/media/platform/sunxi/sun50i-di300/Kconfig        | 2 +-
+ drivers/media/platform/sunxi/sun50i-di300/sun50i-di300.c | 3 ++-
+ 2 files changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/sunxi/sun50i-di300/Kconfig b/drivers/media/platform/sunxi/sun50i-di300/Kconfig
+index 4c615443169f408e7dc50be48c9ef57ca3622177..92fe3c53483beab1b4e46c27abb88553829dc64d 100644
+--- a/drivers/media/platform/sunxi/sun50i-di300/Kconfig
++++ b/drivers/media/platform/sunxi/sun50i-di300/Kconfig
+@@ -10,6 +10,6 @@ config VIDEO_SUN50I_DI300
+ 	select V4L2_MEM2MEM_DEV
+ 	help
+ 	   Support for the Allwinner DI300 deinterlace unit found on
+-	   H616 and later SoCs.
++	   H616 and A523/T527 SoCs.
+ 
+ 	   To compile this driver as a module choose m here.
+diff --git a/drivers/media/platform/sunxi/sun50i-di300/sun50i-di300.c b/drivers/media/platform/sunxi/sun50i-di300/sun50i-di300.c
+index 9cc51c502d6690246212eff127d04fcdd943660a..1589588f2ae172eab3173ce5c04d3603de53c068 100644
+--- a/drivers/media/platform/sunxi/sun50i-di300/sun50i-di300.c
++++ b/drivers/media/platform/sunxi/sun50i-di300/sun50i-di300.c
+@@ -6,7 +6,7 @@
+  *
+  * Based on vim2m and sun8i-di drivers.
+  *
+- * The DI300 block found on H616 (and later SoCs) takes up to three
++ * The DI300 block found on H616 and A523/T527 takes up to three
+  * temporally adjacent input frames per pass: a past reference frame in
+  * IN_F0, the frame being deinterlaced in IN_F1 and a future reference
+  * frame in IN_F2, the order the vendor driver feeds them in. It produces
+@@ -1144,6 +1144,7 @@ static int deinterlace_runtime_suspend(struct device *device)
+ 
+ static const struct of_device_id deinterlace_dt_match[] = {
+ 	{ .compatible = "allwinner,sun50i-h616-deinterlace" },
++	{ .compatible = "allwinner,sun55i-a523-deinterlace" },
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, deinterlace_dt_match);
+-- 
+2.43.0
+

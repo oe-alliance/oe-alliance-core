@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Subject: [PATCH] arm64 dtsi allwinner a523 fix EPHY 25MHz clock fanout pins
+
+Patch from MiniMyth2 project
+
+Developed-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Signed-off-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2806-arm64-dtsi-allwinner-a523-fix-EPHY-25MHz-clock-fanout-pins.patch),
+as it applies to linux-allwinner.
+---
+ arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+index 2a311de02c1891d4215c9f1fc3cb7e7d04e40610..7c0a0af636d104b8a199a64adc408cfdfe0ede99 100644
+--- a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+@@ -373,6 +373,7 @@ spi0_wp_pj_pin: spi0-wp-pj-pin {
+ 				allwinner,pinmux = <5>;
+ 			};
+ 
++			/omit-if-no-ref/
+ 			rgmii0_25m_pin: rgmii0-25m-pin {
+ 				pins = "PH13";
+ 				allwinner,pinmux = <5>;
+@@ -381,6 +382,7 @@ rgmii0_25m_pin: rgmii0-25m-pin {
+ 				bias-disable;
+ 			};
+ 
++			/omit-if-no-ref/
+ 			rgmii1_25m_pin: rgmii1-25m-pin {
+ 				pins = "PJ10";
+ 				allwinner,pinmux = <5>;
+-- 
+2.43.0
+

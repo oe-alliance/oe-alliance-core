@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+Date: Mon, 30 Nov 2026 17:20:00 +0100
+Subject: [PATCH] drm/sun4i: tcon: Don't set HDMI pad select on A523 TCON TV
+
+A523 TCON TV uses the H616 register layout, but with TCON_GCTL pad_sel
+(BIT(1)) set the DesignWare HDMI DDC master stops working: an I2CM
+transfer never signals DONE or ERROR, so EDID can't be read and the
+connector ends up without modes unless drm.edid_firmware is used.
+
+Clearing the bit makes DDC work again immediately, and the BSP kernel
+never sets it (TCON_GCTL is 0x80000000 there) while HDMI video works.
+Add separate A523 TV quirks without hdmi_pad. H6/H616 are not affected.
+
+Signed-off-by: Piotr Oniszczuk <piotr.oniszczuk@gmail.com>
+
+Taken from MiniMyth2 (github.com/warpme/minimyth2, a07e2d39ea,
+script/kernel/linux-7.3/files/2731-drm-sun4i-tcon-Don-t-set-HDMI-pad-select-on-A523-TCON-TV.patch),
+as it applies to linux-allwinner.
+---
+ drivers/gpu/drm/sun4i/sun4i_tcon.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_tcon.c b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+index 0064b69fc4254c62a4b011adb10de06d2ec3e931..92bc50df3ac22dc75812fc7f48f05e2b416d4d35 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
++++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+@@ -1569,6 +1569,17 @@ static const struct sun4i_tcon_quirks sun50i_h616_tv_quirks = {
+ 	.set_mux		= sun8i_r40_tcon_tv_set_mux,
+ };
+ 
++/*
++ * A523 TCON TV has the H616 layout, but setting TCON_GCTL pad_sel (BIT(1))
++ * stops the DW HDMI DDC master (I2CM never completes, no EDID). The BSP
++ * leaves pad_sel cleared and HDMI video works without it.
++ */
++static const struct sun4i_tcon_quirks sun55i_a523_tv_quirks = {
++	.has_channel_1		= true,
++	.polarity_in_ch0	= true,
++	.set_mux		= sun8i_r40_tcon_tv_set_mux,
++};
++
+ /* sun4i_drv uses this list to check if a device node is a TCON */
+ const struct of_device_id sun4i_tcon_of_table[] = {
+ 	{ .compatible = "allwinner,sun4i-a10-tcon", .data = &sun4i_a10_quirks },
+@@ -1591,7 +1602,7 @@ const struct of_device_id sun4i_tcon_of_table[] = {
+ 	{ .compatible = "allwinner,sun20i-d1-tcon-tv", .data = &sun8i_r40_tv_quirks },
+ 	{ .compatible = "allwinner,sun50i-h616-tcon-tv", .data = &sun50i_h616_tv_quirks },
+ 	{ .compatible = "allwinner,sun55i-a523-tcon-lcd", .data = &sun8i_r40_lcd_quirks },
+-	{ .compatible = "allwinner,sun55i-a523-tcon-tv", .data = &sun50i_h616_tv_quirks },
++	{ .compatible = "allwinner,sun55i-a523-tcon-tv", .data = &sun55i_a523_tv_quirks },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sun4i_tcon_of_table);
+-- 
+2.43.0
+

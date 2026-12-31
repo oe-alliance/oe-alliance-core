@@ -94,6 +94,18 @@ static size_t MAX_INFLIGHT = 8;
 static int g_catchUpUs = 2000000;
 
 /*
+ * Pictures wider than 4096 (HEVC on the A523): the engine makes 19 to 22 of
+ * them a second, a stream has 24. More than WIDE_LATE_US late, one picture no
+ * other one refers to is left out, then none for the next WIDE_GAP pictures:
+ * what it brings shows only some pictures later, and dropping until then
+ * cost four times as many as needed. More than WIDE_VERY_LATE_US late, all of
+ * them are left out.
+ */
+static const int WIDE_LATE_US = 40000;
+static const int WIDE_VERY_LATE_US = 300000;
+static const unsigned int WIDE_GAP = 3;
+
+/*
  * Decoder threads on the hardware path, DREAMVIDEOD_HWTHREADS. With one the
  * decoder waited for each picture before it parsed the next one, and the
  * G2 stood idle meanwhile: 4K VP9 went from 39 to 47 pictures a second
@@ -278,6 +290,20 @@ static bool keyFrame(AVCodecID codec, const uint8_t *p, int size)
 	int profile = ((b >> 5) & 1) | (((b >> 4) & 1) << 1);
 	int bit = profile == 3 ? 2 : 3;
 	return !((b >> bit) & 1) && !((b >> (bit - 1)) & 1);
+}
+
+/* the type of the first slice of an H.265 access unit, -1: no slice */
+static int hevcSliceType(const uint8_t *p, int size)
+{
+	for (int i = 0; i + 3 < size; i++) {
+		if (p[i] || p[i + 1] || p[i + 2] != 1)
+			continue;
+		int type = (p[i + 3] >> 1) & 0x3f;
+		if (type < 32)
+			return type;
+		i += 3;
+	}
+	return -1;
 }
 
 /*
@@ -2291,6 +2317,8 @@ class Decoder
 	/* the error of the kernel counts from this picture shown on: the
 	 * first of a new stream, or the key frame that ended a catch up */
 	uint32_t m_lateFrom = 0;
+	/* pictures decoded since the last one left out, 8K */
+	unsigned int m_sinceSkip = 0;
 	unsigned int m_ioErrors = 0;
 
 	/* what the player was told */
@@ -2613,6 +2641,7 @@ class Decoder
 			    m_frame->decode_error_flags)
 				m_corrupt++;
 			if (m_frame->format == AV_PIX_FMT_DRM_PRIME) {
+				fitFrame(m_frame);
 				output(m_frame);
 			} else if (m_software) {
 				AVFrame *out = softwareFrame();
@@ -2622,6 +2651,28 @@ class Decoder
 			}
 			av_frame_unref(m_frame);
 		}
+	}
+
+	/*
+	 * The decoder of the A523 gives 8K at half the size: the frame has the
+	 * size of the stream then, the buffer the one of the frames context.
+	 */
+	void fitFrame(AVFrame *f)
+	{
+		if (!f->hw_frames_ctx)
+			return;
+		const AVHWFramesContext *hw =
+			reinterpret_cast<const AVHWFramesContext *>(f->hw_frames_ctx->data);
+		if (hw->width <= 0 || f->width <= hw->width)
+			return;
+		int div = (f->width + hw->width - 1) / hw->width;
+		if (!m_scaledLogged)
+			LOG("%dx%d, shown from %dx%d", f->width, f->height, hw->width, hw->height);
+		m_scaledLogged = true;
+		f->width /= div;
+		f->height /= div;
+		f->crop_left /= div;
+		f->crop_top /= div;
 	}
 
 	/* the picture in a pool buffer, once the kernel gave one back */
@@ -2672,15 +2723,15 @@ class Decoder
 		}
 	}
 
-	/* the pictures go up more than g_catchUpUs late */
-	bool late()
+	/* the pictures go up more than @us late */
+	bool late(int us)
 	{
 		dreamvideo_status s;
 
 		if (!g_catchUpUs || ioctl(m_dev.fd(), DREAMVIDEO_GET_STATUS, &s) < 0 ||
 		    !s.sync || (int32_t)(s.shown - m_lateFrom) < 0)
 			return false;
-		return s.last_error_us < -g_catchUpUs;
+		return s.last_error_us < -us;
 	}
 
 	/* the next picture to come out is the first one that counts */
@@ -2705,7 +2756,7 @@ class Decoder
 				}
 				return true;
 			}
-			if (!m_catchUp && late()) {
+			if (!m_catchUp && late(g_catchUpUs)) {
 				m_catchUp = true;
 				DBG("late, decoding key frames only");
 			}
@@ -2713,7 +2764,19 @@ class Decoder
 				m_skipped++;
 			return !m_catchUp;
 		}
-		AVDiscard skip = late() ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+		if (m_codec == AV_CODEC_ID_HEVC && m_ctx->width > 4096) {
+			int type = hevcSliceType(data, size);
+
+			m_sinceSkip++;
+			/* below 16 the even ones: no picture refers to it */
+			if (type < 0 || type >= 16 || (type & 1) || !late(WIDE_LATE_US) ||
+			    (m_sinceSkip <= WIDE_GAP && !late(WIDE_VERY_LATE_US)))
+				return true;
+			m_sinceSkip = 0;
+			m_skipped++;
+			return false;
+		}
+		AVDiscard skip = late(g_catchUpUs) ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
 		if (skip != m_ctx->skip_frame)
 			DBG("late: %s", skip == AVDISCARD_NONREF ?
 			    "dropping pictures no other one refers to" : "caught up");
@@ -2859,6 +2922,7 @@ public:
 	 * flagged as damaged
 	 */
 	unsigned int m_ccBreaks = 0, m_corrupt = 0;
+	bool m_scaledLogged = false;
 	/* VP8/VP9 pictures left out to catch up */
 	unsigned int m_skipped = 0;
 
