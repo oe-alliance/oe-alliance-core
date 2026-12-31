@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 18:00:00 +0100
+Subject: [PATCH] media: cec: S7 and S7D in the standard CEC driver
+
+The driver behind /dev/cec0 did not know the S905Y5 (S7) and the S905X5M / S905A (S7D): no
+HDMI-CEC on these boxes. Their data are those of the older driver hdmi_ao_cec.c. Found on an
+ODROID-C5.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+diff --git a/common_drivers/drivers/media/cec/std_ao_cec.c b/common_drivers/drivers/media/cec/std_ao_cec.c
+--- a/common_drivers/drivers/media/cec/std_ao_cec.c
++++ b/common_drivers/drivers/media/cec/std_ao_cec.c
+@@ -1962,6 +1962,31 @@
+ 	.share_io = false,
+ 	.reg_tab_group = cec_reg_group_old,
+ };
++
++/* S905Y5 and S905X5M: only have CEC_B, as in hdmi_ao_cec.c */
++static const struct cec_platform_data_s cec_s7_data = {
++	.chip_id = CEC_CHIP_S7,
++	.line_reg = 0xff,/*don't check*/
++	.line_bit = 0,
++	.ee_to_ao = 1,
++	.ceca_sts_reg = 0,
++	.ceca_ver = CECA_NONE,
++	.cecb_ver = CECB_VER_3,
++	.share_io = false,
++	.reg_tab_group = cec_reg_group_a1,
++};
++
++static const struct cec_platform_data_s cec_s7d_data = {
++	.chip_id = CEC_CHIP_S7D,
++	.line_reg = 0xff,/*don't check*/
++	.line_bit = 0,
++	.ee_to_ao = 1,
++	.ceca_sts_reg = 0,
++	.ceca_ver = CECA_NONE,
++	.cecb_ver = CECB_VER_3,
++	.share_io = false,
++	.reg_tab_group = cec_reg_group_a1,
++};
+ #endif
+ 
+ static const struct of_device_id aml_cec_dt_match[] = {
+@@ -2054,6 +2079,14 @@
+ 		.compatible = "amlogic, aocec-txhd2",
+ 		.data = &cec_txhd2_data,
+ 	},
++	{
++		.compatible = "amlogic, aocec-s7",
++		.data = &cec_s7_data,
++	},
++	{
++		.compatible = "amlogic, aocec-s7d",
++		.data = &cec_s7d_data,
++	},
+ #endif
+ 	{}
+ };
