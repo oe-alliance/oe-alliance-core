@@ -5,7 +5,7 @@ device tree decides which of the two stays loaded. The GPU firmware mali_csffw.b
 the box's own Android: the boot menu copies it (read only) to amlx3sd/tee/."
 require gtx-mali_44.0.bb
 COMPATIBLE_MACHINE = "^amlx4sd$"
-PR = "r1"
+PR = "r2"
 FILESEXTRAPATHS:prepend := "${THISDIR}/gtx-mali:"
 
 # No exports: nothing uses them, and they would clash with those of mali_kbase.
