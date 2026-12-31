@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 18:45:00 +0100
+Subject: [PATCH] mali: platform: utilisation event of CSF GPUs
+
+With CONFIG_MALI_MIDGARD_DVFS the driver of a CSF GPU calls kbase_platform_dvfs_event() with two
+arguments, the Amlogic platform code took four: it read util_cl_share[] at a random address, a
+kernel panic 0.1 s after the module was loaded (S905X5M, S905A).
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+--- a/kernel/drivers/gpu/arm/midgard/platform/devicetree/meson_main2.c
++++ b/kernel/drivers/gpu/arm/midgard/platform/devicetree/meson_main2.c
+@@ -72,6 +72,15 @@
+ }
+ 
+ static u32 last_utilisation, last_util_gl_share, last_util_cl_share[2];
++#if MALI_USE_CSF
++/* A GPU with the command stream frontend reports no shares of GL and CL. */
++int kbase_platform_dvfs_event(struct kbase_device *kbdev, u32 utilisation)
++{
++    last_utilisation = utilisation;
++    mali_gpu_utilization_callback(utilisation*255/100);
++    return 1;
++}
++#else
+ inline int kbase_platform_dvfs_event(struct kbase_device *kbdev, u32 utilisation,
+ 	u32 util_gl_share, u32 util_cl_share[2])
+ {
+@@ -82,6 +91,7 @@
+     mali_gpu_utilization_callback(utilisation*255/100);
+     return 1;
+ }
++#endif
+ 
+ u32 mpgpu_get_utilization(void)
+ {

@@ -109,10 +109,23 @@ amlx3sd_startup_files() {
 # first partition), its start file and dtb.img. $1: board, $2: device tree
 # Files of the board: u-boot.bin, bootcode.bin (S905: code in the first sector, in front of the
 # partition table) and boot.ini.in (U-Boot of Hardkernel) or boot.cmd.in (U-Boot from source).
+# first-mib: start of the first partition when U-Boot needs more than the first MiB; the start scripts
+# of the Android boxes name the usual place of the kernel and are left out then. card/: more files for
+# the first partition.
 amlx3sd_board_card() {
-    local board=$1 dtb=$2 card="$name-$1-sdcard.img" boardFiles="${DEPLOY_DIR_IMAGE}/amlx3sd-boot-$1" file
-    test "$(stat -L -c %s "$boardFiles/u-boot.bin")" -le 1048064
-    cp --reflink=auto --sparse=always "$disk" "$card"
+    local board=$1 dtb=$2 card="$name-$1-sdcard.img" boardFiles="${DEPLOY_DIR_IMAGE}/amlx3sd-boot-$1" file first=1 moved=0 fat
+    if [ -e "$boardFiles/first-mib" ]; then first=$(cat "$boardFiles/first-mib"); fi
+    test "$(stat -L -c %s "$boardFiles/u-boot.bin")" -le $(expr $first \* 1048576 - 512)
+    fat="$card@@$(expr $first \* 1048576)"
+    if [ "$first" -gt 1 ]; then
+        moved=$(expr \( $first - 1 \) \* 2048)
+        truncate -s $(expr $(stat -c %s "$disk") + $moved \* 512) "$card"
+        dd if="$disk" of="$card" bs=1M skip=1 seek=$first conv=notrunc,sparse status=none
+        amlx3sd_partition_table "$card" $moved
+        mdel -i "$fat" ::/aml_autoscript ::/cfgload
+    else
+        cp --reflink=auto --sparse=always "$disk" "$card"
+    fi
     dd if="$boardFiles/u-boot.bin" of="$card" bs=512 seek=1 conv=notrunc status=none
     if [ -e "$boardFiles/bootcode.bin" ]; then
         test "$(stat -L -c %s "$boardFiles/bootcode.bin")" -le 440
@@ -120,23 +133,38 @@ amlx3sd_board_card() {
     fi
     for file in boot.ini boot.cmd; do
         [ -e "$boardFiles/$file.in" ] || continue
-        sed -e "s/@KERNEL_START@/$(printf '%x' $kernelStart)/g" -e "s/@KERNEL_COUNT@/$(printf '%x' $kernelCount)/g" \
-            -e "s/@KERNEL_LAST@/$(printf '%x' $(expr $kernelStart + $kernelCount - 8))/g" \
+        sed -e "s/@KERNEL_START@/$(printf '%x' $(expr $kernelStart + $moved))/g" -e "s/@KERNEL_COUNT@/$(printf '%x' $kernelCount)/g" \
+            -e "s/@KERNEL_LAST@/$(printf '%x' $(expr $kernelStart + $moved + $kernelCount - 8))/g" \
             -e "s/@LOADADDR@/${AMLSD_BOOT_LOADADDR}/g" -e "s/@CONSOLE@/${AMLSD_CONSOLE}/g" \
             -e "s/@ENVADDR@/$(printf '0x%x' $(expr $(printf '%d' ${AMLSD_BOOT_LOADADDR}) + 1792))/g" \
             "$boardFiles/$file.in" > "$file.$board"
         if [ $file = boot.cmd ]; then
             test -n "${AMLSD_KERNEL_ENV}"
             mkimage -A arm64 -O linux -T script -C none -n "$board" -d "$file.$board" "boot.scr.$board"
-            mcopy -oi "$card@@1048576" "boot.scr.$board" ::/boot.scr
+            mcopy -oi "$fat" "boot.scr.$board" ::/boot.scr
         else
-            mcopy -oi "$card@@1048576" "$file.$board" "::/$file"
+            mcopy -oi "$fat" "$file.$board" "::/$file"
         fi
     done
-    mcopy -oi "$card@@1048576" "boot/device_trees/$dtb" ::/dtb.img
+    mcopy -oi "$fat" "boot/device_trees/$dtb" ::/dtb.img
+    if [ -d "$boardFiles/card" ]; then mcopy -soi "$fat" "$boardFiles/card"/* ::/; fi
     sfdisk --verify "$card"
     zip -q -6 "release/$card.zip" "$card"
     rm "$card"
+}
+
+# Type da for the data partition too: some Android boxes (Amiko A5 Combo, Android 7) mount a
+# Linux partition (83) on their start and give all its files to their own user.
+# $1: disk, $2: sectors to move the partitions back
+amlx3sd_partition_table() {
+    sfdisk "$1" <<END
+label: dos
+unit: sectors
+
+start=$(expr 2048 + $2), size=$(expr ${AMLX3SD_BOOT_MIB} \* 2048), type=c, bootable
+start=$(expr $kernelStart + $2), size=$kernelCount, type=da
+start=$(expr $dataStart + $2), size=$dataSectors, type=da
+END
 }
 
 fakeroot do_amlx3sd_image() {
@@ -203,16 +231,7 @@ fakeroot do_amlx3sd_image() {
     dataStart=$(expr $kernelStart + $kernelCount)
     dataSectors=$(expr $(stat -c %s data.ext4) / 512)
     truncate -s $(expr \( $dataStart + $dataSectors \) \* 512) "$disk"
-    # Type da for the data partition too: some Android boxes (Amiko A5 Combo, Android 7) mount a
-    # Linux partition (83) on their start and give all its files to their own user.
-    sfdisk "$disk" <<END
-label: dos
-unit: sectors
-
-start=2048, size=$(expr ${AMLX3SD_BOOT_MIB} \* 2048), type=c, bootable
-start=$kernelStart, size=$kernelCount, type=da
-start=$dataStart, size=$dataSectors, type=da
-END
+    amlx3sd_partition_table "$disk" 0
     dd if=boot.fat of="$disk" bs=1M seek=1 conv=notrunc,sparse status=none
     dd if=kernel.bin of="$disk" bs=1M seek=$(expr $kernelStart / 2048) conv=notrunc,sparse status=none
     dd if=data.ext4 of="$disk" bs=1M seek=$(expr $dataStart / 2048) conv=notrunc,sparse status=none
