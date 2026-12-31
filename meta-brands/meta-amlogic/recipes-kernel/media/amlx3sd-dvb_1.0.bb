@@ -18,6 +18,8 @@ SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=h
     file://gx1137.h \
     file://a3500c.c \
     file://a3500c.h \
+    file://rda5815m_sat.c \
+    file://rda5815m_sat.h \
     file://Kbuild.amlx3sd \
     file://82-amlx3sd-dvb.rules \
     file://amlx3sd-dvb.conf \
@@ -25,7 +27,7 @@ SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=h
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
-PR = "r3"
+PR = "r4"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 inherit gitpkgv module
@@ -35,7 +37,8 @@ do_configure:prepend() {
     install -m 0644 ${UNPACKDIR}/Kbuild.amlx3sd ${S}/Kbuild
     install -m 0644 ${UNPACKDIR}/mxl248.c ${UNPACKDIR}/mxl248.h ${S}/
     install -m 0644 ${UNPACKDIR}/gx1137_core.c ${UNPACKDIR}/gx1137_init.h ${UNPACKDIR}/gx1137.h \
-        ${UNPACKDIR}/a3500c.c ${UNPACKDIR}/a3500c.h ${S}/
+        ${UNPACKDIR}/a3500c.c ${UNPACKDIR}/a3500c.h \
+        ${UNPACKDIR}/rda5815m_sat.c ${UNPACKDIR}/rda5815m_sat.h ${S}/
 }
 
 MAKE_TARGETS = "modules"
