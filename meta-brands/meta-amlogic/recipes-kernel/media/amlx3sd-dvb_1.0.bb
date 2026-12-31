@@ -27,7 +27,7 @@ SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=h
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
-PR = "r4"
+PR = "r5"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 inherit gitpkgv module
@@ -57,10 +57,13 @@ do_install:append() {
     # MxL248 (Beacon UCA-BI60R): the boot menu reads its firmware from Android (read only)
     # to amlx3sd/tee/, amlx3sd-vdec-tee copies it from there.
     ln -sf /run/amlx3sd-tee/dvb-demod-mxl248.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-mxl248.fw
+    # AVL6261 (Mecool KT1 S2X): without this file its driver gives up.
+    install -m 0644 ${S}/firmware/avl6261.patch ${D}${nonarch_base_libdir}/firmware/avl6261.patch
 }
 
 # ${PN}: built-in tuners only (goes into the image).
 FILES:${PN} += "${sysconfdir}/udev/rules.d ${sysconfdir}/modprobe.d \
+    ${nonarch_base_libdir}/firmware/avl6261.patch \
     ${nonarch_base_libdir}/firmware/dvb-demod-mxl248.fw \
     ${nonarch_base_libdir}/modules/${KERNEL_VERSION}/extra/modules.order.*"
 RDEPENDS:${PN} += "kernel-module-dvb-meson"
