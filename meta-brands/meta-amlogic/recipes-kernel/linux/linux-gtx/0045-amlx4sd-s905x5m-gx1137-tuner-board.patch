@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 21:30:00 +0100
+Subject: [PATCH] amlx4sd: S905X5M boxes with a GX1137 satellite tuner
+
+The 4 GB board with the tuner as on Amlogic's BM201: I2C bus 3, reset GPIOZ_4, supply GPIOZ_5,
+serial on TS input A. The values are those of the Gazal Special One Forever.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+---
+diff --git a/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_gx1137_amlx4sd.dts b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_gx1137_amlx4sd.dts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_gx1137_amlx4sd.dts
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/*
++ * S905X5M (S7D) boxes with 4 GB and a GX1137 satellite tuner in the amlx4sd image, built after
++ * Amlogic's board BM201, e.g. Gazal Special One Forever.
++ * NationalChip GX1137 with an A3500C on I2C bus 3, serial on TS input A.
++ */
++#include "s7d_s905x5m_4g_amlx4sd.dts"
++
++/ {
++	model = "Amlogic S905X5M 4GB GX1137";
++	compatible = "amlogic,s7d-s905x5m-4g-gx1137", "oe-alliance,amlx4sd", "amlogic, s7d";
++	coreelec-dt-id = "s7d_s905x5m_4g_gx1137";
++
++	/* The kernel has no name for the GX1137: "dummy" is the place dvb_meson takes for it. */
++	dvb-extern {
++		compatible = "amlogic, dvb-extern";
++		dev_name = "dvb-extern";
++		status = "okay";
++
++		dvb_power_gpio = <&gpio GPIOZ_5 GPIO_ACTIVE_HIGH>;
++		dvb_power_value = <0>;
++		dvb_power_dir = <0>;
++
++		fe_num = <1>;
++		fe0_demod = "dummy";
++		fe0_i2c_adap_id = <&i2c3>;
++		fe0_demod_i2c_addr = <0x56>;
++		fe0_reset_value = <0>;
++		fe0_reset_gpio = <&gpio GPIOZ_4 GPIO_ACTIVE_HIGH>;
++		fe0_reset_dir = <0>;
++		fe0_ts = <0>;
++		fe0_ts_out_mode = <0>;
++	};
++
++	/* TS input A, serial (amlx4sd.dtsi takes the inputs away for boxes without a tuner) */
++	dvb-demux {
++		ts0_sid = <0x10>;
++		ts0 = "serial-4wire";
++		ts0_control = <0>;
++		ts0_invert = <0>;
++		pinctrl-names = "s_ts0";
++		pinctrl-0 = <&dvb_s_ts0_pins>;
++	};
++};
++
++&i2c3 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c3_pins2>;
++	clock-frequency = <300000>;
++};
