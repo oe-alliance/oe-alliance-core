@@ -1,0 +1,19 @@
+ODROIDC5-UBOOT-CONFIG
+
+# openATV (amlx4sd) on the ODROID-C5. U-Boot of the board reads this file from the first partition of
+# the card or of the eMMC. It starts the boot menu; device tree: dtb.img.
+
+setenv dtb_mem_addr "0x01000000"
+setenv loadaddr "@LOADADDR@"
+setenv bootargs "console=ttyS0,921600 fbcon=map:9 vout=1080p60hz,dis rdinit=/init"
+if test "x${ethaddr}" != "x"; then setenv bootargs "${bootargs} mac=${ethaddr}"; fi
+
+# kernel partition (updates go there), then the copy on this partition
+load mmc ${devnum}:1 ${dtb_mem_addr} dtb.img
+mmc dev ${devnum}
+mmc read ${loadaddr} 0x@KERNEL_START@ 0x@KERNEL_COUNT@
+bootm ${loadaddr}
+
+load mmc ${devnum}:1 ${dtb_mem_addr} dtb.img
+load mmc ${devnum}:1 ${loadaddr} amlx3sd/kernel.img
+bootm ${loadaddr}
