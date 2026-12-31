@@ -8,7 +8,8 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 # r3: the T95 Max
 # r4: the X96Q with LPDDR3
 # r5: X96Q and X96Q Pro, the same remote; x96q-lpddr3 was the Pro on the first cards
-PR = "r5"
+# r6: the Transpeed 8K618-T, whose Android has the remote of the X96Q first
+PR = "r6"
 
 # One keymap per box profile (ALLWINNERSD_PROFILES), named after it.
 SRC_URI = "file://allwinnersd-ir-keymap file://81-allwinnersd-remote.rules \
@@ -21,7 +22,7 @@ do_install() {
     install -Dm0644 ${S}/81-allwinnersd-remote.rules ${D}${sysconfdir}/udev/rules.d/81-allwinnersd-remote.rules
     install -d ${D}${sysconfdir}/rc_keymaps/allwinnersd
     install -m0644 ${S}/*.toml ${D}${sysconfdir}/rc_keymaps/allwinnersd/
-    for profile in x96q x96q-lpddr3; do
+    for profile in x96q x96q-lpddr3 transpeed-8k618-t; do
         ln -s x96q-pro.toml ${D}${sysconfdir}/rc_keymaps/allwinnersd/$profile.toml
     done
 }

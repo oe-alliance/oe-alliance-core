@@ -81,6 +81,7 @@ SRC_URI:append:allwinnerh616 = " \
     file://patches/3-allwinnersd/0043-arm64-dts-allwinner-h616-add-the-Axas-A1-HD-4K.patch \
     file://patches/3-allwinnersd/0044-ASoC-sun50i-h616-ahub-mark-the-IEC958-block-start-on.patch \
     file://patches/3-allwinnersd/0047-arm64-dts-allwinner-h313-add-the-X96Q-and-X96Q-Pro.patch \
+    file://patches/3-allwinnersd/0048-arm64-dts-allwinner-h618-Transpeed-8K618-T-for-Enigma2.patch \
     "
 # r1: the Cedrus fixes for UHD (0025-0027), so the boxes update the kernel from the feed
 # r2: the video engine past the IOMMU (0029, 0030)
@@ -105,7 +106,8 @@ SRC_URI:append:allwinnerh616 = " \
 # r17: the clock with 33 bits (0045)
 # r18: the X96Q with LPDDR3 (0047)
 # r19: the X96Q without a display, the X96Q Pro on its own (0047)
-PR:allwinnerh616 = "r19"
+# r20: the Transpeed 8K618-T (0048)
+PR:allwinnerh616 = "r20"
 
 S = "${UNPACKDIR}/linux-${PV}"
 B = "${WORKDIR}/build"
