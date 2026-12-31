@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Thu, 31 Dec 2026 10:30:00 +0100
+Subject: [PATCH] drm/bridge: dw-hdmi: free a DDC bus the display holds
+
+When a read of the EDID breaks off in the middle, at a restart of the box for
+example, the display waits for the rest of the clock pulses and holds SDA low.
+The controller then takes the bus for busy: a transfer signals neither DONE
+nor ERROR, and a software reset does not change that. No EDID could be read
+until the display was switched off, the output stayed in DVI mode and was
+without sound.
+
+Send the bus clear operation of the controller after such a timeout and try
+the transfer once more.
+
+Seen on the X96Q Pro+ (A523). Breaking reads off on purpose left the bus stuck
+12 times of 32; the first bus clear freed it every time, reading again and a
+software reset never did.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi.c |   52 +++++++++++++++++++++---------
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi.h |    1 
+ 2 files changed, 39 insertions(+), 14 deletions(-)
+
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -359,6 +359,41 @@ static int dw_hdmi_i2c_wait(struct dw_hdmi *hdmi)
+ 	return 0;
+ }
+ 
++/*
++ * A reset in the middle of a read (a restart of the box, for example) leaves
++ * the display waiting for the rest of its clock pulses, with SDA held low. The
++ * controller takes the bus for busy then: a transfer signals neither DONE nor
++ * ERROR, also after a software reset. The bus clear operation sends the
++ * missing clock pulses.
++ */
++static bool dw_hdmi_i2c_bus_clear(struct dw_hdmi *hdmi)
++{
++	struct dw_hdmi_i2c *i2c = hdmi->i2c;
++
++	reinit_completion(&i2c->cmp);
++	hdmi_writeb(hdmi, HDMI_I2CM_OPERATION_BUS_CLEAR, HDMI_I2CM_OPERATION);
++
++	return wait_for_completion_timeout(&i2c->cmp, HZ / 10);
++}
++
++static int dw_hdmi_i2c_operation(struct dw_hdmi *hdmi, u8 operation)
++{
++	struct dw_hdmi_i2c *i2c = hdmi->i2c;
++	int ret;
++
++	reinit_completion(&i2c->cmp);
++	hdmi_writeb(hdmi, operation, HDMI_I2CM_OPERATION);
++	ret = dw_hdmi_i2c_wait(hdmi);
++	if (ret != -EAGAIN || !dw_hdmi_i2c_bus_clear(hdmi))
++		return ret;
++
++	dev_info(hdmi->dev, "DDC bus was stuck, cleared it\n");
++	reinit_completion(&i2c->cmp);
++	hdmi_writeb(hdmi, operation, HDMI_I2CM_OPERATION);
++
++	return dw_hdmi_i2c_wait(hdmi);
++}
++
+ static int dw_hdmi_i2c_read(struct dw_hdmi *hdmi,
+ 			    unsigned char *buf, unsigned int length)
+ {
+@@ -372,17 +407,11 @@ static int dw_hdmi_i2c_read(struct dw_hdmi *hdmi,
+ 	}
+ 
+ 	while (length--) {
+-		reinit_completion(&i2c->cmp);
+-
+ 		hdmi_writeb(hdmi, i2c->slave_reg++, HDMI_I2CM_ADDRESS);
+ 		if (i2c->is_segment)
+-			hdmi_writeb(hdmi, HDMI_I2CM_OPERATION_READ_EXT,
+-				    HDMI_I2CM_OPERATION);
++			ret = dw_hdmi_i2c_operation(hdmi, HDMI_I2CM_OPERATION_READ_EXT);
+ 		else
+-			hdmi_writeb(hdmi, HDMI_I2CM_OPERATION_READ,
+-				    HDMI_I2CM_OPERATION);
+-
+-		ret = dw_hdmi_i2c_wait(hdmi);
++			ret = dw_hdmi_i2c_operation(hdmi, HDMI_I2CM_OPERATION_READ);
+ 		if (ret)
+ 			return ret;
+ 
+@@ -408,14 +437,9 @@ static int dw_hdmi_i2c_write(struct dw_hdmi *hdmi,
+ 	}
+ 
+ 	while (length--) {
+-		reinit_completion(&i2c->cmp);
+-
+ 		hdmi_writeb(hdmi, *buf++, HDMI_I2CM_DATAO);
+ 		hdmi_writeb(hdmi, i2c->slave_reg++, HDMI_I2CM_ADDRESS);
+-		hdmi_writeb(hdmi, HDMI_I2CM_OPERATION_WRITE,
+-			    HDMI_I2CM_OPERATION);
+-
+-		ret = dw_hdmi_i2c_wait(hdmi);
++		ret = dw_hdmi_i2c_operation(hdmi, HDMI_I2CM_OPERATION_WRITE);
+ 		if (ret)
+ 			return ret;
+ 	}
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.h
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.h
+@@ -1094,6 +1094,7 @@ enum {
+ 	HDMI_A_VIDPOLCFG_HSYNCPOL_ACTIVE_LOW = 0x0,
+ 
+ /* I2CM_OPERATION field values */
++	HDMI_I2CM_OPERATION_BUS_CLEAR = 0x20,
+ 	HDMI_I2CM_OPERATION_WRITE = 0x10,
+ 	HDMI_I2CM_OPERATION_READ_EXT = 0x2,
+ 	HDMI_I2CM_OPERATION_READ = 0x1,

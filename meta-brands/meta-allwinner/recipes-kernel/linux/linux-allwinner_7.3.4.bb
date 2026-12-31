@@ -43,6 +43,8 @@ SRC_URI += " \
     file://patches/3-allwinnersd/0020-media-cedrus-emulation-prevention-bytes-in-the-headers-of-the-encoder.patch \
     file://patches/3-allwinnersd/0021-media-cedrus-let-the-H6-encoder-take-sources-up-to-4096x2304.patch \
     file://patches/3-allwinnersd/0045-ASoC-sunxi-avsync-set-the-clock-with-33-bits.patch \
+    file://patches/3-allwinnersd/0049-drm-bridge-dw-hdmi-free-a-DDC-bus-the-display-holds.patch \
+    file://patches/3-allwinnersd/0050-drm-sun4i-e2osd-set-the-output-up-again-for-a-TV-recognised-later.patch \
     "
 # The H6 boxes (machine allwinnerh6): crust waits for the remote and the RTC alarm
 # behind PSCI. The AXP805 can not be switched off by Linux today (its regmap does not
@@ -54,7 +56,8 @@ SRC_URI:append:allwinnerh6 = " \
     "
 # r2: the clock with 33 bits (0045)
 # r3: the T95 Max (0046)
-PR:allwinnerh6 = "r3"
+# r4: sound also when the TV was off or not readable at the start (0049, 0050)
+PR:allwinnerh6 = "r4"
 
 # The H616 boxes (machine allwinnerh616)
 SRC_URI:append:allwinnerh616 = " \
@@ -107,7 +110,8 @@ SRC_URI:append:allwinnerh616 = " \
 # r18: the X96Q with LPDDR3 (0047)
 # r19: the X96Q without a display, the X96Q Pro on its own (0047)
 # r20: the Transpeed 8K618-T (0048)
-PR:allwinnerh616 = "r20"
+# r21: sound also when the TV was off or not readable at the start (0049, 0050)
+PR:allwinnerh616 = "r21"
 
 S = "${UNPACKDIR}/linux-${PV}"
 B = "${WORKDIR}/build"
