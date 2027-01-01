@@ -1,0 +1,328 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 1 Jan 2027 18:00:00 +0100
+Subject: [PATCH] media: sc2 demux: CA_SET_PID and CA_SET_DESCR
+
+The descrambler of the SC2 demux (S905X4, S905Y4, S7, S7D) only knew the vendor call
+CA_SC2_SET_DESCR_EX with keys already in the key table. Softcams use the calls of the
+DVB API, got EINVAL for each of them, and encrypted channels of an internal tuner
+stayed black. USB and network tuners are descrambled elsewhere and did not show it.
+
+Translate the calls: every control word gets an entry in the key table, a pid refers
+to the even and the odd entry of its index. A new control word only replaces the
+content of its entry. All is freed when the cam closes the device, also when it was
+killed: the release gave up on a pending signal.
+
+Key table: do not write after a lock timeout, and notice a failed ioremap.
+
+The missing calls were found by FARES3NZI on an S905X5M with a GX1137 (X5M image).
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+Upstream-Status: Inappropriate [vendor driver]
+---
+--- a/common_drivers/drivers/dvb/demux/aml_dsc.c
++++ b/common_drivers/drivers/dvb/demux/aml_dsc.c
+@@ -31,6 +31,8 @@
+ #include <linux/dvb/aml_ca_ext.h>
+ #include <linux/version.h>
+ #include <linux/dvb/aml_dmx_ext.h>
++#include <uapi/amlogic/aml_kt.h>
++#include "../../seckey/aml_kt_dev.h"
+ #include "aml_dvb.h"
+ #include "dmx_log.h"
+ #include <linux/compat.h>
+@@ -45,6 +47,7 @@
+ #define DSC_STATE_READY     3
+ #define DSC_STATE_GO        4
+ #define DSC_OPEN_TIMES		32
++#define DSC_KEY_NUM		32
+ 
+ struct dsc_channel {
+ 	struct aml_dsc *dsc;
+@@ -63,10 +66,18 @@
+ 	char loop;
+ 	enum ca_sc2_algo_type algo;
+ 	int multi2_index;
++	int key;		/* CA_SET_PID: number of its keys, otherwise -1 */
+ 	struct file *file;
+ 	struct dsc_channel *next;
+ };
+ 
++/* an even and an odd control word, set by CA_SET_DESCR */
++struct dsc_key {
++	u32 handle[2];		/* entries of the key table */
++	u8 valid;		/* bit 0 even, bit 1 odd */
++	struct file *file;
++};
++
+ struct multi2_manage {
+ 	int ref;
+ 	struct ca_multi2_params multi2_params;
+@@ -297,6 +308,7 @@
+ 	ch->dsc_type = dsc_type;
+ 	ch->algo = algo;
+ 	ch->multi2_index = -1;
++	ch->key = -1;
+ 
+ 	index = _malloc_dsc_table_index(dsc_type, ch->sid, pid);
+ 	if (index == -1) {
+@@ -806,6 +818,142 @@
+ 	return ret;
+ }
+ 
++/*
++ * CA_SET_PID and CA_SET_DESCR, the interface of the cams. The descrambler takes its keys
++ * from the key table, one entry for each control word. A pid refers to the entries; a new
++ * control word only replaces what is in the entry.
++ */
++static int _dsc_use_keys(struct dsc_channel *ch, u8 parities)
++{
++	struct dsc_key *key = &ch->dsc->keys[ch->key];
++
++	parities &= key->valid;
++	if (!parities)
++		return 0;
++	if (parities & BIT(0) && _dsc_chan_set_key(ch, CA_KEY_EVEN_TYPE, key->handle[0]))
++		return -EIO;
++	if (parities & BIT(1) && _dsc_chan_set_key(ch, CA_KEY_ODD_TYPE, key->handle[1]))
++		return -EIO;
++	ts_output_cas_dsc_add(ch->dsc->id, ch->id, ch->pid, -1);
++	return 0;
++}
++
++static int _dsc_alloc_keys(struct aml_dsc *dsc)
++{
++	if (!dsc->keys)
++		dsc->keys = kcalloc(DSC_KEY_NUM, sizeof(*dsc->keys), GFP_KERNEL);
++	return dsc->keys ? 0 : -ENOMEM;
++}
++
++static int _dsc_set_pid(struct aml_dsc *dsc, struct file *file, struct ca_pid *p)
++{
++	struct dsc_channel *ch, *next;
++	unsigned int id;
++
++	if (p->pid >= 0x1fff || p->index >= DSC_KEY_NUM)
++		return -EINVAL;
++	if (_dsc_alloc_keys(dsc))
++		return -ENOMEM;
++
++	for (ch = dsc->dsc_channels; ch; ch = next) {
++		next = ch->next;
++		if (ch->key < 0 || ch->pid != p->pid || ch->file != file)
++			continue;
++		if (ch->key == p->index)
++			return 0;
++		_dsc_chan_free(ch, file);
++	}
++	if (p->index < 0)
++		return 0;
++
++	if (_dsc_chan_alloc(dsc, file, p->pid, _transition_algo(CA_ALGO_CSA2),
++			    CA_DSC_COMMON_TYPE, &id, 0))
++		return -ENOSPC;
++	ch = _get_chan_from_list(dsc, id);
++	ch->key = p->index;
++	return _dsc_use_keys(ch, BIT(0) | BIT(1));
++}
++
++static int _dsc_alloc_key(u32 *handle)
++{
++	struct amlkt_cfg_param cfg = {
++		.key_userid = AML_KT_USER_TSN,
++		.key_algo = AML_KT_ALGO_CSA2,
++		.key_flag = AML_KT_FLAG_DEC_ONLY,
++		.key_source = AML_KT_SRC_REE_HOST,
++	};
++
++	if (aml_kt_alloc(&aml_kt_dev, AML_KT_ALLOC_FLAG_HOST, handle))
++		return -ENOSPC;
++	cfg.handle = *handle;
++	if (!aml_kt_config(&aml_kt_dev, cfg))
++		return 0;
++	aml_kt_free(&aml_kt_dev, *handle);
++	return -EIO;
++}
++
++static int _dsc_set_descr(struct aml_dsc *dsc, struct file *file, struct ca_descr *d)
++{
++	struct amlkt_set_key_param param = {};
++	struct dsc_channel *ch;
++	struct dsc_key *key;
++	int ret;
++	u8 bit;
++
++	if (d->index >= DSC_KEY_NUM || d->parity > 1)
++		return -EINVAL;
++	if (!aml_kt_dev.base_addr)
++		return -ENODEV;
++	if (_dsc_alloc_keys(dsc))
++		return -ENOMEM;
++
++	key = &dsc->keys[d->index];
++	bit = BIT(d->parity);
++	if (!(key->valid & bit)) {
++		ret = _dsc_alloc_key(&key->handle[d->parity]);
++		if (ret)
++			return ret;
++	}
++	param.handle = key->handle[d->parity];
++	param.key_len = sizeof(d->cw);
++	memcpy(param.key, d->cw, sizeof(d->cw));
++	ret = aml_kt_set_host_key(&aml_kt_dev, &param);
++	memzero_explicit(&param, sizeof(param));
++	if (ret) {
++		if (!(key->valid & bit))
++			aml_kt_free(&aml_kt_dev, key->handle[d->parity]);
++		return -EIO;
++	}
++	key->file = file;
++	if (key->valid & bit)
++		return 0;
++
++	key->valid |= bit;
++	for (ch = dsc->dsc_channels; ch; ch = ch->next)
++		if (ch->key == d->index && _dsc_use_keys(ch, bit))
++			ret = -EIO;
++	return ret;
++}
++
++/* after the channels that refer to them */
++static void _dsc_free_keys(struct aml_dsc *dsc, struct file *file)
++{
++	struct dsc_key *key = dsc->keys;
++	int i;
++
++	if (!key)
++		return;
++	for (i = 0; i < DSC_KEY_NUM; i++, key++) {
++		if (key->file != file)
++			continue;
++		if (key->valid & BIT(0))
++			aml_kt_free(&aml_kt_dev, key->handle[0]);
++		if (key->valid & BIT(1))
++			aml_kt_free(&aml_kt_dev, key->handle[1]);
++		memset(key, 0, sizeof(*key));
++	}
++}
++
+ static int _dvb_dsc_do_ioctl(struct file *file, unsigned int cmd, void *parg)
+ {
+ 	struct dvb_device *dvbdev = file->private_data;
+@@ -849,6 +997,15 @@
+ 					    (struct ca_sc2_descr_ex *)parg);
+ 			break;
+ 		}
++	case CA_SET_PID:
++		ret = _dsc_set_pid(dsc, file, parg);
++		break;
++	case CA_SET_DESCR:
++		ret = _dsc_set_descr(dsc, file, parg);
++		break;
++	case CA_SET_DESCR_MODE:
++		ret = ((struct ca_descr_mode *)parg)->algo ? -EOPNOTSUPP : 0;
++		break;
+ 	}
+ 
+ 	mutex_unlock(dsc->pmutex);
+@@ -926,18 +1083,20 @@
+ {
+ 	struct dvb_device *dvbdev = file->private_data;
+ 	struct aml_dsc *dsc = dvbdev->priv;
+-	struct dsc_channel *ptmp = dsc->dsc_channels;
++	struct dsc_channel *ptmp;
+ 	struct dsc_channel *ch;
+ 
+-	if (mutex_lock_interruptible(dsc->pmutex))
+-		return -ERESTARTSYS;
++	/* nobody calls again: a killed cam would keep its pids and keys */
++	mutex_lock(dsc->pmutex);
+ 
++	ptmp = dsc->dsc_channels;
+ 	while (ptmp) {
+ 		ch = ptmp;
+ 		ptmp = ptmp->next;
+ 		if (ch)
+ 			_dsc_chan_free(ch, file);
+ 	}
++	_dsc_free_keys(dsc, file);
+ 
+ 	mutex_unlock(dsc->pmutex);
+ 
+@@ -994,6 +1153,8 @@
+ 		dvb_unregister_device(dsc->dev);
+ 		dsc->dev = NULL;
+ 	}
++	kfree(dsc->keys);
++	dsc->keys = NULL;
+ }
+ 
+ int dsc_set_sid(int id, int sid)
+--- a/common_drivers/drivers/dvb/demux/aml_dsc.h
++++ b/common_drivers/drivers/dvb/demux/aml_dsc.h
+@@ -14,6 +14,7 @@
+ #define MAX_DSC_CHAN_NUM  20
+ 
+ struct dsc_channel;
++struct dsc_key;
+ 
+ struct aml_dsc {
+ 	struct dvb_device *dev;
+@@ -22,6 +23,7 @@
+ 	int sid;
+ 
+ 	struct dsc_channel *dsc_channels;
++	struct dsc_key *keys;	/* of CA_SET_DESCR */
+ 	/*protect many user operate*/
+ 	struct mutex *pmutex;
+ //	spinlock_t slock;
+--- a/common_drivers/drivers/seckey/aml_kt.c
++++ b/common_drivers/drivers/seckey/aml_kt.c
+@@ -132,6 +132,7 @@
+ 		if (cnt++ > KT_PENDING_WAIT_TIMEOUT) {
+ 			KT_LOGE("Error: wait KT ready timeout\n");
+ 			ret = KT_ERROR;
++			break;
+ 		}
+ 	}
+ 
+@@ -1205,9 +1206,9 @@
+ 	}
+ 
+ 	aml_kt_dev.base_addr = devm_ioremap_resource(&pdev->dev, res);
+-	if (!aml_kt_dev.base_addr) {
++	if (IS_ERR(aml_kt_dev.base_addr)) {
+ 		KT_LOGE("%s base addr error\n", __func__);
+-		ret = -ENOMEM;
++		ret = PTR_ERR(aml_kt_dev.base_addr);
+ 		goto destroy_device;
+ 	}
+ 
+@@ -1224,6 +1225,7 @@
+ 	return ret;
+ 
+ destroy_device:
++	aml_kt_dev.base_addr = NULL;
+ 	device_destroy(aml_kt_class, aml_kt_devt);
+ delete_cdev:
+ 	cdev_del(&aml_kt_dev.cdev);
+--- a/include/uapi/linux/dvb/aml_ca_ext.h
++++ b/include/uapi/linux/dvb/aml_ca_ext.h
+@@ -200,10 +200,18 @@
+ 	int index;   /* -1 == disable*/
+ };
+ 
++/* algo: 0 is the DVB common scrambling algorithm */
++struct ca_descr_mode {
++	unsigned int index;
++	unsigned int algo;
++	unsigned int cipher_mode;
++};
++
+ /* amlogic define end */
+ 
+ /* amlogic define */
+ #define CA_SET_PID        _IOW('o', 135, struct ca_pid)
++#define CA_SET_DESCR_MODE _IOW('o', 136, struct ca_descr_mode)
+ #define CA_SET_DESCR_EX   _IOW('o', 200, struct ca_descr_ex)
+ #define CA_SC2_SET_DESCR_EX   _IOWR('o', 201, struct ca_sc2_descr_ex)
+ /* amlogic define end */

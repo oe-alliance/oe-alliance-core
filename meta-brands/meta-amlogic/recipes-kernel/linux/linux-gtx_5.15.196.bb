@@ -13,7 +13,7 @@ PKGV = "${PV}+git${GITPKGV}"
 # r5 (gtcombo r7, gtxcombo r6): an update puts the kernel into the shared boot image
 # r6 (gtcombo r8, gtxcombo r7): an old wake-up time is cleared at power-off (0029)
 # r7 (gtcombo r9, gtxcombo r8): PiP no longer stops for good (0032)
-PR = "r16"
+PR = "r17"
 PR:gtcombo = "r10"
 PR:gtxcombo = "r9"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
@@ -90,7 +90,8 @@ SRC_URI:append:amlsd = " file://0030-media-sc2-demux-share-a-pid-between-the-fee
     file://0044-media-cec-S7-and-S7D-in-the-standard-driver.patch \
     file://0045-amlx4sd-s905x5m-gx1137-tuner-board.patch \
     file://0046-media-sc2-demux-start-on-the-tuner.patch \
-    file://0047-arm64-dts-amlx4sd-eight-demuxes-on-the-boards-with-a-tuner.patch"
+    file://0047-arm64-dts-amlx4sd-eight-demuxes-on-the-boards-with-a-tuner.patch \
+    file://0048-media-sc2-demux-CA_SET_PID-and-CA_SET_DESCR.patch"
 
 DEPENDS += "flex-native openssl-native"
 
@@ -112,6 +113,8 @@ do_configure:append:amlsd() {
     ${S}/scripts/config --file ${B}/.config --enable CFG80211_WEXT
     # Clock with a battery on the ODROID-N2: built in, for the time before the first log line.
     ${S}/scripts/config --file ${B}/.config --enable RTC_DRV_PCF8563
+    # Key table of the descrambler in the SC2 demux (0048): softcam on an internal tuner.
+    ${S}/scripts/config --file ${B}/.config --enable AMLOGIC_SECKEY --enable AMLOGIC_SECKEY_KT
     ${KERNEL_CONFIG_COMMAND}
 }
 
