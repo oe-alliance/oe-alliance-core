@@ -21,6 +21,11 @@
 # box's own one loads. Once loaded, it stays until the next start.
 # The S4 BL32 loads trusted applications from Linux only after the kernel has reported
 # the boot as complete (tee_info/sys_boot_complete, an SMC to BL32; it reads back 0).
+# The protected storage (RPMB) of the secure OS is an empty one in memory, so nothing of the
+# eMMC is touched. A secure OS that keeps the versions of its applications there refuses all
+# of them then (Mecool KT1 S2X, S905X5M with a GX1137): it gets the one of the eMMC, which
+# tee-supplicant-rpmb only reads. The secure OS looks once per start: if it refuses the
+# box's application, the other storage is taken from the next start on.
 case "${1:-}" in
 start) ;;
 *) exit 0 ;;
@@ -35,6 +40,7 @@ boot_complete=/sys/class/tee_info/sys_boot_complete
 files=/run/amlx3sd-tee
 shipped=/usr/share/amlx3sd-tee
 uuid=526fc4fc-7ee6-4a12-96e3-83da9565bce8
+remembered=/etc/amlx3sd-tee-rpmb
 
 [ -c /dev/tee0 ] || { log "no TEE device, decoder firmware stays local"; exit 0; }
 
@@ -67,7 +73,28 @@ if ! [ -s "$files/box-$uuid" ] && ! [ -s "$shipped/$uuid.ta" ]; then
 	exit 0
 fi
 
-pidof tee-supplicant >/dev/null || /usr/sbin/tee-supplicant -d -l "$files" || { log "tee-supplicant failed"; exit 0; }
+supplicant=/usr/sbin/tee-supplicant
+cid=
+storage=$(cat "$remembered" 2>/dev/null)
+if [ -z "$storage" ] && grep -qiE '^anti_?rollback[ |:]*enabled' /sys/class/tee_info/sys_info 2>/dev/null; then
+	storage=emmc
+fi
+if [ "$storage" = emmc ]; then
+	for card in /sys/class/mmc_host/mmc*/mmc*:0001; do
+		[ "$(cat "$card/type" 2>/dev/null)" = MMC ] || continue
+		number=${card##*/mmc}
+		number=${number%:0001}
+		[ -c "/dev/mmcblk${number}rpmb" ] && [ -x "$supplicant-rpmb" ] || continue
+		supplicant=$supplicant-rpmb
+		# the secure OS asks for number 0
+		[ "$number" = 0 ] || cid=$(cat "$card/cid")
+		log "the secure OS keeps versions of its applications: RPMB of the eMMC, read only"
+		break
+	done
+fi
+pidof tee-supplicant tee-supplicant-rpmb >/dev/null || "$supplicant" -d -l "$files" ${cid:+--rpmb-cid "$cid"} ||
+	{ log "tee-supplicant failed"; exit 0; }
+refused=
 [ -e "$param" ] || /sbin/modprobe amvdec_mmpeg12 2>/dev/null
 firmwares="/lib/firmware/video/video_ucode.bin $files/video_ucode.bin"
 tas="shipped box"
@@ -95,6 +122,9 @@ for firmware in $firmwares; do
 			out=$(/usr/bin/amlx3sd-vdec-fw "$firmware" 2>&1)
 			rc=$?
 			log "$ta trusted application, $firmware: $out"
+			case $ta,$out in
+			box,*TEEC_OpenSession*) refused=1 ;;
+			esac
 			[ $rc -eq 2 ] && [ $tries -gt 0 ] || break
 			tries=$((tries - 1))
 			if [ -w "$boot_complete" ] && [ -z "$reported" ]; then
@@ -111,4 +141,9 @@ for firmware in $firmwares; do
 	done
 done
 log "the TEE refused the decoder firmware, it stays local"
+if [ -n "$refused" ]; then
+	storage=memory
+	[ "$supplicant" = /usr/sbin/tee-supplicant ] && storage=emmc
+	echo "$storage" > "$remembered" && log "next start with the protected storage in: $storage"
+fi
 exit 0
