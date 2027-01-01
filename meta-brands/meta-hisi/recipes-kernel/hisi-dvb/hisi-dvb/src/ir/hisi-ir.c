@@ -112,6 +112,9 @@ static int __init ir_init(void)
 	ir->rc->priv = ir;
 	result = rc_register_device(ir->rc);
 	if (result) goto free_rc;
+	/* rc-core waits 500 ms and repeats every 125 ms, too slow to scroll in a menu. */
+	ir->rc->input_dev->rep[REP_DELAY] = 300;
+	ir->rc->input_dev->rep[REP_PERIOD] = 70;
 	setup_timer(&ir->repeat_timer, repeat_timeout, (unsigned long)ir);
 	ir->released = true;
 	writel(1, ir->registers);
