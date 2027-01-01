@@ -1,0 +1,152 @@
+From 7e772ccc6e63ce7627b29b6d2827d5545bf69922 Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 1 Jan 2027 12:30:59 +0000
+Subject: [PATCH 52/52] media: cxd2841er: LNB voltage of the GTMedia GTS
+
+The GTS received the channels of one polarisation only: the LNB voltage
+was accepted but not switched and stayed at 18 V.
+
+The LNB supply hangs on two GPIOs of the CXD2856ER: GPIO0 switches it
+on, GPIO1 selects 18 V (high) or 13 V (low). That is how the CoreELEC
+driver for the GTMedia GTC does it, the sister of the GTS with the same
+demodulator and satellite tuner and an INN8186 as LNB supply. The
+registers are those of the cxd2878 driver: 0xa3 + n selects the function
+of pin n, 0x82 opens or closes the output, 0xa2 is the level, all on
+SLV-X bank 0.
+
+A flag of the board turns it on (CXD2841ER_LNB_GPIO), other boards with
+this chip keep their own set_voltage.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/dvb-frontends/cxd2841er.c       | 49 +++++++++++++++++++
+ drivers/media/dvb-frontends/cxd2841er.h       |  1 +
+ .../platform/amlogic/meson-demux/aml_dvb.c    | 15 ++----
+ 3 files changed, 53 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/media/dvb-frontends/cxd2841er.c b/drivers/media/dvb-frontends/cxd2841er.c
+index ab35df12a..e50e91824 100644
+--- a/drivers/media/dvb-frontends/cxd2841er.c
++++ b/drivers/media/dvb-frontends/cxd2841er.c
+@@ -455,6 +455,52 @@ static int cxd2856er_shutdown_to_sleep_s(struct cxd2841er_priv *priv)
+ 	return 0;
+ }
+ 
++/* drive a GPIO of the CXD2856ER, registers as in the cxd2878 driver */
++static int cxd2856er_set_gpio(struct cxd2841er_priv *priv, u8 gpio, bool high)
++{
++	u8 mask = 1 << gpio;
++	int ret;
++
++	ret = cxd2841er_write_reg(priv, I2C_SLVX, 0x00, 0x00);
++	/* the pin is a GPIO */
++	if (!ret)
++		ret = cxd2841er_set_reg_bits(priv, I2C_SLVX, 0xa3 + gpio,
++					     0x00, 0x0f);
++	/* output */
++	if (!ret)
++		ret = cxd2841er_set_reg_bits(priv, I2C_SLVX, 0x82, 0x00, mask);
++	/* level */
++	if (!ret)
++		ret = cxd2841er_set_reg_bits(priv, I2C_SLVX, 0xa2,
++					     high ? mask : 0x00, mask);
++	return ret;
++}
++
++/*
++ * CXD2841ER_LNB_GPIO: the LNB supply (INN8186) hangs on the demodulator,
++ * GPIO0 switches it on, GPIO1 selects 18 V (high) or 13 V (low).
++ */
++static int cxd2856er_set_voltage(struct dvb_frontend *fe,
++				 enum fe_sec_voltage voltage)
++{
++	struct cxd2841er_priv *priv = fe->demodulator_priv;
++	int ret;
++
++	dev_dbg(&priv->i2c->dev, "%s(): %d\n", __func__, voltage);
++	switch (voltage) {
++	case SEC_VOLTAGE_13:
++	case SEC_VOLTAGE_18:
++		ret = cxd2856er_set_gpio(priv, 1, voltage == SEC_VOLTAGE_18);
++		if (!ret)
++			ret = cxd2856er_set_gpio(priv, 0, true);
++		return ret;
++	case SEC_VOLTAGE_OFF:
++		return cxd2856er_set_gpio(priv, 0, false);
++	default:
++		return -EINVAL;
++	}
++}
++
+ static void cxd2856er_set_ts_clock_mode(struct cxd2841er_priv *priv)
+ {
+ 	bool serial = priv->flags & CXD2841ER_TS_SERIAL;
+@@ -4086,6 +4132,9 @@ static struct dvb_frontend *cxd2841er_attach(struct cxd2841er_config *cfg,
+ 				"Sony CXD2856ER DVB-S/S2 demodulator",
+ 				sizeof(priv->frontend.ops.info.name));
+ 			priv->frontend.ops.info.caps |= FE_CAN_2G_MODULATION;
++			if (priv->flags & CXD2841ER_LNB_GPIO)
++				priv->frontend.ops.set_voltage =
++					cxd2856er_set_voltage;
+ 			/* the tuner answers behind a running demodulator only */
+ 			if (cxd2856er_shutdown_to_sleep_s(priv)) {
+ 				priv->frontend.demodulator_priv = NULL;
+diff --git a/drivers/media/dvb-frontends/cxd2841er.h b/drivers/media/dvb-frontends/cxd2841er.h
+index eb5467f58..361b0223d 100644
+--- a/drivers/media/dvb-frontends/cxd2841er.h
++++ b/drivers/media/dvb-frontends/cxd2841er.h
+@@ -23,6 +23,7 @@
+ #define CXD2841ER_NO_WAIT_LOCK	32	/* bit 5 */
+ #define CXD2841ER_NO_AGCNEG	64	/* bit 6 */
+ #define CXD2841ER_TSBITS	128	/* bit 7 */
++#define CXD2841ER_LNB_GPIO	256	/* bit 8: CXD2856ER, LNB supply on GPIO0/1 */
+ 
+ enum cxd2841er_xtal {
+ 	SONY_XTAL_20500, /* 20.5 MHz */
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+index ea96c3251..aa72a5846 100644
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -2896,12 +2896,13 @@ static struct dvb_frontend *kii_pro_attach_nim(struct device *dev,
+  * I2C repeater; the LNB takes its power from power-ctrl. The chip reports
+  * ID 0x90, a CXD2856ER: cxd2841er drives its satellite part. The vendor
+  * device tree does not name the tuner address: the AV201x ones are tried.
+- * How the box selects 13 or 18 V is not known yet.
++ * 13 or 18 V come from two GPIOs of the demodulator, as on the GTMedia GTC,
++ * GTMedia GTC (not confirmed on a GTS yet).
+  */
+ static struct cxd2841er_config cxd2841cfg_gts = {
+ 	.i2c_addr = 0xd8,
+ 	.xtal = SONY_XTAL_20500,
+-	.flags = CXD2841ER_USE_GATECTRL,
++	.flags = CXD2841ER_USE_GATECTRL | CXD2841ER_LNB_GPIO,
+ };
+ 
+ static struct av201x_config av2018cfg_gts = {
+@@ -2909,14 +2910,6 @@ static struct av201x_config av2018cfg_gts = {
+ 	.xtal_freq = 27000,
+ };
+ 
+-static int gts_set_voltage(struct dvb_frontend *fe,
+-			   enum fe_sec_voltage voltage)
+-{
+-	dev_dbg(fe->dvb->device, "GTS: LNB voltage %d (not switched)\n",
+-		voltage);
+-	return 0;
+-}
+-
+ /* whether a chip answers at addr, behind the repeater of the demod */
+ static bool aml_dvb_probe_behind_gate(struct dvb_frontend *fe,
+ 				      struct i2c_adapter *i2c, u8 addr)
+@@ -2954,8 +2947,6 @@ static struct dvb_frontend *gtmedia_attach_gts(struct device *dev,
+ 		av2018cfg_gts.i2c_address = tuner_addr[i];
+ 		if (!dvb_attach(av201x_attach, fe, &av2018cfg_gts, i2c))
+ 			break;
+-		if (!fe->ops.set_voltage)
+-			fe->ops.set_voltage = gts_set_voltage;
+ 		dev_info(dev, "GTS frontend: %s + av2018 at 0x%02x\n",
+ 			 fe->ops.info.name, tuner_addr[i]);
+ 		return fe;
+-- 
+2.43.0
+
