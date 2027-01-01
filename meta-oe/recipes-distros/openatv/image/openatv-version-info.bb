@@ -14,6 +14,7 @@ deltask compile
 
 PV = "${IMAGE_VERSION}"
 PR = "${BUILD_VERSION}"
+BUILD_VERSION[vardepsexclude] += "DATE"
 PACKAGE_ARCH = "${MACHINEBUILD}"
 
 SSTATE_SKIP_CREATION = True

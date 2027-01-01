@@ -21,6 +21,7 @@ PACKAGE_ARCH = "${MACHINEBUILD}"
 PV = "${IMAGE_VERSION}"
 PR = "${@bb.utils.contains_any("DISTRO_NAME", "openvix openbh", "${IMAGE_BUILD}", "r${DATE}-${MACHINEBUILD}", d)}"
 PR[vardepsexclude] = "DATE"
+BUILD_VERSION[vardepsexclude] += "DATE"
 
 PACKAGES = "${PN}"
 
@@ -239,7 +240,12 @@ do_install() {
     printf "checksum=%s\n" $(md5sum "${D}${INFOFILE}" | awk '{print $1}') >> ${D}${INFOFILE}
 }
 
-do_install[vardepsexclude] += " DATE DATETIME IMAGE_BUILD MACHINEBUILD"
+# PREFERRED_VERSION_upx-native is a lazy expression with a :mipsarch override.
+# Its expansion depends on the parse context (raw expression versus the resolved
+# version), which flips do_install's signature and triggers taskhash mismatches
+# at task write time. Exclude UPX_VER so that subtree is not hashed; the upx
+# version is informational only and not used to build anything here.
+do_install[vardepsexclude] += " DATE DATETIME IMAGE_BUILD MACHINEBUILD UPX_VER"
 
 FILES:${PN}:append = " /usr"
 
