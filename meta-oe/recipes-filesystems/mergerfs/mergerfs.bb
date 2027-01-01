@@ -26,6 +26,8 @@ do_compile () {
     export ACLOCAL_FLAGS="--system-acdir=${ACLOCALDIR}/ ${ACLOCALEXTRAPATH}"
 
     sed -i -e "s:/usr/include:${STAGING_INCDIR}:g" ${S}/Makefile
+    # keep the flags from the environment (prefix maps, tune flags)
+    sed -i -e 's|^CFLAGS *= |CFLAGS += |' ${S}/Makefile
     cd ${S}/libfuse
     autoreconf -f -i
     autoconf

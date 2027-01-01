@@ -36,6 +36,15 @@ SRC_URI = "git://github.com/oe-alliance/${MODULE}.git;protocol=https;branch=${BR
 
 # Just a quick hack to "compile" it
 do_compile() {
+	# cheetah encodes the generated modules as ASCII unless the template
+	# declares the encoding, but some templates contain UTF-8 characters
+	${PYTHON} - ${S}/plugin <<'EOF'
+import pathlib, sys
+for tmpl in pathlib.Path(sys.argv[1]).rglob('*.tmpl'):
+    data = tmpl.read_bytes()
+    if any(b > 127 for b in data):
+        tmpl.write_bytes(b'#encoding utf-8\n' + data)
+EOF
 	cheetah-compile -R --nobackup ${S}/plugin
 }
 
@@ -44,6 +53,8 @@ do_install:append() {
 	install -d ${D}${PLUGINPATH}
 	cp -r ${S}/plugin/* ${D}${PLUGINPATH}
 	chmod a+rX ${D}${PLUGINPATH}
+	# drop the build path cheetah embeds in the generated sources
+	find ${D}${PLUGINPATH} -name "*.py" -exec sed -i '/^__CHEETAH_src__ = /d' {} +
 }
 
 require conf/python/python3-compileall.inc

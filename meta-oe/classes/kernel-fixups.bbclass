@@ -5,6 +5,9 @@
 # Shared patches across kernel versions may apply with offset — suppress fuzz warnings
 WARN_QA:remove = "patch-fuzz"
 
+# STB kernels intentionally install the kernel image and helpers to /tmp (KERNEL_IMAGEDEST = "tmp")
+INSANE_SKIP:append = " empty-dirs"
+
 do_patch[postfuncs] += "kernel_fixups_apply"
 
 kernel_fixups_apply() {

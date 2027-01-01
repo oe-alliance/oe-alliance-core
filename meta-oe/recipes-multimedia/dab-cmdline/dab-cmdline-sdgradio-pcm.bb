@@ -30,3 +30,7 @@ do_configure:prepend() {
 do_install:append() {
     mv ${D}/usr/bin/dab-rtlsdr-sdgradio ${D}/usr/bin/dab-rtlsdr-sdgradio-pcm
 }
+
+# sources reference files outside ${S}, map the whole checkout for reproducible debug paths
+CFLAGS:append = " -ffile-prefix-map=${UNPACKDIR}=${TARGET_DBGSRC_DIR}"
+CXXFLAGS:append = " -ffile-prefix-map=${UNPACKDIR}=${TARGET_DBGSRC_DIR}"

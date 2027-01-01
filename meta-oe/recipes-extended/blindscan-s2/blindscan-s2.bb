@@ -21,6 +21,9 @@ PKGV = "1+git${GITPKGV}"
 # r1: carrier candidates from the M88RS6060 FFT spectrum (0002, 0003)
 PR:gtmedia-combo = "r1"
 
+# the Makefile hardcodes CFLG=-O -g -W, use the OE flags instead
+EXTRA_OEMAKE += "CFLG='${CFLAGS} ${LDFLAGS}'"
+
 do_install () {
 	install -d ${D}/${bindir}
 	install -m 755 ${S}/blindscan-s2 ${D}/${bindir}

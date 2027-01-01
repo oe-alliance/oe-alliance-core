@@ -52,6 +52,7 @@ RDEPENDS:${PN}:append = "${@bb.utils.contains('MACHINE_FEATURES', 'retrogaming-b
 do_compile:append() {
     if ${@bb.utils.contains('MACHINE_FEATURES', 'retrogaming-hisi4k', 'true', 'false', d)}; then
         ${CC} ${CFLAGS} ${CPPFLAGS} ${LDFLAGS} \
+            -ffile-prefix-map=${UNPACKDIR}=${TARGET_DBGSRC_DIR} \
             ${UNPACKDIR}/openatv-retrogaming-hisi-display.c -ldl \
             -o ${B}/openatv-retrogaming-hisi-display
     fi

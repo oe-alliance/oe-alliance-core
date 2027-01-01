@@ -64,6 +64,8 @@ DEPENDS = "m4-native libatomic-ops libsndfile1 libtool"
 # optional
 DEPENDS += "udev alsa-lib glib-2.0"
 DEPENDS += "speexdsp libxml-parser-perl-native libcap"
+# client libraries for the daemon build (-Dclient=false)
+DEPENDS += "libpulse"
 
 inherit bash-completion meson pkgconfig useradd gettext perlnative systemd manpages gsettings
 
@@ -114,6 +116,12 @@ EXTRA_OEMESON += "-Dfftw=disabled"
 # hassle to add the license to OE-Core's set of licenses. The canceller isn't
 # very good anyway, better alternatives exist (such as the webrtc canceller).
 EXTRA_OEMESON += "-Dadrian-aec=false"
+
+# The client libraries (libpulse, libpulse-simple, libpulse-mainloop-glib) and
+# client tools are built by the libpulse recipe in meta-oe.
+EXTRA_OEMESON += "-Dclient=false"
+# libpulsecommon is only shipped in the sysroot's private pulseaudio dir
+LDFLAGS += "-L${STAGING_LIBDIR}/pulseaudio"
 
 PACKAGECONFIG ??= "${@bb.utils.contains('DISTRO_FEATURES', 'bluetooth', 'bluez5', '', d)} \
                    ${@bb.utils.contains('DISTRO_FEATURES', 'zeroconf', 'avahi', '', d)} \
@@ -167,13 +175,8 @@ USERADD_PARAM:pulseaudio-server = "--system --home /var/run/pulse \
                               --groups audio,pulse --gid pulse pulse"
 
 PACKAGES =+ "\
-             libpulse \
-             libpulse-mainloop-glib \
-             libpulse-simple \
              libpulsecommon \
              libpulsecore \
-             ${PN}-pactl \
-             ${PN}-pa-info \
              ${PN}-server \
              ${PN}-misc \
              "
@@ -192,17 +195,8 @@ PACKAGES_DYNAMIC += "^pulseaudio-lib-.* ^pulseaudio-module-.*"
 FILES:libpulsecore = "${libdir}/pulseaudio/libpulsecore*.so"
 FILES:libpulsecommon = "${libdir}/pulseaudio/libpulsecommon*.so"
 
-# client.conf configures the behaviour of libpulse, so it belongs in the same
-# package.
-FILES:libpulse = "${libdir}/libpulse.so.* ${sysconfdir}/pulse/client.conf"
-
-FILES:libpulse-simple = "${libdir}/libpulse-simple.so.*"
-FILES:libpulse-mainloop-glib = "${libdir}/libpulse-mainloop-glib.so.*"
-
 FILES:${PN}-dev += "${datadir}/vala"
 FILES:${PN}-bin += "${sysconfdir}/default/volatiles/04_pulse"
-FILES:${PN}-pactl = "${bindir}/pactl"
-FILES:${PN}-pa-info = "${bindir}/pa-info"
 FILES:${PN}-server = "${bindir}/pulseaudio ${bindir}/start-* ${sysconfdir} */udev/rules.d/*.rules */*/udev/rules.d/*.rules ${systemd_user_unitdir}/*"
 FILES:${PN}-server += "${datadir}/dbus-1/system.d/pulseaudio-system.conf"
 
@@ -214,8 +208,6 @@ FILES:${PN}-misc = "${bindir}/* ${libdir}/pulseaudio/libpulsedsp.so"
 # Allow the pulseaudio package to be created empty as a placeholder (-dbg and -dev depend on it)
 FILES:${PN} = ""
 ALLOW_EMPTY:${PN} = "1"
-
-CONFFILES:libpulse = "${sysconfdir}/pulse/client.conf"
 
 CONFFILES:pulseaudio-server = "\
   ${sysconfdir}/pulse/default.pa \
@@ -237,13 +229,7 @@ python populate_packages:prepend() {
 
 # pa-info is a bash script that collects information about the audio setup.
 # It's primarily useful for attaching an information dump when reporting bugs.
-RDEPENDS:${PN}-pa-info = "\
-                          alsa-utils-amixer \
-                          alsa-utils-aplay \
-                          alsa-utils-alsa-info \
-                          bash \
-                          ${PN}-server \
-                          "
+# It is shipped in libpulse-utils, see the libpulse recipe in meta-oe.
 
 RDEPENDS:pulseaudio-server = " \
     pulseaudio-module-filter-apply \

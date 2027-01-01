@@ -22,7 +22,7 @@ S = "${UNPACKDIR}/openssl-${PV}"
 
 #AR_append = " r"
 CFLAG = "${@oe.utils.conditional('SITEINFO_ENDIANNESS', 'le', '-DL_ENDIAN', '-DB_ENDIAN', d)} \
-    -DTERMIOS ${FULL_OPTIMIZATION} -Wall"
+    -DTERMIOS ${FULL_OPTIMIZATION} -Wall ${DEBUG_PREFIX_MAP}"
 
 # Avoid binaries being marked as requiring an executable stack (which causes 
 # issues with SELinux on the host)
@@ -133,6 +133,11 @@ do_configure () {
                 useprefix=/
         fi        
 	perl ./Configure ${EXTRA_OECONF} shared --prefix=$useprefix --openssldir=${libdir}/ssl --libdir=`basename ${libdir}` $target
+}
+
+do_compile:prepend () {
+	# do not embed the compiler flags (and with them build paths) into libcrypto
+	sed -i 's|#define CFLAGS "$(CC) $(CFLAG)"|#define CFLAGS "compiler: see bitbake logs"|' ${S}/crypto/Makefile
 }
 
 do_compile () {

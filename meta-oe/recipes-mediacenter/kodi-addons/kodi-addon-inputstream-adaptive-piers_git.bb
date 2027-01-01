@@ -29,6 +29,11 @@ SRC_URI = "git://github.com/xbmc/inputstream.adaptive.git;protocol=https;branch=
 EXTRA_OECMAKE += "-DENABLE_INTERNAL_BENTO4=ON \
     -DBENTO4_SOURCE_DIR=${UNPACKDIR}/bento4-source"
 
+# Bento4 is built as an ExternalProject from a pre-fetched checkout outside ${S},
+# so map its source path as well to keep TMPDIR out of the debug info.
+CFLAGS:append = " -ffile-prefix-map=${UNPACKDIR}/bento4-source=${TARGET_DBGSRC_DIR}"
+CXXFLAGS:append = " -ffile-prefix-map=${UNPACKDIR}/bento4-source=${TARGET_DBGSRC_DIR}"
+
 KODIADDONNAME = "inputstream.adaptive"
 
 INSANE_SKIP:${PN} = "libdir dev-so"

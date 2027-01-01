@@ -25,3 +25,7 @@ inherit cmake pkgconfig
 do_configure:prepend() {
     sed -i -e 's:librtlsdr.so:librtlsdr.so.2:g' ${S}/../devices/rtlsdr-handler/rtlsdr-handler.cpp
 }
+
+# sources reference files outside ${S}, map the whole checkout for reproducible debug paths
+CFLAGS:append = " -ffile-prefix-map=${UNPACKDIR}=${TARGET_DBGSRC_DIR}"
+CXXFLAGS:append = " -ffile-prefix-map=${UNPACKDIR}=${TARGET_DBGSRC_DIR}"

@@ -1,0 +1,17 @@
+Upstream-Status: Pending
+
+diff --git a/src/utils/padsp.c b/src/utils/padsp.c
+index 9d1cb5c..af1d60d 100644
+--- a/src/utils/padsp.c
++++ b/src/utils/padsp.c
+@@ -26,6 +26,10 @@
+ #undef _FILE_OFFSET_BITS
+ #endif
+ 
++#ifdef _TIME_BITS
++#undef _TIME_BITS
++#endif
++
+ #ifndef _LARGEFILE64_SOURCE
+ #define _LARGEFILE64_SOURCE 1
+ #endif

@@ -33,7 +33,7 @@ do_configure:prepend() {
 
 do_compile() {
     cd ${UNPACKDIR}/${GO_SRCURI_DESTSUFFIX}
-    ${GO} build -trimpath -ldflags="-s -w" -mod=vendor -o ${B}/dnscrypt-proxy ./dnscrypt-proxy
+    ${GO} build -trimpath -mod=vendor -o ${B}/dnscrypt-proxy ./dnscrypt-proxy
 }
 
 

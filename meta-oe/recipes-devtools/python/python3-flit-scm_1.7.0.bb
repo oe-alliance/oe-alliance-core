@@ -11,6 +11,8 @@ PYPI_PACKAGE = "flit_scm"
 
 inherit pypi python_setuptools_build_meta
 
+SRC_URI += "file://relax-flit-core-version.patch"
+
 SRC_URI[sha256sum] = "961bd6fb24f31bba75333c234145fff88e6de0a90fc0f7e5e7c79deca69f6bb2"
 
 BBCLASSEXTEND = "native nativesdk"
