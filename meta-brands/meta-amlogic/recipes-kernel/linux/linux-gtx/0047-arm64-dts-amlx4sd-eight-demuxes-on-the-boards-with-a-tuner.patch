@@ -1,0 +1,45 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 1 Jan 2027 12:00:00 +0100
+Subject: [PATCH] arm64: dts: amlx4sd: eight demuxes on the boards with a tuner
+
+The driver makes three demuxes if the device tree does not say how many. That is
+short for live TV with a recording, a second picture and the EPG. Take eight, one for
+each memory input.
+
+S905X5M with GX1137: also switch the copying of the tuner stream through memory off
+(ts_clone). The satellite boxes of this type that are known to work run without it.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+Upstream-Status: Inappropriate [board files of this layer]
+---
+--- a/arch/arm64/boot/dts/amlogic/sc2_s905x4_mecool_kt1_amlx4sd.dts
++++ b/arch/arm64/boot/dts/amlogic/sc2_s905x4_mecool_kt1_amlx4sd.dts
+@@ -10,6 +10,7 @@
+ 
+ 	/* amlx4sd.dtsi takes the input away for boxes without a tuner */
+ 	dvb-demux {
++		dmxdev_num = <8>;
+ 		ts1 = "parallel";
+ 		pinctrl-names = "p_ts1";
+ 		pinctrl-0 = <&dvb_p_ts1_pins>;
+--- a/arch/arm64/boot/dts/amlogic/sc2_s905x4_mecool_kt1_s2x_amlx4sd.dts
++++ b/arch/arm64/boot/dts/amlogic/sc2_s905x4_mecool_kt1_s2x_amlx4sd.dts
+@@ -10,6 +10,7 @@
+ 
+ 	/* amlx4sd.dtsi takes the input away for boxes without a tuner */
+ 	dvb-demux {
++		dmxdev_num = <8>;
+ 		ts1 = "parallel";
+ 		pinctrl-names = "p_ts1";
+ 		pinctrl-0 = <&dvb_p_ts1_pins>;
+--- a/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_gx1137_amlx4sd.dts
++++ b/arch/arm64/boot/dts/amlogic/s7d_s905x5m_4g_gx1137_amlx4sd.dts
+@@ -34,6 +34,8 @@
+ 
+ 	/* TS input A, serial (amlx4sd.dtsi takes the inputs away for boxes without a tuner) */
+ 	dvb-demux {
++		dmxdev_num = <8>;
++		ts_clone = <0>;
+ 		ts0_sid = <0x10>;
+ 		ts0 = "serial-4wire";
+ 		ts0_control = <0>;

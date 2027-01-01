@@ -1,0 +1,60 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 1 Jan 2027 12:00:00 +0100
+Subject: [PATCH] media: sc2 demux: start on the tuner
+
+dmx_init() connects every demux to its memory frontend. Since the demux takes the
+data written to the dvr device, connecting that frontend also switches the input, so
+each demux sat on its memory input from the start, and dvb_dvr_release() went back
+to the same place after every recording played. An internal tuner locked, but not one
+packet reached a filter and the channel scan found nothing. USB and network tuners
+have a demux of their own and did not show it.
+
+Give each demux a hardware frontend and start on that one if the board has a TS
+input. Boards without one start on memory as before.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+Upstream-Status: Inappropriate [vendor driver]
+---
+--- a/common_drivers/drivers/dvb/demux/aml_dmx.c
++++ b/common_drivers/drivers/dvb/demux/aml_dmx.c
+@@ -2995,6 +2995,7 @@
+ 
+ int dmx_init(struct aml_dmx *pdmx, struct dvb_adapter *dvb_adapter)
+ {
++	struct dmx_frontend *start;
+ 	int ret;
+ 	int i = 0;
+ 
+@@ -3065,7 +3066,21 @@
+ 		dprint("dvb_dmxdev_init add frontend: error %d\n", ret);
+ 		return -1;
+ 	}
+-	pdmx->dmx_ext.dmx.connect_frontend(&pdmx->dmx_ext.dmx, &pdmx->mem_fe);
++	pdmx->hw_fe.source = DMX_FRONTEND_0;
++	ret = pdmx->dmx_ext.dmx.add_frontend(&pdmx->dmx_ext.dmx, &pdmx->hw_fe);
++	if (ret < 0) {
++		dprint("dvb_dmxdev_init add frontend: error %d\n", ret);
++		return -1;
++	}
++	/*
++	 * Connecting mem_fe puts the demux on its memory input (_dmx_use_memory), which
++	 * is meant for a writer on the dvr device. A box with a tuner starts on the tuner,
++	 * and dvb_dvr_release returns to it. Without a TS input only memory is left; ask for
++	 * the mode, the SC2 boards without a tuner keep the ts1_sid of the common part.
++	 */
++	start = aml_get_dvb_device()->ts[pdmx->ts_index].mode != AM_TS_DISABLE ?
++		&pdmx->hw_fe : &pdmx->mem_fe;
++	ret = pdmx->dmx_ext.dmx.connect_frontend(&pdmx->dmx_ext.dmx, start);
+ 	if (ret < 0) {
+ 		dprint("dvb_dmxdev_init connect frontend: error %d\n", ret);
+ 		return -1;
+--- a/common_drivers/drivers/dvb/demux/aml_dmx.h
++++ b/common_drivers/drivers/dvb/demux/aml_dmx.h
+@@ -117,6 +117,7 @@
+ #define EACH_DMX_MAX_PCR_NUM		4
+ 	u16 pcr_index[EACH_DMX_MAX_PCR_NUM];
+ 	struct dmx_frontend mem_fe;
++	struct dmx_frontend hw_fe;
+ 
+ 	int buf_warning_level;	//percent, used/total, default is 60
+ 
