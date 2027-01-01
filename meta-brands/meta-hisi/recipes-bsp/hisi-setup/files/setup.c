@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * AB-COM Two: Enigma2 next to Android, without a serial cable and without HiTool. Runs as update-binary of update.zip
- * in the Android recovery and shows a window on the TV with the screens of OpenRecoveryManager, like the boot menu.
+ * Enigma2 next to Android, without a serial cable and without HiTool. Runs as update-binary of update.zip in the
+ * Android recovery and shows a window on the TV with the screens of OpenRecoveryManager, like the boot menu.
  *
- * The only key is the button at the receiver, GPIO 45: short for the next entry, long to choose. It is only read.
- * SELinux of the recovery stays on, it does not let us read the remote control.
+ * The only key is the button at the receiver: short for the next entry, long to choose. It is only read. SELinux of the
+ * recovery stays on, it does not let us read the remote control. Receivers without a button have AUTOMATIC packages:
+ * they show what they will do and start it after START_SECONDS. Switching the receiver off until then changes nothing.
+ * With BACK the package goes back to Android instead, and it has no images in it.
  *
  * Three processes: the recovery, which is stopped because it would draw over the window, the guardian, which reads
  * the button and lets the recovery go on whatever happens, and the window.
@@ -29,10 +31,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "setup-board.h"
 #include "setup-disk.h"
 #include "ui.h"
 
-#define BUTTON_GPIO 45
 #define GPIO_GET_DIRECTION _IOWR(0x58, 0x7, uint32_t)	/* HI_ID_GPIO, the same in SDK and Android kernel */
 #define GPIO_READ_BIT _IOWR(0x58, 0xa, uint32_t)
 #define LONG_MS 1000
@@ -42,11 +44,15 @@
 #ifndef IDLE_SECONDS
 #define IDLE_SECONDS 300
 #endif
-#define OWN_MOUNT "/tmp/abcom-usb"
+#ifndef START_SECONDS
+#define START_SECONDS 30
+#endif
+#define RESULT_SECONDS 20
+#define OWN_MOUNT "/tmp/" FILES "usb"
 #ifdef DRY_RUN
-#define REPORT "abcom-test.txt"
+#define REPORT FILES "test.txt"
 #else
-#define REPORT "abcom-setup.txt"
+#define REPORT FILES "setup.txt"
 #endif
 #define KEYS "SHORT: Next   LONG: Choose\t"
 #define BUTTON_HINT "Button at the receiver, long is one second"
@@ -81,6 +87,11 @@ void note(const char *format, ...)
 
 /* The button */
 
+#ifdef AUTOMATIC
+static int button_down(void) { return 0; }
+static void button_open(void) {}
+static char button_press(void) { return 0; }
+#else
 static int button = -1;
 
 /* 1 pressed, 0 released, -1 not readable */
@@ -145,6 +156,7 @@ static char button_press(void)
 	}
 	return 0;
 }
+#endif
 
 /* The loader takes a pressed button for a wish to start the recovery. Without a stick that would erase Android. */
 static void button_wait_released(void)
@@ -167,6 +179,7 @@ static void show_alive(void)
 	(void)!write(alive, ".", 1);
 }
 
+#ifndef AUTOMATIC
 /* 's', 'l' or 0 after the time */
 static char wait_press(int timeout_ms)
 {
@@ -211,6 +224,7 @@ static int ask(const char *title, const char *card_title, const char *card, int 
 			return press == 'l';
 	}
 }
+#endif
 
 enum action { A_INSTALL, A_UPDATE, A_AGAIN, A_SAVE, A_ANDROID, A_RESTART };
 
@@ -233,11 +247,6 @@ static const struct {
 	[A_RESTART] = {"Restart", UI_ICON_RESTART, "Restart", "Leaves everything as it is."},
 };
 
-static int newer_installed(const struct part *part)
-{
-	return *part->installed >= '0' && *part->installed <= '9' && version_compare(part->installed, part->offered) > 0;
-}
-
 /* What "Back to Android" does when there are slots with Enigma2 in the internal memory */
 static const char slots_lost[] = "All slots with Enigma2 in the internal memory are lost. This cannot be undone. To keep one, "
 	"cancel and save it with the recovery in the menu.\n"
@@ -252,8 +261,13 @@ static const char *action_text(enum action action)
 static int offers(enum action list[6])
 {
 	const struct part *kernel = &box.parts[PART_KERNEL], *recovery = &box.parts[PART_RECOVERY];
-	int count = 0, current = box.boot == BOOT_MENU && (kernel->same || newer_installed(kernel)) &&
+	int count = 0, current = box.boot == BOOT_MENU && !box.off && (kernel->same || newer_installed(kernel)) &&
 		(recovery->same || newer_installed(recovery));
+#ifdef BACK
+	current = box.boot == BOOT_ANDROID && !box.slots;
+	list[0] = current || *box.problem ? A_RESTART : A_ANDROID;
+	return 1;
+#endif
 	if (*box.problem) {
 		list[count++] = A_RESTART;
 		list[count++] = A_SAVE;
@@ -277,6 +291,10 @@ static void part_row(char *text, size_t size, char *mark, const char *name, cons
 {
 	const char *state = "up to date";
 	*mark = 0;
+#ifdef BACK
+	snprintf(text, size, "%s\t%s\t-\tstays, but is not used", name, *part->installed ? part->installed : "-");
+	return;
+#endif
 	if (!part->same) {
 		*mark = 1;
 		if (!*part->installed)
@@ -292,8 +310,14 @@ static void part_row(char *text, size_t size, char *mark, const char *name, cons
 
 static void show_menu(const enum action *list, int count, int selected, int seconds)
 {
+#ifdef AUTOMATIC
+	const int by_itself = 1;
+#else
+	const int by_itself = 0;
+#endif
 	static const char *const starts[] = {"unknown", "Android", "Linux, no menu", "Menu"};
 	static const char *const states[] = {"not set up", "not set up", "not complete", "up to date"};
+	const char *start = box.off ? "Android" : starts[box.boot], *state = box.off ? "switched off" : states[box.boot];
 	const char *names[6], *icons[6], *rows[4];
 	char texts[4][160], marks[4] = {0}, keys[160], body[700];
 	enum action action = list[selected];
@@ -305,21 +329,33 @@ static void show_menu(const enum action *list, int count, int selected, int seco
 	if (*box.problem && action == A_RESTART) {
 		title = "Nothing can be installed here";
 		snprintf(body, sizeof(body), "%s\nNothing was changed. %s", box.problem,
-			button_down() < 0 ? "The receiver restarts by itself." : "Choose this entry to restart.");
+			button_down() < 0 || by_itself ? "The receiver restarts by itself." : "Choose this entry to restart.");
 		text = body;
 	} else if (action == A_RESTART && !selected) {
 		title = "Everything is up to date";
-		text = "There is nothing to do. Choose this entry to restart.";
+		text = by_itself ? "There is nothing to do. The receiver restarts by itself." :
+			"There is nothing to do. Choose this entry to restart.";
 	}
-	snprintf(texts[0], sizeof(texts[0]), "Start\t%s\tMenu\t%s", starts[box.boot], states[box.boot]);
-	marks[0] = box.boot != BOOT_MENU;
+#ifdef BACK
+	snprintf(texts[0], sizeof(texts[0]), "Start\t%s\tAndroid\t%s", start, box.boot == BOOT_ANDROID ? "set up" : "to be changed");
+	marks[0] = box.boot != BOOT_ANDROID;
+	(void)state;
+#else
+	snprintf(texts[0], sizeof(texts[0]), "Start\t%s\tMenu\t%s", start, state);
+	marks[0] = box.boot != BOOT_MENU || box.off;
+#endif
 	part_row(texts[1], sizeof(texts[1]), &marks[1], "Kernel with menu", &box.parts[PART_KERNEL]);
 	part_row(texts[2], sizeof(texts[2]), &marks[2], "Recovery", &box.parts[PART_RECOVERY]);
 	snprintf(texts[3], sizeof(texts[3]), "Android start settings\t%s\t-\t%s", box.saved ? "saved" : "not saved",
 		box.saved || box.boot != BOOT_ANDROID ? "-" : "saved with the installation");
 	for (int i = 0; i < 4; i++)
 		rows[i] = texts[i];
+#ifdef AUTOMATIC
+	snprintf(keys, sizeof(keys), action == A_RESTART ? "Restarts in %d s" :
+		"Starts in %d s. To cancel, switch the receiver off now", seconds);
+#else
 	footer(keys, sizeof(keys), KEYS, seconds);
+#endif
 	ui_sidebar(&ui, names, icons, count, NULL);
 	ui_sidebar_select(&ui, selected, 1);
 	ui_menu_table(&ui, &(struct ui_menu){.title = title, .body = text, .header = "\tInstalled\tThis package\tState",
@@ -333,7 +369,7 @@ static void show_progress(const char *text, int percent)
 	static uint32_t last;
 	static int shown = -1;
 	show_alive();
-	if (percent == shown || (milliseconds() - last < 200 && percent < 100))
+	if (ui.fd < 0 || percent == shown || (milliseconds() - last < 200 && percent < 100))
 		return;
 	last = milliseconds();
 	shown = percent;
@@ -408,7 +444,7 @@ static int save_settings(char *name, size_t size)
 		char path[256];
 		int fd;
 		ssize_t got;
-		snprintf(name, size, i == 1 ? "abcom-start.img" : "abcom-start-%d.img", i);
+		snprintf(name, size, i == 1 ? FILES "start.img" : FILES "start-%d.img", i);
 		snprintf(path, sizeof(path), "%s/%s", directory, name);
 		fd = open(path, O_RDONLY | O_CLOEXEC);
 		if (fd < 0) {
@@ -454,11 +490,92 @@ static void save_report(void)
 	}
 	size = klogctl(3, kernel, sizeof(kernel));	/* read all, keeps the buffer */
 	if (size > 0)
-		file_save(directory, "abcom-kernel.log", kernel, (size_t)size, O_TRUNC);
-	save_copy(directory, "abcom-recovery.log", "/tmp/recovery.log");
+		file_save(directory, FILES "kernel.log", kernel, (size_t)size, O_TRUNC);
+	save_copy(directory, FILES "recovery.log", "/tmp/recovery.log");
 	sync();
 }
 
+#ifdef AUTOMATIC
+/* A page for some seconds */
+static void result_page(const char *title, int failed, const char *card, const char *body)
+{
+	note("Page: %s, %s\n", title, card);
+	for (int left = RESULT_SECONDS; left > 0; left--) {
+		char text[64];
+		snprintf(text, sizeof(text), "Restarts in %d s", left);
+		if (ui.fd >= 0)
+			ui_preview(&ui, &(struct ui_card_page){.title = title, .card_title = failed ? "ERROR" : "DONE", .card = card,
+				.warn = failed, .body = body, .footer = text});
+		show_alive();
+		sleep(1);
+	}
+}
+
+static void run_window(const char *package)
+{
+	enum action list[6], action;
+	const char *title;
+	char name[64];
+	int failed = 0, slots;
+	if (!ui_open(&ui)) {
+		note("Screen: %s\n", strerror(errno));
+		ui.fd = -1;	/* goes on without it, the package was started on purpose */
+	} else {
+		note("Screen: %s, %ux%u, %u bits, page at %u, %u bytes per line, %u bytes\n", ui.device, ui.var.xres,
+			ui.var.yres, ui.var.bits_per_pixel, ui.var.yoffset, ui.fix.line_length, ui.fix.smem_len);
+		ui_screen(&ui, "Enigma2 setup", "Checking the package and the receiver ...", "Please wait...");
+	}
+#ifndef BACK
+	failed = package_open(package);
+#else
+	(void)package;
+#endif
+	box_read();
+	if (failed && !*box.problem)
+		snprintf(box.problem, sizeof(box.problem), "%s", box_error);
+	offers(list);
+	action = list[0];
+	title = actions[action].title;
+	note("Menu: %s\n", actions[action].name);
+	stick();
+	for (int left = action == A_RESTART ? RESULT_SECONDS : START_SECONDS; left > 0; left--) {
+		if (ui.fd >= 0)
+			show_menu(list, 1, 0, left);
+		show_alive();
+		sleep(1);
+	}
+	if (action != A_RESTART) {
+		slots = box.slots;
+		progress_title = title;
+		note("Action: %s\n", title);
+		show_progress("", 0);
+		if (box.boot == BOOT_ANDROID)
+			save_settings(name, sizeof(name));	/* the copy in the eMMC is the important one */
+		failed = action == A_ANDROID ? box_android() : box_install(0, show_progress);
+		note("Action: %s\n", failed ? "failed" : "done");
+		stick();
+#ifdef DRY_RUN
+		(void)slots;
+		result_page(title, failed, failed ? box_error : "Nothing was written.", failed ? "" : "Window and package work.");
+#else
+		if (failed)
+			result_page(title, 1, box_error, "The receiver still starts Android or the system of before. Start the package again.");
+		else if (action == A_ANDROID)
+			result_page(title, 0, "Android starts again.", slots ? "Android has 1 GB for its data. To get all of the room "
+				"back, reset Android to its factory settings in its own settings." : "");
+		else
+			result_page(title, 0, "The receiver is ready for Enigma2.",
+				"Without Enigma2 the recovery starts. It sets up an SD card or the internal memory and installs an image.");
+#endif
+	}
+	save_report();
+	if (ui.fd < 0)
+		return;
+	ui_screen(&ui, "Restart", "The receiver restarts now.", "Please wait...");
+	usleep(1500000);
+	ui_close(&ui);
+}
+#else
 /* 1 to restart */
 static int run_action(enum action action)
 {
@@ -575,6 +692,7 @@ static void run_window(const char *package)
 	usleep(1500000);
 	ui_close(&ui);
 }
+#endif
 
 /* The recovery */
 

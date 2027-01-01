@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "setup-board.h"
 #include "setup-disk.h"
 
 #ifndef DISK_ONLY
@@ -37,7 +38,6 @@ extern const char *disk_file;
 #define DISK_PATH(partition) disk_file
 #define DISK_OFFSET(partition, place) (place)
 #endif
-#define MODEL "ro.product.model=AB IPBOX Two"
 #define ORDER_PATH "/dev/block/platform/soc/f9830000.himciv200.MMC/by-name/misc"
 #define ORDER "boot-recovery"
 #define ORDER_SIZE 2048		/* struct bootloader_message */
@@ -48,6 +48,7 @@ extern const char *disk_file;
 #define ENV_AT (1ll << 20)			/* partition bootargs */
 #define ENV_SIZE 0x10000
 #define SWITCH_AT (0x3C000ll * SECTOR)		/* partition exkernel */
+#define COPY_AT (SWITCH_AT + SECTOR)		/* with OWN_COPY */
 #define SAVED_AT (SWITCH_AT + (1 << 20))
 #define KERNEL_AT (0x807000ll * SECTOR)		/* partition exrootfs */
 #define KERNEL_LIMIT (0xC800 * SECTOR)		/* what bootcmd reads */
@@ -55,9 +56,7 @@ extern const char *disk_file;
 #define RECOVERY_LIMIT (136 << 20)
 #define UIMAGE 0x6000
 #define MAGIC "Hisilicon_ADVCA"
-#define ANDROID_ONCE "ABCOM: start Android once"	/* also in the initramfs, file emmc */
-#define INCOMPLETE "ABCOM: not complete"
-#define NAME "abcomtwo boot "
+#define INCOMPLETE SWITCH_MARK "not complete"
 
 #define TABLE "blkdevparts=mmcblk0:1M(fastboot),1M(bootargs),20M(recovery),2M(deviceinfo),8M(baseparam)," \
 	"8M(pqparam),20M(logo),20M(exlogo),40M(fastplay),8M(exkernel),32M(exloader),40M(kernel),20M(misc)," \
@@ -75,7 +74,7 @@ extern const char *disk_file;
 static const char *const commands[] = {
 	[BOOT_ANDROID] = TEE "mmc read 0 0x1FFBFC0 0x50000 0xC800; bootm 0x1FFBFC0",
 	[BOOT_SIMPLE] = TEE "mmc read 0 0x1FFBFC0 0x807000 0xC800;bootm 0x1FFBFC0",
-	[BOOT_MENU] = TEE "mmc read 0 0x1FFBFC0 0x807000 0xC800;mmc read 0 38F0000 807000 1;mmc read 0 1FFBFC0 3C000 1;"
+	[BOOT_MENU] = TEE "mmc read 0 0x1FFBFC0 0x807000 0xC800;" COPY_COMMAND ";mmc read 0 1FFBFC0 3C000 1;"
 		"mmc write 0 0x38F0000 0x3C000 1;bootm 0x1FFBFC0;mmc read 0 0x1FFBFC0 0x50000 0xC800;bootm 0x1FFBFC0",
 };
 /* The variables in front of bootcmd. The menu needs the place of the second group, copies of them go to the end. */
@@ -270,7 +269,7 @@ int cut_after = -1;	/* the test takes the power away after so many sectors */
 static int disk_put(long long at, const uint8_t *data, size_t size)
 {
 	static const struct { long long from, to; } ours[] = {
-		{ENV_AT, ENV_AT + 4 * SECTOR}, {SWITCH_AT, SWITCH_AT + SECTOR}, {SAVED_AT, SAVED_AT + ENV_SIZE},
+		{ENV_AT, ENV_AT + 4 * SECTOR}, {SWITCH_AT, SWITCH_AT + (1 + OWN_COPY) * SECTOR}, {SAVED_AT, SAVED_AT + ENV_SIZE},
 		{KERNEL_AT, KERNEL_AT + KERNEL_LIMIT}, {RECOVERY_AT, RECOVERY_AT + RECOVERY_LIMIT},
 	};
 	int allowed = 0;
@@ -599,10 +598,10 @@ static void kernel_version(char version[24], const uint8_t *data)
 	*version = 0;
 	if (memcmp(data, MAGIC, strlen(MAGIC)) || memcmp(data + 0x2000, "ANDROID!", 8) || get(data + UIMAGE, 4) != 0x56190527)
 		return;
-	if (strncmp(name, NAME, strlen(NAME)))
+	if (strncmp(name, KERNEL_NAME, strlen(KERNEL_NAME)))
 		strcpy(version, "old");
 	else
-		copy_version(version, name + strlen(NAME));
+		copy_version(version, name + strlen(KERNEL_NAME));
 }
 
 /* From the first sector, see hisi-recovery-image.bb. The size is that of the header and the file system. */
@@ -640,8 +639,8 @@ int package_open(const char *path)
 		free(zip);
 		return fail("The package cannot be read: %s", strerror(errno));
 	}
-	kernel->image = package_file(zip, done, "abcom-kernel.img", &kernel->size);
-	recovery->image = package_file(zip, done, "abcom-recovery.img", &recovery->size);
+	kernel->image = package_file(zip, done, FILES "kernel.img", &kernel->size);
+	recovery->image = package_file(zip, done, FILES "recovery.img", &recovery->size);
 	free(zip);
 	if (!kernel->image || !recovery->image)
 		return fail("The package is damaged.");
@@ -692,7 +691,7 @@ static void check_receiver(void)
 	static uint8_t one[4096] __attribute__((aligned(4096)));
 	int whole = open(DISK, O_RDONLY | O_DIRECT | O_CLOEXEC);
 	if (!file_has("/default.prop", MODEL "\n"))
-		problem("This package is only for the AB-COM Two (AB IPBox TWO). This is another receiver.");
+		problem("This package is only for " MODEL_TEXT ". This is another receiver.");
 	if (!file_has("/proc/cmdline", TABLE TABLE_FACTORY) && !file_has("/proc/cmdline", TABLE TABLE_SLOTS))
 		problem("The internal memory has other partitions than expected.");
 	for (int i = 0; i < PARTITIONS; i++) {
@@ -725,7 +724,7 @@ void box_read(void)
 	struct part *kernel = &box.parts[PART_KERNEL], *recovery = &box.parts[PART_RECOVERY];
 	*box.problem = 0;
 	box.boot = BOOT_UNKNOWN;
-	box.saved = box.slots = 0;
+	box.saved = box.slots = box.off = 0;
 	if (disk_open() || disk_get(ENV_AT, env, ENV_SIZE)) {
 		problem("The internal memory cannot be read.");
 		return;
@@ -740,23 +739,26 @@ void box_read(void)
 			problem("This receiver has other start settings than expected.");
 	}
 	/* the place for the switch and the saved settings: empty, or ours */
-	if (!disk_get(SWITCH_AT, data, SECTOR) && !unused(data) && memcmp(data, MAGIC, strlen(MAGIC)) &&
-			memcmp(data, "ABCOM: ", 7))
-		problem("The partition exkernel is used by something else.");
+	for (int i = 0; i <= OWN_COPY; i++)
+		if (!disk_get(SWITCH_AT + i * SECTOR, data, SECTOR) && !unused(data) && memcmp(data, MAGIC, strlen(MAGIC)) &&
+				memcmp(data, SWITCH_MARK, strlen(SWITCH_MARK)))
+			problem("The partition exkernel is used by something else.");
 	if (!disk_get(SAVED_AT, data, ENV_SIZE)) {
 		box.saved = env_valid(data) && env_boot(data) == BOOT_ANDROID;
 		if (!box.saved && !unused(data))
 			problem("The partition exkernel is used by something else.");
 	}
 	*kernel->installed = *recovery->installed = 0;
-	if (!disk_get(KERNEL_AT, data, 32768))
-		kernel_version(kernel->installed, data);
 	if (!disk_get(RECOVERY_AT, data, SECTOR))
 		recovery_version(recovery->installed, data);
+	if (!disk_get(KERNEL_AT, data, 32768))
+		kernel_version(kernel->installed, data);
+	/* the loader sets it by itself on the other receivers */
+	box.off = OWN_COPY && box.boot == BOOT_MENU && disk_differs(SWITCH_AT, data, SECTOR, NULL, NULL, 0, 0);
 	kernel->same = kernel->image && !disk_differs(KERNEL_AT, kernel->image, kernel->size, NULL, NULL, 0, 0);
 	recovery->same = recovery->image && !disk_differs(RECOVERY_AT, recovery->image, recovery->size, NULL, NULL, 0, 0);
-	note("Receiver: starts %s%s, Android settings %s, kernel \"%s\"%s, recovery \"%s\"%s\n", names[box.boot],
-		box.slots ? ", slots in the eMMC" : "", box.saved ? "saved" : "not saved", kernel->installed, kernel->same ? " (same)" : "", recovery->installed,
+	note("Receiver: starts %s%s%s, Android settings %s, kernel \"%s\"%s, recovery \"%s\"%s\n", names[box.boot],
+		box.off ? " (switched off)" : "", box.slots ? ", slots in the eMMC" : "", box.saved ? "saved" : "not saved", kernel->installed, kernel->same ? " (same)" : "", recovery->installed,
 		recovery->same ? " (same)" : "");
 }
 
@@ -780,7 +782,17 @@ int version_compare(const char *a, const char *b)
 	return 0;
 }
 
+int newer_installed(const struct part *part)
+{
+	return *part->installed >= '0' && *part->installed <= '9' && version_compare(part->installed, part->offered) > 0;
+}
+
 /* The actions */
+
+static int part_wanted(const struct part *part, int again)
+{
+	return again || (!part->same && !newer_installed(part));
+}
 
 #ifdef DRY_RUN
 /* The same time and texts, nothing else. */
@@ -802,9 +814,9 @@ int box_install(int again, void (*progress)(const char *text, int percent))
 	const struct part *kernel = &box.parts[PART_KERNEL], *recovery = &box.parts[PART_RECOVERY];
 	if (*box.problem)
 		return fail("%s", box.problem);
-	if (again || !kernel->same)
+	if (part_wanted(kernel, again))
 		write_part(KERNEL_AT, kernel, "Kernel with menu", 0, 48, progress);
-	if (again || !recovery->same)
+	if (part_wanted(recovery, again))
 		write_part(RECOVERY_AT, recovery, "Recovery", 48, 97, progress);
 	memcpy(wanted, env, ENV_SIZE);
 	if (box.boot != BOOT_MENU)
@@ -854,34 +866,38 @@ static int write_part(long long at, const struct part *part, const char *text, i
 
 int box_install(int again, void (*progress)(const char *text, int percent))
 {
+	static uint8_t first[SECTOR];
 	const struct part *kernel = &box.parts[PART_KERNEL], *recovery = &box.parts[PART_RECOVERY];
 	if (*box.problem)
 		return fail("%s", box.problem);
 	/* this command has no way out when its kernel is not complete */
-	if (box.boot == BOOT_SIMPLE && (again || !kernel->same) && env_switch(BOOT_ANDROID))
+	if (box.boot == BOOT_SIMPLE && part_wanted(kernel, again) && env_switch(BOOT_ANDROID))
 		return 1;
 	if (env_save())
 		return 1;
-	if (again || !kernel->same) {
-		/* the loader puts the switch over the first sector, so it has to go first */
-		if (box.boot == BOOT_MENU && sector_set(SWITCH_AT, ANDROID_ONCE))
+	if (part_wanted(kernel, again)) {
+		/* The loader puts the switch over the first sector, so it has to go first. The own copy stays off until the
+		 * init of the new kernel has run once. */
+		if ((OWN_COPY || box.boot == BOOT_MENU) && sector_set(SWITCH_AT, SWITCH_OFF))
+			return 1;
+		if (OWN_COPY && sector_set(COPY_AT, SWITCH_OFF))
 			return 1;
 		if (write_part(KERNEL_AT, kernel, "Kernel with menu", 0, 48, progress))
 			return 1;
 		note("Kernel %s written\n", kernel->offered);
 	}
-	if (again || !recovery->same) {
+	if (part_wanted(recovery, again)) {
 		if (write_part(RECOVERY_AT, recovery, "Recovery", 48, 97, progress))
 			return 1;
 		note("Recovery %s written\n", recovery->offered);
 	}
 	progress("Start settings", 98);
-	if (disk_set(SWITCH_AT, kernel->image, SECTOR))
+	if (disk_get(KERNEL_AT, first, SECTOR) || disk_set(SWITCH_AT, first, SECTOR))
 		return 1;
 	if (box.boot != BOOT_MENU && env_switch(BOOT_MENU))
 		return 1;
 	box_read();
-	if (*box.problem || box.boot != BOOT_MENU || !kernel->same || !recovery->same)
+	if (*box.problem || box.boot != BOOT_MENU || box.off || part_wanted(kernel, 0) || part_wanted(recovery, 0))
 		return fail("The check after the installation failed.");
 	progress("Start settings", 100);
 	return 0;

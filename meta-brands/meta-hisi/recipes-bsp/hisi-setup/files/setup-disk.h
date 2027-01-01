@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* What the setup package reads from and writes to the eMMC of the AB-COM Two. */
+/* What the setup package reads from and writes to the eMMC of the receiver. */
 #ifndef SETUP_DISK_H
 #define SETUP_DISK_H
 #include <stddef.h>
@@ -19,6 +19,7 @@ struct part {
 struct box {
 	char problem[256];	/* why nothing may be written, else "" */
 	enum boot boot;
+	int off;		/* the menu is there, but the switch for it is not set: Android starts */
 	int saved;		/* the start settings of Android are in the eMMC */
 	int slots;		/* the recovery made room for Enigma2 in the eMMC, Android has less for its data */
 	struct part parts[PARTS];
@@ -34,6 +35,7 @@ int box_environment(void *data, size_t size);
 int box_install(int again, void (*progress)(const char *text, int percent));
 int box_android(void);
 int version_compare(const char *a, const char *b);
+int newer_installed(const struct part *part);
 
 void note(const char *format, ...) __attribute__((format(printf, 1, 2)));
 #endif
