@@ -1,0 +1,55 @@
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 1 Jan 2027 18:00:00 +0100
+Subject: [PATCH] tee-supplicant: a second one that reads the RPMB of the eMMC
+
+The emulated RPMB keeps the eMMC of a box untouched, but it is empty at every start.
+A secure OS with rollback protection for trusted applications keeps their versions
+there, cannot read the table and refuses every trusted application (0xffff000f,
+0xf0100003).
+
+Also build tee-supplicant-rpmb, which reads the RPMB of the eMMC. It refuses the two
+requests that change it, the key and the data write.
+
+Signed-off-by: atvcaptain <openatv@gmail.com>
+Upstream-Status: Inappropriate [oe specific]
+---
+--- a/tee-supplicant/CMakeLists.txt
++++ b/tee-supplicant/CMakeLists.txt
+@@ -118,6 +118,23 @@
+ # Install targets
+ ################################################################################
+ install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION ${CMAKE_INSTALL_SBINDIR})
++
++################################################################################
++# A second one with the RPMB of the eMMC instead of the emulation, read only
++################################################################################
++if(RPMB_EMU)
++	get_target_property(RPMB_DEFINITIONS ${PROJECT_NAME} COMPILE_DEFINITIONS)
++	list(REMOVE_ITEM RPMB_DEFINITIONS "RPMB_EMU=1")
++	add_executable(${PROJECT_NAME}-rpmb ${SRC})
++	target_compile_definitions(${PROJECT_NAME}-rpmb
++		PRIVATE ${RPMB_DEFINITIONS}
++		PRIVATE RPMB_READ_ONLY=1)
++	target_include_directories(${PROJECT_NAME}-rpmb
++		PRIVATE src
++		PRIVATE ../libteec/src)
++	target_link_libraries(${PROJECT_NAME}-rpmb PRIVATE teec)
++	install(TARGETS ${PROJECT_NAME}-rpmb RUNTIME DESTINATION ${CMAKE_INSTALL_SBINDIR})
++endif()
+ configure_file(tee-supplicant@.service.in tee-supplicant@.service @ONLY)
+ install(FILES ${CMAKE_BINARY_DIR}/${PROJECT_NAME}/tee-supplicant@.service DESTINATION ${CMAKE_INSTALL_LIBDIR}/systemd/system)
+ configure_file(optee-udev.rules.in optee-udev.rules @ONLY)
+--- a/tee-supplicant/src/rpmb.c
++++ b/tee-supplicant/src/rpmb.c
+@@ -815,6 +815,11 @@
+ 	switch(msg_type) {
+ 	case RPMB_MSG_TYPE_REQ_AUTH_KEY_PROGRAM:
+ 	case RPMB_MSG_TYPE_REQ_AUTH_DATA_WRITE:
++#ifdef RPMB_READ_ONLY
++		EMSG("RPMB write refused, the eMMC is only read");
++		res = TEEC_ERROR_ACCESS_DENIED;
++		goto out;
++#endif
+ 		if (rsp_nfrm != 1) {
+ 			EMSG("Expected only one response frame");
+ 			res = TEEC_ERROR_BAD_PARAMETERS;

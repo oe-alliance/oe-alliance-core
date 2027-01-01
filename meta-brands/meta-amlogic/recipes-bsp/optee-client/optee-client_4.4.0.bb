@@ -4,13 +4,17 @@ HOMEPAGE = "https://github.com/OP-TEE/optee_client"
 LICENSE = "BSD-2-Clause"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=69663ab153298557a59c67a60a743e5b"
 
-SRC_URI = "git://github.com/OP-TEE/optee_client.git;protocol=https;branch=master"
+SRC_URI = "git://github.com/OP-TEE/optee_client.git;protocol=https;branch=master \
+    file://0001-tee-supplicant-a-second-one-that-reads-the-RPMB-of-the-eMMC.patch"
 SRCREV = "d221676a58b305bddbf97db00395205b3038de8e"
+# r1: tee-supplicant-rpmb for a secure OS that keeps the versions of its applications there
+PR = "r1"
 
 inherit cmake pkgconfig
 
 # RPMB_EMU: replay protected storage stays in memory; tee-supplicant never touches
 # the eMMC RPMB partition of the box (Android's eMMC is not written).
+# tee-supplicant-rpmb takes the one of the eMMC, but refuses to write to it (0001).
 # CMakeLists.txt asks for CMake 3.4, which CMake 4 refuses.
 EXTRA_OECMAKE = " \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
@@ -32,6 +36,6 @@ do_install:append() {
 # The libraries are static (BUILD_SHARED_LIBS off): tee-supplicant and its users
 # link libteec in, the archives are in ${PN}-staticdev.
 PACKAGES =+ "tee-supplicant"
-FILES:tee-supplicant = "${sbindir}/tee-supplicant"
+FILES:tee-supplicant = "${sbindir}/tee-supplicant ${sbindir}/tee-supplicant-rpmb"
 RDEPENDS:${PN} = "tee-supplicant"
 ALLOW_EMPTY:${PN} = "1"
