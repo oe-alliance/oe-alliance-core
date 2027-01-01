@@ -29,6 +29,7 @@ SRC_URI += "file://0001-msp-otp-read-only.patch \
     file://0017-msp-vpss-HDR-channels-in-the-PiP-window.patch \
     file://0018-msp-hifb-OSD-with-2560x1440.patch \
     file://0019-msp-hifb-palette-in-the-framebuffer-memory.patch \
+    file://0021-msp-vfmw-HDR-for-VP9.patch \
     file://hisi-msp.init \
 "
 

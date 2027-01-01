@@ -205,11 +205,36 @@ static const struct file_operations video_mode_ops = {
 
 enum vmpeg_file { VMPEG_WIDTH, VMPEG_HEIGHT, VMPEG_RATE, VMPEG_PROGRESSIVE,
 	VMPEG_ASPECT, VMPEG_GAMMA, VMPEG_FALLBACK, VMPEG_LEFT, VMPEG_TOP,
-	VMPEG_WIN_WIDTH, VMPEG_WIN_HEIGHT, VMPEG_APPLY, VMPEG_ENABLE, VMPEG_ZORDER };
+	VMPEG_WIN_WIDTH, VMPEG_WIN_HEIGHT, VMPEG_APPLY, VMPEG_ENABLE, VMPEG_ZORDER,
+	VMPEG_TRANSFER };
 static const char *const vmpeg_names[] = {
 	"xres", "yres", "framerate", "progressive", "aspect", "gamma", "fallback_framerate",
-	"dst_left", "dst_top", "dst_width", "dst_height", "dst_apply", "enable", "zorder"
+	"dst_left", "dst_top", "dst_width", "dst_height", "dst_apply", "enable", "zorder",
+	"transfer"
 };
+
+/* The transfer characteristics of the container for a VP9 stream, which does not carry them. dvbvideosink writes the
+ * name, the numbers are those of the video standards. */
+static const struct { const char *name; unsigned int number; } transfers[] = {
+	{"unknown", 0}, {"sdr", 1}, {"pq", 16}, {"hlg", 18}
+};
+static unsigned int transfer;
+extern void HDR_SetContainerTransfer(unsigned int number);
+
+static void transfer_set(unsigned int index)
+{
+	typeof(&HDR_SetContainerTransfer) set = symbol_get(HDR_SetContainerTransfer);
+
+	transfer = index;
+	if (!set) return;
+	set(transfers[index].number);
+	symbol_put(HDR_SetContainerTransfer);
+}
+
+void hidvb_transfer_reset(void)
+{
+	if (transfer) transfer_set(0);
+}
 
 static int vmpeg_show(struct seq_file *file, void *unused)
 {
@@ -219,6 +244,8 @@ static int vmpeg_show(struct seq_file *file, void *unused)
 	unsigned int id = key & 255, index = key >> 8;
 	int ret;
 
+	if (id == VMPEG_TRANSFER)
+		seq_printf(file, "%s\n", transfers[transfer].name);
 	if (id >= VMPEG_APPLY)
 		return 0;
 	if (id >= VMPEG_LEFT) {
@@ -264,6 +291,14 @@ static ssize_t vmpeg_write(struct file *file, const char __user *buf, size_t len
 	if (copy_from_user(text, buf, len)) return -EFAULT;
 	if (memchr(text, 0, len)) return -EINVAL;
 	text[len] = 0;
+	if (id == VMPEG_TRANSFER) {
+		for (value = 0; value < ARRAY_SIZE(transfers); value++)
+			if (!strcmp(strim(text), transfers[value].name)) {
+				transfer_set(value);
+				return len;
+			}
+		return -EINVAL;
+	}
 	ret = kstrtouint(strim(text), id >= VMPEG_LEFT && id <= VMPEG_APPLY ? 16 : 10, &value);
 	if (ret) return ret;
 	if (id >= VMPEG_LEFT && id <= VMPEG_APPLY)
