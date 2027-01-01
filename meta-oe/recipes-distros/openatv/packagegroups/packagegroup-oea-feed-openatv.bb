@@ -140,10 +140,6 @@ RRECOMMENDS:${PN} = "\
     enigma2-plugin-extensions-oemediathek \
     mediainfo \
     ncdu \
-    enigma2-plugin-skins-mynovumhd2 \
-    enigma2-plugin-skins-mynovumhd2black \
-    enigma2-plugin-skins-novum-hd-slim \
-    ${@bb.utils.contains("MACHINE_FEATURES", "skins1080", "enigma2-plugin-skins-novum-fhd-light", "", d)} \
     ${@bb.utils.contains("MACHINE_FEATURES", "skins1080", "enigma2-plugin-skins-kiddac-1080-onyx", "", d)} \
     ${@bb.utils.contains("MACHINE_FEATURES", "skins1080", "enigma2-plugin-skins-kiddac-1080-slyk-q", "", d)} \
     ${@bb.utils.contains("MACHINE_FEATURES", "skins1080", "enigma2-plugin-skins-kiddac-1080-slyk-r19", "", d)} \
