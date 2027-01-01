@@ -31,6 +31,7 @@ SRC_URI += "file://0001-msp-otp-read-only.patch \
     file://0019-msp-hifb-palette-in-the-framebuffer-memory.patch \
     file://0020-msp-ao-build-the-DAC-of-the-MV300-without-a-mute-GPIO.patch \
     file://0021-msp-vfmw-HDR-for-VP9.patch \
+    file://0022-msp-hifb-show-the-menu-from-the-vertical-blanking-on.patch \
     file://hisi-msp.init \
 "
 

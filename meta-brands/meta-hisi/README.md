@@ -106,6 +106,7 @@ converts HLG for that. For a TV without HDR it converts both to SDR. Dolby Visio
 VP9 has the HDR type only in the container: the video sink writes it to `/proc/stb/vmpeg/0/transfer` (`sdr`, `pq` or `hlg`).
 
 The OSD can have 1280x720, 1920x1080 or 2560x1440 pixels, the display driver scales it to the video mode.
+It shows a new picture of Enigma2 from the next vertical blanking on, so menus scroll without tearing.
 
 The encoder makes up to two H.264 streams at the same time for transcoding, at most 1920x1088.
 

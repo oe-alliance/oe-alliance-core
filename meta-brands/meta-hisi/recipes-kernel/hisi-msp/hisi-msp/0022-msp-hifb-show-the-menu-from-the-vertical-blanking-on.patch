@@ -1,0 +1,216 @@
+msp/hifb: show the menu from the vertical blanking on
+
+When a menu is scrolled, the TV showed the upper part of the old picture with the
+lower part of the new one: Enigma2 draws in the second page and lets the TDE copy
+all of it to the page on display, at any time. On the Xsarius Q8 that happened in
+26 of 40 steps of the main menu. Copy to a page that is not on display and show
+that one from the next vertical blanking on. Enigma2 does not wait for it.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+--- a/source/msp/drv/hifb/src/hifb-bcm-compat.h
++++ b/source/msp/drv/hifb/src/hifb-bcm-compat.h
+@@ -6,6 +6,7 @@
+ static DEFINE_MUTEX(hifb_bcm_lock);
+ #endif
+ #include "bcm-list.h"
++#include "drv_hifb_hal.h"
+ 
+ static void hifb_bcm_surface(TDE2_SURFACE_S *out, const struct bcm_surface *in)
+ {
+@@ -130,6 +131,130 @@
+ 	return ret;
+ }
+ #ifndef HIFB_BCM_RENDER_TEST
++/* Enigma2 draws in the second page and copies all of it to the one on display. At
++ * any other time than in the vertical blanking the TV shows the upper part of the
++ * old picture with the lower part of the new one, and waiting for the blanking
++ * slows down the drawing. So the copy goes to a page that is not on display, which
++ * is shown from the next blanking on. Two pages more than the one of the
++ * framebuffer are enough to always have a free one. The framebuffer gets the
++ * picture as soon as the menu rests. All of it is called with hifb_bcm_lock held. */
++#define HIFB_BCM_REST msecs_to_jiffies(40)
++static HI_U32 hifb_bcm_page[2], hifb_bcm_page_size;
++static HI_U32 hifb_bcm_old;		/* on display until hifb_bcm_frame is over */
++static HI_U32 hifb_bcm_frame;
++static unsigned long hifb_bcm_time;
++static struct bcm_operation hifb_bcm_rest;	/* last page to the framebuffer */
++static void hifb_bcm_work(struct work_struct *work);
++static DECLARE_DELAYED_WORK(hifb_bcm_later, hifb_bcm_work);
++
++static bool hifb_bcm_shown(void)
++{
++	/* The counter stands still when the output is off. */
++	return HIFB_HAL_GetFrameCount() != hifb_bcm_frame ||
++		time_after(jiffies, hifb_bcm_time + msecs_to_jiffies(50));
++}
++static HI_U32 hifb_bcm_current(void)
++{
++	HI_U32 address = 0;
++	g_stDrvAdpCallBackFunction.HIFB_DRV_GetLayerAddr(HIFB_LAYER_HD_0, &address);
++	return address;
++}
++static void hifb_bcm_show(HI_U32 address)
++{
++	HI_U32 frame, current_page = hifb_bcm_current();
++	do {
++		frame = HIFB_HAL_GetFrameCount();
++		if (hifb_bcm_shown())
++			hifb_bcm_old = current_page;
++		g_stDrvAdpCallBackFunction.HIFB_DRV_SetLayerAddr(HIFB_LAYER_HD_0, address);
++		g_stDrvAdpCallBackFunction.HIFB_DRV_UpdataLayerReg(HIFB_LAYER_HD_0);
++		hifb_bcm_frame = frame;
++		hifb_bcm_time = jiffies;
++	} while (HIFB_HAL_GetFrameCount() != frame);
++}
++/* The last page to the framebuffer, for everybody who reads it there. */
++static int hifb_bcm_settle(TDE_EXPORT_FUNC_S *tde)
++{
++	struct fb_info *info = s_stLayer[HIFB_LAYER_HD_0].pstInfo;
++	HI_U32 from = hifb_bcm_rest.source.address, to = hifb_bcm_rest.dest.address;
++	int ret = 0;
++	if (!from) return 0;
++	if (to >= info->fix.smem_start && hifb_bcm_page_size <= info->fix.smem_len &&
++		to - info->fix.smem_start <= info->fix.smem_len - hifb_bcm_page_size)
++		ret = hifb_bcm_render(tde, &hifb_bcm_rest);
++	if (hifb_bcm_current() == from) hifb_bcm_show(to);
++	hifb_bcm_rest.source.address = 0;
++	return ret;
++}
++static void hifb_bcm_work(struct work_struct *work)
++{
++	TDE_EXPORT_FUNC_S *tde = NULL;
++	mutex_lock(&hifb_bcm_lock);
++	if (!hifb_bcm_shown())
++		queue_delayed_work(system_freezable_wq, &hifb_bcm_later, HIFB_BCM_REST / 4);
++	else if (!HI_DRV_MODULE_GetFunction(HI_ID_TDE, (HI_VOID **)&tde) && tde)
++		hifb_bcm_settle(tde);
++	mutex_unlock(&hifb_bcm_lock);
++}
++static void hifb_bcm_free(void)
++{
++	hifb_buf_freemem(hifb_bcm_page[0], HI_TRUE);
++	hifb_buf_freemem(hifb_bcm_page[1], HI_TRUE);
++	hifb_bcm_page[0] = hifb_bcm_page[1] = hifb_bcm_page_size = 0;
++}
++static void hifb_bcm_stop(void)
++{
++	flush_delayed_work(&hifb_bcm_later);
++	cancel_delayed_work_sync(&hifb_bcm_later);
++}
++static bool hifb_bcm_alloc(TDE_EXPORT_FUNC_S *tde, HI_U32 size)
++{
++	if (size == hifb_bcm_page_size) return hifb_bcm_page[1] != 0;
++	if (hifb_bcm_page_size) {
++		hifb_bcm_settle(tde);
++		msleep(50);
++		hifb_bcm_free();
++	}
++	hifb_bcm_page_size = size;
++	hifb_bcm_page[0] = hifb_buf_allocmem("hifb_bcm_page0", "iommu", size);
++	if (hifb_bcm_page[0])
++		hifb_bcm_page[1] = hifb_buf_allocmem("hifb_bcm_page1", "iommu", size);
++	return hifb_bcm_page[1] != 0;
++}
++static int hifb_bcm_emit(void *opaque, const struct bcm_operation *op)
++{
++	struct fb_info *info = s_stLayer[HIFB_LAYER_HD_0].pstInfo;
++	struct bcm_operation copy = *op;
++	HI_U32 front = info->fix.smem_start + info->var.yoffset * info->fix.line_length;
++	HI_U32 now, old;
++	int ret;
++	if (op->fill || (op->flags & 3) || op->alpha || op->dest.address != front ||
++		op->dest.stride != info->fix.line_length ||
++		op->dst_rect.width != info->var.xres || op->dst_rect.height != info->var.yres ||
++		!hifb_bcm_alloc(opaque, op->dest.stride * op->dest.height)) {
++		if (op->dest.address == hifb_bcm_rest.dest.address)
++			hifb_bcm_settle(opaque);
++		return hifb_bcm_render(opaque, op);
++	}
++	now = hifb_bcm_current();
++	old = hifb_bcm_shown() ? now : hifb_bcm_old;
++	if (now != front && old != front)
++		copy.dest.address = front;
++	else
++		copy.dest.address = hifb_bcm_page[now == hifb_bcm_page[0] || old == hifb_bcm_page[0]];
++	ret = hifb_bcm_render(opaque, &copy);
++	if (ret) return ret;
++	hifb_bcm_show(copy.dest.address);
++	hifb_bcm_rest = copy;
++	hifb_bcm_rest.src_rect = hifb_bcm_rest.dst_rect;
++	hifb_bcm_rest.source = copy.dest;
++	hifb_bcm_rest.dest.address = front;
++	if (copy.dest.address == front)
++		hifb_bcm_rest.source.address = 0;
++	else
++		mod_delayed_work(system_freezable_wq, &hifb_bcm_later, HIFB_BCM_REST);
++	return 0;
++}
+ static int hifb_bcm_ioctl(unsigned int cmd, unsigned long arg)
+ {
+ 	struct { u32 address; s32 words; } request;
+@@ -154,7 +279,7 @@
+ 		!tde->pfnTdeCancelJob || !tde->pfnTdeQuickFill || !tde->pfnTdeBlit)
+ 		ret = -ENODEV;
+ 	else
+-		ret = bcm_list_run(words, request.words, hifb_bcm_render, tde);
++		ret = bcm_list_run(words, request.words, hifb_bcm_emit, tde);
+ 	mutex_unlock(&hifb_bcm_lock);
+ 	kfree(words);
+ 	return ret;
+--- a/source/msp/drv/hifb/src/drv_hifb_osr.c
++++ b/source/msp/drv/hifb/src/drv_hifb_osr.c
+@@ -5501,6 +5501,7 @@
+     HI_U32 ScrollTextNum = 0;
+ #endif
+ 
++    hifb_bcm_stop();
+     g_stGfx2dCallBackFunction.HIFB_DRV_SetTdeCallBack(NULL);
+ 
+     g_stDrvAdpCallBackFunction.HIFB_DRV_GfxDeInit();
+@@ -5528,6 +5529,7 @@
+         #endif
+     }
+     hifb_bcm_exit();
++    hifb_bcm_free();
+     g_stGfx2dCallBackFunction.HIFB_DRV_TdeClose();
+ 
+ #ifndef HI_MCE_SUPPORT
+@@ -6011,6 +6013,12 @@
+     {
+        return 0;
+     }
++
++    /* a page of hifb_bcm_page is not in the framebuffer */
++    if (DispAddr < info->fix.smem_start || DispAddr - info->fix.smem_start >= info->fix.smem_len)
++    {
++       return 0;
++    }
+ 
+     info->var.yoffset = (DispAddr - info->fix.smem_start) / info->fix.line_length;
+     if (0 == info->var.yres)
+--- a/source/msp/drv/hifb/adp/hifb_v2_0/drv_hifb_hal.h
++++ b/source/msp/drv/hifb/adp/hifb_v2_0/drv_hifb_hal.h
+@@ -62,6 +62,7 @@
+ /******************************* API declaration *****************************/
+ #ifndef HI_BUILD_IN_BOOT
+ HI_VOID HIFB_HAL_GetVoCallBackCurScanLine(HI_U32 *pScanLines);
++HI_U32 HIFB_HAL_GetFrameCount(HI_VOID);
+ HI_VOID HIFB_HAL_GetVoCallBackStartPointScanLine(HI_U32 *pScanLines);
+ HI_VOID HIFB_HAL_GetVoCallBackUpPointScanLine(HI_U32 *pScanLines);
+ HI_VOID HIFB_HAL_GetWorkedLayerAddr(HI_U32 u32Data, HI_U32 *pu32Addr);
+--- a/source/msp/drv/hifb/adp/hifb_v2_0/drv_hifb_hal.c
++++ b/source/msp/drv/hifb/adp/hifb_v2_0/drv_hifb_hal.c
+@@ -182,6 +182,12 @@
+      return;
+ }
+ 
++/* Counts the pictures, one more at the start of each vertical blanking. */
++HI_U32 HIFB_HAL_GetFrameCount(HI_VOID)
++{
++     return pOptmVdpReg->DHD0_STATE.bits.count_int;
++}
++
+ HI_VOID HIFB_HAL_GetWorkedLayerAddr(HI_U32 u32Data, HI_U32 *pu32Addr)
+ {
+ #ifdef CHIP_TYPE_hi3798cv200
