@@ -6,37 +6,54 @@ it.
 
 Upstream-Status: Inappropriate [no upstream]
 ---
---- a/source/msp/drv/hifb/src/hifb-bcm-compat.h	2026-12-29 18:20:50.850549284 +0000
-+++ b/source/msp/drv/hifb/src/hifb-bcm-compat.h	2026-12-29 18:20:50.878549260 +0000
-@@ -26,6 +26,27 @@
+--- a/source/msp/drv/hifb/src/drv_hifb_osr.c	2027-01-01 06:50:30.281016304 +0000
++++ b/source/msp/drv/hifb/src/drv_hifb_osr.c	2027-01-01 06:50:30.312016285 +0000
+@@ -5527,6 +5527,7 @@
+            flush_work(&s_stTextLayer[u32LayerId].blitScrollTextWork);
+         #endif
+     }
++    hifb_bcm_exit();
+     g_stGfx2dCallBackFunction.HIFB_DRV_TdeClose();
+ 
+ #ifndef HI_MCE_SUPPORT
+--- a/source/msp/drv/hifb/src/hifb-bcm-compat.h	2027-01-01 06:50:30.281016304 +0000
++++ b/source/msp/drv/hifb/src/hifb-bcm-compat.h	2027-01-01 06:50:30.311016286 +0000
+@@ -26,6 +26,34 @@
  	out->s32Xpos = in->x; out->s32Ypos = in->y;
  	out->u32Width = in->width; out->u32Height = in->height;
  }
 +/* Enigma2 keeps the palette behind the pixels, in the middle of the framebuffer
 + * memory. The TDE maps a palette by the start address of its buffer, so it gets
 + * a copy in a buffer of its own. Called with hifb_bcm_lock held. */
++static HI_U32 hifb_bcm_clut;
++static HI_VOID *hifb_bcm_clut_virt;
 +static HI_U8 *hifb_bcm_palette(bcm_u32 address)
 +{
-+	static HI_U32 copy;
-+	static HI_VOID *virt;
 +	struct fb_info *info = s_stLayer[HIFB_LAYER_HD_0].pstInfo;
 +	bcm_u32 offset = address - (bcm_u32)info->fix.smem_start;
 +	if (!info->screen_base || address < info->fix.smem_start ||
 +		offset > info->fix.smem_len || info->fix.smem_len - offset < 1024)
 +		return NULL;
-+	if (!copy) {
-+		copy = hifb_buf_allocmem("hifb_bcm_clut", "iommu", PAGE_SIZE);
-+		if (!copy) return NULL;
-+	}
-+	if (!virt) virt = hifb_buf_map(copy);
-+	if (!virt) return NULL;
-+	HI_GFX_Memcpy(virt, info->screen_base + offset, 1024);
-+	return (HI_U8 *)(unsigned long)copy;
++	if (!hifb_bcm_clut)
++		hifb_bcm_clut = hifb_buf_allocmem("hifb_bcm_clut", "iommu", PAGE_SIZE);
++	if (hifb_bcm_clut && !hifb_bcm_clut_virt)
++		hifb_bcm_clut_virt = hifb_buf_map(hifb_bcm_clut);
++	if (!hifb_bcm_clut_virt) return NULL;
++	HI_GFX_Memcpy(hifb_bcm_clut_virt, info->screen_base + offset, 1024);
++	return (HI_U8 *)(unsigned long)hifb_bcm_clut;
++}
++/* A buffer that is left over keeps hi_mmz from being unloaded. */
++static void hifb_bcm_exit(void)
++{
++	if (hifb_bcm_clut_virt) hifb_buf_ummap(hifb_bcm_clut_virt);
++	hifb_buf_freemem(hifb_bcm_clut, HI_TRUE);
++	hifb_bcm_clut_virt = NULL;
++	hifb_bcm_clut = 0;
 +}
  static int hifb_bcm_finish(TDE_EXPORT_FUNC_S *tde, TDE_HANDLE job, int ret)
  {
  	/* Kernel export order is bBlock, timeout, bSync (unlike HI_TDE2_EndJob). */
-@@ -53,6 +74,10 @@
+@@ -53,6 +81,10 @@
  	}
  	hifb_bcm_surface(&src, &op->source);
  	hifb_bcm_rect(&sr, &op->src_rect);
