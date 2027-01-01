@@ -3,11 +3,12 @@ DESCRIPTION = "Sets up the SD card and the eMMC, installs and saves Enigma2 imag
 of meta-wetek, its screens are those of OpenRecoveryManager."
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-3.0-only;md5=c79ff39f19dfec6d293b95dea7b07891"
-COMPATIBLE_MACHINE = "^abcomtwo$"
+COMPATIBLE_MACHINE = "^(abcomtwo|xsariusq8)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 SRC_URI = " \
     file://actions.py \
+    file://android.py \
     file://disks.py \
     file://emmc.py \
     file://emmctable.py \
@@ -23,9 +24,13 @@ SRC_URI = " \
 "
 S = "${UNPACKDIR}"
 
-RECOVERY_VERSION = "1.2"
+RECOVERY_VERSION = "1.3"
 RECOVERY_NAME ?= "${MACHINE_NAME}"
 RECOVERY_NAME:abcomtwo = "AB-COM Two"
+RECOVERY_NAME:xsariusq8 = "Xsarius Q8"
+# where the PIN is
+RECOVERY_SCREENS ?= "on the TV and on the front display"
+RECOVERY_SCREENS:xsariusq8 = "on the TV"
 # As in hisi-sdimage.bbclass. SD is what /sys says about the card, the eMMC is MMC; other receivers may differ.
 RECOVERY_CARD ?= "SD"
 RECOVERY_ROOT ?= "/dev/mmcblk1p2"
@@ -50,6 +55,7 @@ do_compile() {
 # Made by the recipe hisi-recovery.
 MODEL = "${MACHINE}"
 NAME = "${RECOVERY_NAME}"
+SCREENS = "${RECOVERY_SCREENS}"
 CARD_TYPE = "${RECOVERY_CARD}"
 SD_ROOT = "${RECOVERY_ROOT}"
 KERNEL_DEVICE = "${RECOVERY_KERNEL}"
@@ -67,10 +73,11 @@ EOT
 do_install() {
     d=${D}${datadir}/hisi-recovery
     install -d $d ${D}${base_sbindir} ${D}${sysconfdir}
-    for file in actions.py disks.py emmc.py emmctable.py images.py index.html jobs.py recovery.py slots.py web.py; do
+    for file in actions.py android.py disks.py emmc.py emmctable.py images.py index.html jobs.py recovery.py slots.py web.py; do
         install -m 0644 ${S}/$file $d/
     done
     install -m 0644 ${B}/config.py $d/
+    sed -i 's/@SCREENS@/${RECOVERY_SCREENS}/' $d/index.html
     install -m 0755 ${S}/network.sh ${S}/udhcpc.sh $d/
     install -m 0755 ${S}/recovery-init.sh ${D}${base_sbindir}/hisi-recovery-init
     sed -i 's/@MACHINE@/${MACHINE}/g' $d/network.sh ${D}${base_sbindir}/hisi-recovery-init

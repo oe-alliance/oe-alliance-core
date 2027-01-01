@@ -2,7 +2,7 @@ SUMMARY = "Recovery of the HiSilicon receivers as an image for the eMMC partitio
 DESCRIPTION = "A header of 4 KiB, then a squashfs. The init of hisi-initramfs finds it at 64 MiB of the partition \
 exrootfs, checks the SHA-256 of the header and starts it from the RAM."
 LICENSE = "MIT"
-COMPATIBLE_MACHINE = "^abcomtwo$"
+COMPATIBLE_MACHINE = "^(abcomtwo|xsariusq8)$"
 inherit image
 
 IMAGE_ROOTFS = "${WORKDIR}/rootfs"

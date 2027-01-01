@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""The recovery in the browser. A PIN on the TV and on the front display opens it."""
+"""The recovery in the browser. A PIN on the screens of the receiver opens it."""
 
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,6 +11,7 @@ from threading import Lock, Thread
 from time import monotonic, sleep
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from config import SCREENS
 from disks import ROOTS, SLOTS, RecoveryError
 from slots import slotName
 
@@ -44,7 +45,7 @@ class Access:
 				if self.wrong >= TRIES:
 					self.renew()
 					self.until = monotonic() + PAUSE
-				raise RecoveryError("This is not the PIN on the TV and on the front display.")
+				raise RecoveryError(f"This is not the PIN {SCREENS}.")
 			self.wrong = 0
 			session = token_urlsafe(32)
 			self.sessions.add(session)
@@ -151,11 +152,14 @@ class Handler(BaseHTTPRequestHandler):
 			if not isinstance(source, dict):
 				raise RecoveryError("Choose an image.")
 			jobs.start(f"Install into {slotName(*where)}", actions.install, source, *where, boot=content.get("boot") is True, origin="browser")
-		elif kind == "backup":
+		elif kind in ("backup", "backup-android"):
 			device = content.get("device")
 			if not any(x["device"] == device and x["writable"] for x in actions.state.get("storage", ())):
 				raise RecoveryError("Choose a USB stick.")
-			jobs.start(f"Back up {slotName(*where)}", actions.backup, *where, device, origin="browser")
+			if kind == "backup":
+				jobs.start(f"Back up {slotName(*where)}", actions.backup, *where, device, origin="browser")
+			else:
+				jobs.start("Back up Android", actions.backupAndroid, device, origin="browser")
 		elif kind == "delete":
 			jobs.start(f"Empty {slotName(*where)}", actions.delete, *where, origin="browser")
 		elif kind == "card":

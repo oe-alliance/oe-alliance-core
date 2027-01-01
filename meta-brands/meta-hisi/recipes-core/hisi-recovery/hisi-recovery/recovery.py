@@ -8,6 +8,7 @@
 #   actions.py    what both can do, jobs.py: one at a time with its progress
 #   disks.py      SD card, USB disks, boot image    emmc.py    Enigma2 in the eMMC, emmctable.py: its partitions
 #   slots.py      slots of both                     images.py  search, install, back up
+#   android.py    backup of Android
 #
 # The screens are those of OpenRecoveryManager (libhisi-recovery-ui.so of hisi-bootmenu), the structure follows
 # wetek-recovery of meta-wetek.
@@ -22,6 +23,7 @@ from time import monotonic, sleep
 
 import disks
 from actions import Actions, address, information
+from android import FOLDER
 from config import NAME
 from disks import RecoveryError, sizeText
 from images import newerBoot
@@ -33,7 +35,7 @@ START, INSTALL, BACKUP, STORAGE, BROWSER, SYSTEM, POWER = range(7)
 SECTIONS = (
 	("Start", "\uf5fd", "Start one of the slots or Android."),
 	("Install image", "\uf2db", "Install an Enigma2 image into a slot, from a USB stick, from the image server or from the browser."),
-	("Back up slot", "\uf1cd", "Save a slot as an image to a USB stick. Install image writes it back."),
+	("Back up", "\uf1cd", "Save a slot as an image to a USB stick, or the partitions of Android."),
 	("Storage", "\uf1de", "Set up an SD card or the internal memory for Enigma2, or empty a slot."),
 	("Browser access", "\uf12e", "Use this recovery with a PC, tablet or phone."),
 	("System information", "\uf15c", "Receiver, network, slots and USB disks."),
@@ -321,16 +323,23 @@ class Recovery:
 	def backup(self):
 		state = self.refreshed()
 		slots = [x for x in state["slots"] if x["bootable"]]
-		if not slots:
-			raise RecoveryError("There is no slot to save.")
+		if not slots and not state["androidSize"]:
+			raise RecoveryError("There is nothing to save.")
 		storage = [x for x in state["storage"] if x["writable"]]
 		if not storage:
 			raise RecoveryError("Plug in a USB stick with FAT32 or ext4 and try again.")
-		index = self.choose("Back up which slot?", [self.slotLine(x) for x in slots])
+		entries = [self.slotLine(x) for x in slots]
+		if state["androidSize"]:
+			entries.append(f"Android without its apps and data   ({sizeText(state['androidSize'])})")
+		index = self.choose("Back up", entries, "Install image writes a slot back. The backup of Android is only to keep, this recovery cannot write it back.")
 		if index is None:
 			return
-		target = self.choose("Where to?", [f"{x['device']}   {x['label'] or x['type']}   {sizeText(x['free'])} free" for x in storage], "The backup is written into the folder imagebackups, nothing else changes.")
+		folder = "imagebackups" if index < len(slots) else FOLDER
+		target = self.choose("Where to?", [f"{x['device']}   {x['label'] or x['type']}   {sizeText(x['free'])} free" for x in storage], f"The backup is written into the folder {folder}, nothing else changes.")
 		if target is None:
+			return
+		if index == len(slots):
+			self.show("Backup complete", self.run("Back up Android", self.actions.backupAndroid, storage[target]["device"]))
 			return
 		where = slots[index]["medium"], slots[index]["slot"]
 		self.show("Backup complete", self.run(f"Back up {slotName(*where)}", self.actions.backup, *where, storage[target]["device"]))
