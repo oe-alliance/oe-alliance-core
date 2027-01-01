@@ -1,15 +1,30 @@
 #!/bin/sh
 # The few things that the boot menu and the recovery do with the partitions of Android and of the loader. They are
-# never mounted. Written is one sector, the switch for Android.
+# never mounted. Written are only the two sectors of the switch for Android.
 #
 # emmc partition NAME SECTOR   device of the partition, if it starts at this sector
 # emmc android-possible        0 if bootcmd knows the switch for Android
 # emmc android                 restart into Android, returns only after a failure
-
-# The first sector of the partition exkernel is a switch: bootcmd puts it over the first sector of this kernel. When
-# it is not valid there, the kernel does not start and bootcmd goes on with that of Android. It also sets the
-# switch back, so that Android starts only once. Its counterpart: bootenv.py.
-ANDROID_BOOTCMD="mmc read 0 1FFBFC0 3C000 1;mmc write 0 0x38F0000 0x3C000 1;bootm 0x1FFBFC0;mmc read 0 0x1FFBFC0 0x50000 0xC800;bootm 0x1FFBFC0"
+# emmc starting                the init runs, next are the drivers of the menu
+# emmc started                 the drivers of the menu work
+# emmc kernel-off              our kernel is about to be written, Android starts until kernel-on
+# emmc kernel-on               our kernel was written
+#
+# The first sector of the partition exkernel is a switch: bootcmd puts it over the first sector of our kernel. When
+# it is not valid there, the kernel does not start and bootcmd goes on with that of Android. Before that, bootcmd
+# writes a copy into the switch for the next start. The receivers differ in the place of this copy:
+#
+#  - The first sector of our kernel itself: Android starts once, every other start is Linux. Whoever has to get out of
+#    a Linux that hangs uses the button at the receiver, it starts the recovery of Android. "starting" and "started"
+#    do nothing there.
+#  - The second sector of exkernel, for receivers without a button. "starting" puts the first sector of the kernel
+#    there and clears the switch, "started" sets it again. So a start that hangs in between, or that loses its power,
+#    is followed by one start of Android and then by Linux again. After kernel-on the copy is not valid until the
+#    first "starting": when the new kernel does not even come to its init, Android starts from then on.
+#
+# The counterpart: bootenv.py for the first kind, setup-disk.c for both.
+SWITCH_BOOTCMD="mmc read 0 1FFBFC0 3C000 1;mmc write 0 0x38F0000 0x3C000 1;bootm 0x1FFBFC0;mmc read 0 0x1FFBFC0 0x50000 0xC800;bootm 0x1FFBFC0"
+OWN_COPY="mmc read 0 38F0000 3C001 01"
 
 partition()
 {
@@ -22,19 +37,49 @@ partition()
     return 1
 }
 
+# Sets SWITCH, and COPY with 1 when the second sector of exkernel is the copy.
 android_possible()
 {
-    AP_ENV=$(partition bootargs 2048) && partition exkernel 245760 > /dev/null || return 1
-    dd if="$AP_ENV" bs=512 count=1 2>/dev/null | tr '\000' '\n' | grep -q "^bootcmd=.*;$ANDROID_BOOTCMD\$"
+    AP_ENV=$(partition bootargs 2048) && SWITCH=$(partition exkernel 245760) || return 1
+    AP_ENV=$(dd if="$AP_ENV" bs=512 count=1 2>/dev/null | tr '\000' '\n' | sed -n 's/^bootcmd=//p' | head -n 1)
+    COPY=0
+    case "$AP_ENV" in
+        *";$OWN_COPY;$SWITCH_BOOTCMD") COPY=1 ;;
+        *";$SWITCH_BOOTCMD") ;;
+        *) return 1 ;;
+    esac
+}
+
+# put FILE SECTOR: one sector of the partition exkernel, read back from the eMMC. Not written if it is the same.
+put()
+{
+    for PU in check write; do
+        [ "$PU" = check ] || dd if="$1" of="$SWITCH" bs=512 seek="$2" count=1 conv=notrunc,fsync 2>/dev/null
+        echo 1 > /proc/sys/vm/drop_caches
+        [ "$(dd if="$SWITCH" bs=512 skip="$2" count=1 2>/dev/null | md5sum)" != "$(md5sum < "$1")" ] || return 0
+    done
+    return 1
+}
+
+# The two contents of the switch: on is the first sector of our kernel, off any text.
+switch_on()
+{
+    SO=$(partition exrootfs 8417280) && dd if="$SO" bs=512 count=1 2>/dev/null > /run/switch.on &&
+        [ "$(head -c 32 /run/switch.on)" = "Hisilicon_ADVCA_ImgHead_MagicNum" ]
+}
+switch_off()
+{
+    SO="ABCOM: start Android once"
+    [ "$COPY" = 0 ] || SO="XSARIUSQ8: start Android"
+    { printf '%s' "$SO"; dd if=/dev/zero bs=512 count=1 2>/dev/null; } | head -c 512 > /run/switch.off
 }
 
 android()
 {
-    android_possible && SA=$(partition exkernel 245760) || { echo "The loader does not know how to start Android"; return 1; }
-    { printf 'ABCOM: start Android once'; dd if=/dev/zero bs=512 count=1 2>/dev/null; } | head -c 512 > /run/switch
-    dd if=/run/switch of="$SA" bs=512 count=1 conv=notrunc,fsync 2>/dev/null
-    echo 1 > /proc/sys/vm/drop_caches
-    if [ "$(dd if="$SA" bs=512 count=1 2>/dev/null | md5sum)" != "$(md5sum < /run/switch)" ]; then
+    android_possible || { echo "The loader does not know how to start Android"; return 1; }
+    # with the copy, or Android would start every time
+    switch_off
+    if { [ "$COPY" = 1 ] && ! { switch_on && put /run/switch.on 1; }; } || ! put /run/switch.off 0; then
         echo "The switch for Android was not written"
         return 1
     fi
@@ -44,9 +89,40 @@ android()
     sleep 30
 }
 
+# The copy first: with the switch off and no valid copy, Android would start every time.
+starting()
+{
+    android_possible && [ "$COPY" = 1 ] || return 0
+    switch_off
+    switch_on && put /run/switch.on 1 && put /run/switch.off 0
+}
+
+started()
+{
+    android_possible && [ "$COPY" = 1 ] || return 0
+    switch_on && put /run/switch.on 0
+}
+
+kernel_off()
+{
+    android_possible || return 0
+    switch_off
+    put /run/switch.off 0 && { [ "$COPY" = 0 ] || put /run/switch.off 1; }
+}
+
+kernel_on()
+{
+    android_possible || return 0
+    switch_on && put /run/switch.on 0
+}
+
 case "$1" in
     partition) partition "$2" "$3" ;;
     android-possible) android_possible ;;
     android) android ;;
+    starting) starting ;;
+    started) started ;;
+    kernel-off) kernel_off ;;
+    kernel-on) kernel_on ;;
     *) exit 2 ;;
 esac

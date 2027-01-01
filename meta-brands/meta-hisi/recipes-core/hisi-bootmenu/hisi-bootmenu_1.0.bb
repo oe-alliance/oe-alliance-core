@@ -3,7 +3,7 @@ DESCRIPTION = "Runs in the initramfs. The screens are those of OpenRecoveryManag
 part is the one of hisi-reader. The package hisi-recovery-ui has the same screens as a library for the recovery."
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=1ebbd3e34237af26da5dc08a4e440464"
-COMPATIBLE_MACHINE = "^abcomtwo$"
+COMPATIBLE_MACHINE = "^(abcomtwo|xsariusq8)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 DEPENDS = "hisi-libs hisi-dvb"
 RDEPENDS:${PN} = "hisi-libs"
@@ -26,6 +26,7 @@ B = "${S}"
 
 HISI_RECEIVER_NAME ?= "${MACHINE_NAME}"
 HISI_RECEIVER_NAME:abcomtwo = "AB-COM Two"
+HISI_RECEIVER_NAME:xsariusq8 = "Xsarius Q8"
 
 do_configure() {
     for file in hisi-bootmenu.c hisi-recovery-ui.c hisi-screen.c hisi-screen.h sdk_display.c sdk_display.h; do
