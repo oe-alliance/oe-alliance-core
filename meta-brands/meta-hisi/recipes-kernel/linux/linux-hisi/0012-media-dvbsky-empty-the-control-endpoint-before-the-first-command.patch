@@ -1,0 +1,52 @@
+media: dvbsky: empty the control endpoint before the first command
+
+The driver asks the tuner for its remote control every 300 ms. When the box
+restarts between the command and its answer of 2 bytes, the answer stays in the
+tuner, which keeps its power. The first command after the restart expects 1 byte
+and gets the old answer:
+
+  usb 3-1: dvb_usb_v2: 2nd usb_bulk_msg() failed=-75
+  usb 3-1: dvb_usb_v2: usb_bulk_msg() failed=-110
+  usb 3-1: dvbsky_s960ci_attach fail.
+
+Nobody reads the answers after that, the tuner takes no more commands, and it is
+missing in all following starts, too. Read what is left over first.
+
+Upstream-Status: Pending
+---
+--- a/drivers/media/usb/dvb-usb-v2/dvbsky.c
++++ b/drivers/media/usb/dvb-usb-v2/dvbsky.c
+@@ -665,8 +665,33 @@
+ 	return ret;
+ }
+ 
++/* Answers that nobody has read before the restart of the box */
++static void dvbsky_drop_answers(struct dvb_usb_device *d)
++{
++	unsigned int pipe = usb_rcvbulkpipe(d->udev,
++			d->props->generic_bulk_ctrl_endpoint_response);
++	int i, length, size = usb_maxpacket(d->udev, pipe, 0);
++	u8 *answer = kmalloc(size, GFP_KERNEL);
++
++	if (!answer)
++		return;
++
++	/* the tuner has room for a few of them, none is left after a timeout */
++	for (i = 0; i < 8; i++) {
++		if (usb_bulk_msg(d->udev, pipe, answer, size, &length, 50))
++			break;
++		dev_info(&d->udev->dev, "%s: dropped an old answer of %d bytes\n",
++				KBUILD_MODNAME, length);
++	}
++
++	kfree(answer);
++}
++
+ static int dvbsky_identify_state(struct dvb_usb_device *d, const char **name)
+ {
++	if (d->props->generic_bulk_ctrl_endpoint_response)
++		dvbsky_drop_answers(d);
++
+ 	dvbsky_gpio_ctrl(d, 0x04, 1);
+ 	msleep(20);
+ 	dvbsky_gpio_ctrl(d, 0x83, 0);

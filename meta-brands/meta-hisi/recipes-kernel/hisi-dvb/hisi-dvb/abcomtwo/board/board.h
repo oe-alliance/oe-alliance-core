@@ -4,6 +4,8 @@
 
 /* Built-in tuners, see board-tuners.inc: Si2166/AV2017 and AVL6762/MxL608 */
 #define HIDVB_BOARD_TUNERS 2
+/* virtual tuners for USB tuners, /dev/vtunerN */
+#define HIDVB_BOARD_VTUNERS 0
 /* GPIO of the antenna supply, -1: not known */
 #define HIDVB_BOARD_ANTENNA_GPIO -1
 /* four-digit panel with FD650 controller */

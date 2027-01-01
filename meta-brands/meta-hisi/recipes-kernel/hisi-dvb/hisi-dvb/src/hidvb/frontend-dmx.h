@@ -11,7 +11,8 @@ struct file;
  * SDK raw port and configures/restores its electrical format.
  * Five Linux endpoints share the five SDK demux IDs on demand. POST and each
  * decoder use separate routes because MV200 disables duplicate PIDs.
- * DMX_SET_SOURCE accepts FRONT0/FRONT1 and this node's DVR source16+index.
+ * DMX_SET_SOURCE accepts FRONT0/FRONT1, the virtual tuners behind the built-in ones
+ * (frontend-vtuner.c) and this node's DVR source16+index.
  * Changed routing requires stopped feeds and no writer. Decoder0..3 PES groups
  * are supported; frozen dmx.h has no group4. Video4 can still use memory input.
  * RAM input accepts188-byte TS (arbitrary write fragmentation). One writer/node;

@@ -1,0 +1,20 @@
+dvb-core: keep adapter 0 for the receiver
+
+Enigma2 expects the demuxes and decoders of the receiver at adapter 0 and USB tuners behind it. The driver of a USB
+tuner is loaded by udev as soon as the tuner is found, before the drivers of the receiver: it took number 0, and hi-dvb
+could not be loaded. hi-dvb asks for 0 by number, all others get the next free number from 1 on.
+
+Upstream-Status: Inappropriate [receiver specific]
+---
+--- a/drivers/media/dvb-core/dvbdev.c
++++ b/drivers/media/dvb-core/dvbdev.c
+@@ -440,7 +440,8 @@
+ 
+ static int dvbdev_get_free_adapter_num (void)
+ {
+-	int num = 0;
++	/* 0 is the receiver itself, its driver asks for it by number */
++	int num = 1;
+ 
+ 	while (num < DVB_MAX_ADAPTERS) {
+ 		if (dvbdev_check_free_adapter_num(num))
