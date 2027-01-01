@@ -3,7 +3,12 @@ DESCRIPTION = "tunerOS 1.0: Full HD skin with companion plugin and the front dis
 HOMEPAGE = "https://github.com/dvb-Man/tunerOS"
 MAINTAINER = "DVB Man"
 
-require conf/license/license-gplv2.inc
+# tunerOS is GPL-2.0-only (not -or-later, so license-gplv2.inc is not used); the bundled Inter typeface is OFL-1.1.
+LICENSE = "GPL-2.0-only & OFL-1.1"
+LIC_FILES_CHKSUM = "file://LICENSE;md5=b234ee4d69f5fce4486a80fdaf4a4263 \
+                    file://src/usr/share/enigma2/tunerOS/fonts/LICENSE-Inter-OFL.txt;md5=d0500719b7ab0a60885be95f4f44306b"
+
+# Bytecode (.pyc) in the main package, .py sources in ${PN}-src (not needed on the receiver).
 require conf/python/python3-compileall.inc
 
 inherit gitpkgv allarch
@@ -18,23 +23,53 @@ S = "${UNPACKDIR}/${BP}"
 RDEPENDS:${PN} = "enigma2"
 RCONFLICTS:${PN} = "enigma2-plugin-skins-appletv-os-fhd"
 RREPLACES:${PN} = "enigma2-plugin-skins-appletv-os-fhd"
-FILES:${PN} = "${libdir} /usr/share"
+FILES:${PN} = "${libdir} /usr/share ${bindir}/tuneros-restore"
+
+TUNEROS_PLUGIN_MODULES = "\
+        __init__.py i18n.py plugin.py core.py screens.py menukey.py radiotext.py design.py appicons.py \
+        quickmenu.py r24.py r25.py r28.py r32.py legaltext.py legaltext_en.py iconcolors.py menuicons10.py \
+        externalicons.py radiomode.py radiobar.py apps2.py beta4.py beta5.py warnview.py beta6.py beta11.py \
+        beta12.py horizon.py horizon_ui.py fontwidth_semibold25.json locale/tunerOS.pot \
+        locale/de/LC_MESSAGES/tunerOS.mo locale/en/LC_MESSAGES/tunerOS.mo \
+        "
+TUNEROS_CONVERTERS = "TunerOSTech.py TunerOSWarning.py TunerOSStreamInfo.py TunerOSListContext.py TunerOSSignal.py TunerOSMenuEntry.py TunerOSRadioInfo.py TunerOSTuners.py TunerOSBadge.py TunerOSPiconCaption.py TunerOSOption.py TunerOSPlayTime.py"
+TUNEROS_RENDERERS = "TunerOSImage.py TunerOSPicon.py TunerOSPiconName.py TunerOSKeyHint.py TunerOSTempBar.py TunerOSLcdPicon.py"
 
 do_install() {
-    install -d ${D}${libdir} ${D}/usr/share
+    # Source checks at build time (the receiver only gets bytecode)
+    P=${S}/src/usr/lib/enigma2/python
+    for f in ${TUNEROS_PLUGIN_MODULES}; do
+        [ -r "$P/Plugins/Extensions/tunerOS/$f" ] || bbfatal "tunerOS: Plugins/Extensions/tunerOS/$f missing"
+    done
+    for f in ${TUNEROS_CONVERTERS}; do
+        [ -r "$P/Components/Converter/$f" ] || bbfatal "tunerOS: Converter $f missing"
+    done
+    for f in ${TUNEROS_RENDERERS}; do
+        [ -r "$P/Components/Renderer/$f" ] || bbfatal "tunerOS: Renderer $f missing"
+    done
+    grep -q "Version 1.0" ${S}/src/usr/share/enigma2/tunerOS/skin.xml || bbfatal "tunerOS: skin.xml is not version 1.0"
+
+    install -d ${D}${libdir} ${D}/usr/share ${D}${bindir}
     cp -r --preserve=mode,links --no-preserve=ownership ${S}/src/usr/lib/* ${D}${libdir}/
     cp -r --preserve=mode,links --no-preserve=ownership ${S}/src/usr/share/* ${D}/usr/share/
+    install -m 0755 ${S}/src/usr/bin/tuneros-restore ${D}${bindir}/tuneros-restore
     chmod -R a+rX ${D}/usr/share/enigma2/
 }
 
-# Package scripts are kept identical to packaging/CONTROL in the tunerOS repository (tools/sync_feed_recipe.py).
-# postinst only makes sense on the receiver (checks and restores files under /usr/share/enigma2 and /etc/enigma2).
+# Package scripts: feed/scripts/ in the tunerOS repository (feed-specific, not the manual IPK scripts; synced by
+# tools/sync_feed_recipe.py). They are written for set -e. postinst runs on the receiver only (_ontarget); the other
+# scripts return at rootfs time ($D set). GUI restart and IPK backups are left to OpenATV.
 pkg_preinst:${PN}() {
+# tunerOS – Feed-Fassung (oe-alliance-core, Rezept enigma2-plugin-skins-tuneros). Eigene Skripte, NICHT aus
+# packaging/CONTROL kopieren: OE liefert nur Bytecode (.pyc, python3-compileall.inc), die .py-Quellen liegen im
+# optionalen Paket -src; OE führt die Skripte mit set -e aus; Neustart der Oberfläche und IPK-Sicherung übernimmt OpenATV.
+# Feed (OpenEmbedded): beim Erstellen eines Image-Dateisystems ($D gesetzt) nichts auf dem Bausystem ändern.
+[ -n "$D" ] && exit 0
 # Sicherung vor Installation/Aktualisierung (keine Änderung an Systemdateien)
 B=/etc/enigma2/tunerOS-backup
 mkdir -p $B
 # RC1 r97: kurze, einheitliche Ausgabe (Fehler und Warnungen bleiben sichtbar, Erfolg ohne Einzelmeldungen)
-echo "tunerOS 1.0 (r130)"
+echo "tunerOS 1.0"
 if [ "$1" = "upgrade" ] || [ -f /usr/share/enigma2/tunerOS/VERSION ]; then echo "Updating tunerOS …"; echo upgrade > $B/.r97-mode; else echo "Installing tunerOS …"; echo install > $B/.r97-mode; fi
 # 1.0 BETA 1: bei Aktualisierung von einer früheren Version Merker setzen – der bis r31 vorbelegte Ort bleibt dann
 # erhalten (r32.py). Neuinstallationen haben keinen vorbelegten Ort.
@@ -59,6 +94,9 @@ fi
 exit 0
 }
 pkg_postinst_ontarget:${PN}() {
+# tunerOS – Feed-Fassung (oe-alliance-core, Rezept enigma2-plugin-skins-tuneros). Eigene Skripte, NICHT aus
+# packaging/CONTROL kopieren: OE liefert nur Bytecode (.pyc, python3-compileall.inc), die .py-Quellen liegen im
+# optionalen Paket -src; OE führt die Skripte mit set -e aus; Neustart der Oberfläche und IPK-Sicherung übernimmt OpenATV.
 S=/usr/share/enigma2/tunerOS
 B=/etc/enigma2/tunerOS-backup
 # Theme-Wahl nach Aktualisierung wiederherstellen
@@ -67,28 +105,14 @@ if [ -f $B/theme-before-update ]; then T=$(cat $B/theme-before-update); [ -d "$S
 # Selbstprüfung: liegt wirklich die neue skin.xml auf der Box?
 if ! grep -q "Version 1.0" "$S/skin.xml"; then echo "FEHLER: $S/skin.xml ist nicht Version 1.0 - Skin NICHT aktivieren!"; exit 1; fi
 if grep -q 'value="center"' "$S/skin.xml"; then echo "FEHLER: alte skin.xml gefunden - Skin NICHT aktivieren!"; exit 1; fi
-# r18: Plugin vollständig? (fehlende Datei = Fehler mit Rückgabecode 1, opkg meldet ihn)
+# Vollständigkeit der Python-Module prüft das Rezept beim Bau (do_install); auf der Box liegt nur Bytecode.
 P=/usr/lib/enigma2/python/Plugins/Extensions/tunerOS
-for f in __init__.py i18n.py plugin.py core.py screens.py menukey.py radiotext.py design.py appicons.py quickmenu.py r24.py r25.py r28.py r32.py legaltext.py legaltext_en.py iconcolors.py menuicons10.py externalicons.py radiomode.py radiobar.py apps2.py beta4.py beta5.py warnview.py beta6.py beta11.py beta12.py horizon.py horizon_ui.py fontwidth_semibold25.json locale/tunerOS.pot locale/de/LC_MESSAGES/tunerOS.mo locale/en/LC_MESSAGES/tunerOS.mo; do
-	[ -r "$P/$f" ] || { echo "FEHLER: $P/$f fehlt - Installation unvollständig" >&2; exit 1; }
-done
-for f in TunerOSTech.py TunerOSWarning.py TunerOSStreamInfo.py TunerOSListContext.py TunerOSSignal.py TunerOSMenuEntry.py TunerOSRadioInfo.py TunerOSTuners.py TunerOSBadge.py TunerOSPiconCaption.py TunerOSOption.py TunerOSPlayTime.py; do
-	[ -r "/usr/lib/enigma2/python/Components/Converter/$f" ] || { echo "FEHLER: Converter $f fehlt" >&2; exit 1; }
-done
-for f in TunerOSImage.py TunerOSPicon.py TunerOSPiconName.py TunerOSKeyHint.py TunerOSTempBar.py TunerOSLcdPicon.py; do
-	[ -r "/usr/lib/enigma2/python/Components/Renderer/$f" ] || { echo "FEHLER: Renderer $f fehlt" >&2; exit 1; }
-done
-# alte Python-Zwischendateien nur im eigenen Plugin-Ordner entfernen (keine fremden Ordner)
-rm -rf "$P/__pycache__"
-# BETA 4: Python-Zwischendateien geänderter Converter (nur tunerOS-eigene Dateien)
-rm -f /usr/lib/enigma2/python/Components/Converter/__pycache__/TunerOS*.pyc /usr/lib/enigma2/python/Components/Renderer/__pycache__/TunerOS*.pyc
 # r37: Kalender nicht mehr Bestandteil von tunerOS – Reste früherer Versionen (nur Programmdateien/Symbole, keine Termine)
 rm -rf "$P/kalender" "$S/mainmenu/kalender" "$S/mainmenu/tuneros_kalender.png"
 # RC1 r97: keine Statuszeilen bei Erfolg (Paketstand, gewählter Skin) – nur noch der Hinweis weiter unten, falls tunerOS
 # nicht als Skin gewählt ist.
 SK=$(grep '^config.skin.primary_skin=' /etc/enigma2/settings 2>/dev/null | cut -d= -f2)
 grep -q 'TunerOSRadioInfobar' $S/skin_screens.xml || { echo "FEHLER: Radio-Bildschirm fehlt in $S/skin_screens.xml" >&2; exit 1; }
-[ -r "$P/radiobar.py" ] || { echo "FEHLER: $P/radiobar.py fehlt" >&2; exit 1; }
 # r31: Reste von r30 (radioscreen.py) entfernen, falls die Datei nicht von opkg gelöscht wurde
 rm -f "$P/radioscreen.py"
 grep -q 'name="text"' $S/skin_screens.xml || { echo "FEHLER: Console-Bildschirm unvollständig" >&2; exit 1; }
@@ -108,12 +132,7 @@ done
 # Installation) würde sonst unbemerkt ein altes Symbol zeigen.
 MMF=$(find $S/mainmenu -type f | wc -l); MML=$(find $S/mainmenu -type l | wc -l)
 if [ "$MMF" -ne 0 ] || [ "$MML" -ne 210 ]; then echo "FEHLER: $S/mainmenu enthält $MMF Dateien und $MML Verweise (erwartet: 0 und 210) – bitte Paket erneut installieren." >&2; exit 1; fi
-# Beta 14: gespeicherte Icon-Farbe nach dem Update wiederherstellen (Verweise in $S/mainmenu; Vorgabe Spectrum, bei
-# Merker von preinst Aurora). Gelingt
-# das hier nicht, setzt das Plugin sie beim nächsten Start – die Meldung bleibt sichtbar.
-# RC1 r97: Erfolgsmeldung („… Menü-Icons auf '<Farbe>' umgestellt“) nicht ausgeben; Warnungen bleiben sichtbar
-ICO=$(python3 "$P/iconcolors.py" --apply 2>&1) || echo "HINWEIS: Icon-Farben werden beim nächsten Start der Oberfläche gesetzt."
-printf '%s\n' "$ICO" | grep -v "Menü-Icons auf '.*' umgestellt$" | grep -v '^$'
+# Icon-Farbe: setzt das Plugin beim Start der Oberfläche (sessionstart, iconcolors.apply) – kein Aufruf hier.
 # Beta 14: GlowIcons (Beta 12 r88 – Beta 13 r92) restlos entfernen. opkg löscht die Dateien des alten Pakets beim Update;
 # übrig gebliebene werden hier nur entfernt, wenn sie byteweise den von tunerOS mitgelieferten entsprechen (SHA-256).
 # Fremde Dateien bleiben erhalten und werden gemeldet; der Ordner wird nur entfernt, wenn er danach leer ist.
@@ -196,50 +215,13 @@ done
 # und nicht der aktive Skin ist) und Bytecode neben den Quellen (nur TunerOS*-Dateien in Converter/Renderer)
 O=/usr/share/enigma2/TunerOS
 if [ -d "$O" ] && grep -qi "tunerOS" "$O/skin.xml" 2>/dev/null && ! grep -q '^config.skin.primary_skin=TunerOS/' /etc/enigma2/settings 2>/dev/null; then rm -rf "$O"; fi
-for d in /usr/lib/enigma2/python/Components/Converter /usr/lib/enigma2/python/Components/Renderer; do
-	for f in "$d"/TunerOS*.pyc "$d"/TunerOS*.pyo; do [ -f "$f" ] && rm -f "$f"; done
-done
-rm -f "$P"/*.pyc 2>/dev/null
-# Beta 14: Python-Dateien von tunerOS jetzt übersetzen (mit der Python-Version des Receivers) – der erste Start der
-# Oberfläche nach dem Update muss das dann nicht mehr tun. Nur tunerOS-eigene Dateien; Fehler werden angezeigt.
-# r127: nur wenn das Image compileall und py_compile mitbringt (OpenATV 8.1 beta: py_compile fehlt)
-if python3 -c "import compileall, py_compile" 2>/dev/null; then
-	python3 -m compileall -q "$P" /usr/lib/enigma2/python/Components/Converter/TunerOS*.py /usr/lib/enigma2/python/Components/Renderer/TunerOS*.py >/dev/null || echo "HINWEIS: Vorübersetzen nicht vollständig – Enigma2 übersetzt beim Start selbst."
-else
-	echo "HINWEIS: Python-Modul py_compile fehlt in diesem Image – Vorübersetzen übersprungen, Enigma2 übersetzt beim Start selbst."
-fi
 # Beta 6: Reste der OpenATV-Skin-Einrichtung („tunerOS pro“) im tunerOS-Ordner entfernen – tunerOS hat keine mySkin-Teile
 [ -L "$S/mySkin" ] && rm -f "$S/mySkin"
 [ -d "$S/mySkin_off" ] && rmdir "$S/mySkin_off" 2>/dev/null
-# RC1 r97: Abschluss. Alle Prüfungen oben sind bestanden (sonst Abbruch mit Fehler). Die Oberfläche wird erst neu
-# gestartet, wenn opkg vollständig beendet ist (auch weitere Pakete desselben Aufrufs) – über OpenWebif mit
-# TryQuitMainloop(3), d. h. genau wie „Oberfläche neu starten“ im Menü: Einstellungen werden gespeichert, laufende
-# Aufnahmen werden vorher abgefragt. Kein Neustart des Receivers. Ohne erreichbares OpenWebif: nur ein Hinweis.
+# Abschluss: alle Prüfungen oben bestanden (sonst Abbruch mit Fehler). Neustart der Oberfläche fragt OpenATV selbst ab.
 # r98: Zwischenspeicher früherer Versionen lagen in /etc/enigma2 und landeten in jeder Einstellungssicherung. Sie sind
 # jederzeit neu erzeugbar (jetzt /home/root/.cache/tunerOS, von OpenATV nicht gesichert). Eigene Symbole bleiben.
 rm -rf /etc/enigma2/tunerOS/cache /etc/enigma2/tunerOS/generated
-# r98: Installationspaket für die Wiederherstellung. OpenATV installiert bei der Wiederherstellung (auch FastRestore)
-# Pakete aus /media/{hdd,usb,mmc,cf}/images/ipk (Screens/BackupRestore.py, RestorePlugins). Eine Kopie des gerade
-# installierten Pakets dort genügt – kein Internet nötig, keine tausend Einzeldateien in der Sicherung.
-REV=$(sed 's/.*-//' $S/VERSION 2>/dev/null)
-SRC=""
-for f in $(ls -t /tmp/enigma2-plugin-skins-tuneros_*_all.ipk /home/root/enigma2-plugin-skins-tuneros_*_all.ipk /media/*/enigma2-plugin-skins-tuneros_*_all.ipk /media/*/images/ipk/enigma2-plugin-skins-tuneros_*_all.ipk 2>/dev/null); do
-	case "$f" in *"-$REV""_all.ipk") SRC="$f"; break;; esac
-done
-LOC=$(grep '^config.plugins.configurationbackup.backuplocation=' /etc/enigma2/settings 2>/dev/null | cut -d= -f2); LOC=${LOC:-/media/hdd/}; LOC=${LOC%/}
-DST=""
-for m in "$LOC" /media/hdd /media/usb /media/mmc /media/cf; do
-	case "$m" in /media/hdd|/media/usb|/media/mmc|/media/cf) ;; *) continue;; esac
-	grep -q " $m " /proc/mounts && { DST="$m/images/ipk"; break; }
-done
-if [ -n "$SRC" ] && [ -n "$DST" ]; then
-	mkdir -p "$DST"
-	N="$DST/$(basename "$SRC")"
-	if ! cmp -s "$SRC" "$N"; then cp "$SRC" "$N.tmp" && mv "$N.tmp" "$N" || { rm -f "$N.tmp"; echo "Warning: could not store the tunerOS package in $DST for restore."; }; fi
-	[ -f "$N" ] && for o in "$DST"/enigma2-plugin-skins-tuneros_*_all.ipk; do [ "$o" = "$N" ] || rm -f "$o"; done
-elif [ -z "$DST" ]; then
-	echo "Note: no backup drive (hdd/usb) mounted - the tunerOS package was not stored for a later settings restore."
-fi
 # r98: Neuinstallation nach einer Wiederherstellung – tunerOS war laut gesichertem Merker aktiv, OpenATV hat beim Start
 # ohne tunerOS auf den Standard-Skin gewechselt -> tunerOS aktiviert sich beim nächsten Start einmal selbst.
 if [ "$(cat $B/.r97-mode 2>/dev/null)" = "install" ] && [ -f $B/skin-active ]; then
@@ -247,7 +229,7 @@ if [ "$(cat $B/.r97-mode 2>/dev/null)" = "install" ] && [ -f $B/skin-active ]; t
 fi
 # r98: Hinweis, wenn der Programmordner in der eigenen Zusatzliste der OpenATV-Sicherung steht (nicht ändern – Nutzerwahl)
 if grep '^config.plugins.configurationbackup.backupdirs=' /etc/enigma2/settings 2>/dev/null | grep -q "/usr/share/enigma2/tunerOS\|'/usr/share/enigma2/'\|'/usr/share/enigma2'\|'/usr/share/'\|'/usr/'"; then
-	echo "Note: your OpenATV backup list (additional folders) contains the tunerOS program folder. This makes settings backups very slow and is not needed: tunerOS restores itself from images/ipk. Remove it under Backup > Additional files/folders."
+	echo "Note: your OpenATV backup list (additional folders) contains the tunerOS program folder. This makes settings backups very slow and is not needed: OpenATV reinstalls tunerOS from the feed after a restore. Remove it under Backup > Additional files/folders."
 fi
 # RC2 r110: die Display-Skins tunerOS-LCD-Modern/-Minimal entfallen (LCD Collection in tunerOS-LCD) – gewählte Einstellung übernehmen
 SETF=/etc/enigma2/settings
@@ -258,23 +240,17 @@ if [ -f "$SETF" ] && grep -q '^config\.skin\.display_skin=tunerOS-LCD-\(Modern\|
 	mkdir -p /etc/enigma2/tunerOS && touch /etc/enigma2/tunerOS/lcd_tv_$V
 	echo "Front display: tunerOS-LCD ($V)"
 fi
-M=$(cat $B/.r97-mode 2>/dev/null); rm -f $B/.r97-mode
+M=$(cat $B/.r97-mode 2>/dev/null) || M=""; rm -f $B/.r97-mode
 if [ "$M" = "install" ]; then echo "Installation completed successfully."; else echo "Update completed successfully."; fi
 case "$SK" in tunerOS/skin.xml) ;; *) echo "Note: tunerOS becomes active after selecting it in Menu > Settings > System > Skin.";; esac
-if pidof enigma2 >/dev/null 2>&1; then
-	PORT=$(grep '^config.OpenWebif.port=' /etc/enigma2/settings 2>/dev/null | cut -d= -f2); PORT=${PORT:-80}
-	if wget -q -T 3 -O /dev/null "http://127.0.0.1:$PORT/api/powerstate" 2>/dev/null; then
-		echo "Restarting Enigma2 …"
-		( i=0; while pidof opkg >/dev/null 2>&1 && [ $i -lt 3600 ]; do sleep 1; i=$((i+1)); done
-		  pidof opkg >/dev/null 2>&1 && exit 0   # opkg läuft nach einer Stunde noch: nicht eingreifen
-		  sleep 1; wget -q -T 5 -O /dev/null "http://127.0.0.1:$PORT/api/powerstate?newstate=3" ) </dev/null >/dev/null 2>&1 &
-	else
-		echo "Please restart Enigma2 (Menu > Standby / Restart > Restart GUI) to load tunerOS."
-	fi
-fi
 exit 0
 }
 pkg_prerm:${PN}() {
+# tunerOS – Feed-Fassung (oe-alliance-core, Rezept enigma2-plugin-skins-tuneros). Eigene Skripte, NICHT aus
+# packaging/CONTROL kopieren: OE liefert nur Bytecode (.pyc, python3-compileall.inc), die .py-Quellen liegen im
+# optionalen Paket -src; OE führt die Skripte mit set -e aus; Neustart der Oberfläche und IPK-Sicherung übernimmt OpenATV.
+# Feed (OpenEmbedded): beim Erstellen eines Image-Dateisystems ($D gesetzt) nichts auf dem Bausystem ändern.
+[ -n "$D" ] && exit 0
 # tunerOS Beta 12 – vor dem Entfernen bzw. Ersetzen: zur Laufzeit erzeugte Python-Zwischendateien nur der tunerOS-eigenen
 # Dateien entfernen, damit opkg die Ordner vollständig löschen kann (keine Platzhalter außerhalb des Namens TunerOS*).
 P=/usr/lib/enigma2/python/Plugins/Extensions/tunerOS
@@ -284,6 +260,11 @@ rm -f $C/Converter/__pycache__/TunerOS*.pyc $C/Renderer/__pycache__/TunerOS*.pyc
 exit 0
 }
 pkg_postrm:${PN}() {
+# tunerOS – Feed-Fassung (oe-alliance-core, Rezept enigma2-plugin-skins-tuneros). Eigene Skripte, NICHT aus
+# packaging/CONTROL kopieren: OE liefert nur Bytecode (.pyc, python3-compileall.inc), die .py-Quellen liegen im
+# optionalen Paket -src; OE führt die Skripte mit set -e aus; Neustart der Oberfläche und IPK-Sicherung übernimmt OpenATV.
+# Feed (OpenEmbedded): beim Erstellen eines Image-Dateisystems ($D gesetzt) nichts auf dem Bausystem ändern.
+[ -n "$D" ] && exit 0
 # tunerOS Beta 12 – sauberes Entfernen. Nur tunerOS-eigene Ordner und Dateien; keine fremden Plugins, keine Systemdateien.
 # Persönliche Daten bleiben: eigene App-Symbole (/etc/enigma2/tunerOS/customicons), Sicherungen
 # (/etc/enigma2/tunerOS-backup) und die tunerOS-Einstellungen in /etc/enigma2/settings (für eine spätere Neuinstallation).
@@ -316,7 +297,7 @@ remove|purge)
 	rm -f /tmp/tuneros_start.txt /tmp/tuneros_perf.txt
 	rm -rf /tmp/tuneros_tempbar
 	# Ordner /etc/enigma2/tunerOS nur entfernen, wenn er jetzt leer ist (eigene App-Symbole bleiben sonst erhalten)
-	rmdir "$E/tunerOS" 2>/dev/null
+	rmdir "$E/tunerOS" 2>/dev/null || :
 	# Altlasten früherer Betas (nur eindeutig tunerOS-eigene Ordner, nie der aktive Skin)
 	for old in /usr/share/enigma2/tunerOS-vorher /usr/share/enigma2/tunerOS-vorher.neu /usr/share/enigma2/TunerOS; do
 		[ -d "$old" ] || continue
@@ -331,11 +312,11 @@ remove|purge)
 			sed -i '/^config\.skin\.primary_skin=tunerOS\//d;/^config\.channelSelection\.screenStyle=ChannelSelectionTunerOS/d;/^config\.channelSelection\.widgetStyle=TunerOS/d' "$SET"
 			echo "tunerOS war aktiv: Skin-Einträge entfernt – Enigma2 startet mit dem Standard-Skin."
 		fi
-		sed -i '/^config\.skin\.display_skin=tunerOS-LCD\(-Modern\|-Minimal\)\?\//d' "$SET" 2>/dev/null  # RC2: alle drei Display-Skins
+		[ -f "$SET" ] && sed -i '/^config\.skin\.display_skin=tunerOS-LCD\(-Modern\|-Minimal\)\?\//d' "$SET"  # RC2: alle drei Display-Skins
 		# „Grafische Schalter: Ja“ nur zurücknehmen, wenn es nachweislich von tunerOS stammt (Merker in previous.json)
 		if grep -q '"bg_owned": *true\|"boolean_graphic": *false' "$STATE" 2>/dev/null; then
 			sed -i '/^config\.usage\.boolean_graphic=True$/d' "$SET"
-			python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.pop("bg_owned",None); d.pop("boolean_graphic",None); json.dump(d,open(p,"w"),indent=1)' "$STATE" 2>/dev/null
+			python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.pop("bg_owned",None); d.pop("boolean_graphic",None); json.dump(d,open(p,"w"),indent=1)' "$STATE" 2>/dev/null || :
 		fi
 	elif grep -q '^config.skin.primary_skin=tunerOS/' "$SET" 2>/dev/null; then
 		echo "tunerOS war aktiv: Beim nächsten Start wird der vorherige bzw. der Standard-Skin geladen. Bitte die Oberfläche neu starten."
