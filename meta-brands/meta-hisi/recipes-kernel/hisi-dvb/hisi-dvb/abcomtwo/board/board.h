@@ -15,8 +15,9 @@
 /* display 160x128 with ST7735 at the SPI controller */
 #define HIDVB_BOARD_LCD_RESET_GPIO 35
 #define HIDVB_BOARD_LCD_DC_GPIO 36
-/* LED, 0: green, 1: red */
+/* LED green and red, red with level 1 */
 #define HIDVB_BOARD_LED_GPIO 43
+#define HIDVB_BOARD_LED_RED_LEVEL 1
 /* power key, 0: pressed */
 #define HIDVB_BOARD_POWER_KEY_GPIO 45
 

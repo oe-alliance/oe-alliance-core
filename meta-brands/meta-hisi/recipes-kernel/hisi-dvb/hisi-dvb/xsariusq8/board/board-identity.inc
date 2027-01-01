@@ -1,0 +1,5 @@
+	{ "board_revision", "1.0" },
+	{ "boxtype", "xsariusq8" },
+	{ "chipset", "3798mv200" },
+	{ "model", "xsariusq8" },
+	{ "type", "11" },

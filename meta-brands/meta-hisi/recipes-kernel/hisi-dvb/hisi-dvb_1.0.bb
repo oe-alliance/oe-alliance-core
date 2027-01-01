@@ -4,7 +4,7 @@ on top of the SDK drivers (hisi-msp). The decoding itself is controlled by hisi-
 SECTION = "kernel/modules"
 LICENSE = "GPL-2.0-or-later"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-or-later;md5=fed54355545ffd980b814dab4a3b312c"
-COMPATIBLE_MACHINE = "^abcomtwo$"
+COMPATIBLE_MACHINE = "^(abcomtwo|xsariusq8)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 DEPENDS = "hisi-msp"
 RDEPENDS:${PN} = "hisi-msp kernel-module-dvb-core kernel-module-rc-core"

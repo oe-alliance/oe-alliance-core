@@ -14,7 +14,7 @@ static int __init panel_init(void)
 	if (!root)
 		return -ENODEV;
 	ret = panel_lcd_init(root);
-	if (ret)
+	if (ret && HIDVB_BOARD_LCD_DC_GPIO >= 0)
 		pr_err("hisi-panel: display failed (%d)\n", ret);
 	lcd = !ret;
 	ret = panel_led_init(root);
