@@ -5,6 +5,9 @@ Subject: [PATCH 10/33] [FFmpeg-devel,v2,1/2] avformat/webvttdec: Add support
  for HLS WebVTT MPEG timestamp map
 
 https://patchwork.ffmpeg.org/project/ffmpeg/patch/20170205194344.333-1-franklinphillips@gmx.com/
+
+Upstream-Status: Pending
+
 ---
  libavformat/webvttdec.c | 46 ++++++++++++++++++++++++++++++++++++++++-
  1 file changed, 45 insertions(+), 1 deletion(-)

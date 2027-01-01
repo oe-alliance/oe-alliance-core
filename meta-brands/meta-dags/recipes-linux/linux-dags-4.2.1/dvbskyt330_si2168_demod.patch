@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/i2c/i2c-mux.c b/drivers/i2c/i2c-mux.c
 index 2ba7c0f..12f5228 100644
 --- a/drivers/i2c/i2c-mux.c

@@ -5,6 +5,8 @@ BitBake fetches and verifies all sources before configure.  Let the internal
 Bento4 ExternalProject consume that checkout without accessing the network
 during do_compile.
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  FindBento4.cmake | 15 +++++++++++++--
  1 file changed, 13 insertions(+), 2 deletions(-)

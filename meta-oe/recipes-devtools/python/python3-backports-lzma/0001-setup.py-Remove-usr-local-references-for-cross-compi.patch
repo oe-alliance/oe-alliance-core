@@ -3,6 +3,8 @@ From: Mike Looijmans <milo@openpli.org>
 Date: Sat, 22 Jul 2017 19:35:00 +0200
 Subject: [PATCH] setup.py: Remove /usr/local references for cross-compiling
 
+Upstream-Status: Inappropriate [oe-specific]
+
 Hard-coded /usr/... paths are bad when cross-compiling, so remove
 them.
 

@@ -3,6 +3,8 @@ From: skyjet18 <57456827+skyjet18@users.noreply.github.com>
 Date: Tue, 9 Sep 2025 11:08:08 +0200
 Subject: [PATCH 32/33] dashdec: fixed splitted subtitles
 
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Nru orig/data/skin_text.xml wizards/data/skin_text.xml
 --- /data/displaytext/skin_display.xml	2011-01-21 00:04:15.000000000 +0000
 +++ /data/displaytext/skin_display.xml	2016-06-18 18:51:00.000000000 +0000

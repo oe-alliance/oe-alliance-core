@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/gst-libs/gst/gl/egl/gstgldisplay_egl.c b/gst-libs/gst/gl/egl/gstgldisplay_egl.c
 index 902416c..4a3e115 100644
 --- a/gst-libs/gst/gl/egl/gstgldisplay_egl.c

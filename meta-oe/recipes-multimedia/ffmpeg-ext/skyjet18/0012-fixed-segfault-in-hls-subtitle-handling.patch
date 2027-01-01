@@ -3,6 +3,8 @@ From: skyjet18 <57456827+skyjet18@users.noreply.github.com>
 Date: Fri, 17 May 2024 21:02:56 +0200
 Subject: [PATCH 12/33] fixed segfault in hls subtitle handling
 
+Upstream-Status: Pending
+
 ---
  libavformat/hls.c | 3 ++-
  1 file changed, 2 insertions(+), 1 deletion(-)

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/arch/arm/mm/mmu.c b/arch/arm/mm/mmu.c
 index 14428d2..f15c22e 100644
 --- a/arch/arm/mm/mmu.c

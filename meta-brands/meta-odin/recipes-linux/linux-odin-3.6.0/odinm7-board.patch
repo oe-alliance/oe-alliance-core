@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/arch/mips/brcmstb/board.c	2012-10-14 00:47:18.000000000 +0900
 +++ b/arch/mips/brcmstb/board.c	2013-05-21 16:26:28.000000000 +0900
 @@ -23,6 +23,7 @@

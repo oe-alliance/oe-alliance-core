@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Putting the dib7000p device in and out of sleep can trigger a race, 
 causing the usb device to stall (-EPIPE), resulting in i2c errors:
 

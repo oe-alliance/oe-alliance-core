@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/ubi-utils/ubiformat.c
 +++ b/ubi-utils/ubiformat.c
 @@ -63,6 +63,7 @@ struct args {

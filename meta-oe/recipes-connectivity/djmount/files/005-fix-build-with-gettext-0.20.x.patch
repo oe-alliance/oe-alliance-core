@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/configure.ac
 +++ b/configure.ac
 @@ -17,7 +17,7 @@ AC_CONFIG_MACRO_DIR(m4)

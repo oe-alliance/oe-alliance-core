@@ -7,6 +7,8 @@ __wrap_dlopen therefore resolves back to __wrap_dlopen and loops forever when
 libdvdread probes for libdvdcss in dvdinput_setup(). Use the linker-provided
 __real_dlopen entry point to reach glibc's implementation.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/xbmc/cores/DllLoader/exports/wrapper.c b/xbmc/cores/DllLoader/exports/wrapper.c
 --- a/xbmc/cores/DllLoader/exports/wrapper.c
 +++ b/xbmc/cores/DllLoader/exports/wrapper.c

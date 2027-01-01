@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -ruP src/ao.h libshairport.new/src/ao.h
 --- src/ao.h	2012-05-07 22:26:53.000000000 +0200
 +++ src/ao.h	2012-05-08 18:46:42.000000000 +0200

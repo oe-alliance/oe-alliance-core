@@ -1,3 +1,5 @@
+Upstream-Status: Pending
+
 --- a/drivers/media/usb/dvb-usb-v2/dvbsky.c
 +++ b/drivers/media/usb/dvb-usb-v2/dvbsky.c
 @@ -12,10 +12,6 @@

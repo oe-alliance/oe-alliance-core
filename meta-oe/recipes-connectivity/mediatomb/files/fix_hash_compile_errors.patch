@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- old/src/hash/dbo_hash.h.orig	2014-04-12 14:52:30.018515693 +0200
 +++ new/src/hash/dbo_hash.h	2014-04-12 14:53:12.386516734 +0200
 @@ -106,7 +106,7 @@

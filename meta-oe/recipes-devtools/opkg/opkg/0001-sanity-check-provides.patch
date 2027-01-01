@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/libopkg/pkg.c b/libopkg/pkg.c
 index a196714..ca4d039 100644
 --- a/libopkg/pkg.c

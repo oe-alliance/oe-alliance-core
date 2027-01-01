@@ -11,6 +11,9 @@ lifetime, and derive the selectable HDMI modes from procfs.
 This is the MIPSel equivalent of the runtime native-window path used on newer
 VU+ ARM receivers, but deliberately uses eglvuplus.h rather than the different
 NXPL client ABI.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  cmake/platform/linux/stb.cmake             |   3 +-
  xbmc/windowing/egl/EGLNativeTypeVuplus.cpp | 302 ++++++++++++++++++++++-------

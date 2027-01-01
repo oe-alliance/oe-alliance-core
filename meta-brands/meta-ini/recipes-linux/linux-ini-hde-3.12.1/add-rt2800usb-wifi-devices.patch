@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/net/wireless/rt2x00/rt2800usb.c | 17 ++++++++++++++++-
  1 file changed, 16 insertions(+), 1 deletion(-)

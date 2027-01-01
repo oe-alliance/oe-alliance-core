@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -u -N -r openssl-1.0.2g.orig/engines/ccgost/openssl.ld openssl-1.0.2g/engines/ccgost/openssl.ld
 --- openssl-1.0.2g.orig/engines/ccgost/openssl.ld	2016-04-14 22:20:50.415751861 +0200
 +++ openssl-1.0.2g/engines/ccgost/openssl.ld	2016-04-15 22:32:02.375794081 +0200

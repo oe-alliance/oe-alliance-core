@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- libsigc++-1.2.5-old/configure.in	2003-05-14 10:04:25.000000000 +0200
 +++ libsigc++-1.2.5/configure.in	2004-07-03 10:00:13.000000000 +0200
 @@ -35,9 +35,9 @@

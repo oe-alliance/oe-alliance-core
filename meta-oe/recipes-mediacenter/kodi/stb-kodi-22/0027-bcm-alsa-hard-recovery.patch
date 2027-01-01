@@ -12,6 +12,9 @@ hide the problem.  Repeated recovery can block and lets the player clock run
 Let ALSA start automatically after the hardware buffer has been prefilled to
 one period below capacity.  After EPIPE or EIO, drop and prepare the PCM so the
 same prebuffer sequence is used again and ActiveAE retries the same frames.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/cores/AudioEngine/Sinks/AESinkALSA.cpp | 34 ++++++++++++++++++++++-------
  1 file changed, 26 insertions(+), 8 deletions(-)

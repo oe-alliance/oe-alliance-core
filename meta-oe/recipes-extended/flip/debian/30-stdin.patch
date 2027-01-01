@@ -1,6 +1,8 @@
 From: Jari Aalto <jari.aalto@cante.net>
 Subject: Ignore files stat on stdio (CloseS: #518311).
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  flip.c |    8 +++++++-
  1 file changed, 7 insertions(+), 1 deletion(-)

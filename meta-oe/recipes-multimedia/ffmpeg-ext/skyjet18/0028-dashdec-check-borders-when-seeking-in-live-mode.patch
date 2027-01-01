@@ -3,6 +3,8 @@ From: skyjet18 <57456827+skyjet18@users.noreply.github.com>
 Date: Sun, 16 Feb 2025 22:28:57 +0100
 Subject: [PATCH 28/33] dashdec: check borders when seeking in live mode
 
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 13 +++++++++++++
  1 file changed, 13 insertions(+)

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -drupN lirc.orig/Makefile.am lirc/Makefile.am
 --- lirc.orig/Makefile.am
 +++ lirc/Makefile.am

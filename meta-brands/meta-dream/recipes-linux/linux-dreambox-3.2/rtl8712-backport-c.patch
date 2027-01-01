@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 commit 07b99cf55ccf3b058a1159642a92200a274aa839
 Author: Martin Krause <martin.krause@tqs.de>
 Date:   Fri Mar 2 13:01:40 2012 +0100

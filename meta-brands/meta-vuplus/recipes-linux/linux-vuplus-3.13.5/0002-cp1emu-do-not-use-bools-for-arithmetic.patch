@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/arch/mips/math-emu/cp1emu.c b/arch/mips/math-emu/cp1emu.c
 index efe00884..c766f795 100644
 --- a/arch/mips/math-emu/cp1emu.c

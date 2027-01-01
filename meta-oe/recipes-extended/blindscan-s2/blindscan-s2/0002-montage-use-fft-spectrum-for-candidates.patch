@@ -1,3 +1,5 @@
+Upstream-Status: Pending
+
 diff --git a/montage.c b/montage.c
 index e3fa422..27bc1e2 100644
 --- a/montage.c

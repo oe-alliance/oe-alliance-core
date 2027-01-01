@@ -3,6 +3,8 @@ From: Codex <codex@local>
 Date: Sun, 30 Aug 2026 12:59:02 +0200
 Subject: [PATCH] cx231xx: isolate TBS5990 from legacy analog paths
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/usb/cx231xx/cx231xx-cards.c | 16 ++++++++++++----
  1 file changed, 12 insertions(+), 4 deletions(-)

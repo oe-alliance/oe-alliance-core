@@ -3,6 +3,8 @@
 ##
 ## DP: FTBFS on GNU/kFreeBSD (Closes: #374841).
 
+Upstream-Status: Inappropriate [oe-specific]
+
 @DPATCH@
 
 diff -Naurp dvd+rw-tools-7.1.orig/Makefile.m4 dvd+rw-tools-7.1/Makefile.m4

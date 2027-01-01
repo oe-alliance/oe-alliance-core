@@ -4,6 +4,8 @@ Date: Sat, 11 Jan 2025 17:27:27 +0100
 Subject: [PATCH 17/33] dashdec: use min buffer time when selecting start
  offset for live stream
 
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 9 ++++++++-
  1 file changed, 8 insertions(+), 1 deletion(-)

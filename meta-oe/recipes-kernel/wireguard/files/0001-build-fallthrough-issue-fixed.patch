@@ -3,6 +3,8 @@ From: Mehdi <mehdilauters@gmail.com>
 Date: Tue, 8 Feb 2022 23:30:41 +0100
 Subject: [PATCH] build: fallthrough issue fixed
 
+Upstream-Status: Inappropriate [oe-specific]
+
 A build issue was introduced on some platforms by the commit 49d6983.
 The fallthrough keyword was introduced although it is a C++17 only
 keyword.

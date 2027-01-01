@@ -3,6 +3,8 @@ From: Jaedon Shin <jaedon.shin@gmail.com>
 Date: Fri, 20 Mar 2020 11:37:07 +0900
 Subject: [PATCH] Add eglfs-brcmstb support for INTEGRITY
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  src/gui/configure.json                        |   7 +-
  .../deviceintegration/deviceintegration.pro   |   1 +

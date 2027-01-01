@@ -10,6 +10,9 @@ If we have audio-tracks with different codecs, say
 we have AAC and AC3. AAC is selected and running, we
 switch to AC3, no caps event with AAC caps in sink ->
 AC3 is written to decoder as AAC -> no sound.
+
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  gstplayer/common/tracks.h | 28 ++++++++++------------------
  1 file changed, 10 insertions(+), 18 deletions(-)

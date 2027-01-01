@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/libavcodec/dxva2.c
 +++ b/libavcodec/dxva2.c
 @@ -782,16 +782,18 @@ unsigned ff_dxva2_get_surface_index(const AVCodecContext *avctx,

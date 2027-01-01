@@ -7,6 +7,8 @@ rtl8xxxu: Add USB ID for D-Link DWA-131 rev E1 (rtl8192eu)
 rtl8xxxu: Add additional USB IDs for rtl8192eu devices
 rtl8xxxu: Update author/maintainer contact info
 
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/net/wireless/realtek/rtl8xxxu/rtl8xxxu_core.c b/drivers/net/wireless/realtek/rtl8xxxu/rtl8xxxu_core.c
 --- a/drivers/net/wireless/realtek/rtl8xxxu/rtl8xxxu_core.c	2017-03-29 16:58:08 +0200
 +++ b/drivers/net/wireless/realtek/rtl8xxxu/rtl8xxxu_core.c	2017-05-22 21:04:21 +0200

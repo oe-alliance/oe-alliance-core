@@ -19,6 +19,8 @@ Reviewed-by: Jouni Malinen <jouni@qca.qualcomm.com>
 Signed-off-by: Vidyullatha Kanchanapally <vkanchan@qti.qualcomm.com>
 Signed-off-by: Sunil Dutt <usdutt@qti.qualcomm.com>
 Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+
+Upstream-Status: Backport
 ---
  Documentation/DocBook/80211.tmpl |  1 +
  include/net/cfg80211.h           | 39 +++++++++++++++++++++++++++++++++++----

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/net/ethernet/broadcom/genet/bcmgenet.c b/drivers/net/ethernet/broadcom/genet/bcmgenet.c
 index c23156a..9ae22a9 100644
 --- a/drivers/net/ethernet/broadcom/genet/bcmgenet.c

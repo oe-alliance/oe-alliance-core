@@ -7,6 +7,8 @@ The proprietary EGL implementation used by Dream One/Two expects a native
 window beginning with 16-bit width and height values.  This is the same ABI
 already proven by OpenATV's Amlogic Kodi window-system port.
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  Source/Core/DolphinNoGUI/PlatformFBDev.cpp | 19 ++++++++++++++++++-
  1 file changed, 18 insertions(+), 1 deletion(-)

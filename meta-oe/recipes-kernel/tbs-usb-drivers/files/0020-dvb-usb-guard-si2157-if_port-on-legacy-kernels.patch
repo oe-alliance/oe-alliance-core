@@ -3,6 +3,8 @@ From: Codex <codex@local>
 Date: Sun, 30 Aug 2026 20:54:13 +0200
 Subject: [PATCH] dvb-usb: guard si2157 if_port on legacy kernels
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/usb/dvb-usb/tbs5520se.c | 2 ++
  drivers/media/usb/dvb-usb/tbs5580.c   | 2 ++

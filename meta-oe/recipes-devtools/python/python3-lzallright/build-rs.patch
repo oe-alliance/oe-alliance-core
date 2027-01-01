@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/lzokay-sys/build.rs	2024-11-19 00:12:36.000000000 +0100
 +++ b/lzokay-sys/build.rs	2025-05-03 08:19:36.000000000 +0200
 @@ -19,8 +19,9 @@

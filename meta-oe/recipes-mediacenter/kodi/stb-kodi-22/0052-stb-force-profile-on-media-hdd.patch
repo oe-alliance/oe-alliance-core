@@ -7,6 +7,8 @@ profile and binary add-on data, so make the STB core default authoritative.
 
 Non-STB Linux builds retain the upstream HOME/KODI_DATA behaviour.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/settings/SettingsComponent.cpp | 4 ++++
  1 file changed, 4 insertions(+)

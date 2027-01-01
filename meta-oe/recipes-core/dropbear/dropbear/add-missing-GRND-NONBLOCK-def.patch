@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/dbrandom.c b/dbrandom.c
 index d7340a3..4882b52 100644
 --- a/dbrandom.c

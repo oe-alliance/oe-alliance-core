@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/scripts/ushare b/scripts/ushare
 index c06c658..6154e1a
 --- a/scripts/ushare

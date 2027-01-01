@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Nur b/arch/arm/boot/dts/hi3716mv410.dts a/arch/arm/boot/dts/hi3716mv410.dts
 --- b/arch/arm/boot/dts/hi3716mv410.dts	2018-08-29 14:08:08.000000000 +0200
 +++ a/arch/arm/boot/dts/hi3716mv410.dts	2019-01-24 13:04:42.000000000 +0100

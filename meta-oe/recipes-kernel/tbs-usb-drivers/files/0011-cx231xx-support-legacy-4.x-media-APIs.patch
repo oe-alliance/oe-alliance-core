@@ -3,6 +3,8 @@ From: Codex <codex@local>
 Date: Sun, 30 Aug 2026 12:53:46 +0200
 Subject: [PATCH] cx231xx: support legacy 4.x media APIs
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/usb/cx231xx/cx231xx-cards.c |  6 ++++
  drivers/media/usb/cx231xx/cx231xx-i2c.c   | 40 +++++++++++++++++++++++

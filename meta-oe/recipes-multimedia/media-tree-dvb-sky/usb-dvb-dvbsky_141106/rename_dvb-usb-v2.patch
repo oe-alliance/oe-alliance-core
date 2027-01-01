@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/linux/drivers/media/usb/dvb-usb-v2/Makefile
 +++ b/linux/drivers/media/usb/dvb-usb-v2/Makefile
 @@ -1,5 +1,5 @@

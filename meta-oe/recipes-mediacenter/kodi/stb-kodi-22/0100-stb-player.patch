@@ -3,6 +3,8 @@ From: atvcaptain <openatv@gmail.com>
 Date: Sun, 15 Mar 2026 17:22:49 +0100
 Subject: [PATCH] STBsink
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  .../resources/strings.po                      |  11 +
  cmake/treedata/common/cores.txt               |   1 +

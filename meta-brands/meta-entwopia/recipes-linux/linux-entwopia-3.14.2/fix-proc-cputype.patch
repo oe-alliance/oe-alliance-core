@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/arch/mips/kernel/cpu-probe.c b/arch/mips/kernel/cpu-probe.c
 index a2dacc4..1bb81fa 100644
 --- a/arch/mips/kernel/cpu-probe.c

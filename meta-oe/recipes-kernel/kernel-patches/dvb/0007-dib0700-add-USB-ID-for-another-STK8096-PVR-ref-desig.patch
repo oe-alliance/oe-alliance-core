@@ -8,6 +8,9 @@ USB_PID_DIBCOM_STK8096GP also comes with USB_VID_DIBCOM vendor ID.
 
 Signed-off-by: Alejandro Torrado <aletorrado@gmail.com>
 Signed-off-by: Mauro Carvalho Chehab <mchehab@osg.samsung.com>
+
+Upstream-Status: Backport
+
 ---
  drivers/media/usb/dvb-usb/dib0700_devices.c | 4 +++-
  1 file changed, 3 insertions(+), 1 deletion(-)

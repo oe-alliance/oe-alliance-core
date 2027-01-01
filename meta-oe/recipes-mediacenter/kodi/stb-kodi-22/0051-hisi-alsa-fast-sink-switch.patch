@@ -17,6 +17,9 @@ drain/drop calls before closing the old handle and give the first packet enough
 time for the vendor sink switch to complete.
 
 This patch is selected only for HiSilicon builds by stb-kodi_22.bb.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/cores/AudioEngine/Sinks/AESinkALSA.cpp | 24 +++++++++++++++++++-----
  xbmc/cores/VideoPlayer/AudioSinkAE.cpp      |  4 +++-

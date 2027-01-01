@@ -8,6 +8,8 @@ source is only selected for GBM and Wayland. Select the mapping for STB when
 libinput is enabled as well. This keeps remote-control, keyboard and air-mouse
 input on Kodi's native input stack and resolves the final link failure.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/xbmc/platform/linux/input/CMakeLists.txt b/xbmc/platform/linux/input/CMakeLists.txt
 --- a/xbmc/platform/linux/input/CMakeLists.txt
 +++ b/xbmc/platform/linux/input/CMakeLists.txt

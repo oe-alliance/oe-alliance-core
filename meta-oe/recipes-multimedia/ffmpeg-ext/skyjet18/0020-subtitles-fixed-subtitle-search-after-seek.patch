@@ -3,6 +3,8 @@ From: skyjet18 <57456827+skyjet18@users.noreply.github.com>
 Date: Thu, 23 Jan 2025 08:54:18 +0100
 Subject: [PATCH 20/33] subtitles: fixed subtitle search after seek
 
+Upstream-Status: Pending
+
 ---
  libavformat/subtitles.c | 19 +++++++++++++++++--
  1 file changed, 17 insertions(+), 2 deletions(-)

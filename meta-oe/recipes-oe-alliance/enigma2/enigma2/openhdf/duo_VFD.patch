@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/data/displaytext/skin_display.xml b/data/displaytext/skin_display.xml
 index eddccba..ad14cd0 100644
 --- a/data/displaytext/skin_display.xml

@@ -4,6 +4,9 @@ Date: Sat, 15 Feb 2025 19:00:04 +0100
 Subject: [PATCH 23/33] dashdec: ensure that pts always starts from zero
 
 presentationTimeOffset can be used for the same way, but this is more generic solution
+
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 17 +++++++++++++++++
  1 file changed, 17 insertions(+)

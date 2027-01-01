@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Nur a/arch/mips/brcmstb/prom.c b/arch/mips/brcmstb/prom.c
 --- a/arch/mips/brcmstb/prom.c	2015-11-25 13:04:42.160926318 +0900
 +++ b/arch/mips/brcmstb/prom.c	2015-11-25 13:04:21.296926472 +0900

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/ata/sata_brcmstb.c b/drivers/ata/sata_brcmstb.c
 index 7ba20e0..1e2e947 100644
 --- a/drivers/ata/sata_brcmstb.c

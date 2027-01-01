@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/lib/cddb_net.c
 +++ b/lib/cddb_net.c
 @@ -325,7 +325,7 @@ int timeout_connect(int sockfd, const struct sockaddr *addr,

@@ -13,6 +13,9 @@ rmn A867.
 
 Signed-off-by: Antti Palosaari <crope@iki.fi>
 Signed-off-by: Mauro Carvalho Chehab <mchehab@osg.samsung.com>
+
+Upstream-Status: Backport
+
 ---
  drivers/media/usb/dvb-usb-v2/af9035.c | 2 ++
  1 file changed, 2 insertions(+)

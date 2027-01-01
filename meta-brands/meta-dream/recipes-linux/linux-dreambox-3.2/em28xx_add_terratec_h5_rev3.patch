@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/video/em28xx/em28xx-cards.c b/drivers/media/video/em28xx/em28xx-cards.c
 index 9fd8cc7..1b359ba 100644
 --- a/drivers/media/video/em28xx/em28xx-cards.c

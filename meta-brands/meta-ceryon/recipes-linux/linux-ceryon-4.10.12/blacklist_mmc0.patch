@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/mmc/host/sdhci-brcmstb.c | 4 ++++
  1 file changed, 4 insertions(+)

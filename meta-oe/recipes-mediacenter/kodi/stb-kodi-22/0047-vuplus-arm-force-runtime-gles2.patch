@@ -12,6 +12,8 @@ remains intact.
 Keep the actual driver string in the graphics log, but consistently expose
 GLES 2.0 to Kodi's renderer selection on these Broadcom receivers.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/xbmc/rendering/gles/RenderSystemGLES.cpp b/xbmc/rendering/gles/RenderSystemGLES.cpp
 --- a/xbmc/rendering/gles/RenderSystemGLES.cpp
 +++ b/xbmc/rendering/gles/RenderSystemGLES.cpp

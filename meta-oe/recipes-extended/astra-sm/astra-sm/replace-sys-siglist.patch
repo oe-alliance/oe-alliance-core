@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/src/core/child.c
 +++ b/src/core/child.c
 @@ -468,7 +468,7 @@ void asc_child_close(asc_child_t *child)

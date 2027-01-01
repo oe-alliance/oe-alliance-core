@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/src/crypto/crypto_openssl.c b/src/crypto/crypto_openssl.c
 index f89053a..103152c 100644
 --- a/src/crypto/crypto_openssl.c

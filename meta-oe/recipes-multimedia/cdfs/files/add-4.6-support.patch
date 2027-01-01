@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/daemon.c b/daemon.c
 index b512fc6..dfe31f9 100644
 --- a/daemon.c

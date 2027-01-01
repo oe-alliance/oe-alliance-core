@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/media/dvb-frontends/cxd2820r.h
 +++ b/drivers/media/dvb-frontends/cxd2820r.h
 @@ -52,6 +52,12 @@ struct cxd2820r_config {

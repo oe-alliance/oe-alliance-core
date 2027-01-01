@@ -4,6 +4,9 @@ Date: Tue, 2 Apr 2024 11:25:36 +0200
 Subject: [PATCH 03/33] added support for parsing cenc key(s) from MPD playlist
 
 also added possiblity to set individual video and audio decryption key
+
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 50 +++++++++++++++++++++++++++++++++++++++++--
  1 file changed, 48 insertions(+), 2 deletions(-)

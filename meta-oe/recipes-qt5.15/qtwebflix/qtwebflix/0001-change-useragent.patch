@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  src/mainwindow.cpp | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

@@ -8,6 +8,9 @@ Add a new USB ID for EVOLVEO XtraTV stick.
 [mchehab@s-opensource.org: fix patch and make checkpatch happy]
 Cc: Antti Palosaari <crope@iki.fi>
 Signed-off-by: Mauro Carvalho Chehab <mchehab@s-opensource.com>
+
+Upstream-Status: Backport
+
 ---
  drivers/media/dvb-core/dvb-usb-ids.h  | 1 +
  drivers/media/usb/dvb-usb-v2/af9035.c | 2 ++

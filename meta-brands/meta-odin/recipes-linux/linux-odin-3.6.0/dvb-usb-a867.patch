@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 driver for Avermedia A867;
 
 thanks to Ambrosa for the implementation of SNR report and several cleanups;

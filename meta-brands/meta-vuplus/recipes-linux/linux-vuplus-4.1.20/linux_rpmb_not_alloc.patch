@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/mmc/card/block.c b/drivers/mmc/card/block.c
 index 198255e..afee94c 100644
 --- a/drivers/mmc/card/block.c

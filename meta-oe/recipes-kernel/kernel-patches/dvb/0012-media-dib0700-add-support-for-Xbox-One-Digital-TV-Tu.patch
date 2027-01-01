@@ -15,6 +15,9 @@ http://palosaari.fi/linux/v4l-dvb/firmware/MN88472/02/latest/
 
 Signed-off-by: Olli Salonen <olli.salonen@iki.fi>
 Signed-off-by: Mauro Carvalho Chehab <mchehab@s-opensource.com>
+
+Upstream-Status: Backport
+
 ---
  drivers/media/dvb-core/dvb-usb-ids.h        |   2 +
  drivers/media/usb/dvb-usb/Kconfig           |   2 +

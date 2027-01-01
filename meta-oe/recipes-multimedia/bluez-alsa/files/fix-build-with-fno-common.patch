@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/src/bluez-a2dp.h
 +++ b/src/bluez-a2dp.h
 @@ -58,6 +58,6 @@ struct bluez_a2dp_codec {

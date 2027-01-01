@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -urN DirectFB-1.7.7.orig/inputdrivers/linux_input/linux_input.c DirectFB-1.7.7/inputdrivers/linux_input/linux_input.c
 --- DirectFB-1.7.7.orig/inputdrivers/linux_input/linux_input.c	2014-07-15 15:54:58.000000000 +0900
 +++ DirectFB-1.7.7/inputdrivers/linux_input/linux_input.c	2017-01-11 15:10:36.781213546 +0900

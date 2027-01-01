@@ -11,6 +11,8 @@ library can no longer be found.
 Unset the variable only for the isolated internal Meson configure processes.
 The compiler sysroot remains supplied by the generated Meson cross file.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/cmake/modules/FindLibDvdCSS.cmake b/cmake/modules/FindLibDvdCSS.cmake
 --- a/cmake/modules/FindLibDvdCSS.cmake
 +++ b/cmake/modules/FindLibDvdCSS.cmake

@@ -7,6 +7,9 @@ This reverts commit b1c10bea620f79109b5cc9935267bea4f6f29ac6.
 
 The fast get_user_pages implementation breaks fuse on bmips
 (userspace hangs on filesystem access)
+
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  arch/mips/mm/Makefile |    4 +-
  arch/mips/mm/gup.c    |  315 -------------------------------------------------

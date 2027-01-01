@@ -3,6 +3,8 @@ From: Captain <captain.onboard@web.de>
 Date: Sun, 18 Sep 2022 13:52:35 +0200
 Subject: [PATCH] disable platformcheck
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  setup.py | 8 ++++----
  1 file changed, 4 insertions(+), 4 deletions(-)

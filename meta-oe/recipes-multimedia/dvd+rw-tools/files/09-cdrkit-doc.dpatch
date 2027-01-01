@@ -3,6 +3,8 @@
 ##
 ## DP: Update any cdrtools related information in the documentation to cdrkit.
 
+Upstream-Status: Inappropriate [oe-specific]
+
 @DPATCH@
 
 diff -Naurp dvd+rw-tools-7.1.orig/growisofs.1 dvd+rw-tools-7.1/growisofs.1

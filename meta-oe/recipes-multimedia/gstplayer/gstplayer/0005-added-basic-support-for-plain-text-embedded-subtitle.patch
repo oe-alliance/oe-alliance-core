@@ -3,6 +3,8 @@ From: mx3L <mx3ldev@gmail.com>
 Date: Thu, 7 Apr 2016 20:03:35 +0200
 Subject: [PATCH 05/11] added basic support for plain text embedded subtitles
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  gstplayer/common/gst-backend.h  |   2 +-
  gstplayer/common/gstplayer.c    |  16 +++--

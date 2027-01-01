@@ -3,6 +3,8 @@ From: Betacentauri <betacentauri@arcor.de>
 Date: Wed, 4 Dec 2019 19:49:04 +0100
 Subject: [PATCH 2/2] Revert "tsdemux: Use gst_segment_do_seek()"
 
+Upstream-Status: Inappropriate [oe-specific]
+
 This reverts commit b4a298c80e1c24a74910e096d08c7f6678d8938b.
 ---
 

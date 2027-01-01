@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Index: par2cmdline-0.4/Makefile.am
 ===================================================================
 --- par2cmdline-0.4.orig/Makefile.am	2004-04-12 18:40:40.000000000 +0200

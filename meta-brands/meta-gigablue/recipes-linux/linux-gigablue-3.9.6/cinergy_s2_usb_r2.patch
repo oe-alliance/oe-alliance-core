@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/usb/dvb-usb/dw2102.c b/drivers/media/usb/dvb-usb/dw2102.c
 index 9578a67..88f68dc 100644
 --- a/drivers/media/usb/dvb-usb/dw2102.c

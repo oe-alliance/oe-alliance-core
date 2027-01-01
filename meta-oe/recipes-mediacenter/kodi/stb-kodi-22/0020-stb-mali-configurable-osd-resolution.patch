@@ -20,6 +20,8 @@ HiSilicon HIFB needs one 720p mode activation before Mali creates its first
 Full-HD EGL surface.  Prime that scaler automatically on a fresh FHD start so
 the correct OSD size does not depend on an existing Kodi profile.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/EGLNativeTypeMali.cpp | 164 ++++++++++++++++++++---
  xbmc/windowing/egl/WinSystemSTBContext.cpp |  12 +-

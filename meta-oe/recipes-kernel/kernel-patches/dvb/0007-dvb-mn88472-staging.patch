@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/dvb-frontends/mn88472.h        |  45 +-
  drivers/staging/media/mn88472/mn88472.c      | 525 ++++++++++---------

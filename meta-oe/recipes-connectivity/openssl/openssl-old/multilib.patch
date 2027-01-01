@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/engines/Makefile	2018-05-15 21:06:39.886647642 +0200
 +++ b/engines/Makefile	2018-05-15 21:07:04.478542838 +0200
 @@ -92,7 +92,7 @@

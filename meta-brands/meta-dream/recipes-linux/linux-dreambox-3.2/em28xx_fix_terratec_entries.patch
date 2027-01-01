@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/media/video/em28xx/em28xx-cards.c	2011-11-11 21:19:27.000000000 +0100
 +++ b/drivers/media/video/em28xx/em28xx-cards.c	2012-08-20 11:35:59.909927071 +0200
 @@ -1884,11 +1884,11 @@

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/lib/replace/tests/testsuite.c b/lib/replace/tests/testsuite.c
 index 624b168..7731965 100644
 --- a/lib/replace/tests/testsuite.c

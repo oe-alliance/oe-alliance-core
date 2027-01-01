@@ -6,6 +6,9 @@ Subject: [PATCH 10/17] media: Added support for the TerraTec T1 DVB-T USB
 
 Signed-off-by: Nuno Henriques <nuno.amhenriques@gmail.com>
 Signed-off-by: Mauro Carvalho Chehab <mchehab@s-opensource.com>
+
+Upstream-Status: Backport
+
 ---
  drivers/media/dvb-core/dvb-usb-ids.h  | 1 +
  drivers/media/usb/dvb-usb-v2/af9035.c | 2 ++

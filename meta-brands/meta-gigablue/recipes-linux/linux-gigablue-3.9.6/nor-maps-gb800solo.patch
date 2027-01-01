@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/mtd/maps/bcm9xxxx-flash.c	2012-04-08 14:43:22.230258421 +0200
 +++ b/drivers/mtd/maps/bcm9xxxx-flash.c	2012-04-08 11:16:50.000000000 +0200
 @@ -0,0 +1,128 @@

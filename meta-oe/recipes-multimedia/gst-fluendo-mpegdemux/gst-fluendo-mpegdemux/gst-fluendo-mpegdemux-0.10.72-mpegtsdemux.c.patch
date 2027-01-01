@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- gst-fluendo-mpegdemux-0.10.72/src/gstmpegtsdemux.c.orig	2013-02-12 04:01:37.000000000 -0800
 +++ gst-fluendo-mpegdemux-0.10.72/src/gstmpegtsdemux.c	2014-08-13 19:19:54.242459978 -0700
 @@ -84,7 +84,8 @@ enum

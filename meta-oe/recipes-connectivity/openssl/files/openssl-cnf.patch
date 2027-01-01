@@ -1,3 +1,7 @@
+Set default security level to 0 and enable ssl_conf in openssl.cnf
+
+Upstream-Status: Inappropriate [OE specific]
+
 diff --git a/apps/openssl.cnf b/apps/openssl.cnf
 index 03330e0..8f9691c 100644
 --- a/apps/openssl.cnf

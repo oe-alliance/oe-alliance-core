@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/mtd/ubi/build.c	2025-05-09 19:09:52.704087443 +0000
 +++ b/drivers/mtd/ubi/build.c	2025-05-09 19:10:03.646094305 +0000
 @@ -839,18 +839,18 @@

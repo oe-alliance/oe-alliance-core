@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Fix compilation with gcc-4.
 
 Patch by Dirk-Jan Heijs.

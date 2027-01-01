@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/libbb/unarchive.c b/libbb/unarchive.c
 index d583767..703d8d0 100644
 --- a/libbb/unarchive.c

@@ -4,6 +4,9 @@ Date: Thu, 11 Apr 2024 19:22:14 +0200
 Subject: [PATCH 08/33] [FFmpeg-devel,1/2] avformat hls fix to seek logic
 
 https://patchwork.ffmpeg.org/project/ffmpeg/patch/20200424152042.29383-2-hello.vectronic@gmail.com/
+
+Upstream-Status: Pending
+
 ---
  libavformat/hls.c | 8 +++++---
  1 file changed, 5 insertions(+), 3 deletions(-)

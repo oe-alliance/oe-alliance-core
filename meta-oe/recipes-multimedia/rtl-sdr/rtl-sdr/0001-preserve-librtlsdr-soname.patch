@@ -1,6 +1,8 @@
 From: OpenATV <info@openatv.org>
 Subject: [PATCH] cmake: preserve the librtlsdr.so.0 ABI name
 
+Upstream-Status: Inappropriate [oe-specific]
+
 OpenATV applications already link to the established librtlsdr.so.0
 SONAME.  The old-dab fork does not assign a SONAME to its shared target,
 which would leave only an unversioned development-library filename.

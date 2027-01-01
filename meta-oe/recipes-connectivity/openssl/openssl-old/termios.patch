@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/crypto/ui/ui_openssl.c b/crypto/ui/ui_openssl.c
 index 06270f09..89082911 100644
 --- a/crypto/ui/ui_openssl.c

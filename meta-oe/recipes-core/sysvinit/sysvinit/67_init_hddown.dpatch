@@ -5,6 +5,8 @@
 # patch could use some more work to make it more dynamic when
 # detecting SATA/SCSI disks.  Closes: #348172
 
+Upstream-Status: Pending
+
 @DPATCH@
 --- sysvinit-2.86.ds1/src/hddown.c	2004-06-09 14:47:45.000000000 +0200
 +++ sysvinit-2.86.ds1-new/src/hddown.c	2006-01-16 18:05:48.000000000 +0100

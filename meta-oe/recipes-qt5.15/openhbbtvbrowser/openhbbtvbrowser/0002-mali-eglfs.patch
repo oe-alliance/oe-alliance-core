@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/main.cpp b/main.cpp
 index 6a23778..b71d7f8 100644
 --- a/main.cpp

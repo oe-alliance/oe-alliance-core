@@ -19,6 +19,8 @@ struct ieee80211_sta has no mfp member yet. mac80211 marks the keys of
 connections that negotiated MFP with IEEE80211_KEY_FLAG_RX_MGMT instead,
 so the station key check uses that flag.
 
+Upstream-Status: Backport
+
 --- a/drivers/net/wireless/rt2x00/rt2800lib.c
 +++ b/drivers/net/wireless/rt2x00/rt2800lib.c
 @@ -7488,6 +7488,8 @@ static int rt2800_probe_hw_mode(struct r

@@ -3,6 +3,8 @@
 # Patch managed by http://www.holgerschurig.de/patcher.html
 #
 
+Upstream-Status: Inappropriate [oe-specific]
+
 --- libsigc++-1.2.5/sigc++-1.2.pc.in~pkgconfig
 +++ libsigc++-1.2.5/sigc++-1.2.pc.in
 @@ -7,4 +7,4 @@

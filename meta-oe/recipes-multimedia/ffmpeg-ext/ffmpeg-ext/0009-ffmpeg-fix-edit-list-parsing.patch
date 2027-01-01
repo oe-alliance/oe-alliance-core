@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/libavformat/mov.c
 +++ b/libavformat/mov.c
 @@ -3771,8 +3771,10 @@ static void mov_fix_index(MOVContext *mov, AVStream *st)

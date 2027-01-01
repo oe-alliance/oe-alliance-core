@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/Source/JavaScriptCore/wtf/gobject/GRefPtr.h
 +++ b/Source/JavaScriptCore/wtf/gobject/GRefPtr.h
 @@ -30,9 +30,6 @@

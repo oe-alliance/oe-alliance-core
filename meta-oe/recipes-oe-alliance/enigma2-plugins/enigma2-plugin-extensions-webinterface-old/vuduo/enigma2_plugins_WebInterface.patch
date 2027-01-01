@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- /webinterface/src/web-data/tpl/default/index.html	2011-02-04 11:02:17.000000000 +0000
 +++ /webinterface/src/web-data/tpl/default/index.html	2011-02-09 13:56:51.311381616 +0000
 @@ -7,7 +7,7 @@

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/meson.build b/meson.build
 index 2dae10c3..113a134a 100644
 --- a/meson.build

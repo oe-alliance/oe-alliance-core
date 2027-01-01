@@ -3,6 +3,8 @@ From: Codex <codex@local>
 Date: Sun, 30 Aug 2026 13:29:16 +0200
 Subject: [PATCH] cx231xx: omit analog video buffer for TBS5990
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/usb/cx231xx/cx231xx.h | 2 ++
  1 file changed, 2 insertions(+)

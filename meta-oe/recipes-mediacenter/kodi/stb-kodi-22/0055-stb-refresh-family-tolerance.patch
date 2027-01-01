@@ -8,6 +8,9 @@ Receiver video-mode APIs commonly expose a single 24/30/60 Hz family mode as
 fps against 23.976 Hz and may leave the previous 50 Hz desktop mode active.
 Use a 0.1 Hz tolerance for STB builds so the matching family is selected while
 retaining Kodi's strict comparison on other platforms.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/Resolution.cpp | 16 ++++++++++++----
  1 file changed, 12 insertions(+), 4 deletions(-)

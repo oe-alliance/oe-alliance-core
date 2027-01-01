@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/cdfs.h b/cdfs.h
 index d95c048f06f2..964204217a9d 100644
 --- a/cdfs.h

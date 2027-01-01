@@ -7,6 +7,9 @@ Import the live Enigma2 volume and mute state for every STB Kodi build.
 Use the DVB attenuation mixer on BCM, VU+ and HiSilicon receivers, while
 Dream Amlogic uses its ALSA Master element. Fall back to ActiveAE software
 volume when the platform control is unavailable.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/application/ApplicationVolumeHandling.cpp | 132 ++++++++++++++++++++++++-
  1 file changed, 131 insertions(+), 1 deletion(-)

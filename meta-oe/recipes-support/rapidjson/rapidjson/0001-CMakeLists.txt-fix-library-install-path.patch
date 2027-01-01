@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/CMakeLists.txt	2018-12-29 22:08:50.788715023 +0100
 +++ b/CMakeLists.txt	2018-12-29 22:07:56.216862095 +0100
 @@ -110,7 +110,7 @@

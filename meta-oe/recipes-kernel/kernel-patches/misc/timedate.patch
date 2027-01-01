@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/net/ethernet/broadcom/genet/Makefile	2014-06-02 19:08:12.651964124 +0200
 +++ b/drivers/net/ethernet/broadcom/genet/Makefile	2014-06-02 19:07:44.771964537 +0200
 @@ -2,3 +2,4 @@

@@ -7,6 +7,9 @@ Expose the DVB driver's HDMI timings while retaining the proven 720p V3D
 surface.  Match the Enigma2/Chrome V3D lifetime by leaving final vendor
 compositor cleanup to process exit, avoiding a shutdown deadlock on old
 MIPSel implementations.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/EGLNativeTypeV3D.cpp | 214 ++++++++++++++++++++++---
  1 file changed, 190 insertions(+), 24 deletions(-)

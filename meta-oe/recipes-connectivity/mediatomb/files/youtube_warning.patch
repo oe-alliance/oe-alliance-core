@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 This patch makes MediaTomb only log a warning about the YouTube feature
 being enabled if it is actually enabled.
 

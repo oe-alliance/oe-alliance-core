@@ -3,6 +3,8 @@ From: WanWizard <wanwizard@openpli.org>
 Date: Thu, 18 Oct 2018 14:38:40 +0100
 Subject: [PATCH] Revert "source3/wscript: remove pam_smbpass option as it was
 
+Upstream-Status: Inappropriate [oe-specific]
+
  removed"
 
 This reverts commit 21d0082169bb61417aa7a564050f930808764ac8.

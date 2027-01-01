@@ -9,6 +9,9 @@ Tested on MPEG-DASH with single segments:
 - happens with exteplayer3
 - this option enables inserting fake subtitle at the end with INT_MAX pts
 - this enforces, that subtitle stream never ends before audio/video stream
+
+Upstream-Status: Pending
+
 ---
  libavformat/webvttdec.c | 23 +++++++++++++++++++----
  1 file changed, 19 insertions(+), 4 deletions(-)

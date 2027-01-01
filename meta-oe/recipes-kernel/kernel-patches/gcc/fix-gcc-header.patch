@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/include/linux/compiler-gcc16.h b/include/linux/compiler-gcc16.h
 new file mode 100644
 index 00000000..f708e75b

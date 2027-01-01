@@ -3,6 +3,8 @@ From: Codex <codex@local>
 Date: Sun, 30 Aug 2026 12:41:00 +0200
 Subject: [PATCH] cx231xx: trim external stack to TBS5990
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/usb/cx231xx/cx231xx-cards.c |  7 +++++++
  drivers/media/usb/cx231xx/cx231xx-dvb.c   |  8 ++++++++

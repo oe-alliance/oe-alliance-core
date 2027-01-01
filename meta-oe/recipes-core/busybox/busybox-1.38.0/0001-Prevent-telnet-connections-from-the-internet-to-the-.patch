@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/networking/telnetd.c
 +++ b/networking/telnetd.c
 @@ -985,6 +985,162 @@

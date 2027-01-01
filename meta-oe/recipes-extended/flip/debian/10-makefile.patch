@@ -1,6 +1,8 @@
 From: Jari Aalto <jari.aalto@cante.net>
 Subject: Add support for user set flags
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  Makefile |   10 ++++++----
  1 file changed, 6 insertions(+), 4 deletions(-)

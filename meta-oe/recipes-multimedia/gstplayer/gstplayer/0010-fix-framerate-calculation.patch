@@ -6,6 +6,9 @@ Subject: [PATCH 10/11] fix framerate calculation
 if num * 1000 is bigger than MAXINT, then MAXINT is used, so
 framerate calculation is invalid.
 Make sure that aritmethic conversion is to long by using long value
+
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  gstplayer/common/tracks.h | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

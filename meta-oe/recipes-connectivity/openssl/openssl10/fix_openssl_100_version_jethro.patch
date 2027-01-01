@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/engines/ccgost/openssl.ld b/engines/ccgost/openssl.ld
 index 42d0295..e0fd546 100644
 --- a/engines/ccgost/openssl.ld

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/usb/core/hub.c b/drivers/usb/core/hub.c
 index 137276f..7a68c58 100644
 --- a/drivers/usb/core/hub.c

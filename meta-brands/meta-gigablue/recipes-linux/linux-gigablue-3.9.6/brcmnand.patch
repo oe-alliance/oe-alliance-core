@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -urN a/drivers/mtd/brcmnand/brcmnand_base.c b/drivers/mtd/brcmnand/brcmnand_base.c
 --- a/drivers/mtd/brcmnand/brcmnand_base.c	2014-03-12 09:27:05.000000000 +0100
 +++ b/drivers/mtd/brcmnand/brcmnand_base.c	2014-09-11 14:54:40.197572083 +0200

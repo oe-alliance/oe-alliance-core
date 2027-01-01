@@ -4,6 +4,8 @@ Date: Mon, 8 Feb 2016 22:14:31 +0200
 Subject: [PATCH] STV: Add SNR/Signal report parameters
 
 
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/dvb-frontends/stv090x.c b/drivers/media/dvb-frontends/stv090x.c
 index 416b749..9639500 100644
 --- a/drivers/media/dvb-frontends/stv090x.c

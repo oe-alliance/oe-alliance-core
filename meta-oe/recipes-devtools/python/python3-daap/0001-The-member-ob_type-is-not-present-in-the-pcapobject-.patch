@@ -4,6 +4,8 @@ Date: Sat, 30 May 2020 21:04:04 +0200
 Subject: [PATCH] The member "ob_type" is not present in the pcapobject struct.
  One must use the macro "Py_SET_TYPE(...)" instead.
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  md5module.c | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)

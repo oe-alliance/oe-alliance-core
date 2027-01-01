@@ -5,6 +5,9 @@ Subject: [PATCH 30/33] dashdec: fixed playback of DASH with ampersand in
  BaseURL
 
 https://trac.ffmpeg.org/ticket/7395
+
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 4 +++-
  1 file changed, 3 insertions(+), 1 deletion(-)

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Naur libsigc++-1.2.5/sigc++/macros/signal.h.m4 libsigc++-1.2.7/sigc++/macros/signal.h.m4
 --- libsigc++-1.2.5/sigc++/macros/signal.h.m4	2003-03-06 09:06:12.000000000 +0100
 +++ libsigc++-1.2.7/sigc++/macros/signal.h.m4	2005-01-29 00:10:34.000000000 +0100

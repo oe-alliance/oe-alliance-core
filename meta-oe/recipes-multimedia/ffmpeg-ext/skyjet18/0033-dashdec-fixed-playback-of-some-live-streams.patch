@@ -3,6 +3,8 @@ From: skyjet18 <57456827+skyjet18@users.noreply.github.com>
 Date: Tue, 21 Oct 2025 18:52:19 +0200
 Subject: [PATCH 33/33] dashdec: fixed playback of some live streams
 
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

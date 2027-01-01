@@ -3,6 +3,8 @@ From: atvcaptain <openatv@gmail.com>
 Date: Mon, 29 Dec 2025 00:32:50 +0100
 Subject: [PATCH] older gles
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  .../RetroPlayer/shaders/gles/ShaderPresetGLES.h     | 11 +++++++++++
  .../VideoShaders/VideoFilterShaderGLES.cpp          |  4 ++++

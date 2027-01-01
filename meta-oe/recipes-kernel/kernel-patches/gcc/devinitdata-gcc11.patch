@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/arch/mips/include/asm/brcmstb/brcmstb.h	2021-07-09 06:22:13.723802132 +0200
 +++ b/arch/mips/include/asm/brcmstb/brcmstb.h	2021-07-09 06:25:04.542328086 +0200
 @@ -1127,8 +1127,8 @@

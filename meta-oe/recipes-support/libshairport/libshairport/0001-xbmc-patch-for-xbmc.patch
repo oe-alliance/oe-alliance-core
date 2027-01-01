@@ -3,6 +3,8 @@ From: Sangdol Kim <doliyu@marusys.com>
 Date: Thu, 7 Mar 2013 17:08:41 +0900
 Subject: [PATCH] [xbmc]patch for xbmc
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  src/hairtunes.c |   17 +++++++++++++
  src/shairport.c |   69 ++++++++++++++++++++++++++++++++++++++++++++++++++++--

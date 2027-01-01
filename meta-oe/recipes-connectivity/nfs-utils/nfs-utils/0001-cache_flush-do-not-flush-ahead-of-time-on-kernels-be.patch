@@ -2,6 +2,8 @@ From 3a385ff94b636ac267d8e3827997b6af23d701a3 Mon Sep 17 00:00:00 2001
 From: WXbet <57314510+WXbet@users.noreply.github.com>
 Date: Mon, 19 Oct 2026 23:25:01 +0200
 Subject: [PATCH 1/2] cache_flush: do not flush ahead of time on kernels before
+
+Upstream-Status: Inappropriate [oe-specific]
  v4.3
 
 Writing one second beyond the current time relies on the kernel keeping

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/media/dvb-core/dvbdev.c
 +++ b/drivers/media/dvb-core/dvbdev.c
 @@ -276,6 +276,7 @@ int dvb_register_device(struct dvb_adapter *adap, struct dvb_device **pdvbdev,

@@ -3,6 +3,8 @@ From: atvcaptain <openatv@gmail.com>
 Date: Wed, 10 Jun 2026 23:09:25 +0200
 Subject: [PATCH] Add-eglfs-libvupl-support-for-INTEGRITY
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  src/gui/configure.json                        |  25 +-
  .../eglfs/api/qeglfsdeviceintegration.cpp     |  12 +

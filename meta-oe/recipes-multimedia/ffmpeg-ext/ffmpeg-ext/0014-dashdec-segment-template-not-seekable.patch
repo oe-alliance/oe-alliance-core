@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/libavformat/dashdec.c
 +++ b/libavformat/dashdec.c
 @@ -2051,7 +2051,9 @@

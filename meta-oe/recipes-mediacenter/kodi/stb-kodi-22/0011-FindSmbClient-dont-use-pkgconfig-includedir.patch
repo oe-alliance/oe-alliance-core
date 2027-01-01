@@ -6,6 +6,9 @@ Subject: [PATCH] FindSmbClient: use sysroot-aware pkgconfig include dirs
 SMBCLIENT_INCLUDEDIR contains the unrelocated /usr path from the .pc file.
 SMBCLIENT_INCLUDE_DIRS is rewritten by pkg-config for the recipe sysroot and
 therefore points at the cross-compiled Samba headers.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  cmake/modules/FindSmbClient.cmake | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

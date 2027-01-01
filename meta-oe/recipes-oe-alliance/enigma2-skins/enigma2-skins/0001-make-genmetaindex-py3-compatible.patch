@@ -3,6 +3,8 @@ From: Captain <openatv@gmail.com>
 Date: Mon, 3 Jun 2024 17:20:52 +0200
 Subject: [PATCH] update genmetaindex.py
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  genmetaindex.py | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

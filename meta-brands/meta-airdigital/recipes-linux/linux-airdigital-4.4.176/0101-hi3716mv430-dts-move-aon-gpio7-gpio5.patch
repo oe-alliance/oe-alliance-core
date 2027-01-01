@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Subject: [PATCH] hi3716mv430 dts: move aon gpio7 --> gpio5
 
 to keep compatibility with the 4.4.35 gpio numbers, which our driver

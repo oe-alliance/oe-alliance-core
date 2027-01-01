@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/source3/pam_smbpass/pam_smb_passwd.c b/source3/pam_smbpass/pam_smb_passwd.c
 index 1adebe2..b482675 100644
 --- a/source3/pam_smbpass/pam_smb_passwd.c

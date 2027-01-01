@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/src/Makefile.am b/src/Makefile.am
 index 41ba5d3..8f6ec8f 100644
 --- a/src/Makefile.am

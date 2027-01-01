@@ -5,6 +5,9 @@ Subject: [PATCH 11/33] [FFmpeg-devel,v2,2/2] avformat/hls: Add subtitle
  support
 
 https://patchwork.ffmpeg.org/project/ffmpeg/patch/20170205194344.333-2-franklinphillips@gmx.com/
+
+Upstream-Status: Pending
+
 ---
  libavformat/hls.c | 194 ++++++++++++++++++++++++++++++++++++++--------
  1 file changed, 160 insertions(+), 34 deletions(-)

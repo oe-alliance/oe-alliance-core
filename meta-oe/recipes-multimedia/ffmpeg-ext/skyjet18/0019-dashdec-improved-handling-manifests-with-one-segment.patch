@@ -6,6 +6,9 @@ Subject: [PATCH 19/33] dashdec: improved handling manifests with one segment
 - fixed seeking in manifests with one segment per adaptations set
 - fixed seeking behing last subtitle (when fake_last_subtitle is set)
 - preparation for seeking in live mode (disabled at the moment)
+
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 42 ++++++++++++++++++++++++++++++++++++++----
  1 file changed, 38 insertions(+), 4 deletions(-)

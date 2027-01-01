@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/libbb/xconnect.c	2015-09-03 04:15:55.000000000 +0200
 +++ b/libbb/xconnect.c	2016-09-10 02:26:09.335343783 +0200
 @@ -185,6 +185,7 @@

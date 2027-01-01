@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/skins/dTV-HD/skin.xml b/skins/dTV-HD/skin.xml
 index 574c24f..a1bcb57 100755
 --- a/skins/dTV-HD/skin.xml

@@ -4,6 +4,8 @@ user:        Andreas Oberritter <obi@linuxtv.org>
 date:        Tue Oct 12 10:03:53 2010 +0000
 summary:     make_makefile.pl: use $(CROSS_COMPILE)strip
 
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/v4l/scripts/make_makefile.pl b/v4l/scripts/make_makefile.pl
 --- a/v4l/scripts/make_makefile.pl
 +++ b/v4l/scripts/make_makefile.pl

@@ -3,6 +3,8 @@ From: Changqing Li <changqing.li@windriver.com>
 Date: Thu, 20 Jun 2019 14:15:18 +0800
 Subject: [PATCH] glibc only fix
 
+Upstream-Status: Inappropriate [oe-specific]
+
 Signed-off-by: Changqing Li <changqing.li@windriver.com>
 ---
  ctdb/tests/src/test_mutex_raw.c | 2 ++

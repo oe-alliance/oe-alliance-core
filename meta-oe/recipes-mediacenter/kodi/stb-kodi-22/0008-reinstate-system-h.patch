@@ -3,6 +3,8 @@ From: Captain <openatv@gmail.com>
 Date: Sat, 18 May 2024 05:10:43 +0200
 Subject: [PATCH] reinstate-system-h
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/system.h | 12 ++++++++++++
  1 file changed, 12 insertions(+)

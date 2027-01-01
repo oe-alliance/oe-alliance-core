@@ -5,6 +5,9 @@ Subject: [PATCH 09/33] [FFmpeg-devel,2/2] avformat mov fix to detect if stream
  position has been reset
 
 https://patchwork.ffmpeg.org/project/ffmpeg/patch/20200424152042.29383-3-hello.vectronic@gmail.com/
+
+Upstream-Status: Pending
+
 ---
  libavformat/mov.c | 38 +++++++++++++++++++++++++++++++++++---
  1 file changed, 35 insertions(+), 3 deletions(-)

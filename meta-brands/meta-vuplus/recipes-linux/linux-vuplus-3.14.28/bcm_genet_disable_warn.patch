@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/net/ethernet/broadcom/genet/Makefile b/drivers/net/ethernet/broadcom/genet/Makefile
 index 9b6885e..d24166e 100644
 --- a/drivers/net/ethernet/broadcom/genet/Makefile

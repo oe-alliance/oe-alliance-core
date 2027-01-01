@@ -12,6 +12,8 @@ Backport of:
 Upstream carries this from v4.19 on. The surrounding code is unchanged between
 4.4 and 4.18, so this one patch fits every kernel here that builds the driver.
 
+Upstream-Status: Backport
+
 --- a/drivers/net/wireless/mediatek/mt7601u/init.c
 +++ b/drivers/net/wireless/mediatek/mt7601u/init.c
 @@ -601,6 +601,7 @@ int mt7601u_register_device(struct mt7601u_dev *dev)

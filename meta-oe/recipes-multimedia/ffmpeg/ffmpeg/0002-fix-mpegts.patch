@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/libavformat/mpegts.c
 +++ b/libavformat/mpegts.c
 @@ -1113,10 +1113,12 @@ static int new_pes_packet(PESContext *pes, AVPacket *pkt)

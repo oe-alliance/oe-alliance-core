@@ -3,6 +3,8 @@ From: captain <openatv@gmail.com>
 Date: Sun, 27 Nov 2016 19:16:33 +0100
 Subject: [PATCH] have 64 bit action long int update
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  lib/actions/action.cpp | 14 +++++++-------
  lib/actions/action.h   |  6 +++---

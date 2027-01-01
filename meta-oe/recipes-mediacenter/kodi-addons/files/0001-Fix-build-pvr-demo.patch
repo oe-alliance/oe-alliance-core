@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/src/PVRDemoData.cpp b/src/PVRDemoData.cpp
 --- a/src/PVRDemoData.cpp
 +++ b/src/PVRDemoData.cpp

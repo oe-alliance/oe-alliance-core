@@ -3,6 +3,8 @@ From: Captain <openatv@gmail.com>
 Date: Sat, 18 May 2024 05:02:29 +0200
 Subject: [PATCH] shader-nopow-22
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  .../shaders/GLES/2.0/gles_yuv2rgb_basic.frag  | 22 +++++++++++++++--
  system/shaders/GLES/2.0/gles_yuv2rgb_bob.frag | 24 ++++++++++++++++---

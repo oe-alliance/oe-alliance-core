@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/ata/ahci.h b/drivers/ata/ahci.h
 index 2e89499bd..e16393658 100644
 --- a/drivers/ata/ahci.h

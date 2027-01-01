@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/arch/arm/include/asm/elf.h b/arch/arm/include/asm/elf.h
 index f13ae153..0c5790e7 100644
 --- a/arch/arm/include/asm/elf.h

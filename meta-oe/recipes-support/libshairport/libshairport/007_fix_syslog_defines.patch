@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- src/shairport.h	2011-10-01 04:09:16.000000000 +0200
 +++ src/shairport.h	2011-11-07 18:05:05.000000000 +0100
 @@ -16,10 +16,17 @@

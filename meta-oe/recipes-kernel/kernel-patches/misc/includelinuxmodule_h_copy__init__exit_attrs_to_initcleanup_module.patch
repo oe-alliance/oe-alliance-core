@@ -53,6 +53,9 @@ Suggested-by: Martin Sebor <msebor@gcc.gnu.org>
 Acked-by: Jessica Yu <jeyu@kernel.org>
 Signed-off-by: Miguel Ojeda <miguel.ojeda.sandonis@gmail.com>
 Signed-off-by: Sasha Levin <sashal@kernel.org>
+
+Upstream-Status: Backport
+
 ---
  include/linux/module.h | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)

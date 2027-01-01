@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Description: Support /etc/fstab mounting
 Forwarded: https://sourceforge.net/tracker/?func=detail&aid=3514280&group_id=142039&atid=751317
 Bug-Debian: http://bugs.debian.org/cgi-bin/bugreport.cgi?bug=660098

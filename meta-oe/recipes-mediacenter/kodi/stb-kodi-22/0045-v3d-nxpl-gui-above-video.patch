@@ -10,6 +10,9 @@ undefined and the opaque parts of Kodi's EGL surface can hide decoded video.
 Use the established NXPL GUI z-order of one.  The DVB video plane remains at
 zero, while the EGL alpha channel still lets video show through Kodi's
 transparent fullscreen background and keeps OSD/subtitles above it.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/EGLNativeTypeV3DNXPL.cpp | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

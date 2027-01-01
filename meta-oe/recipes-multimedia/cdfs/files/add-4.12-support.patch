@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/root.c b/root.c
 index 941ac3e..8417f82 100644
 --- a/root.c

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/dvb-core/dvb_frontend.c b/drivers/media/dvb-core/dvb_frontend.c
 index 3ab8747..78c1b24 100644
 --- a/drivers/media/dvb-core/dvb_frontend.c

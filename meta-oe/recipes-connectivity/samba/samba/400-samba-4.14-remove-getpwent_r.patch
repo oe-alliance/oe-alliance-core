@@ -2,6 +2,8 @@ From 4df9976ccceb031d2c2f88699cd81c374e96332f Mon Sep 17 00:00:00 2001
 From: Khem Raj <raj.khem@gmail.com>
 Date: Sun, 6 Nov 2016 23:40:54 -0800
 Subject: [PATCH] Musl does not have _r versions of getent() and getpwent()
+
+Upstream-Status: Inappropriate [oe-specific]
  APIs
 
 Taken from gentoo

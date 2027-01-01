@@ -11,6 +11,9 @@ geometry stays unchanged.
 Handle refresh-only changes without destroying the window and do not issue a
 redundant FBIOPUT_VSCREENINFO for equal framebuffer dimensions. Resolution or
 stereo changes continue to use the complete window recreation path.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/EGLNativeTypeDreambox.cpp | 24 ++++++++++++++++++++----
  xbmc/windowing/egl/WinSystemstb.cpp          | 21 +++++++++++++++++++++

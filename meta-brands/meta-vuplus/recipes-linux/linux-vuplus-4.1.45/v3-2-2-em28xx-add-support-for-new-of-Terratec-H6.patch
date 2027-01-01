@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/usb/em28xx/em28xx-cards.c b/drivers/media/usb/em28xx/em28xx-cards.c
 index a12b599a1fa2..25e952b176ae 100644
 --- a/drivers/media/usb/em28xx/em28xx-cards.c

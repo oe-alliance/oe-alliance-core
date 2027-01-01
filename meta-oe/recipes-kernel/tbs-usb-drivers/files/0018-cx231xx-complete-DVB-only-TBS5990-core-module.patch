@@ -3,6 +3,8 @@ From: Codex <codex@local>
 Date: Sun, 30 Aug 2026 13:46:45 +0200
 Subject: [PATCH] cx231xx: complete DVB-only TBS5990 core module
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/usb/cx231xx/cx231xx-core.c | 11 +++++++++++
  1 file changed, 11 insertions(+)

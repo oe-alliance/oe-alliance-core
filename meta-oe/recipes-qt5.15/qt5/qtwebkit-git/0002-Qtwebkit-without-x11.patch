@@ -3,6 +3,8 @@ From: Captain <captain.onboard@web.de>
 Date: Thu, 10 Jun 2021 13:21:51 +0200
 Subject: [PATCH 2/2] Qtwebkit-without-x11
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  Source/WebCore/dom/Document.cpp           |   1 -
  Source/WebKit/qt/Plugins/PluginViewQt.cpp | 472 ++--------------------

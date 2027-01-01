@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- src/socketlib.c	2012-07-14 22:49:30.000000000 +0200
 +++ src/socketlib.c	2012-10-08 21:55:51.000000000 +0200
 @@ -118,6 +118,7 @@

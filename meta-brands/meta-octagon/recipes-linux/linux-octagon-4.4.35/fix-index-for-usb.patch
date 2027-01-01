@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/scsi/sd.c	2019-12-25 17:24:08.245991233 +0800
 +++ b/drivers/scsi/sd.c	2019-12-25 17:24:27.254100625 +0800
 @@ -3020,33 +3020,9 @@

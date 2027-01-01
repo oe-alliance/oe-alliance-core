@@ -3,6 +3,8 @@ From: Peter Korsgaard <peter@korsgaard.com>
 Date: Mon, 16 Nov 2015 23:15:27 +0100
 Subject: [PATCH] ushare: fix building with gcc 5.x
 
+Upstream-Status: Inappropriate [oe-specific]
+
 GCC5 defaults to -std=gnu11, which has different semantics for inline than
 previous versions:
 

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/meson.build
 +++ b/meson.build
 @@ -353,7 +353,9 @@ with_vdrm = [

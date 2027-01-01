@@ -3,6 +3,8 @@ From: captain <openatv@gmail.com>
 Date: Sun, 29 Oct 2017 16:16:14 +0100
 Subject: [PATCH] update for libupnp 1.6.19 or newer
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  src/ushare.c | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

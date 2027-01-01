@@ -1,5 +1,7 @@
 Subject: [PATCH] matroskademux: AVS2 video
 
+Upstream-Status: Inappropriate [oe-specific]
+
 The codec id V_AVS2 came out as video/x-unknown and no element took it.
 Map it to video/x-avs2; the sequence header comes in band with every
 keyframe, there is no codec data.

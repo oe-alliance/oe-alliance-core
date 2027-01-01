@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/bdpoll.c
 +++ b/bdpoll.c
 @@ -33,6 +33,7 @@

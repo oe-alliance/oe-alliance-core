@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -uNr openhbbtvbrowser/main.cpp modify/main.cpp
 --- openhbbtvbrowser/main.cpp	2021-06-23 14:43:23.855618711 +0800
 +++ modify/main.cpp	2021-06-23 16:36:16.712976824 +0800

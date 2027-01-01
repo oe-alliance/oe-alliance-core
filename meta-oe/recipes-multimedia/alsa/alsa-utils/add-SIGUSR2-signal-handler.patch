@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/aplay/aplay.c b/aplay/aplay.c
 index f180d42..8736f0a 100644
 --- a/aplay/aplay.c

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/mtd/nand/brcmstb_nand.c b/drivers/mtd/nand/brcmstb_nand.c
 index cd35193..9312b97 100644
 --- a/drivers/mtd/nand/brcmstb_nand.c

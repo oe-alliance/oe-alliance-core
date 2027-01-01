@@ -7,6 +7,8 @@ question marks before it reaches the server.  Keep all explicitly selected
 legacy/HD44780 encodings available, but use UTF-8 when alternate charset is
 disabled.
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  resources/lib/lcdbase.py | 2 +-
  resources/lib/settings.py | 4 ++--

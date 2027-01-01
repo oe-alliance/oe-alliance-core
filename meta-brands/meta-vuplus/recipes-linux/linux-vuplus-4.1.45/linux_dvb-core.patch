@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/dvb-core/dmxdev.c b/drivers/media/dvb-core/dmxdev.c
 index d0e3f9d..d060019 100644
 --- a/drivers/media/dvb-core/dmxdev.c

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Index: dvdbackup-0.4.2/configure.ac
 ===================================================================
 --- dvdbackup-0.4.2.orig/configure.ac

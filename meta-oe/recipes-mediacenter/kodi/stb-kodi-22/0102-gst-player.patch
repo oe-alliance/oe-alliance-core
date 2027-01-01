@@ -3,6 +3,8 @@ From: Captain <openatv@gmail.com>
 Date: Sat, 18 May 2024 05:18:14 +0200
 Subject: [PATCH] gst-player
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  cmake/modules/FindGLIB.cmake                  |  104 ++
  cmake/modules/FindGstreamer.cmake             |   44 +

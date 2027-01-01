@@ -7,6 +7,9 @@ Finalize driver in order to move out of staging.
 
 Signed-off-by: Antti Palosaari <crope@iki.fi>
 Signed-off-by: Mauro Carvalho Chehab <mchehab@osg.samsung.com>
+
+Upstream-Status: Backport
+
 ---
  drivers/media/dvb-frontends/mn88472.h        |  45 +--
  drivers/staging/media/mn88472/mn88472.c      | 519 ++++++++++++++-------------

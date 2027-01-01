@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/net/wireless/rt2x00/rt2800usb.c b/drivers/net/wireless/rt2x00/rt2800usb.c
 index 57d3967..cf3ce0a 100644
 --- a/drivers/net/wireless/rt2x00/rt2800usb.c

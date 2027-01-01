@@ -7,6 +7,9 @@ Adds Terratec H7 Rev. 4 with USB id 0ccd:10a5 to DVBSky driver.
 
 Signed-off-by: Erik Andresen <erik@vontaene.de>
 Signed-off-by: Mauro Carvalho Chehab <mchehab@osg.samsung.com>
+
+Upstream-Status: Backport
+
 ---
  drivers/media/dvb-core/dvb-usb-ids.h  | 1 +
  drivers/media/usb/dvb-usb-v2/dvbsky.c | 4 ++++

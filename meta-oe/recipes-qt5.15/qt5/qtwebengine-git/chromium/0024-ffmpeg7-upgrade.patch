@@ -3,6 +3,8 @@ From: listener/luisteraar <fake@fake.com>
 Date: Tue, 3 Jun 2025 14:46:10 +0200
 Subject: [PATCH] ffmpeg7-upgrade
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  .../clear_key_cdm/ffmpeg_cdm_audio_decoder.cc | 20 ++++++++++---------
  chromium/media/ffmpeg/ffmpeg_common.cc        | 15 ++++++++------

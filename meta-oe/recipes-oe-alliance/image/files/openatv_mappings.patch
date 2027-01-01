@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/BoxBranding/remotes/vu/rcpositions.xml b/BoxBranding/remotes/vu/rcpositions.xml
 index 8f9c301..28fcc6d 100644
 --- a/BoxBranding/remotes/vu/rcpositions.xml

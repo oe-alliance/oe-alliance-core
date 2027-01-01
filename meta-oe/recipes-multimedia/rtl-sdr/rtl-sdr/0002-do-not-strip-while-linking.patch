@@ -1,6 +1,8 @@
 From: OpenATV <info@openatv.org>
 Subject: [PATCH] cmake: do not strip the libraries while linking
 
+Upstream-Status: Inappropriate [oe-specific]
+
 The old-dab fork links both library variants with -s, so the symbols are
 gone before OpenEmbedded gets to split the debug information off.  Leave
 stripping to the build system that packages the result.

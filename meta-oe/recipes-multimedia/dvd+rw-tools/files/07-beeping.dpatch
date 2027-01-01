@@ -3,6 +3,8 @@
 ##
 ## DP: Disable obnoxious beeping.
 
+Upstream-Status: Inappropriate [oe-specific]
+
 @DPATCH@
 
 diff -Naurp dvd+rw-tools-7.1.orig/growisofs.c dvd+rw-tools-7.1/growisofs.c

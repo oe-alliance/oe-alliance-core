@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/gdk/gdkwindow.c b/gdk/gdkwindow.c
 index 101e5c1..06fe09f 100644
 --- a/gdk/gdkwindow.c

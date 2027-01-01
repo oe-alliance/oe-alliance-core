@@ -12,6 +12,9 @@ Kodi expresses a negative offset as "audio delayed", while the STB proc
 interface uses a positive audio-delay value.  Convert seconds to the signed
 90 kHz value expected by the kernel and preserve its two's-complement hex
 representation for negative offsets.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/cores/VideoPlayer/VideoPlayer.cpp | 40 +++++++++++++++++++++++++++
  1 file changed, 40 insertions(+)

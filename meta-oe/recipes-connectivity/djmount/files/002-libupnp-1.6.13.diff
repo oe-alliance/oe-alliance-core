@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 #
 # Description: Transition from libupnp3 to libupnp6
 # Bug-Debian: http://bugs.debian.org/656832

@@ -3,6 +3,8 @@ From:  star <star@zgemma.org>
 Date: Thu, 17 Dec 2015 17:19:28 +0100
 Subject: [PATCH 3/3] nand: ecc strength and bitflip
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/mtd/nand/brcmstb_nand.c | 38 ++++++++++++++++++++++----------------
  1 file changed, 22 insertions(+), 16 deletions(-)

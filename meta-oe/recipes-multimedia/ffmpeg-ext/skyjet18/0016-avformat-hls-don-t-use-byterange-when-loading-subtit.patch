@@ -5,6 +5,9 @@ Subject: [PATCH 16/33] avformat/hls: don't use byterange when loading
  subtitles or playlist
 
 Some servers don't like requests with byterange and will respond with HTTP 416, so disable byterange requests for playlists and for subtitles
+
+Upstream-Status: Pending
+
 ---
  libavformat/hls.c | 8 ++++++++
  1 file changed, 8 insertions(+)

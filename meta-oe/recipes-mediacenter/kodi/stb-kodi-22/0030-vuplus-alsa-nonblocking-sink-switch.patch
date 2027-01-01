@@ -17,6 +17,9 @@ frames and let one complete hardware-buffer interval elapse before preparing
 and closing it. This remains comfortably below ActiveAE's timeout while giving
 the vendor scheduler time to retire its last callback. Limit this patch to
 Broadcom NXPL ARM machines in the recipe.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/cores/AudioEngine/Sinks/AESinkALSA.cpp | 18 ++++++++++++++++--
  1 file changed, 16 insertions(+), 2 deletions(-)

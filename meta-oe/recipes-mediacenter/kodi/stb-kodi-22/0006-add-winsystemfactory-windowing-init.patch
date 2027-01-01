@@ -3,6 +3,8 @@ From: Captain <openatv@gmail.com>
 Date: Sat, 18 May 2024 05:07:54 +0200
 Subject: [PATCH] add-winsystemfactory-windowing-init
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/WinSystemSTBContext.cpp | 16 ++++++++++++++--
  xbmc/windowing/egl/WinSystemSTBContext.h   | 14 ++++++++++++++

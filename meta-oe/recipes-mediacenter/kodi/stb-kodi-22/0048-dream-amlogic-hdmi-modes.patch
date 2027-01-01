@@ -8,6 +8,8 @@ using the framebuffer size as the physical screen also leaves the amvideo
 plane at 1280x720.  Expose the real Amlogic HDMI modes but retain the active
 fbdev size as Kodi's GUI surface.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/xbmc/windowing/egl/EGLNativeTypeMali.cpp b/xbmc/windowing/egl/EGLNativeTypeMali.cpp
 index 612e626..8e44805 100644
 --- a/xbmc/windowing/egl/EGLNativeTypeMali.cpp

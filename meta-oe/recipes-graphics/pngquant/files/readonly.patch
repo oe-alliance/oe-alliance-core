@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/rwpng.c	2014-02-09 00:13:20.539665942 +0100
 +++ b/rwpng.c	2014-02-09 00:14:03.487665305 +0100
 @@ -318,10 +318,8 @@

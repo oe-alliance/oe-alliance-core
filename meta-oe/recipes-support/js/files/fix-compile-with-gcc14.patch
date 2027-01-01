@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/editline/editline.c
 +++ b/editline/editline.c
 @@ -64,6 +64,7 @@

@@ -6,6 +6,9 @@ Subject: [PATCH 29/33] hls: improved handling of event type playlist
 - allow seeking in event playlist
 - event playlist will be started from beggining instead of end
 - event playlist is refreshed the same way as live type playlist
+
+Upstream-Status: Pending
+
 ---
  libavformat/hls.c | 29 ++++++++++++++++++-----------
  1 file changed, 18 insertions(+), 11 deletions(-)

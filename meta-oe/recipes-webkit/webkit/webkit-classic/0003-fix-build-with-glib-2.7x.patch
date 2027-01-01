@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/Source/JavaScriptCore/wtf/gobject/GOwnPtr.h b/Source/JavaScriptCore/wtf/gobject/GOwnPtr.h
 --- a/Source/JavaScriptCore/wtf/gobject/GOwnPtr.h
 +++ b/Source/JavaScriptCore/wtf/gobject/GOwnPtr.h

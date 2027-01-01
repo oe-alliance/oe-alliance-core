@@ -3,6 +3,8 @@ From: skyjet18 <57456827+skyjet18@users.noreply.github.com>
 Date: Sun, 16 Feb 2025 21:15:09 +0100
 Subject: [PATCH 26/33] dashdec: fix integer overflow by seeking
 
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)

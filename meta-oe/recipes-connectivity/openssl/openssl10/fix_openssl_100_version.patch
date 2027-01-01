@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/openssl.ld	2016-04-18 19:14:45.897274627 +0200
 +++ b/openssl.ld	2016-04-18 19:21:08.361267355 +0200
 @@ -4600,9 +4600,4623 @@

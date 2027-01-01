@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/arch/mips/Makefile b/arch/mips/Makefile
 index f2dfd40..4a08160 100644
 --- a/arch/mips/Makefile

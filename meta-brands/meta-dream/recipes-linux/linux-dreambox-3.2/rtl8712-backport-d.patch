@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 commit ee6aeff71e2f16b9fe95ce908d098c169e0f4004
 Author: Larry Finger <Larry.Finger@lwfinger.net>
 Date:   Fri Mar 2 21:06:49 2012 -0600

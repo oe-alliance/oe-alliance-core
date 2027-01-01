@@ -14,6 +14,9 @@ symbols. Destroy the native window and unregister the GigaBlue NXPL client when
 Kodi exits so Enigma2 can reacquire video and audio cleanly. Keep the established
 retain-on-exit behaviour on Vu+ where older Nexus stacks cannot be torn down
 safely.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/EGLNativeTypeVuplus.cpp | 65 +++++++++++++++++++++--
  1 file changed, 61 insertions(+), 4 deletions(-)

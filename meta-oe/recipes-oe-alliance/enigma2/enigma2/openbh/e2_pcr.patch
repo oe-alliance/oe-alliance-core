@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/lib/service/servicedvb.cpp b/lib/service/servicedvb.cpp
 index 04f8066..f093a53 100644
 --- a/lib/service/servicedvb.cpp

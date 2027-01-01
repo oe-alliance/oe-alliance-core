@@ -3,6 +3,8 @@ From: Captain <openatv@gmail.com>
 Date: Tue, 6 Feb 2024 14:05:54 +0100
 Subject: [PATCH] set MAXNS to 4
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  resolv/bits/types/res_state.h | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

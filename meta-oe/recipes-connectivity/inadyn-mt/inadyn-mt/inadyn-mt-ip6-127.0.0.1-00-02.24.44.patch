@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -ur inadyn-mt.v.02.24.44/src/inadyn_cmd.c inadyn-mt.v.02.24.44::1/src/inadyn_cmd.c
 --- inadyn-mt.v.02.24.44/src/inadyn_cmd.c	2015-04-09 01:10:21.180699257 -0400
 +++ inadyn-mt.v.02.24.44::1/src/inadyn_cmd.c	2015-04-09 01:10:51.597640531 -0400

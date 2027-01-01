@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -urN a/arch/mips/brcmstb/setup.c b/arch/mips/brcmstb/setup.c
 --- a/arch/mips/brcmstb/setup.c	2012-10-14 00:47:18.000000000 +0900
 +++ b/arch/mips/brcmstb/setup.c	2013-03-07 11:10:53.715395299 +0900

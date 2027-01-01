@@ -15,6 +15,9 @@ native window at the selected display geometry after every requested mode and
 keep it above the DVB video plane.  Also keep the requested Kodi GUI geometry on the
 V3D/NXPL backend instead of treating the driver's transient EGL query as a
 new GUI mode.  Other STB EGL backends retain their existing reconciliation.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/EGLNativeTypeV3DNXPL.cpp | 27 +++++++++++++++++++++++++++
  xbmc/windowing/egl/WinSystemstb.cpp         |  7 +++++++

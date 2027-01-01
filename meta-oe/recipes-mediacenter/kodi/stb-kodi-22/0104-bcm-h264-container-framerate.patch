@@ -7,6 +7,8 @@ SPS even when fallback_framerate is set, so ALSA audio advances about four
 percent faster than video. Rewrite the avcC SPS timing from Kodi's demuxer
 framerate before the existing Annex-B conversion on the bcm-dvb backend.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecSTB.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecSTB.cpp
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecSTB.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecSTB.cpp

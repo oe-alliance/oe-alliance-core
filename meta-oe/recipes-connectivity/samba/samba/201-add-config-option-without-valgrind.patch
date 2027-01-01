@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/lib/replace/wscript b/lib/replace/wscript
 index c069cbf..c12c1af 100644
 --- a/lib/replace/wscript

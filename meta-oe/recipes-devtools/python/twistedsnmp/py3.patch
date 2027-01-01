@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/setup.py b/setup.py
 index 99b87a4..f697524 100644
 --- a/setup.py

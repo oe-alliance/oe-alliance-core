@@ -3,6 +3,8 @@ From: pieterg <pieterg@users.sourceforge.net>
 Date: Wed, 8 Jan 2014 21:00:26 +0100
 Subject: [PATCH] support up to 3.12
 
+Upstream-Status: Inappropriate [oe-specific]
+
 follow 3.10 and 3.12 changes,
 fix kthread stopping bug introduced with 3.8,
 fix 3.6 compiler warnings

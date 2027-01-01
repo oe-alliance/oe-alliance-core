@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Naur mediatomb-0.12.1.orig/src/inotify-nosys.h mediatomb-0.12.1/src/inotify-nosys.h
 --- mediatomb-0.12.1.orig/src/inotify-nosys.h	2016-10-02 01:59:18.152051289 +0200
 +++ mediatomb-0.12.1/src/inotify-nosys.h	2016-10-02 02:04:09.836878576 +0200

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/arch/arm/boot/compressed/piggy.lzma.S
 +++ b/arch/arm/boot/compressed/piggy.lzma.S
 @@ -1,4 +1,4 @@

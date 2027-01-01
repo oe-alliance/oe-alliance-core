@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- djmount-0.71/libupnp/m4/rt_bool_arg_enable.m4.orig	2006-08-27 22:12:21.000000000 +0200
 +++ djmount-0.71/libupnp/m4/rt_bool_arg_enable.m4	2012-04-20 11:15:34.184722609 +0200
 @@ -34,7 +34,7 @@

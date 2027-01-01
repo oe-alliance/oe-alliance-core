@@ -3,6 +3,8 @@ From: mx3L <mx3ldev@gmail.com>
 Date: Tue, 12 Apr 2016 11:38:14 +0200
 Subject: [PATCH 11/11] increase eos fix timeout to 10s
 
+Upstream-Status: Inappropriate [oe-specific]
+
 In adaptive streaming we get sometimes premature eos
 ---
  gstplayer/gst-1.0/gst-backend.c | 2 +-

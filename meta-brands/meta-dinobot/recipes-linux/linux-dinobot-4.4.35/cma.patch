@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Nur a/drivers/hisilicon/cma/hi_cma.c b/drivers/hisilicon/cma/hi_cma.c
 --- a/drivers/hisilicon/cma/hi_cma.c	2018-08-10 19:08:16.000000000 +0200
 +++ b/drivers/hisilicon/cma/hi_cma.c	2018-08-10 18:55:24.000000000 +0200

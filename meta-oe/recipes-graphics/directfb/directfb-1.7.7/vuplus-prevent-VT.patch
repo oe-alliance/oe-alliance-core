@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/inputdrivers/linux_input/linux_input.c b/inputdrivers/linux_input/linux_input.c
 index e275762..9e2d622 100644
 --- a/inputdrivers/linux_input/linux_input.c

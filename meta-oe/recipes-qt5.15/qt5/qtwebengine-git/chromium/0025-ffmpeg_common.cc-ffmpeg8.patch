@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/chromium/media/ffmpeg/ffmpeg_common.cc.orig	2025-06-03 13:06:38.000000000 -0500
 +++ b/chromium/media/ffmpeg/ffmpeg_common.cc	2025-08-23 12:56:31.995565831 -0500
 @@ -237,22 +237,22 @@ AVCodecID VideoCodecToCodecID(VideoCodec

@@ -1,5 +1,7 @@
 Move back to AC_TRY_LINK...
 
+Upstream-Status: Inappropriate [oe-specific]
+
 Index: netatalk-2.0.5/macros/db3-check.m4
 ===================================================================
 --- netatalk-2.0.5.orig/macros/db3-check.m4	2010-03-05 17:57:14.000000000 +0100

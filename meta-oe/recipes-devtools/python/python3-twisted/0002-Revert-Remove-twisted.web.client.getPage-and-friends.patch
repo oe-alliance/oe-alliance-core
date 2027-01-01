@@ -3,6 +3,8 @@ From: NickerSK <nickersk@gmail.com>
 Date: Sat, 19 Feb 2022 19:35:54 +0100
 Subject: [PATCH] Revert "Remove twisted.web.client.getPage and friends"
 
+Upstream-Status: Inappropriate [oe-specific]
+
 This reverts commit a21a1efce87c77b4acf309db9445643c2a6d8162.
 ---
  src/twisted/web/client.py              |  613 ++++++++++

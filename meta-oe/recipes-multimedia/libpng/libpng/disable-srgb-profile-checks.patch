@@ -3,6 +3,8 @@ From: teamblue <teamblue@email.de>
 Date: Thu, 7 Sep 2017 23:17:42 +0200
 Subject: [PATCH] disable-srgb-profile-checks
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  scripts/pnglibconf.dfa        | 2 +-
  scripts/pnglibconf.h.prebuilt | 2 +-

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/Makefile	2016-12-16 13:46:41.592554304 +0100
 +++ b/Makefile	2016-12-16 13:53:23.028375790 +0100
 @@ -695,7 +695,7 @@

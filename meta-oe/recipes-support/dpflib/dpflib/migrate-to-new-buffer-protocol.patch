@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/python/py_device.c b/python/py_device.c
 index 970c4ed..74fb70d 100644
 --- a/python/py_device.c

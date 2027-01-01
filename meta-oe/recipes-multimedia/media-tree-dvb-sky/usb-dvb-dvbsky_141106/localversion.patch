@@ -5,6 +5,8 @@
 # Parent  558dc662028e9ae5debcfb708da07ab67be8b3d8
 Support CONFIG_LOCALVERSION by parsing UTS_RELEASE
 
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/v4l/Makefile b/v4l/Makefile
 --- a/v4l/Makefile
 +++ b/v4l/Makefile

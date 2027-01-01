@@ -8,6 +8,9 @@ firmare -> firmware
 Signed-off-by: Julia Lawall <Julia.Lawall@lip6.fr>
 Signed-off-by: Antti Palosaari <crope@iki.fi>
 Signed-off-by: Mauro Carvalho Chehab <mchehab@osg.samsung.com>
+
+Upstream-Status: Backport
+
 ---
  drivers/staging/media/mn88472/mn88472.c | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

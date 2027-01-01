@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -urNad libgsm-1.0.10~/src/debug.c libgsm-1.0.10/src/debug.c
 --- libgsm-1.0.10~/src/debug.c	2007-11-01 15:37:52.000000000 +0100
 +++ libgsm-1.0.10/src/debug.c	2007-11-01 15:53:42.000000000 +0100

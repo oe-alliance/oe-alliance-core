@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/src/cdtextinfo.c b/src/cdtextinfo.c
 index e4a6440..e16ba36 100644
 --- a/src/cdtextinfo.c

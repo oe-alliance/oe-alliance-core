@@ -3,6 +3,8 @@ From: Captain <captain.onboard@web.de>
 Date: Fri, 24 Dec 2021 13:55:36 +0100
 Subject: [PATCH] eglfs-brcm-nexus-nx-platform
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  src/gui/configure.json                        |   7 +-
  .../deviceintegration/deviceintegration.pro   |   1 +

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 From 0ea07ab25699b431d194138a727c1277ca419ebb Mon Sep 17 00:00:00 2001
 From: OpenEmbedded <oe.patch@oe>
 Date: Fri, 23 Mar 2018 14:01:40 +0100

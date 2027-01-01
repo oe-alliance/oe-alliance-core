@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/dvb/dvb-usb/Kconfig b/drivers/media/dvb/dvb-usb/Kconfig
 index 385ffa5..0701bad 100644
 --- a/drivers/media/dvb/dvb-usb/Kconfig

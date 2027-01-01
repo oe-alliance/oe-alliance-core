@@ -3,6 +3,8 @@ mmc: set the host to HS timing before switching the card from HS200
 On some pulse4k boxes the switch fails with -110 when the host is still in
 HS200 timing. Use the order of the 4.4.35 kernel.
 
+Upstream-Status: Inappropriate [HiSilicon vendor kernel]
+
 --- a/drivers/mmc/core/mmc.c
 +++ b/drivers/mmc/core/mmc.c
 @@ -1092,6 +1092,9 @@

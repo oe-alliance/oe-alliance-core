@@ -3,6 +3,8 @@ From: Codex <codex@local>
 Date: Sun, 30 Aug 2026 13:09:20 +0200
 Subject: [PATCH] media: support legacy DVB callback signatures
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/dvb-frontends/stv091x.c | 10 +++++++++-
  drivers/media/tuners/stv6120.c        |  8 +++++++-

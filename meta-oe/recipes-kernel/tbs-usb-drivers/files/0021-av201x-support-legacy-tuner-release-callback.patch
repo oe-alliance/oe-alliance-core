@@ -3,6 +3,8 @@ From: Codex <codex@local>
 Date: Sun, 30 Aug 2026 22:15:00 +0200
 Subject: [PATCH] av201x: support legacy tuner release callback
 
+Upstream-Status: Inappropriate [oe-specific]
+
 Some receiver kernels retain the older tuner_ops release callback returning
 int.  Use the API feature detected by the module recipe, as already done by
 the TBS stv6120 tuner.

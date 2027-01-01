@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/tombupnp/upnp/src/gena/gena_device.c
 +++ b/tombupnp/upnp/src/gena/gena_device.c
 @@ -70,6 +70,8 @@

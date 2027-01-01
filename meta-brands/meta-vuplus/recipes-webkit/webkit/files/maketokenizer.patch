@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/Source/WebCore/css/maketokenizer b/Source/WebCore/css/maketokenizer
 index d2a786f..1aa17b5 100644
 --- a/Source/WebCore/css/maketokenizer

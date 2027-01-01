@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/zutil.h b/zutil.h
 index b079ea6..45b93d3 100644
 --- a/zutil.h

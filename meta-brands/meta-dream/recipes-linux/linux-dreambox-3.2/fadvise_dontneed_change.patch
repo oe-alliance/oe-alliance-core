@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Index: linux-3.2/include/linux/fs.h
 ===================================================================
 --- linux-3.2.orig/include/linux/fs.h

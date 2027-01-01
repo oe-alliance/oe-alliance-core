@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/util/szap/util.c b/util/szap/util.c
 index a1006ba..3746dc7 100644
 --- a/util/szap/util.c

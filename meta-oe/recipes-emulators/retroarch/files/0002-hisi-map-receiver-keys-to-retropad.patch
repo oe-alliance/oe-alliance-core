@@ -3,6 +3,8 @@ From: OpenATV RetroGaming <noreply@openatv.invalid>
 Date: Sat, 15 Aug 2026 00:15:00 +0200
 Subject: [PATCH] input: map HiSilicon receiver keys to RetroPad defaults
 
+Upstream-Status: Inappropriate [oe-specific]
+
 Linux DVB remotes expose their coloured and transport buttons through key
 codes which have no equivalent in the libretro keyboard enum.  Map them to
 the keyboard defaults already used for RetroPad player one.  Keep this

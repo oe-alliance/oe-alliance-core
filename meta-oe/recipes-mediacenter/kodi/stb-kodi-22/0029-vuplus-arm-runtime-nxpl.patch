@@ -15,6 +15,9 @@ GigaBlue NXPL lifecycle differs from the older Vu+ Nexus implementation.
 Keep the vendor platform objects and their dlopen handles alive until process
 exit. Older Broadcom Nexus stacks are not safe to tear down after EGL, so this
 also removes the legacy explicit native close path.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  cmake/platform/linux/stb.cmake             |   6 +-
  xbmc/windowing/egl/EGLNativeTypeVuplus.cpp | 202 +++++++++++++++++++--

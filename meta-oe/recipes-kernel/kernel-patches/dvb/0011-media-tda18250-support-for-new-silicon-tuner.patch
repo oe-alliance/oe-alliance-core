@@ -9,6 +9,9 @@ Version 4 includes some checkpatch fixes.
 
 Signed-off-by: Olli Salonen <olli.salonen@iki.fi>
 Signed-off-by: Mauro Carvalho Chehab <mchehab@s-opensource.com>
+
+Upstream-Status: Backport
+
 ---
  MAINTAINERS                          |   9 +
  drivers/media/tuners/Kconfig         |   7 +

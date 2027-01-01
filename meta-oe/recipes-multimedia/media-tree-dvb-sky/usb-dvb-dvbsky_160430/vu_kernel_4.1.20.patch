@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Naur media_build-bst-160430.orig/linux/drivers/media/dvb-core/dvbdev.c media_build-bst-160430/linux/drivers/media/dvb-core/dvbdev.c
 --- media_build-bst-160430.orig/linux/drivers/media/dvb-core/dvbdev.c	2014-12-19 04:09:58.000000000 +0100
 +++ media_build-bst-160430/linux/drivers/media/dvb-core/dvbdev.c	2017-07-06 14:59:10.952547108 +0200

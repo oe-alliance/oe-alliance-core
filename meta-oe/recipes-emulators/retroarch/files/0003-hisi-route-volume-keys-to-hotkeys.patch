@@ -3,6 +3,8 @@ From: OpenATV RetroGaming <noreply@openatv.invalid>
 Date: Sat, 15 Aug 2026 16:25:00 +0200
 Subject: [PATCH] input: route HiSilicon system keys to hotkeys
 
+Upstream-Status: Inappropriate [oe-specific]
+
 RetroArch maps Linux receiver keys to media-key enums, while its default
 meta actions use keypad plus/minus, F9 and P.  Normalize volume, mute and
 play/pause keys in the udev path so they control RetroArch while a game owns

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/skins/Nemesis.BlackBox/skin.xml b/skins/Nemesis.BlackBox/skin.xml
 index 33dbd99..be9d26c 100644
 --- a/skins/Nemesis.BlackBox/skin.xml

@@ -16,6 +16,8 @@ implied guarantuee and does not consider the range in performing the checking.
 This rewrites user2netname() to use snprintf to guard against overflows.
 In doing so, it removes the if-check and related macros.
 
+Upstream-Status: Pending
+
 diff --git a/sunrpc/netname.c b/sunrpc/netname.c
 index dd2cb1b4..cc64f9be 100644
 --- a/sunrpc/netname.c

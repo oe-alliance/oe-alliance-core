@@ -9,6 +9,9 @@ It has some benefits over relying only on video-caps:
 2. It updates video resolution, if we are dealing with adaptive
 streaming
 3. I guess decoder should have better information :)
+
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  gstplayer/common/gst-backend.h  |  1 +
  gstplayer/common/tracks.h       | 21 ++++++++++++++++++++-

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/usb/storage/isd200.c	2016-09-20 12:33:09.860428026 +0200
 +++ b/drivers/usb/storage/isd200.c	2016-09-20 12:33:58.764664894 +0200
 @@ -61,7 +61,7 @@

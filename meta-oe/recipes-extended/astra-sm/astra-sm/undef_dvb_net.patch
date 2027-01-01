@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/src/utils/dvbls.c b/src/utils/dvbls.c
 index ecf5782..555047a 100644
 --- a/src/utils/dvbls.c

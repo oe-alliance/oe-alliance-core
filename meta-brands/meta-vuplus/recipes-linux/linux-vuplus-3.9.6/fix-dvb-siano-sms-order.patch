@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/common/siano/sms-cards.c b/drivers/media/common/siano/sms-cards.c
 index 680c781..6dc48a0 100644
 --- a/drivers/media/common/siano/sms-cards.c

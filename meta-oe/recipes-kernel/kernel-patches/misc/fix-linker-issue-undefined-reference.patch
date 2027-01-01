@@ -5,6 +5,9 @@ Subject: [PATCH] backported patch to fix linker issue (undefined reference to
  fsp_detect)
 
 - see https://fossies.org/linux/privat/buildroot-2022.08.tar.xz/buildroot-2022.08/package/xvisor/0001-psmouse-back.c-fix-build-with-gcc-11.patch?m=t
+
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/input/mouse/alps.h       | 4 ++--
  drivers/input/mouse/lifebook.h   | 6 +++---

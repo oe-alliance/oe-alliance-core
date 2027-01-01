@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/hisilicon/ir/Kconfig | 29 -----------------------------
  1 file changed, 29 deletions(-)

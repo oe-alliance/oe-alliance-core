@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/module-dvbapi.c b/module-dvbapi.c
 index 2eed8d86..c97bb020 100644
 --- a/module-dvbapi.c

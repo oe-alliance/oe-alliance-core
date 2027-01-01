@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/skins/BrushedAlu-HD/skin.xml b/skins/BrushedAlu-HD/skin.xml
 index 870f659..473386d 100755
 --- a/skins/BrushedAlu-HD/skin.xml

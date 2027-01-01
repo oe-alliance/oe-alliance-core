@@ -4,6 +4,9 @@ Date: Fri, 19 Feb 2016 10:33:00 +0100
 Subject: [PATCH] fix cross compile badness
 
 From https://github.com/OpenELEC/OpenELEC.tv/blob/master/packages/mediacenter/kodi-platform/patches/kodi-platform-01_crosscompile-badness.patch
+
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  CMakeLists.txt               | 2 +-
  kodiplatform-config.cmake.in | 2 +-

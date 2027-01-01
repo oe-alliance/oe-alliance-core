@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- djmount-0.71/configure.ac.orig	2006-08-27 22:12:33.000000000 +0200
 +++ djmount-0.71/configure.ac	2012-04-19 08:56:31.412327597 +0200
 @@ -14,8 +14,6 @@

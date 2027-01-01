@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 driver for RTL28XX devices;
 supports several demodulators (RTL2832, RTL2836, RTL2840)
 and 10 different tuners;

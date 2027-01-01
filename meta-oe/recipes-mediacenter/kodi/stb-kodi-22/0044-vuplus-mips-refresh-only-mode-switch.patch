@@ -11,6 +11,9 @@ update the physical HDMI timing.
 Avoid OnLostDisplay, EGL surface recreation and OnResetDisplay when only the
 refresh rate changes.  Resolution and stereo changes continue to use the full
 window recreation path.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/WinSystemstb.cpp | 23 +++++++++++++++++++++++
  1 file changed, 23 insertions(+)

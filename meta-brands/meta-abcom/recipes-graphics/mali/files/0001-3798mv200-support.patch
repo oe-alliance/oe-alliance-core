@@ -3,6 +3,8 @@ From: aosp <aosp@no-replay.net>
 Date: Thu, 1 Mar 2018 12:09:19 +0100
 Subject: [PATCH] hi3798mv200 support
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  .../driver/src/devicedrv/mali/Kbuild               |  31 +-
  .../driver/src/devicedrv/mali/Kconfig              |  14 +-

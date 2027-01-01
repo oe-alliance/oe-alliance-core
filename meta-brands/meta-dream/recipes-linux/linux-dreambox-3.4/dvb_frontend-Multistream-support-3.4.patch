@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/include/linux/dvb/frontend.h b/include/linux/dvb/frontend.h
 index bb51edf..a6a6839 100644
 --- a/include/linux/dvb/frontend.h

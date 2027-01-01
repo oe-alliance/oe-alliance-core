@@ -3,6 +3,8 @@ From: arn354 <arn354@email.de>
 Date: Sat, 26 Oct 2019 17:24:25 +0200
 Subject: [PATCH] opkg - update
 
+Upstream-Status: Inappropriate [oe-specific]
+
  0002-symlinks-can-be-valid-directories-too.patch
  Relax_checks_for_existing_dirs_to_allow_symlinks_too Revert "opkg_install:
  Only allow identical symlinks if the target is a directory" Revert

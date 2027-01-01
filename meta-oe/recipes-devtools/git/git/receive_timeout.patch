@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/connect.c
 +++ b/connect.c
 @@ -766,8 +766,13 @@ int git_connection_is_socket(struct child_process *conn)

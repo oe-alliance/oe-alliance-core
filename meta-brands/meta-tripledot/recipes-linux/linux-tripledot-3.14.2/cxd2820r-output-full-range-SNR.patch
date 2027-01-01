@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 cxd2820r: by default SNR output is scaled to full 0-65535 range;
 output in dBx10 can be enabled through a module parameter;
 

@@ -3,6 +3,8 @@ From: =?UTF-8?q?Krystian=20Chachu=C5=82a?= <krystian@krystianch.com>
 Date: Sun, 9 Feb 2025 22:23:53 +0100
 Subject: [PATCH] add support for HTTP over unix sockets
 
+Upstream-Status: Inappropriate [oe-specific]
+
 This adds support for using unix scheme in xxxAddress config options.
 For example `hlsAddress: "unix://hls.sock"`.
 ---

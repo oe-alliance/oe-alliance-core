@@ -3,6 +3,8 @@ From: Jaedon Shin <jaedon.shin@gmail.com>
 Date: Fri, 19 Jun 2020 14:37:50 +0900
 Subject: [PATCH] Add initial support for V4L2 mem2mem decoder
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  .../media/filters/ffmpeg_video_decoder.cc     | 98 ++++++++++++++++++-
  chromium/media/filters/ffmpeg_video_decoder.h |  2 +

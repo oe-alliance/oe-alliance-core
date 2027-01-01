@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/gdk/directfb/gdkevents-directfb.c b/gdk/directfb/gdkevents-directfb.c
 index fd32145..c0ddb27 100644
 --- a/gdk/directfb/gdkevents-directfb.c

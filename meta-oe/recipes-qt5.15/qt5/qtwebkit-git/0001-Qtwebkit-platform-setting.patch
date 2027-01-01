@@ -3,6 +3,8 @@ From: Captain <captain.onboard@web.de>
 Date: Thu, 10 Jun 2021 13:20:31 +0200
 Subject: [PATCH 1/2] Qtwebkit-platform-setting
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  Source/cmake/OptionsQt.cmake | 52 ++++++++++++++++++------------------
  1 file changed, 26 insertions(+), 26 deletions(-)

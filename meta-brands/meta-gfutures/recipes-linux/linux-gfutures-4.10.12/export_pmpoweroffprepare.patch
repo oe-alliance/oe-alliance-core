@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/kernel/reboot.c b/kernel/reboot.c
 index bd30a97..a6903bf 100644
 --- a/kernel/reboot.c

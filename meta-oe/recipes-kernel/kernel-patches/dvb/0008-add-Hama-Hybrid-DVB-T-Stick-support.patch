@@ -8,6 +8,9 @@ device what Terratec Cinergy HT USB XE is.
 
 Signed-off-by: Piotr Oleszczyk <piotr.oleszczyk@gmail.com>
 Signed-off-by: Mauro Carvalho Chehab <mchehab@s-opensource.com>
+
+Upstream-Status: Backport
+
 ---
  drivers/media/dvb-core/dvb-usb-ids.h        | 4 +++-
  drivers/media/usb/dvb-usb/dib0700_devices.c | 7 ++++++-

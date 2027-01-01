@@ -7,6 +7,9 @@ If the PLP given is NO_STREAM_ID_FILTER (~0u) don't try to set that into the PLP
 
 Signed-off-by: Olli Salonen <olli.salonen@iki.fi>
 Signed-off-by: Mauro Carvalho Chehab <mchehab@s-opensource.com>
+
+Upstream-Status: Backport
+
 ---
  drivers/media/dvb-frontends/mn88472.c | 4 +++-
  1 file changed, 3 insertions(+), 1 deletion(-)

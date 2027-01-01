@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 #Don't increase page_size and default_cache_size.
 #This patch reduces the memory footprint by about 50% without any major performance hits.
 Index: minidlna.c

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/editline/editline.c b/editline/editline.c
 index 7bbbcb9..2cdf50b 100644
 --- a/editline/editline.c

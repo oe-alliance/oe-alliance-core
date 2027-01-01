@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Nur b/drivers/media/dvb-frontends/Kconfig a/drivers/media/dvb-frontends/Kconfig
 --- b/drivers/media/dvb-frontends/Kconfig	2017-04-26 13:57:38.000000000 +0000
 +++ a/drivers/media/dvb-frontends/Kconfig	2025-01-10 17:40:06.615902641 +0000

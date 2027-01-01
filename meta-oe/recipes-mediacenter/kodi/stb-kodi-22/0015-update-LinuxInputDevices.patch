@@ -3,6 +3,8 @@ From: atvcaptain <openatv@gmail.com>
 Date: Sun, 15 Mar 2026 18:29:36 +0100
 Subject: [PATCH] update LinuxInputDevices
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/platform/linux/input/LinuxInputDevices.cpp | 2 ++
  1 file changed, 2 insertions(+)

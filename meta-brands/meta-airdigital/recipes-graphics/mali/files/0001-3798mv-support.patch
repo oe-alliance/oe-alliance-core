@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/driver/src/devicedrv/mali/Kbuild b/driver/src/devicedrv/mali/Kbuild
 index 37cdeb9..be52ec7 100755
 --- a/driver/src/devicedrv/mali/Kbuild

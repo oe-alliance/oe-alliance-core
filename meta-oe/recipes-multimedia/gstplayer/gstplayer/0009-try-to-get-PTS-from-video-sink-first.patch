@@ -3,6 +3,8 @@ From: mx3L <mx3ldev@gmail.com>
 Date: Sun, 27 Mar 2016 13:15:35 +0200
 Subject: [PATCH 09/11] try to get PTS from video-sink first
 
+Upstream-Status: Inappropriate [oe-specific]
+
 This shouldn't matter, but from my tests it looks like,
 that PTS from video is available sooner after flush than
 PTS from audio.

@@ -1,3 +1,5 @@
+Upstream-Status: Pending
+
 diff -Naur bcmdhd.1.363.59.144.x.cn.orig/Makefile bcmdhd.1.363.59.144.x.cn/Makefile
 --- bcmdhd.1.363.59.144.x.cn.orig/Makefile	2019-01-24 00:24:29.000000000 +0100
 +++ bcmdhd.1.363.59.144.x.cn/Makefile	2019-04-10 21:11:03.412627110 +0200

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/lib/talloc/wscript b/lib/talloc/wscript
 index 26ec73a..e412bf4 100644
 --- a/lib/talloc/wscript

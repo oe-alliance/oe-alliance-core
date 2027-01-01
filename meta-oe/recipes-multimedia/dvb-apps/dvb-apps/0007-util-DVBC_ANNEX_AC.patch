@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/util/szap/czap.c
 +++ b/util/szap/czap.c
 @@ -189,7 +189,11 @@ static int setup_frontend(int fe_fd, struct dvb_frontend_parameters *frontend)

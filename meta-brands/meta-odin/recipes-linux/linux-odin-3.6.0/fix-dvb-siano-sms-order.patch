@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Index: linux-3.6.0/drivers/media/dvb/siano/sms-cards.c
 ===================================================================
 --- linux-3.6.0.orig/drivers/media/dvb/siano/sms-cards.c

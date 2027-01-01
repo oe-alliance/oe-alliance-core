@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/src/pvr2wmc.cpp b/src/pvr2wmc.cpp
 --- a/src/pvr2wmc.cpp
 +++ b/src/pvr2wmc.cpp

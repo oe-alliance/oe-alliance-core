@@ -3,6 +3,8 @@ From: NickerSK <nickersk@gmail.com>
 Date: Wed, 11 May 2022 13:39:29 +0000
 Subject: [PATCH] build with gcc12 fixes
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  arch/mips/kernel/module.c |  7 ++++--
  arch/mips/kernel/traps.c  | 12 +++++-----

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  src/gui/configure.json                        |  7 +-
  .../deviceintegration/deviceintegration.pro   |  1 +

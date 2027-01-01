@@ -3,6 +3,8 @@ From: Captain <captain.onboard@web.de>
 Date: Sun, 18 Sep 2022 14:40:33 +0200
 Subject: [PATCH] add setup.py
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  setup.py | 6 ++++++
  1 file changed, 6 insertions(+)

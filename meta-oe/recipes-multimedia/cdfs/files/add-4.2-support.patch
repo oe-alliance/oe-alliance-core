@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/audio.c b/audio.c
 index 98f4fd1..281023a 100644
 --- a/audio.c

@@ -8,6 +8,9 @@ surface has been made current at the temporary framebuffer size.  Delay the
 switch to the physical surface size until that point, then recreate and rebind
 the EGL surface.  This keeps Kodi's GUI and hardware video plane in the same
 1920x1080 coordinate space.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/WinSystemstb.cpp | 101 +++++++++++++++++++++++-----
  1 file changed, 85 insertions(+), 16 deletions(-)

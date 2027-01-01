@@ -1,3 +1,5 @@
+Upstream-Status: Pending
+
 --- a/locale/programs/xmalloc.c
 +++ b/locale/programs/xmalloc.c
 @@ -39,9 +39,7 @@ void free ();

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/media/dvb-frontends/cxd2820r.h
 +++ b/drivers/media/dvb-frontends/cxd2820r.h
 @@ -51,6 +51,12 @@

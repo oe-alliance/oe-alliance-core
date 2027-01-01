@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 brcmstb: keep the bootloader splash until the display is taken over
 
 BOLT leaves its boot splash running and the graphics feeders keep reading

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/nand-utils/nanddump.c
 +++ b/nand-utils/nanddump.c
 @@ -52,6 +52,7 @@ static void display_help(int status)

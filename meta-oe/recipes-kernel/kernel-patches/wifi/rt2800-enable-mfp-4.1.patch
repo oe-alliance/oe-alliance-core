@@ -17,6 +17,8 @@ Upstream carries the first from v4.7 and the second from v5.8 on. This
 variant covers 4.1, where the driver still sits in drivers/net/wireless/rt2x00
 and sets its flags on hw->flags, before ieee80211_hw_set arrived in 4.2.
 
+Upstream-Status: Backport
+
 --- a/drivers/net/wireless/rt2x00/rt2800lib.c
 +++ b/drivers/net/wireless/rt2x00/rt2800lib.c
 @@ -7517,6 +7517,8 @@ static int rt2800_probe_hw_mode(struct rt2x00_dev *rt2x00dev)

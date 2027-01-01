@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/networking/libiproute/ipaddress.c
 +++ b/networking/libiproute/ipaddress.c
 @@ -588,10 +588,8 @@ int FAST_FUNC ipaddr_list_or_flush(char **argv, int flush)

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/tests/fs-tests/lib/tests.c
 +++ b/tests/fs-tests/lib/tests.c
 @@ -35,7 +35,7 @@

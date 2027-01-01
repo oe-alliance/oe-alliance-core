@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/libavformat/hls.c
 +++ b/libavformat/hls.c
 @@ -2705,8 +2705,10 @@ static int hls_read_packet(AVFormatContext *s, AVPacket *pkt)

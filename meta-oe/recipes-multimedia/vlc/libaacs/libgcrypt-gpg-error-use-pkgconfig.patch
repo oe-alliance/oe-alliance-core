@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/m4/gpg-error.m4 b/m4/gpg-error.m4
 index 053eceb..204eeec 100644
 --- a/m4/gpg-error.m4

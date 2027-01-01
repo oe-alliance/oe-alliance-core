@@ -4,6 +4,8 @@
 ## DP: Add missing include in transport.hxx, fixes FTBFS with gcc-4.2 and
 ## DP: gcc-4.3 (Closes: #455276, #456551).
 
+Upstream-Status: Inappropriate [oe-specific]
+
 @DPATCH@
 
 diff -Naurp dvd+rw-tools-7.1.orig/transport.hxx dvd+rw-tools-7.1/transport.hxx

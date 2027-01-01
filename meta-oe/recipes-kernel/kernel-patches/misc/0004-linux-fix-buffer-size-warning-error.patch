@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/hisilicon/atags/tag-chiptrim.c
 +++ b/drivers/hisilicon/atags/tag-chiptrim.c
 @@ -59,7 +59,7 @@ static int __init parse_chiptrim(const struct tag *tag, void *fdt)

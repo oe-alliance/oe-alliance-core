@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/bluetooth/btbcm.c b/drivers/bluetooth/btbcm.c
 index 3f146c99..ef924f26 100644
 --- a/drivers/bluetooth/btbcm.c

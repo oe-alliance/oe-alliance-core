@@ -3,6 +3,8 @@ From: Captain <openatv@gmail.com>
 Date: Tue, 6 Feb 2024 14:41:57 +0100
 Subject: [PATCH] remove arc4random implementation
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  NEWS                                          |  12 -
  benchtests/Makefile                           |   2 -

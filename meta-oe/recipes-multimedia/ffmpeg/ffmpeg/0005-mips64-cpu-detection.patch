@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/configure
 +++ b/configure
 @@ -6727,17 +6727,10 @@ elif enabled mips; then

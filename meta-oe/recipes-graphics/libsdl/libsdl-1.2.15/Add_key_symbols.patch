@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/src/video/directfb/SDL_DirectFB_events.c
 +++ b/src/video/directfb/SDL_DirectFB_events.c
 @@ -197,6 +197,12 @@ static SDL_keysym *DirectFB_TranslateKey (DFBInputEvent *ev, SDL_keysym *keysym)

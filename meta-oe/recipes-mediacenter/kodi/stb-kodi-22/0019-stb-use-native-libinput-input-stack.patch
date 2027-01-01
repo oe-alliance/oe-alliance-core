@@ -12,6 +12,8 @@ Keep the STB message pump inert and let CLibInputHandler deliver all input
 through Kodi's normal application port.  The STB platform already selects the
 evdev key mapping, so remote-control keys remain on the native Kodi path too.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/WinEventsSTB.cpp | 31 +++----------------------------
  1 file changed, 3 insertions(+), 28 deletions(-)

@@ -3,6 +3,8 @@ From: mx3L <mx3ldev@gmail.com>
 Date: Fri, 11 Mar 2016 12:48:50 +0100
 Subject: [PATCH 04/11] rename stored sink to dvbSink for clarity
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  gstplayer/gst-1.0/gst-backend.c | 49 ++++++++++++++++++++---------------------
  1 file changed, 24 insertions(+), 25 deletions(-)

@@ -3,6 +3,8 @@ From: Captain <openatv@gmail.com>
 Date: Wed, 19 Jun 2024 18:20:16 +0200
 Subject: [PATCH] fix configure.ac
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  configure.ac | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

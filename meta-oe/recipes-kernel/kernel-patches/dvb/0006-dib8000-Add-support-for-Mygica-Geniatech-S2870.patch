@@ -9,6 +9,9 @@ MyGica/Geniatech S2870 is very similar to the S870 but with dual tuner. The card
 Signed-off-by: Nicolas Sugino <nsugino@3way.com.ar>
 
 Signed-off-by: Mauro Carvalho Chehab <mchehab@osg.samsung.com>
+
+Upstream-Status: Backport
+
 ---
  drivers/media/dvb-core/dvb-usb-ids.h        |  1 +
  drivers/media/usb/dvb-usb/dib0700_devices.c | 77 ++++++++++++++++++++++++++++-

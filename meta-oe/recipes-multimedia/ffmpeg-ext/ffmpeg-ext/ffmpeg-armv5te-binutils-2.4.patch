@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/libavcodec/arm/mlpdsp_armv5te.S	2020-04-27 23:48:16.000000000 +0200
 +++ b/libavcodec/arm/mlpdsp_armv5te.S	2025-11-29 23:18:14.000000000 +0100
 @@ -229,7 +229,7 @@

@@ -3,6 +3,8 @@ From: mx3L <mx3ldev@gmail.com>
 Date: Fri, 11 Mar 2016 12:37:14 +0100
 Subject: [PATCH 02/11] use getopt, added possibility to set custom sinks
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  gstplayer/common/gst-backend.h  |   2 +-
  gstplayer/common/gstplayer.c    | 152 +++++++++++++++++++++-------------------

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/i2c/i2c-core.c	2015-05-07 18:27:18.000000000 +0900
 +++ b/drivers/i2c/i2c-core.c	2015-11-30 19:48:17.495207796 +0900
 @@ -62,7 +62,6 @@

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/backports/lzma/_lzmamodule.c b/backports/lzma/_lzmamodule.c
 index 5b9a777..7d6e071 100644
 --- a/backports/lzma/_lzmamodule.c

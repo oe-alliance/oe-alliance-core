@@ -5,6 +5,9 @@ Subject: [PATCH] Revert "MIPS: mm: Add compound tail page _mapcount when
  mapped"
 
 This reverts commit af89fa3986b9d034a286544ab1ed95096496a2f9.
+
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  arch/mips/mm/gup.c |    2 --
  1 file changed, 2 deletions(-)

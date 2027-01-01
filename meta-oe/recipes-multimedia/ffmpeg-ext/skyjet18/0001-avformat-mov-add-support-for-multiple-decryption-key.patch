@@ -4,6 +4,9 @@ Date: Tue, 2 Apr 2024 11:25:22 +0200
 Subject: [PATCH 01/33] avformat/mov: add support for multiple decryption keys
 
 https://patchwork.ffmpeg.org/project/ffmpeg/patch/20231113084019.5081-1-adrien@guinet.me/
+
+Upstream-Status: Pending
+
 ---
  doc/demuxers.texi                          | 12 +++-
  libavformat/dashdec.c                      |  6 +-

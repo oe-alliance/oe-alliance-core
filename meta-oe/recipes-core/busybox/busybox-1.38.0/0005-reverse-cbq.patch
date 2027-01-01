@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- /dev/null
 +++ b/networking/cbq_compat.h
 @@ -0,0 +1,82 @@

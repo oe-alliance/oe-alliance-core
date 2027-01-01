@@ -13,6 +13,9 @@ The old stream is closed immediately after Drain().  Drop its queued frames
 and prepare it instead of waiting in the vendor drain implementation.  This
 matches the workaround already proven on the related VuPlus Broadcom PCM path
 but is selected separately for Dreambox MIPS builds.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/cores/AudioEngine/Sinks/AESinkALSA.cpp | 12 ++++++++++--
  1 file changed, 10 insertions(+), 2 deletions(-)

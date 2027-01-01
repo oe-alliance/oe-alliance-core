@@ -16,6 +16,8 @@ Upstream carries this from v5.8 on. The conditional MFP_CAPABLE it replaces
 arrived in v4.7, so this one patch fits every kernel here from 4.7 on that
 builds the driver.
 
+Upstream-Status: Backport
+
 --- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
 +++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
 @@ -7488,9 +7488,7 @@ static int rt2800_probe_hw_mode(struct rt2x00_dev *rt2x00dev)

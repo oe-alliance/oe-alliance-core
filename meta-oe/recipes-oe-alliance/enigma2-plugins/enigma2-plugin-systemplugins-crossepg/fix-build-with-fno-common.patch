@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/src/common/opentv/huffman.c
 +++ b/src/common/opentv/huffman.c
 @@ -10,6 +10,8 @@

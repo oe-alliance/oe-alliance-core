@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/configure.in	2015-05-30 09:00:26.975455416 +0200
 +++ b/configure.in	2015-05-31 12:04:32.527349145 +0200
 @@ -39,7 +39,7 @@

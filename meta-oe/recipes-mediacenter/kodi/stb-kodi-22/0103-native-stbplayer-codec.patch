@@ -2,6 +2,8 @@ From: OpenATV STB Kodi Team <oe.patch@openatv.example>
 Date: Sat, 8 Aug 2026 12:00:00 +0200
 Subject: [PATCH] VideoPlayer: add native libstbplayer hardware codec
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 306ab4c69c..02ee00887c 100644
 --- a/CMakeLists.txt

@@ -1,3 +1,5 @@
+Upstream-Status: Pending
+
 --- a/drivers/mtd/devices/block2mtd.c	2013-03-08 15:04:13.272322463 +0100
 +++ b/drivers/mtd/devices/block2mtd.c	2013-03-08 15:04:13.272322463 +0100
 @@ -31,6 +31,8 @@

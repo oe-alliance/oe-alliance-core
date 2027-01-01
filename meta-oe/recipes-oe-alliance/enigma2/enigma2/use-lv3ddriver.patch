@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/main/Makefile.am
 +++ b/main/Makefile.am
 @@ -37,7 +37,6 @@ enigma2_LDADD = \

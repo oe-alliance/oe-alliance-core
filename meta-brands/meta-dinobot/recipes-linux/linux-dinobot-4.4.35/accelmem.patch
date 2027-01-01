@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Nur a/base.mak b/base.mak
 --- a/base.mak	2018-08-10 05:40:16.000000000 +0200
 +++ b/base.mak	2018-08-10 05:18:26.000000000 +0200

@@ -3,6 +3,8 @@ From: OpenATV <openatv@openatv.org>
 Date: Tue, 18 Mar 2026 00:00:00 +0100
 Subject: [PATCH] Fix Installed-Time not being written with libsolv solver
 
+Upstream-Status: Inappropriate [oe-specific]
+
 With the libsolv solver, opkg_install_pkg() sets installed_time on
 a temporary package object that is not propagated back to the package
 hash. This causes Installed-Time to be missing from the status file

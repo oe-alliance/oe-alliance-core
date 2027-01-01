@@ -7,6 +7,9 @@ sometimes after initial async-done message not all caps are available,
 which causes that not all tracks are added in the array.
 
 So always refill them when client wants to
+
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  gstplayer/common/tracks.h | 30 +++++++++++++++++++++++++++---
  1 file changed, 27 insertions(+), 3 deletions(-)

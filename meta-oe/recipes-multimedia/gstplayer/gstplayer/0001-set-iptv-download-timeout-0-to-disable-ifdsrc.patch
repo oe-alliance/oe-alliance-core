@@ -3,6 +3,8 @@ From: mx3L <mx3ldev@gmail.com>
 Date: Fri, 11 Mar 2016 13:10:38 +0100
 Subject: [PATCH 01/11] set iptv download timeout 0 to disable ifdsrc
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  gstplayer/gst-1.0/gst-backend.c | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

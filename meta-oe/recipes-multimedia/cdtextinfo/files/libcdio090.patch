@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 //cdtextunfi: update for libcdio >= 0.90
 
 diff --git a/src/cdtextinfo.c b/src/cdtextinfo.c

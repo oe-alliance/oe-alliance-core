@@ -4,6 +4,8 @@ Date: Sat, 26 Aug 2017 12:51:30 +0300
 Subject: [PATCH] serviceapp: add setQpipMode function recently added for quad
  pip to allow build
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  configure.ac                | 1 +
  src/serviceapp/serviceapp.h | 1 +

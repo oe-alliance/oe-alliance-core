@@ -9,6 +9,8 @@ luminance fallback when the driver rejects the format. Keep the compatibility
 definitions in the central GL include wrapper so all GLES users see the same
 guarded values without pretending that the runtime supports GLES3.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/xbmc/system_gl.h b/xbmc/system_gl.h
 --- a/xbmc/system_gl.h
 +++ b/xbmc/system_gl.h

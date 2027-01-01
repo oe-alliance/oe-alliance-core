@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/browsercontrol.cpp b/browsercontrol.cpp
 index 562d345..5bd4b11 100644
 --- a/browsercontrol.cpp

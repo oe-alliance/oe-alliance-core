@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Nur a/drivers/hisilicon/clk/hi3798cv2x/clk-hi3798cv200.c b/drivers/hisilicon/clk/hi3798cv2x/clk-hi3798cv200.c
 --- a/drivers/hisilicon/clk/hi3798cv2x/clk-hi3798cv200.c	2019-01-27 17:51:55.472000000 +0100
 +++ b/drivers/hisilicon/clk/hi3798cv2x/clk-hi3798cv200.c	2019-01-27 17:52:21.024000000 +0100

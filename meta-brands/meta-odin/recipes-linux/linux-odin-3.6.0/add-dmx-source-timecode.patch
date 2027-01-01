@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/include/linux/dvb/dmx.h b/include/linux/dvb/dmx.h
 index f078f3a..21032e1 100644
 --- a/include/linux/dvb/dmx.h

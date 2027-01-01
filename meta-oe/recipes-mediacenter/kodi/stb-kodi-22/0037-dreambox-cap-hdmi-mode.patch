@@ -11,6 +11,8 @@ Capture the physical Enigma2 output at construction time, filter probed modes
 to that ceiling, and reject stale direct requests above it. A receiver started
 in UHD retains its UHD modes.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/xbmc/windowing/egl/EGLNativeTypeDreambox.cpp b/xbmc/windowing/egl/EGLNativeTypeDreambox.cpp
 index 9bfb29d..c9cda83 100644
 --- a/xbmc/windowing/egl/EGLNativeTypeDreambox.cpp

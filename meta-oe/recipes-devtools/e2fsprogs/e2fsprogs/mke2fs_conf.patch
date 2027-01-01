@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/misc/mke2fs.conf.in b/misc/mke2fs.conf.in
 index b7fc95df..05680992 100644
 --- a/misc/mke2fs.conf.in

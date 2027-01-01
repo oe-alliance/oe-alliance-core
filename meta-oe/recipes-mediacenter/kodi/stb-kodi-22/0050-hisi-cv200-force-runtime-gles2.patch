@@ -12,6 +12,8 @@ Keep the actual driver string in the graphics log, but expose GLES 2.0 to
 Kodi's renderer selection on the affected CV200 receivers.  Other HiSilicon
 SoCs and hardware video composition remain unchanged.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/xbmc/rendering/gles/RenderSystemGLES.cpp b/xbmc/rendering/gles/RenderSystemGLES.cpp
 --- a/xbmc/rendering/gles/RenderSystemGLES.cpp
 +++ b/xbmc/rendering/gles/RenderSystemGLES.cpp

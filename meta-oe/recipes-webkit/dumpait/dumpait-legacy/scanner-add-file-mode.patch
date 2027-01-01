@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/src/scanner.cpp
 +++ b/src/scanner.cpp
 @@ -228,7 +228,7 @@ int ScanAIT(eDemux& demux, long aitid, ApplicationInformationSectionMultiVector

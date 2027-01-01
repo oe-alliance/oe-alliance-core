@@ -6,6 +6,9 @@ Subject: [PATCH] Dreambox: align DM9x0 GLES setup with tested fbdev path
 Keep the libvc5dream default native window, use a bounded framebuffer mapping,
 and follow Enigma2's three/two/one page fallback.  Keep the logical Kodi GUI at
 FHD for UHD output modes and expose fractional broadcast refresh rates.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/utils/DreamboxUtils.cpp                 | 18 ++++++--
  xbmc/windowing/egl/EGLNativeTypeDreambox.cpp | 47 ++++++++++++++------

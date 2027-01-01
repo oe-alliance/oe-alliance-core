@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Index: dvdfs-0.2/Makefile
 ===================================================================
 --- dvdfs-0.2.orig/Makefile

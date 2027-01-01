@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Index: busybox-1.18.5/util-linux/mount.c
 ===================================================================
 --- busybox-1.18.5.orig/util-linux/mount.c

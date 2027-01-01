@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/soc/brcmstb/bmem.c b/drivers/soc/brcmstb/bmem.c
 index 3d5c69b..7eb5c01 100644
 --- a/drivers/soc/brcmstb/bmem.c

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 adjust signal strength report for devices with eLNA set to 0xA0
 
 From: Gianluca Gennari <gennarone@gmail.com>

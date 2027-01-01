@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/libopkg/pkg_depends.c b/libopkg/pkg_depends.c
 index eec8961..0ad470c 100644
 --- a/libopkg/pkg_depends.c

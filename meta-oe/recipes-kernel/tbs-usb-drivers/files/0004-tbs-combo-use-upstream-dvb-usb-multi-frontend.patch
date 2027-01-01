@@ -3,6 +3,8 @@ From: OpenATV <openatv@gmail.com>
 Date: Sun, 30 Aug 2026 11:53:23 +0200
 Subject: [PATCH] media: use DVB-USB multi-frontend API for combo tuners
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/usb/dvb-usb/tbs5520se.c | 36 +++++++++++---------
  drivers/media/usb/dvb-usb/tbs5580.c   | 44 +++++++++++++++++-------

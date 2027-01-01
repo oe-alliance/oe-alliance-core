@@ -3,6 +3,8 @@ From: Betacentauri <betacentauri@arcor.de>
 Date: Thu, 28 Nov 2019 18:17:03 +0100
 Subject: [PATCH] Revert "tsdemux: Limit the maximum PES payload size"
 
+Upstream-Status: Inappropriate [oe-specific]
+
 This commit causes audio/video asynchrony on some streams.
 
 Reverts commit eaf918df0366975c05003b4c2a98e077b0106483.

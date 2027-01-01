@@ -1,3 +1,5 @@
+Upstream-Status: Backport
+
 mxl5007t: add no_probe and no_reset parameters
 
 partial backport of this patch by Jose Alberto Reguero:

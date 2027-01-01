@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/Source/WebCore/GNUmakefile.am
 +++ b/Source/WebCore/GNUmakefile.am
 @@ -400,12 +400,6 @@ $(GENSOURCES_WEBCORE)/XPathGrammar.h: $(GENSOURCES_WEBCORE)/XPathGrammar.cpp

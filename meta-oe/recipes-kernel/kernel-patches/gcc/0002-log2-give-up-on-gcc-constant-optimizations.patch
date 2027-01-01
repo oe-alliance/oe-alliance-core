@@ -4,6 +4,8 @@ Date: Mon, 23 Jul 2018 14:53:12 +0200
 Subject: [PATCH 2/2] log2 give up on gcc constant optimizations
 
 
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/include/linux/log2.h b/include/linux/log2.h
 index fd7ff3d9..f38fae23 100644
 --- a/include/linux/log2.h

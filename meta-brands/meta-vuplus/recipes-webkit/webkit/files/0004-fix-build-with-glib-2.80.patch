@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/Source/JavaScriptCore/wtf/gobject/GOwnPtr.h
 +++ b/Source/JavaScriptCore/wtf/gobject/GOwnPtr.h
 @@ -27,7 +27,7 @@

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/net/ethernet/broadcom/bcmsysport.c b/drivers/net/ethernet/broadcom/bcmsysport.c
 index a9d3c77..c16603e 100644
 --- a/drivers/net/ethernet/broadcom/bcmsysport.c

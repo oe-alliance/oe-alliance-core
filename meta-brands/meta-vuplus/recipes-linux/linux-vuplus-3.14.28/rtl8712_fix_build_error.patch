@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/staging/rtl8712/ieee80211.h b/drivers/staging/rtl8712/ieee80211.h
 index da4000e..8269be8 100644
 --- a/drivers/staging/rtl8712/ieee80211.h

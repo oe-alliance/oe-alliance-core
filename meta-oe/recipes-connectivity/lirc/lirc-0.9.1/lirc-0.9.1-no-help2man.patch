@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Index: lirc-0.9.1/Makefile.am
 ===================================================================
 --- lirc-0.9.1.orig/Makefile.am

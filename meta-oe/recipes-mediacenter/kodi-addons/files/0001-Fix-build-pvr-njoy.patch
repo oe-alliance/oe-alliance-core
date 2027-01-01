@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/src/N7Xml.cpp b/src/N7Xml.cpp
 --- a/src/N7Xml.cpp
 +++ b/src/N7Xml.cpp

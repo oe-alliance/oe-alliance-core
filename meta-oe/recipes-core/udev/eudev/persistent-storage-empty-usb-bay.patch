@@ -5,6 +5,9 @@ Subject: [PATCH] rules: no ata_id on an empty USB-SATA bay
 
 An empty USB-SATA bay reports no medium. ata_id on it hangs until the
 SCSI timeout, which stalls the boot by 30 s.
+
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  rules/60-persistent-storage.rules | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

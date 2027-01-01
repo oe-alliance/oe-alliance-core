@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/net/Kconfig b/net/Kconfig
 index fd4c7ec9..24d51a7a 100644
 --- a/net/Kconfig

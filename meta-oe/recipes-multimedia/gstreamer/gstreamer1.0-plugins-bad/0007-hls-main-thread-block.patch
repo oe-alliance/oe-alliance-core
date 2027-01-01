@@ -3,6 +3,8 @@ From: christophecvr <stefansat@telenet.be>
 Date: Fri, 24 Feb 2017 14:34:33 +0100
 Subject: [PATCH] Try-out continu in hls to avoid blocking of main thread.
 
+Upstream-Status: Inappropriate [oe-specific]
+
  Looks like the error self was false,
  If we just continue it retries,and
  the media just continues to play ok.

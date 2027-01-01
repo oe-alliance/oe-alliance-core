@@ -13,6 +13,8 @@ physical mode. Carry the independently selectable GUI size in iWidth/iHeight,
 using Kodi's existing videoscreen.limitguisize setting. Full HD is the default
 and 720p remains available as a manual low-resource OSD choice.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  system/settings/linux.xml                    |  10 +-
  xbmc/windowing/egl/EGLNativeTypeMali.cpp     | 222 ++++++++-----------

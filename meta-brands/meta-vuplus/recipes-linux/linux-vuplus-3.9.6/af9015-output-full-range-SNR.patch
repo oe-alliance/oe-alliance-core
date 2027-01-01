@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 af9015: fix SNR report in Enigma2/Kaffeine; SNR is now scaled in the full
 0-65536 range; the snrdb module parameter of the af9013 demodulator enables
 the SNR output in dBx10 as before.

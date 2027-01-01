@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Naur media_build-bst-14.orig/linux/drivers/media/usb/dvb-usb-v2/dvbsky.c media_build-bst-14/linux/drivers/media/usb/dvb-usb-v2/dvbsky.c
 --- media_build-bst-14.orig/linux/drivers/media/usb/dvb-usb-v2/dvbsky.c	2014-10-14 10:05:32.000000000 +0200
 +++ media_build-bst-14/linux/drivers/media/usb/dvb-usb-v2/dvbsky.c	2015-05-30 11:26:08.138390315 +0200

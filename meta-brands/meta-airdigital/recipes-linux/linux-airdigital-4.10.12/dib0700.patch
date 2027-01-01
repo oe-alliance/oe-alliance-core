@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/media/usb/dvb-usb/dib0700_core.c	2025-08-17 07:16:43.290543264 +0000
 +++ b/drivers/media/usb/dvb-usb/dib0700_core.c	2025-08-17 07:19:30.984866026 +0000
 @@ -8,6 +8,12 @@

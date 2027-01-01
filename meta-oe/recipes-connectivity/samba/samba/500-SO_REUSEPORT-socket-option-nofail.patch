@@ -2,6 +2,8 @@ From 4c0f241f2e8647d626b1a5f4c0162dadd9aa279d Mon Sep 17 00:00:00 2001
 From: WXbet <57314510+WXbet@users.noreply.github.com>
 Date: Tue, 15 Nov 2022 22:17:03 +0100
 Subject: [PATCH] Partly revert "lib: Properly return errno from
+
+Upstream-Status: Inappropriate [oe-specific]
  open_socket_in()"
 
 Older kernel versions 3.x don't support SO_REUSEPORT, so remove goto fail

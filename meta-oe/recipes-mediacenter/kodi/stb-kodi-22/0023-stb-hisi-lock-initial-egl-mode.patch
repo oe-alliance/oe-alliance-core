@@ -12,6 +12,8 @@ Expose only the initial HIFB mode, never change it after Kodi starts, and mark
 the STB window system as fullscreen-only. Other Mali fbdev platforms retain
 their existing mode handling.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/EGLNativeTypeMali.cpp | 49 ++++++++++++------------
  xbmc/windowing/egl/WinSystemstb.h        |  1 +

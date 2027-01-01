@@ -4,6 +4,8 @@ Date: Tue, 2 Apr 2024 11:25:39 +0200
 Subject: [PATCH 04/33] added possibility to set decryption keys directly in
  HLS
 
+Upstream-Status: Pending
+
 ---
  libavformat/hls.c | 49 ++++++++++++++++++++++++++++++++++-------------
  1 file changed, 36 insertions(+), 13 deletions(-)

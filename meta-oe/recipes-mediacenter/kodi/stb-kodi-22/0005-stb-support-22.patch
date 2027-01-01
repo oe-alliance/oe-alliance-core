@@ -3,6 +3,8 @@ From: atvcaptain <openatv@gmail.com>
 Date: Sun, 15 Mar 2026 17:08:23 +0100
 Subject: [PATCH] stb-support-22
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/addons/addoninfo/AddonInfoBuilder.cpp    |   12 +
  .../VideoPlayer/VideoRenderers/CMakeLists.txt |    1 +

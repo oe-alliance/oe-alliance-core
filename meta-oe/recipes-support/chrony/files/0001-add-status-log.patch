@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/reference.c
 +++ b/reference.c
 @@ -840,13 +840,26 @@ write_log(struct timespec *now, int combined_sources, double freq,

@@ -2,6 +2,9 @@ From 82ab9689fee8fab75e01c427f33181b3dd195379 Mon Sep 17 00:00:00 2001
 From: NickerSK <nickersk@gmail.com>
 Date: Wed, 8 Jan 2025 18:37:36 +0000
 Subject: [PATCH] older gles
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
 --- a/xbmc/utils/GLUtils.cpp
 +++ b/xbmc/utils/GLUtils.cpp

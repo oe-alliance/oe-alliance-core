@@ -3,6 +3,8 @@ From: skyjet18 <57456827+skyjet18@users.noreply.github.com>
 Date: Tue, 2 Apr 2024 12:39:34 +0200
 Subject: [PATCH 06/33] options to replace parts of key uri in HLS
 
+Upstream-Status: Pending
+
 ---
  libavformat/hls.c | 22 +++++++++++++++++++++-
  1 file changed, 21 insertions(+), 1 deletion(-)

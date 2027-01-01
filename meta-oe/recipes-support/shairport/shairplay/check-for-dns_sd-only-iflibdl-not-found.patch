@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/configure.ac
 +++ b/configure.ac
 @@ -19,7 +19,7 @@ LT_LIB_DLLOAD

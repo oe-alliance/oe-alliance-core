@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/mmc/core/sd.c | 8 --------
  1 file changed, 8 deletions(-)

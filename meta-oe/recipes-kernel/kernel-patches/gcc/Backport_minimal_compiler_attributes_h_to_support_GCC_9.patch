@@ -13,6 +13,9 @@ Signed-off-by: Miguel Ojeda <miguel.ojeda.sandonis@gmail.com>
 Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
 
 Signed-off-by: Sasha Levin <sashal@kernel.org>
+
+Upstream-Status: Backport
+
 ---
  include/linux/compiler.h | 16 ++++++++++++++++
  1 file changed, 16 insertions(+)

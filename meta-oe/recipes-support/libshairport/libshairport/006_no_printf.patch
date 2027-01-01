@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- src/alac.c	2011-08-21 00:06:21.000000000 +0200
 +++ src/alac.c	2011-10-01 04:12:09.000000000 +0200
 @@ -804,7 +804,7 @@

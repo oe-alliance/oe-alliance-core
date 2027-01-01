@@ -3,6 +3,8 @@ From: atvcaptain <openatv@gmail.com>
 Date: Wed, 30 Apr 2025 11:18:58 +0200
 Subject: [PATCH 12/15] avoid duplicate STB window-system destruction
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/WinSystemstb.cpp | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)

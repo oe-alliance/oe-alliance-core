@@ -4,6 +4,8 @@ Date: Fri, 31 May 2024 20:13:32 +0200
 Subject: [PATCH 15/33] avformat/dashdec don't read new segments too fast to
  avoid HTTP 404 error
 
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 9 ++++++++-
  1 file changed, 8 insertions(+), 1 deletion(-)

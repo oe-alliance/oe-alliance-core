@@ -19,6 +19,9 @@ Acked-by: Rusty Russell <rusty@rustcorp.com.au>
 Signed-off-by: Jessica Yu <jeyu@redhat.com>
 Signed-off-by: Nathan Chancellor <natechancellor@gmail.com>
 Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+
+Upstream-Status: Backport
+
 ---
  include/linux/module.h | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)

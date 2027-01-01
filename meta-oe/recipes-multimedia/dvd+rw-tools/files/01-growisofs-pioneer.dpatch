@@ -3,6 +3,8 @@
 ##
 ## DP: Fixes to fail closing session on some PIONEER DVD-RW drives
 
+Upstream-Status: Inappropriate [oe-specific]
+
 @DPATCH@
 
 diff -Naurp dvd+rw-tools-7.1.orig/growisofs_mmc.cpp dvd+rw-tools-7.1/growisofs_mmc.cpp

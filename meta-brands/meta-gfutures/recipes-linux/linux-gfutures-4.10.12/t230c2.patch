@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/media/usb/dvb-usb/cxusb.c
 +++ b/drivers/media/usb/dvb-usb/cxusb.c
 @@ -1239,6 +1239,76 @@ static int cxusb_mygica_t230_frontend_attach(struct dvb_usb_adapter *adap)

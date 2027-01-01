@@ -13,6 +13,9 @@ modern GBM platforms, legacy NXPL does not provide an independent logical GUI
 viewport, so a 1280x720 GUI on its 1920x1080 EGL surface renders only in one
 corner. Never expose modes above the Enigma2 output resolution active when
 Kodi starts, avoiding an unsupported UHD switch on FHD displays.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/EGLNativeTypeV3DNXPL.cpp | 262 +++++++++++++++++---
  1 file changed, 211 insertions(+), 51 deletions(-)

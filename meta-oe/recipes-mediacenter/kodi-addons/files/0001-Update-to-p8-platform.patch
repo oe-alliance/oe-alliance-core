@@ -3,6 +3,8 @@ From: Koen Kooi <koen@dominion.thruhere.net>
 Date: Thu, 18 Feb 2016 14:04:31 +0100
 Subject: [PATCH] Update to p8-platform
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  CMakeLists.txt                         |  6 +++---
  pvr.hts/changelog.txt                  |  4 ++--

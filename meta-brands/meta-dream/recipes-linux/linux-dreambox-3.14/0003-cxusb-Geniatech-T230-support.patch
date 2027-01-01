@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/dvb-core/dvb-usb-ids.h b/drivers/media/dvb-core/dvb-usb-ids.h
 index e07a84e..80ab8d0 100644
 --- a/drivers/media/dvb-core/dvb-usb-ids.h

@@ -3,6 +3,8 @@ From: Captain <openatv@gmail.com>
 Date: Sat, 18 May 2024 05:01:04 +0200
 Subject: [PATCH] readd-Touchscreen-settings
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/settings/AdvancedSettings.cpp | 16 ++++++++++++++++
  xbmc/settings/AdvancedSettings.h   |  6 ++++++

@@ -6,6 +6,8 @@ Use the proven Amlogic 4.9 libamcodec decoder and renderer while keeping
 OpenATV's STB windowing/input stack. DreamOne and DreamTwo Mali fbdev EGL
 requires a persistent, non-null two-field native window.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/cmake/modules/FindAML.cmake b/cmake/modules/FindAML.cmake
 new file mode 100644
 index 0000000..0d28812

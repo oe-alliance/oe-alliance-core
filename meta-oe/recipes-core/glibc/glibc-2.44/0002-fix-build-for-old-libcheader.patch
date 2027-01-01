@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/sysdeps/unix/sysv/linux/configure
 +++ b/sysdeps/unix/sysv/linux/configure
 @@ -30,9 +30,8 @@ _ACEOF

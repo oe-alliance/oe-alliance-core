@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 commit 900c688fa839fa2b84f99d6024ba46ca178c896e
 Author: gdhan <gdhan@dev3>
 Date:   Thu Feb 23 16:20:47 2017 +0900

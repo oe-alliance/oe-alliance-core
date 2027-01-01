@@ -2,6 +2,8 @@ From d0f991fc37a150ecd4cc0262bd9f82b32d84d74f Mon Sep 17 00:00:00 2001
 From: Betacentauri <betacentauri@arcor.de>
 Date: Wed, 4 Dec 2019 19:48:49 +0100
 Subject: [PATCH 1/2] Revert "tsdemux: always take the seek segment stop into
+
+Upstream-Status: Inappropriate [oe-specific]
  account"
 
 This reverts commit bc4c221be385b0a52ca86ef39d0de6e35685a89e.

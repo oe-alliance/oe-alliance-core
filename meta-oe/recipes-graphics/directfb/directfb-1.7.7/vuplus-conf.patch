@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/src/misc/conf.c b/src/misc/conf.c
 index 7cc6e18..e46e75a 100644
 --- a/src/misc/conf.c

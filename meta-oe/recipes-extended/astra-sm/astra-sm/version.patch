@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/configure.ac b/configure.ac
 index 3b046de..9a4786b 100644
 --- a/configure.ac

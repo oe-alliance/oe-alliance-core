@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/src/gdata/apps/migration/service.py
 +++ b/src/gdata/apps/migration/service.py
 @@ -9,8 +9,7 @@

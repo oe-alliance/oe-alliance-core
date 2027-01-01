@@ -11,6 +11,8 @@ Cc: Nico Baggus <nico-linux@noci.xs4all.nl>
 Cc: Stable <stable@vger.kernel.org>
 Signed-off-by: John W. Linville <linville@tuxdriver.com>
 
+Upstream-Status: Backport
+
 diff --git a/drivers/net/wireless/rtlwifi/rtl8192cu/sw.c b/drivers/net/wireless/rtlwifi/rtl8192cu/sw.c
 index 361435f..1ac6383 100644
 --- a/drivers/net/wireless/rtlwifi/rtl8192cu/sw.c

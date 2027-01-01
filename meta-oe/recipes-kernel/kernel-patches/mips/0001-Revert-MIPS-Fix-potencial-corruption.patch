@@ -9,6 +9,9 @@ Apparently we have to choose between two different corruption scenarios.
 And since the new scenario is giving us problems with various dvb-usb
 drivers, we prefer to revert to the old scenario, which did not have
 any sideeffects that we are aware of.
+
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  arch/mips/mm/c-r4k.c |   11 +++++++++++
  1 file changed, 11 insertions(+)

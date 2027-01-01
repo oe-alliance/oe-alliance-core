@@ -3,6 +3,8 @@ From: OpenATV <openatv@gmail.com>
 Date: Sat, 29 Aug 2026 00:00:00 +0000
 Subject: [PATCH] stv091x: use upstream DVB frontend API
 
+Upstream-Status: Inappropriate [oe-specific]
+
 The TBS media tree carries private DVB frontend API additions for MODCOD
 filtering and board SPI/EEPROM access.  They are not part of the kernel media
 ABI used by receiver images and are not needed by the TBS5927.

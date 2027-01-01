@@ -3,6 +3,8 @@ From: Codex <codex@local>
 Date: Sun, 30 Aug 2026 12:45:56 +0200
 Subject: [PATCH] cx231xx: omit encoder state from TBS5990 core
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/usb/cx231xx/cx231xx.h | 4 ++++
  1 file changed, 4 insertions(+)

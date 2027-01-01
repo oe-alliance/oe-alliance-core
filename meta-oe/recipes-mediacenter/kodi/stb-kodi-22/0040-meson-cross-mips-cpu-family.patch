@@ -11,6 +11,8 @@ Fall back to CMAKE_SYSTEM_PROCESSOR and map both 32-bit and 64-bit MIPS names
 to the corresponding Meson CPU families.  This keeps the existing compiler
 and endian flags supplied by the OpenEmbedded toolchain file.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 diff --git a/cmake/scripts/common/ModuleHelpers.cmake b/cmake/scripts/common/ModuleHelpers.cmake
 --- a/cmake/scripts/common/ModuleHelpers.cmake
 +++ b/cmake/scripts/common/ModuleHelpers.cmake

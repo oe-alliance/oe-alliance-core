@@ -4,6 +4,9 @@ Date: Sat, 15 Feb 2025 18:59:47 +0100
 Subject: [PATCH 21/33] dashdec: fixed proper segment number calculation
 
 When using timelines in live mode, where segment segment start is fixed and only r is updating, segment number calculation is wrong. This change ties to fix this state.
+
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 36 +++++++++++++++++++++++++++++++++---
  1 file changed, 33 insertions(+), 3 deletions(-)

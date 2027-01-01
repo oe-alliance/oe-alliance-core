@@ -1,5 +1,7 @@
 Subject: [PATCH] aacparse: wait for the rest of a split ADTS frame
 
+Upstream-Status: Inappropriate [oe-specific]
+
 In sync, an ADTS header passes the check without looking at the
 available data. When a download chunk ends inside a frame and the part
 already there reaches the minimum frame size, the frame is short and

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/drivers/media/dvb-frontends/si2168_priv.h	2025-08-26 05:55:12.464185181 +0000
 +++ b/drivers/media/dvb-frontends/si2168_priv.h	2025-08-26 05:54:58.247177205 +0000
 @@ -25,6 +25,7 @@

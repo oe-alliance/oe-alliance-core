@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/Source/Core/Core/HW/GCPadEmu.cpp b/Source/Core/Core/HW/GCPadEmu.cpp
 index dff79653c3..9197aceb2a 100644
 --- a/Source/Core/Core/HW/GCPadEmu.cpp

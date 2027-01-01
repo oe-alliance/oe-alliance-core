@@ -3,6 +3,8 @@ From: pieterg <pieterg@users.sourceforge.net>
 Date: Thu, 27 Nov 2014 13:20:17 +0100
 Subject: [PATCH] add 3.16 support
 
+Upstream-Status: Inappropriate [oe-specific]
+
 -generic_aio_read has been dropped
 -avoid racy interruptible_sleep_on (dropped in 3.15)
 

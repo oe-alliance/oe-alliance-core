@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/gst/mpegtsdemux/mpegtspacketizer.c	2026-02-26 02:44:06.000000000 +0100
 +++ b/gst/mpegtsdemux/mpegtspacketizer.c
 @@ -1984,12 +1984,37 @@

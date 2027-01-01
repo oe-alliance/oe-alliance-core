@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/makefile b/makefile
 index f7fe61a3..9faad364 100644
 --- a/makefile

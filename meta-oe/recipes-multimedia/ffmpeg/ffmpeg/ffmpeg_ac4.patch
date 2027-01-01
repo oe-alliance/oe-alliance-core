@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/libavcodec/Makefile b/libavcodec/Makefile
 index 95ba308..3c095a2 100644
 --- a/libavcodec/Makefile

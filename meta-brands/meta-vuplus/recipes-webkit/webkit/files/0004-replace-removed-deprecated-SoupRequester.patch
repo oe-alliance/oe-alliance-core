@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/Source/WebCore/platform/network/soup/ResourceHandleSoup.cpp
 +++ b/Source/WebCore/platform/network/soup/ResourceHandleSoup.cpp
 @@ -160,12 +160,6 @@ static void ensureSessionIsInitialized(SoupSession* session)

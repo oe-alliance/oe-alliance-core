@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 BER/MER is converted in dB and scaled to the full range 0-65536 for output;
 added a module parameter to select SNR/MER output in dBx10;
 

@@ -3,6 +3,8 @@ From: skyjet18 <57456827+skyjet18@users.noreply.github.com>
 Date: Sat, 15 Feb 2025 19:00:08 +0100
 Subject: [PATCH 24/33] dashdec: set optimal http settings based on media type
 
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 11 ++++++++++-
  1 file changed, 10 insertions(+), 1 deletion(-)

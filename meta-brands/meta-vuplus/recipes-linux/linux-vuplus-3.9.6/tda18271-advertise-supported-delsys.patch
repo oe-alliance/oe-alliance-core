@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/tuners/tda18271-fe.c b/drivers/media/tuners/tda18271-fe.c
 index 72c26fd..229584e 100644
 --- a/drivers/media/tuners/tda18271-fe.c

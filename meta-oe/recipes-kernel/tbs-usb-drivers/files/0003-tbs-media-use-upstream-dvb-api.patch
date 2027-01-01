@@ -3,6 +3,8 @@ From: OpenATV <openatv@gmail.com>
 Date: Sun, 30 Aug 2026 11:36:28 +0200
 Subject: [PATCH] tbs media: use upstream DVB API
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/dvb-frontends/cxd2878.c   | 52 ++------------------
  drivers/media/dvb-frontends/gx1133.c    | 47 ++----------------

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Nur a/drivers/net/wireless/brcm80211/brcmfmac/bus.h b/drivers/net/wireless/brcm80211/brcmfmac/bus.h
 --- a/drivers/net/wireless/brcm80211/brcmfmac/bus.h	2018-05-02 18:43:06.000000000 +0200
 +++ b/drivers/net/wireless/brcm80211/brcmfmac/bus.h	2018-05-03 11:32:12.000000000 +0200

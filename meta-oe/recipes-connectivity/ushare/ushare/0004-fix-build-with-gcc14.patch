@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/src/cds.c
 +++ b/src/cds.c
 @@ -19,6 +19,8 @@

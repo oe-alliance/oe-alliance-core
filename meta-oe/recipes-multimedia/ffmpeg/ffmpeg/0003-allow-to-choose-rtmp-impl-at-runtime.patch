@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/configure
 +++ b/configure
 @@ -4070,10 +4070,8 @@ android_content_protocol_deps="jni"

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Subject: [PATCH] rt2800usb: add support for rt55xx
 
 ---

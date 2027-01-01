@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/python/py_device.c
 +++ b/python/py_device.c
 @@ -436,7 +436,7 @@ static PyMethodDef Device_methods[] =

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/nmap_error.cc
 +++ b/nmap_error.cc
 @@ -126,7 +126,7 @@

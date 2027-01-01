@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/compat/Kbuild.include b/compat/Kbuild.include
 index 0192ecd..43b2757 100644
 --- a/compat/Kbuild.include

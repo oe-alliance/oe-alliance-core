@@ -1,3 +1,5 @@
+Upstream-Status: Pending
+
 diff --git a/drivers/media/dvb-frontends/Kconfig b/drivers/media/dvb-frontends/Kconfig
 index 025fc54..1469d44 100644
 --- a/drivers/media/dvb-frontends/Kconfig

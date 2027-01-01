@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Nur a/arch/mips/include/asm/asmmacro.h b/arch/mips/include/asm/asmmacro.h
 --- a/arch/mips/include/asm/asmmacro.h	2014-05-07 21:14:28.000000000 +0200
 +++ b/arch/mips/include/asm/asmmacro.h	2016-01-27 20:14:20.889242100 +0100

@@ -3,6 +3,8 @@ From: zgemma-star <yanmei@airsatddt.com>
 Date: Tue, 2 May 2023 11:25:15 +0200
 Subject: [PATCH] workaround segment error
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  Source/WTF/wtf/StdLibExtras.h | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

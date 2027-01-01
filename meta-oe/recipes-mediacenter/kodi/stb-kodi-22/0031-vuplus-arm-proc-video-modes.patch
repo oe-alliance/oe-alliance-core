@@ -16,6 +16,9 @@ Enigma2 output resolution active at Kodi startup; 4K material can therefore
 still be hardware decoded and downscaled on a 1080p display without causing
 HDMI signal loss. Apply selected modes through the driver's videomode proc
 node. Keep the two legacy stereo flags available.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/EGLNativeTypeVuplus.cpp | 197 ++++++++++++++++++---
  1 file changed, 172 insertions(+), 25 deletions(-)

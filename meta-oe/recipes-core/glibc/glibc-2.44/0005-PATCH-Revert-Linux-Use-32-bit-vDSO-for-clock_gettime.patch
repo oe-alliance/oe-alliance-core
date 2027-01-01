@@ -4,6 +4,8 @@ Date: Tue, 6 Feb 2024 13:58:04 +0100
 Subject: [PATCH] Revert "Linux: Use 32-bit vDSO for clock_gettime,
  gettimeofday, time (BZ# 28071)"
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  sysdeps/unix/sysv/linux/Makefile        |  6 ---
  sysdeps/unix/sysv/linux/clock_gettime.c | 51 ++++++-------------------

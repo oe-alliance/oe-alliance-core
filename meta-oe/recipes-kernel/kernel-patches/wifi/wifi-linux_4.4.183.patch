@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/net/wireless/at76c50x-usb.c           |   4 +-
  drivers/net/wireless/ath/ath10k/core.c        |  25 ++-

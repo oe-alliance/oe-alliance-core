@@ -7,6 +7,8 @@ Use the canonical FlatBuffers scalar names accepted by the receiver build's
 flatc. Keep Kodi HEAD's compressed video, memory, achievement and disc
 savestate fields in sync with the original compatibility conversion.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/cores/RetroPlayer/messages/savestate.fbs | 28 ++++++++++++++--------------
  1 file changed, 14 insertions(+), 14 deletions(-)

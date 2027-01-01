@@ -12,6 +12,9 @@ causing an unnecessary resolution confirmation and EGL recreation.
 Also clear stale custom entries before rebuilding the mode list and apply
 saved calibrations after the rebuild, matching Kodi's current window-system
 implementations.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/windowing/egl/WinSystemstb.cpp | 80 ++++++++++++-------------------------
  1 file changed, 27 insertions(+), 53 deletions(-)

@@ -21,6 +21,9 @@ expression a, b, c;
 
 Signed-off-by: Janani Ravichandran <janani.rvchndrn@gmail.com>
 Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+
+Upstream-Status: Backport
+
 ---
  drivers/staging/media/davinci_vpfe/dm365_isif.c    | 2 +-
  drivers/staging/media/davinci_vpfe/dm365_resizer.c | 8 ++++----

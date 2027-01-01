@@ -1,5 +1,7 @@
 Subject: [PATCH] qtdemux: AVS video
 
+Upstream-Status: Inappropriate [oe-specific]
+
 The AVS1-P9 sample entry avs2 came out as video/x-unknown. Map it to
 video/x-cavs and turn its samples into a byte stream: every unit carries
 a 32 bit length and a type byte in front of the start code value. The

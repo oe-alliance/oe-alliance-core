@@ -3,6 +3,8 @@ From: Kurt Roeckx <kurt@roeckx.be>
 Date: Sat, 24 Mar 2018 21:10:36 +0100
 Subject: [PATCH] Change the perl path's to /usr/bin/perl
 
+Upstream-Status: Inappropriate [oe-specific]
+
 This is the result of running:
 perl util/perlpath.pl /usr/bin
 

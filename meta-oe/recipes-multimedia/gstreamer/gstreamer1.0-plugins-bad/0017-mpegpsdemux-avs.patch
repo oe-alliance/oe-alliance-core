@@ -1,5 +1,7 @@
 Subject: [PATCH] mpegpsdemux: AVS video
 
+Upstream-Status: Inappropriate [oe-specific]
+
 A program stream without stream map gives every video stream as MPEG-1/2,
 the parser then finds no frames in AVS video. Take a stream that starts
 with an AVS sequence header as video/x-cavs (an MPEG-4 visual object

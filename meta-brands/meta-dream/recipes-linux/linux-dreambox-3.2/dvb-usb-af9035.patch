@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/common/tuners/Kconfig b/drivers/media/common/tuners/Kconfig
 index 996302a..90db9ff 100644
 --- a/drivers/media/common/tuners/Kconfig

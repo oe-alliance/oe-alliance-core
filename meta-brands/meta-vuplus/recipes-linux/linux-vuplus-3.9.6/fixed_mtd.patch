@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/arch/mips/brcmstb/board.c b/arch/mips/brcmstb/board.c
 index d90d2b1..ca960e1 100644
 --- a/arch/mips/brcmstb/board.c

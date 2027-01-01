@@ -8,6 +8,9 @@ ring-buffer-max-size - in bytes
 buffer-duration      - can be 0 (turned off)
                      - in seconds
 buffer-size          - can be 0 (turned off)
+
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  gstplayer/common/gstplayer.c    | 10 +++++-----
  gstplayer/gst-1.0/gst-backend.c |  8 ++++----

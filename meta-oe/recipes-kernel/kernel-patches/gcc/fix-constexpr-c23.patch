@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/scripts/unifdef.c b/scripts/unifdef.c
 index db00e3e30a59..1cc31448fd10 100644
 --- a/scripts/unifdef.c

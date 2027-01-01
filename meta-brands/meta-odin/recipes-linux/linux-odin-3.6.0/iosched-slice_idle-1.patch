@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 Index: linux-3.2.2/block/cfq-iosched.c
 ===================================================================
 --- linux-3.2.2.orig/block/cfq-iosched.c

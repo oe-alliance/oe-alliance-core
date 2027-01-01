@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/libavformat/hls.c
 +++ b/libavformat/hls.c
 @@ -223,6 +223,8 @@ typedef struct HLSContext {

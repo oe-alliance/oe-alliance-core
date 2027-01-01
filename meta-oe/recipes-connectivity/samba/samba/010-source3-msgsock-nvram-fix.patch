@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/source3/lib/messages.c b/source3/lib/messages.c
 index 8d0aafa..626fe29 100644
 --- a/source3/lib/messages.c

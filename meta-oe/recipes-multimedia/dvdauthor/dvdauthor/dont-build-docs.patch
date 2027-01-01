@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/Makefile.am
 +++ b/Makefile.am
 @@ -1,4 +1,4 @@

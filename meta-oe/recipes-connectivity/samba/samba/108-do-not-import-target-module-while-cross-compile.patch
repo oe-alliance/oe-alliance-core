@@ -3,6 +3,8 @@ From: Changqing Li <changqing.li@windriver.com>
 Date: Tue, 25 Jun 2019 14:25:08 +0800
 Subject: [PATCH] do not import target module while cross compile
 
+Upstream-Status: Inappropriate [oe-specific]
+
 Some modules such as dynamic library maybe cann't be imported
 while cross compile, we just check whether does the module exist.
 

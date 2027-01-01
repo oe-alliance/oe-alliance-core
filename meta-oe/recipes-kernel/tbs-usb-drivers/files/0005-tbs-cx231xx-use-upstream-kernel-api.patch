@@ -3,6 +3,8 @@ From: OpenATV <openatv@gmail.com>
 Date: Sun, 30 Aug 2026 12:05:33 +0200
 Subject: [PATCH] media: adapt CX231xx stack to upstream APIs
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/usb/cx231xx/cx231xx-dvb.c | 2 --
  drivers/media/usb/cx231xx/cx231xx-i2c.c | 2 +-

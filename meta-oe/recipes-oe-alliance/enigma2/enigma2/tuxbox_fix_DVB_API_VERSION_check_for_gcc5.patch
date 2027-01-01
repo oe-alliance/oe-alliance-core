@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/m4/tuxbox.m4	2016-01-25 08:59:08.369412248 +0100
 +++ b/m4/tuxbox.m4	2016-01-25 09:00:58.317410364 +0100
 @@ -20,7 +20,7 @@

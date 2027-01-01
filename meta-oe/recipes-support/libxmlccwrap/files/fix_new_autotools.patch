@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- libxmlccwrap-0.0.12/xmlccwrap/Makefile.am	2015-03-07 17:59:47.897774417 +0100
 +++ libxmlccwrap-0.0.12/xmlccwrap/Makefile.am	2015-03-07 18:00:32.765775042 +0100
 @@ -1,6 +1,6 @@

@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -432,7 +432,7 @@ if (FMT_INSTALL)

@@ -3,6 +3,8 @@ From: Jaedon Shin <jaedon.shin@gmail.com>
 Date: Mon, 24 Aug 2020 16:23:46 +0900
 Subject: [PATCH] Replace hbbtv responses with application/xhtml+xml
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  .../net/url_request/url_request_http_job.cc   | 25 +++++++++++++++++++
  1 file changed, 25 insertions(+)

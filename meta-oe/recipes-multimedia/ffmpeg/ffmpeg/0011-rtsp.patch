@@ -1,15 +1,17 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/libavformat/rtsp.c
 +++ b/libavformat/rtsp.c
-@@ -2578,6 +2578,8 @@ static int sdp_read_header(AVFormatContext *s)
+@@ -2661,6 +2661,8 @@ static int sdp_read_header(AVFormatContext *s)
      int i, err;
      char url[MAX_URL_SIZE];
      AVBPrint bp;
 +    const char *p, *sp="", *sources="", *sp2, *sources2;
 +    char sources_buf[1024];
  
-     if (!ff_network_init())
-         return AVERROR(EIO);
-@@ -2599,6 +2601,16 @@ static int sdp_read_header(AVFormatContext *s)
+     if ((err = ff_network_init()) < 0)
+         return err;
+@@ -2682,6 +2684,16 @@ static int sdp_read_header(AVFormatContext *s)
      av_bprint_finalize(&bp, NULL);
      if (err) goto fail;
  
@@ -26,7 +28,7 @@
      /* open each RTP stream */
      for (i = 0; i < rt->nb_rtsp_streams; i++) {
          char namebuf[50];
-@@ -2618,12 +2630,22 @@ static int sdp_read_header(AVFormatContext *s)
+@@ -2701,12 +2713,22 @@ static int sdp_read_header(AVFormatContext *s)
                  av_dict_free(&opts);
                  goto fail;
              }

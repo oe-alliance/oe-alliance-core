@@ -8,6 +8,8 @@ by Enigma2 at Kodi startup. Switch the HDMI timing through videomode while
 keeping the HIFB and Mali EGL GUI surface fixed, so 23.976 fps playback can use
 24 Hz without reintroducing the cropped or unstable Kodi OSD.
 
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
 diff --git a/xbmc/windowing/egl/EGLNativeTypeMali.cpp b/xbmc/windowing/egl/EGLNativeTypeMali.cpp
 index f5c26b8..49fffc2 100644

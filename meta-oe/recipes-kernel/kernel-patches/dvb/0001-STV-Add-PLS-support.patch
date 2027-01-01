@@ -4,6 +4,8 @@ Date: Mon, 8 Feb 2016 21:58:24 +0200
 Subject: [PATCH] STV: Add PLS support
 
 
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/drivers/media/dvb-frontends/stv0900_core.c b/drivers/media/dvb-frontends/stv0900_core.c
 index e5a87b5..805da45 100644
 --- a/drivers/media/dvb-frontends/stv0900_core.c

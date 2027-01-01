@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 === modified file 'src/metadata/ffmpeg_handler.cc'
 --- old/src/metadata/ffmpeg_handler.cc	2010-08-25 17:07:03 +0000
 +++ new/src/metadata/ffmpeg_handler.cc	2011-05-19 04:33:32 +0000

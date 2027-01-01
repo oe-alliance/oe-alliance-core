@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/networking/ifupdown.c b/networking/ifupdown.c
 index 8bdc21b..8b89944 100644
 --- a/networking/ifupdown.c

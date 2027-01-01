@@ -3,6 +3,8 @@ From: jbleyel <jbleyel@gmx.net>
 Date: Sat, 1 Jul 2023 19:18:40 +0200
 Subject: [PATCH] add wget timeouts
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  libopkg/opkg_download_wget.c | 2 ++
  1 file changed, 2 insertions(+)

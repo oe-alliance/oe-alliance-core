@@ -5,6 +5,8 @@
 ## DP: Make sure to shut down SATA disks properly, and handle each
 ## DP: disk individually.  See also http://linux-ata.org/shutdown.html
 
+Upstream-Status: Pending
+
 @DPATCH@
 diff -urNad trunk~/src/hddown.c trunk/src/hddown.c
 --- trunk~/src/hddown.c	2008-03-26 09:32:51.000000000 +0100

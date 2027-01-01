@@ -3,6 +3,8 @@ From: Codex <codex@local>
 Date: Sun, 30 Aug 2026 13:13:35 +0200
 Subject: [PATCH] dvb-usb: route TBS remote events through compatibility helper
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  drivers/media/usb/dvb-usb/tbs-qbox2ci.c | 2 +-
  drivers/media/usb/dvb-usb/tbs5881.c     | 2 +-

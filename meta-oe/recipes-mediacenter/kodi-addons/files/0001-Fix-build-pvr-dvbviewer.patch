@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/src/DvbData.cpp b/src/DvbData.cpp
 --- a/src/DvbData.cpp
 +++ b/src/DvbData.cpp

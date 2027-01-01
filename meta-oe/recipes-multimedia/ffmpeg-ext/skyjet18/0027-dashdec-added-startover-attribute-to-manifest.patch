@@ -4,6 +4,9 @@ Date: Sun, 16 Feb 2025 21:17:11 +0100
 Subject: [PATCH 27/33] dashdec: added startover attribute to manifest
 
 Startover attribute determines how live stream is started. When is set to 1, then stream starts from beginning of timeshift buffer and seeking within timeshift buffer is possible. When this mode is not set, then normal live mode is used without seeking.
+
+Upstream-Status: Pending
+
 ---
  libavformat/dashdec.c | 22 ++++++++++++++++------
  1 file changed, 16 insertions(+), 6 deletions(-)

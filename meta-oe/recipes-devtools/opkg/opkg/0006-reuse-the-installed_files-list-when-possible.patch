@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/libopkg/opkg_install.c b/libopkg/opkg_install.c
 index d120203..bf72aa5 100644
 --- a/libopkg/opkg_install.c

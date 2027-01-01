@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- run.sh	2017-12-26 01:33:14.000000000 +0000
 +++ run.sh	2020-10-09 19:00:21.423410000 +0100
 @@ -55,6 +55,8 @@

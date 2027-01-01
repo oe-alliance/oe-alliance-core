@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -ruN a/lib/service/cJSON.cpp b/lib/service/cJSON.cpp
 --- a/lib/service/cJSON.cpp	1970-01-01 08:00:00.000000000 +0800
 +++ b/lib/service/cJSON.cpp	2020-11-16 16:22:07.000000000 +0800

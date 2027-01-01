@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/ext/hls/gsthlsdemux.h	2025-05-16 06:50:55.887687279 +0000
 +++ b/ext/hls/gsthlsdemux.h	2025-05-16 06:58:20.077926458 +0000
 @@ -120,6 +120,7 @@

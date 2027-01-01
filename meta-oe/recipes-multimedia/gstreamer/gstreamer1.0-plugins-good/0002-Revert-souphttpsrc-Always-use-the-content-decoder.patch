@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 --- a/ext/soup/gstsouphttpsrc.c
 +++ b/ext/soup/gstsouphttpsrc.c
 @@ -1762,10 +1763,8 @@ gst_soup_http_src_build_message (GstSoupHTTPSrc * src, const gchar * method)

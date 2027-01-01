@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 9abe773..ae433fc 100644
 --- a/CMakeLists.txt

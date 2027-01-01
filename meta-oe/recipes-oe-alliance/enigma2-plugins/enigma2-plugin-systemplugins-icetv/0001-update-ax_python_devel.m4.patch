@@ -3,6 +3,8 @@ From: Captain <captain.onboard@web.de>
 Date: Fri, 19 Jan 2024 20:39:14 +0100
 Subject: [PATCH] update ax_python_devel.m4
 
+Upstream-Status: Inappropriate [oe-specific]
+
 ---
  m4/ax_python_devel.m4 | 397 +++++++++++++++++++++++++++++-------------
  1 file changed, 280 insertions(+), 117 deletions(-)

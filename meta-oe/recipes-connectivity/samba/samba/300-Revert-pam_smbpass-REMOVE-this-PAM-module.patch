@@ -3,6 +3,8 @@ From: WanWizard <wanwizard@openpli.org>
 Date: Thu, 18 Oct 2018 14:33:53 +0100
 Subject: [PATCH] Revert "pam_smbpass: REMOVE this PAM module"
 
+Upstream-Status: Inappropriate [oe-specific]
+
 This reverts commit 3c00e8d76a2ef6194a8ce522c15853e5b8e9262b.
 ---
  source3/pam_smbpass/CHANGELOG                 |  31 +

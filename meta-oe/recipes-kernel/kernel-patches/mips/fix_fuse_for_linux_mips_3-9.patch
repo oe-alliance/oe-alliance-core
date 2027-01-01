@@ -1,3 +1,5 @@
+Upstream-Status: Inappropriate [oe-specific]
+
 diff -Naur linux.orig/arch/mips/mm/cache.c linux/arch/mips/mm/cache.c
 --- linux.orig/arch/mips/mm/cache.c	2014-03-12 09:27:05.000000000 +0100
 +++ linux/arch/mips/mm/cache.c	2014-06-10 15:57:34.451333559 +0200

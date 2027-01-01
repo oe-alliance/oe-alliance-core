@@ -3,6 +3,8 @@ From: Athanasios Oikonomou <athoik@gmail.com>
 Date: Tue, 28 Oct 2014 08:48:20 +0200
 Subject: [PATCH] rtmp: fix seeking and potential segfault
 
+Upstream-Status: Inappropriate [oe-specific]
+
 Segfault info: https://bugzilla.gnome.org/show_bug.cgi?id=739263
 Seeking info: http://forums.openpli.org/topic/32910-mediaplayer-seek-doesnt-work-with-rtmp-streams/
 

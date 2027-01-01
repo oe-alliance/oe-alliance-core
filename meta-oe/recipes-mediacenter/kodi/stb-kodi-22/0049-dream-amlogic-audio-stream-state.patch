@@ -7,6 +7,9 @@ The decoder name is reset to the literal "unknown" when no audio stream is
 open, so it cannot be used to distinguish video-only media.  Publish the
 actual selected-stream state through CProcessInfo instead.  This state is
 also what Kodi uses for its player stream list.
+
+Upstream-Status: Inappropriate [STB-specific player integration]
+
 ---
  xbmc/cores/VideoPlayer/Process/ProcessInfo.cpp | 12 ++++++++++++
  xbmc/cores/VideoPlayer/Process/ProcessInfo.h   |  3 +++
