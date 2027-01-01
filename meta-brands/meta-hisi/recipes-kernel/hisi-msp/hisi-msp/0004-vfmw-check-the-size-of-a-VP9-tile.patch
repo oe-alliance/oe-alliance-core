@@ -1,5 +1,7 @@
 vfmw: check the size of a VP9 tile against the rest of the picture
 
+The function is the same in the Hi3798CV200 and the Hi3798MV200.
+
 The size comes from the stream. It was compared as a signed number with the size of the
 picture: a size with the top bit set passed and the next tile was read from an address
 outside of the stream buffer. The decoder thread died while it held a lock and the
@@ -24,6 +26,36 @@ receiver stopped to respond.
  	ldr	r3, [fp, #-120]
  	add	r6, r6, #1
 @@ -16564,10 +16564,10 @@
+ 	ldr	r3, [r2, #3524]
+ 	add	r3, r3, #1
+ 	str	r3, [r2, #3524]
+-	ldr	r3, [fp, #-164]
+-	ldr	r3, [r3, #1768]
++	ldr	r3, [fp, #-116]
++	rsb	r3, r8, r3
+ 	cmp	r5, r3
+-	ble	.L2021
++	bls	.L2021
+ .L2033:
+ 	str	r3, [sp, #4]
+ 	mov	r0, #0
+--- a/source/msp/drv/vfmw/vfmw_v5.0/product/Hi3798MV200/LNX_CFG/32bit/core/syntax/vp9.S	2026-12-31 20:52:05.397589497 +0000
++++ b/source/msp/drv/vfmw/vfmw_v5.0/product/Hi3798MV200/LNX_CFG/32bit/core/syntax/vp9.S	2026-12-31 20:52:05.423589498 +0000
+@@ -16499,10 +16499,10 @@
+ 	str	r0, [fp, #-96]
+ 	str	r3, [fp, #-88]
+ 	bne	.L2032
+-	ldr	r3, [fp, #-164]
+-	ldr	r3, [r3, #1768]
++	ldr	r3, [fp, #-116]
++	rsb	r3, r8, r3
+ 	cmp	r5, r3
+-	bgt	.L2033
++	bhi	.L2033
+ .L2021:
+ 	ldr	r3, [fp, #-120]
+ 	add	r6, r6, #1
+@@ -16565,10 +16565,10 @@
  	ldr	r3, [r2, #3524]
  	add	r3, r3, #1
  	str	r3, [r2, #3524]

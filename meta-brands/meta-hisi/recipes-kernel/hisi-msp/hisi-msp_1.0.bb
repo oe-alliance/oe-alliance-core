@@ -29,6 +29,7 @@ SRC_URI += "file://0001-msp-otp-read-only.patch \
     file://0017-msp-vpss-HDR-channels-in-the-PiP-window.patch \
     file://0018-msp-hifb-OSD-with-2560x1440.patch \
     file://0019-msp-hifb-palette-in-the-framebuffer-memory.patch \
+    file://0020-msp-ao-build-the-DAC-of-the-MV300-without-a-mute-GPIO.patch \
     file://0021-msp-vfmw-HDR-for-VP9.patch \
     file://hisi-msp.init \
 "
@@ -37,8 +38,12 @@ SRC_URI += "file://0001-msp-otp-read-only.patch \
 HISI_MSP_TARGETS = "gpio i2c/gpio_i2c i2c pdm pq hdmi vo hifb tde jpeg png cipher otp ddr advca pm \
     demux sync adsp aiao adec vfmw vdec vpss mce omxvdec jpge pwm gfx2d ir spi sci aenc venc pvr gpu dbe"
 
+# Mali-T720 and Mali-450
+HISI_GPU_MODULES:hisi3798cv200 = "midgard/drivers/base/kds/kds.ko midgard/drivers/gpu/arm/midgard/mali_kbase.ko"
+HISI_GPU_MODULES:hisi3798mv200 = "utgard/mali.ko"
+
 do_configure() {
-    sh ${UNPACKDIR}/make-config.sh ${S} ${HISI_SDK_CFG}
+    sh ${UNPACKDIR}/make-config.sh ${S} ${HISI_SDK_CFG} ${SOC_FAMILY_SDK}
 }
 
 hisi_collect_symbols() {
@@ -75,10 +80,11 @@ do_compile() {
     for target in ${HISI_MSP_TARGETS}; do
         hisi_build source/msp/drv/$target
     done
-    # these two are built in the source directory and not copied by "all"
-    install -m 0644 ${S}/source/msp/drv/gpu/midgard/drivers/base/kds/kds.ko \
-        ${S}/source/msp/drv/gpu/midgard/drivers/gpu/arm/midgard/mali_kbase.ko \
-        ${S}/source/msp/drv/dbe/hi_dbe.ko ${B}/kmod/
+    # these are built in the source directory and not copied by "all"
+    for module in ${HISI_GPU_MODULES}; do
+        install -m 0644 ${S}/source/msp/drv/gpu/$module ${B}/kmod/
+    done
+    install -m 0644 ${S}/source/msp/drv/dbe/hi_dbe.ko ${B}/kmod/
     # the kernel does not load modules with common symbols
     for module in ${B}/kmod/*.ko; do
         if ${NM} $module | grep -q ' C '; then

@@ -213,7 +213,7 @@ diff -ruNa a/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/hisiv100/hdmi_hal_cec.c b/sou
 +
 +HI_S32 HAL_HDMI_Cec_Poll(HDMI_HAL_S *hal, struct file *file, poll_table *wait)
 +{
-+	CEC_INFO_S *info = CecInfoPtrGet(hal->enHdmiId);
++	CEC_INFO_S *info = CecInfoPtrGet(hal->stHalCtx.u32HdmiID);
 +
 +	CEC_NULL_CHK(info);
 +	CEC_INIT_CHK(info);
@@ -235,14 +235,14 @@ diff -ruNa a/source/msp/drv/hdmi/hdmi_2_0/hal/ctrl/hisiv100/hdmi_hal_cec.c b/sou
 +	message.stOperand.stRawData.u8Length = command->stOperand.stRawData.u8Length;
 +	for (i = 0; i < command->stOperand.stRawData.u8Length; i++)
 +		message.stOperand.stRawData.u8Data[i] = command->stOperand.stRawData.u8Data[i];
-+	return HAL_HDMI_CecMsgTx(hal->enHdmiId, &message);
++	return HAL_HDMI_CecMsgTx(hal->stHalCtx.u32HdmiID, &message);
 +}
 +
 +/* Nonblocking dequeue under the SDK's actual RX mutex. The normal SDK receive
 + * sleeps before locking and cannot implement an O_NONBLOCK character read. */
 +HI_S32 HAL_HDMI_Cec_TryReceive(HDMI_HAL_S *hal, HDMI_CEC_CMD_S *command)
 +{
-+	CEC_INFO_S *info = CecInfoPtrGet(hal->enHdmiId);
++	CEC_INFO_S *info = CecInfoPtrGet(hal->stHalCtx.u32HdmiID);
 +	CEC_MSG_ELEM_S *entry, *record;
 +	CEC_MSG_S message;
 +	HI_U32 i;

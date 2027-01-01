@@ -1,0 +1,50 @@
+ARM: hi3798mv2x: boot the secondary cores under a secure OS
+
+The same as 0001 for the Hi3798MV200: the loader starts TrustedCore before Linux.
+
+Upstream-Status: Inappropriate [vendor platform code]
+
+diff -ruN a/arch/arm/mach-hi3798mv2x/headsmp.S b/arch/arm/mach-hi3798mv2x/headsmp.S
+--- a/arch/arm/mach-hi3798mv2x/headsmp.S	2026-12-31 20:49:05.771584074 +0000
++++ b/arch/arm/mach-hi3798mv2x/headsmp.S	2026-12-31 20:49:05.794584075 +0000
+@@ -26,7 +26,7 @@
+ 	msr	cpsr, r0
+ 
+ 	/* secure os enable in slave_bootup.S */
+-#ifndef CONFIG_TEE
++#ifndef CONFIG_HI3798MV2X_SECURE_OS
+ 	/* CPUCTLR.SMPEN */
+ 	mrrc	p15,1,r0,r1,c15
+ 	orr	r0, r0, #0x40           @ enable data coherency with other cores in the cluster
+diff -ruN a/arch/arm/mach-hi3798mv2x/hotplug.c b/arch/arm/mach-hi3798mv2x/hotplug.c
+--- a/arch/arm/mach-hi3798mv2x/hotplug.c	2026-12-31 20:49:05.762584073 +0000
++++ b/arch/arm/mach-hi3798mv2x/hotplug.c	2026-12-31 20:49:05.794584075 +0000
+@@ -93,7 +93,7 @@
+ void set_scu_boot_addr(unsigned int start_addr, unsigned int jump_addr)
+ {
+ 	unsigned int *virtaddr;
+-#ifdef CONFIG_TEE
++#ifdef CONFIG_HI3798MV2X_SECURE_OS
+ 
+ 	virtaddr = ioremap(REG_BASE_SCTL + REG_SC_GEN1, PAGE_SIZE);
+ 
+diff -ruN a/arch/arm/mach-hi3798mv2x/Kconfig b/arch/arm/mach-hi3798mv2x/Kconfig
+--- a/arch/arm/mach-hi3798mv2x/Kconfig	2026-12-31 20:49:05.767584073 +0000
++++ b/arch/arm/mach-hi3798mv2x/Kconfig	2026-12-31 20:49:05.794584075 +0000
+@@ -42,6 +42,16 @@
+ 	help
+ 	  Default vmalloc size in MBytes. Use "vmalloc=size" to change it.
+ 
++config HI3798MV2X_SECURE_OS
++	bool "Kernel is started by a secure OS (TrustedCore)"
++	default n
++	help
++	  Say Y when the boot loader starts a secure OS before Linux. The
++	  secondary cores are then prepared by the secure OS: Linux only hands
++	  over the jump address and must not touch CPUECTLR, which is not
++	  accessible from the non-secure world. Without this option such a
++	  box brings up one core only ("CPU1: failed to boot: -38").
++
+ config HI3798MV2X_FPGA
+ 	bool "Enable HI3798MV2X Fpga config"
+ 	default n if ARCH_HI3798MV2X

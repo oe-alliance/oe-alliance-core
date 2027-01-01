@@ -1,7 +1,7 @@
-msp/hifb: OSD with 2560x1440 on Hi3798CV200
+msp/hifb: OSD with 2560x1440 on Hi3798CV200 and Hi3798MV200
 
-The SDK allows 1920 pixels for the graphics layer. The layer of the CV200 also
-reads 2560 pixels and scales them to the output.
+The SDK allows 1920 pixels for the graphics layer. The layer of the CV200 and
+of the MV200 also reads 2560 pixels and scales them to the output.
 
 Upstream-Status: Inappropriate [no upstream]
 ---
@@ -11,7 +11,7 @@ Upstream-Status: Inappropriate [no upstream]
  #if   defined(CHIP_TYPE_hi3798cv200)   || defined(CHIP_TYPE_hi3798mv200) \
     || defined(CHIP_TYPE_hi3798mv200_a) || defined(CHIP_TYPE_hi3796mv200) \
     || defined(CHIP_TYPE_hi3798mv300)
-+    #ifdef CHIP_TYPE_hi3798cv200
++    #if defined(CHIP_TYPE_hi3798cv200) || defined(CHIP_TYPE_hi3798mv200)
 +    #define CONFIG_HIFB_HD_LAYER_MAXWIDTH         2560
 +    #else
      #define CONFIG_HIFB_HD_LAYER_MAXWIDTH         1920

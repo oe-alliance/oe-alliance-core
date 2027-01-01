@@ -13,7 +13,7 @@ RDEPENDS:${PN} = "hisi-msp"
 do_configure() {
     # hisi-reader needs this function, it is an addition to the SDK
     grep -q HI_UNF_AVPLAY_GetVideoFrame ${S}/source/msp/api/avplay/mpi_avplay.c
-    sh ${UNPACKDIR}/make-config.sh ${S} ${HISI_SDK_CFG}
+    sh ${UNPACKDIR}/make-config.sh ${S} ${HISI_SDK_CFG} ${SOC_FAMILY_SDK}
     # The SDK calls its tools by this name, prebuilt parts are in directories of the same name.
     install -d ${B}/bin
     printf '#!/bin/sh\ncase " $* " in *" -c "*) ;; *) set -- "$@" %s ;; esac\nexec %s "$@"\n' \
