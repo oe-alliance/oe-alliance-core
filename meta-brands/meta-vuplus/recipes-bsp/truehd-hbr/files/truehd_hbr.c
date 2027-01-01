@@ -47,6 +47,7 @@
 
 #define FIFO_SIZE	245760u		/* 4 bursts, 80 ms */
 #define HBR_RATE	192000u
+#define PCM_RATE	48000u
 #define ANY_ID		((void *)0xfefefefe)
 #define HANDLE_ALSA	5		/* the sound card's playback */
 #define HBR_NCO		1		/* 0 is the one all outputs have */
@@ -94,6 +95,8 @@ static struct {
 	int (*output_set)(void *output, const struct output_settings *);
 	void (*bape_get)(void *, struct bape_settings *);
 	int (*bape_set)(void *, const struct bape_settings *);
+	void (*bape_connector)(void *, void **);
+	void (*connector_rate)(void *, u32);
 	int (*mixer_add)(void *mixer, void *input);
 	int (*mixer_remove)(void *mixer, void *input);
 	u32 *start_code, *flush_code, *pcm_init_code, *check_code;
@@ -124,6 +127,8 @@ static const struct { const char *name; void *to; } names[] __initconst = {
 	{ "NEXUS_AudioOutput_SetSettings", &nx.output_set },
 	{ "BAPE_Playback_GetSettings", &nx.bape_get },
 	{ "BAPE_Playback_SetSettings", &nx.bape_set },
+	{ "BAPE_Playback_GetConnector", &nx.bape_connector },
+	{ "BAPE_Connector_P_SetSampleRate_isr", &nx.connector_rate },
 	{ "NEXUS_AudioMixer_AddInput", &nx.mixer_add },
 	{ "NEXUS_AudioMixer_RemoveInput", &nx.mixer_remove },
 	{ "NEXUS_AudioPlayback_Start_impl", &nx.start_code },
@@ -353,10 +358,17 @@ static void restore_nco(void)
 	old_nco = -1;
 }
 
-/* It is still set to compressed data, the mixer refuses that (error 8) */
+/*
+ * It is still set to compressed data, the mixer refuses that (error 8). And its
+ * connector still has the rate of the bursts: a mixer without a master takes the
+ * rate of the sound card's playback even while that is stopped, so all PCM would
+ * go out at 192 kHz until the sound card plays something. The playback is
+ * connected to nothing now, so this is only stored and needs no lock.
+ */
 static void set_pcm(void)
 {
 	void *bape = *(void **)((char *)playback + bape_offset);
+	void *connector = NULL;
 	struct bape_settings s;
 	int err;
 
@@ -366,6 +378,9 @@ static void set_pcm(void)
 	err = nx.bape_set(bape, &s);
 	if (err)
 		pr_err("truehd_hbr: sound card not back to PCM: %d\n", err);
+	nx.bape_connector(bape, &connector);
+	if (connector)
+		nx.connector_rate(connector, PCM_RATE);
 }
 
 static void put_playback(void)
