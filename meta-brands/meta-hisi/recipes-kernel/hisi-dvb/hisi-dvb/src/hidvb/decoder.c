@@ -19,6 +19,7 @@
 #include "decoder.h"
 #include "decoder-abi.h"
 #include "decoder-pes.h"
+#include "frontend-proc.h"
 #include "proc-av.h"
 #include "proc-board.h"
 
@@ -315,6 +316,7 @@ static int decoder_release(struct inode *inode, struct file *file)
 		dec.state[decoder].stream[stream].play_state = HIDVB_PLAY_STOPPED;
 		dec.state[decoder].stream[stream].flags &= ~HIDVB_STREAM_STILL;
 		if (!stream) clear_codec_data_locked(decoder);
+		if (!stream && !decoder) hidvb_transfer_reset();
 		flush_locked(decoder, stream);
 		changed_locked(decoder);
 	}

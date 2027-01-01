@@ -25,6 +25,7 @@
 #include "frontend-dmx.h"
 #include "frontend-ts.h"
 #include "frontend-ram.h"
+#include "frontend-vtuner.h"
 #include "frontend-ca.h"
 #include "decoder.h"
 
@@ -37,6 +38,8 @@
 #define HIDVB_DVR_SOURCE_BASE 16
 #define HIDVB_DVR_CHUNK (64 * 1024)
 #define HIDVB_NO_PORT UINT_MAX
+/* no input selected yet, only on boards without a built-in tuner */
+#define HIDVB_NO_SOURCE UINT_MAX
 
 struct hidvb_input_port {
 	struct hidvb_ts_port ts;
@@ -414,6 +417,8 @@ static int hidvb_start_feed(struct dvb_demux_feed *feed)
 	struct hidvb_dmx_command command = {
 		.feed = feed, .operation = HIDVB_FEED_START,
 	};
+	struct hidvb_dmx *ctx = feed->demux->priv;
+	int error;
 
 	if (feed->pid > 0x1fff)
 		return -EOPNOTSUPP; /* PID 0x2000/full multiplex is not a POST channel. */
@@ -423,7 +428,11 @@ static int hidvb_start_feed(struct dvb_demux_feed *feed)
 	} else if (feed->type != DMX_TYPE_SEC) {
 		return -EOPNOTSUPP;
 	}
-	return hidvb_submit(feed->demux->priv, &command);
+	error = hidvb_submit(ctx, &command);
+	/* the source does not change while a feed runs */
+	if (!error)
+		hidvb_vtuner_pid(ctx->source, feed->pid, true);
+	return error;
 }
 
 static int hidvb_stop_feed(struct dvb_demux_feed *feed)
@@ -431,8 +440,13 @@ static int hidvb_stop_feed(struct dvb_demux_feed *feed)
 	struct hidvb_dmx_command command = {
 		.feed = feed, .operation = HIDVB_FEED_STOP,
 	};
+	struct hidvb_dmx *ctx = feed->demux->priv;
+	int source = ctx->source, error = hidvb_submit(ctx, &command);
 
-	return hidvb_submit(feed->demux->priv, &command);
+	/* -EINVAL: the feed was not running */
+	if (error != -EINVAL)
+		hidvb_vtuner_pid(source, feed->pid, false);
+	return error;
 }
 
 static int hidvb_set_source(struct dmx_demux *demux, const dmx_source_t *source)
@@ -442,7 +456,8 @@ static int hidvb_set_source(struct dmx_demux *demux, const dmx_source_t *source)
 
 	if (!source)
 		return -EINVAL;
-	if (*source >= DMX_SOURCE_FRONT0 && *source < DMX_SOURCE_FRONT0 + HIDVB_DMX_INPUTS)
+	if ((*source >= DMX_SOURCE_FRONT0 && *source < DMX_SOURCE_FRONT0 + HIDVB_DMX_INPUTS) ||
+	    hidvb_vtuner_port(*source - DMX_SOURCE_FRONT0) >= 0)
 		command.source = *source - DMX_SOURCE_FRONT0;
 	else if (*source == HIDVB_DVR_SOURCE_BASE + ((struct hidvb_dmx *)dvb->priv)->logical_id)
 		command.source = *source;
@@ -660,8 +675,9 @@ static int hidvb_source_change(struct hidvb_dmx *ctx, unsigned int source)
 	struct hidvb_input_port *next = NULL;
 	DMX_PORT_MODE_E mode;
 	unsigned int raw;
-	int error = 0;
-	if (source >= HIDVB_DMX_INPUTS && source != HIDVB_DVR_SOURCE_BASE + ctx->logical_id)
+	int error = 0, vtuner = hidvb_vtuner_port(source);
+	if (source >= HIDVB_DMX_INPUTS && source != HIDVB_DVR_SOURCE_BASE + ctx->logical_id &&
+	    source != HIDVB_NO_SOURCE && vtuner < 0)
 		return -EOPNOTSUPP;
 	mutex_lock(&hidvb_port_lock);
 	if (ctx->route_failed) {
@@ -678,7 +694,11 @@ static int hidvb_source_change(struct hidvb_dmx *ctx, unsigned int source)
 		error = -EBUSY;
 		goto out;
 	}
-	if (source < HIDVB_DMX_INPUTS) {
+	if (vtuner >= 0) {
+		/* the port and its buffer belong to the virtual tuner */
+		mode = DMX_PORT_MODE_RAM;
+		raw = vtuner;
+	} else if (source < HIDVB_DMX_INPUTS || source == HIDVB_NO_SOURCE) {
 		mode = DMX_PORT_MODE_TUNER;
 		raw = HIDVB_NO_PORT;
 		if (HIDVB_BOARD_TUNERS) {
@@ -702,7 +722,7 @@ static int hidvb_source_change(struct hidvb_dmx *ctx, unsigned int source)
 	ctx->port_mode = mode;
 	ctx->raw_port = raw;
 	ctx->source = source;
-	if (mode != DMX_PORT_MODE_RAM)
+	if (source != HIDVB_DVR_SOURCE_BASE + ctx->logical_id)
 		hidvb_ram_close(&ctx->ram);
 out:
 	mutex_unlock(&hidvb_port_lock);
@@ -726,7 +746,7 @@ static int hidvb_sdk_start(struct hidvb_dmx *ctx)
 		goto out;
 	}
 	if (!HIDVB_BOARD_TUNERS) {
-		/* The demux has no input until DMX_SET_SOURCE or a DVR write selects the memory port. */
+		/* The demux has no input until DMX_SET_SOURCE or a DVR write selects a memory port. */
 		ctx->raw_port = HIDVB_NO_PORT;
 		ctx->port_mode = DMX_PORT_MODE_TUNER;
 		error = 0;
@@ -1080,7 +1100,7 @@ int hidvb_dmx_create(struct dvb_adapter *adapter, unsigned int demux_id,
 	ctx->logical_id = demux_id;
 	ctx->demux_id = UINT_MAX;
 	ctx->tuner_port = tuner_port;
-	ctx->source = demux_id < HIDVB_DMX_INPUTS ? demux_id : 0;
+	ctx->source = !HIDVB_BOARD_TUNERS ? HIDVB_NO_SOURCE : demux_id < HIDVB_DMX_INPUTS ? demux_id : 0;
 	ctx->port_mode = DMX_PORT_MODE_TUNER;
 	mutex_init(&ctx->submit_lock);
 	mutex_init(&ctx->writer_lock);

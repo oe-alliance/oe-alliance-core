@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the boot image of the AB-COM Two (Hi3798CV200) and check it.
+"""Build the boot image of a HiSilicon receiver (Hi3798CV200, Hi3798MV200) and check it.
 
 Layout of the original kernel partition:
   0x0000  Hisilicon ADVCA header (0x2000 bytes)

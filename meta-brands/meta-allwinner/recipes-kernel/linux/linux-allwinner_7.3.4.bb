@@ -57,7 +57,8 @@ SRC_URI:append:allwinnerh6 = " \
 # r2: the clock with 33 bits (0045)
 # r3: the T95 Max (0046)
 # r4: sound also when the TV was off or not readable at the start (0049, 0050)
-PR:allwinnerh6 = "r4"
+# r5: the T95 Max finds its WLAN (0046)
+PR:allwinnerh6 = "r5"
 
 # The H616 boxes (machine allwinnerh616)
 SRC_URI:append:allwinnerh616 = " \

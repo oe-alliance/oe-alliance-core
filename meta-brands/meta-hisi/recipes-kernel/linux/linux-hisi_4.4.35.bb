@@ -4,7 +4,7 @@ separately from the SDK (hisi-msp)."
 SECTION = "kernel"
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://COPYING;md5=d7810fab7487fb0aad327b76f1be7cd7"
-COMPATIBLE_MACHINE = "^abcomtwo$"
+COMPATIBLE_MACHINE = "^(abcomtwo|xsariusq8)$"
 
 inherit kernel machine_kernel_pr kernel-fixups kernel-devicetree
 MACHINE_KERNEL_PR:append = ".0"
@@ -18,6 +18,11 @@ SRC_URI = "https://source.mynonpublic.com/dinobot/dinobot-linux-${PV}-${SRCDATE}
     file://0005-kallsyms-allow-bigger-ksym_name_len.patch \
     file://0006-dvb-core-demux-source-and-descrambler-mode.patch \
     file://0007-Bluetooth-btrtl-firmware-for-the-RTL8822B-and-RTL8822C.patch \
+    file://0008-ARM-hi3798mv2x-boot-secondary-cores-under-secure-OS.patch \
+    file://0009-media-dvbsky-give-the-bulk-stream-more-room.patch \
+    file://0010-dvb-core-keep-adapter-0-for-the-receiver.patch \
+    file://0011-dvb_frontend-report-the-lock-of-a-slow-frontend-when-it-comes.patch \
+    file://0012-media-dvbsky-empty-the-control-endpoint-before-the-first-command.patch \
     ${KERNEL_PATCH_WIFI_EXTAUTH_44} \
     ${KERNEL_PATCH_WIFI_COMPAT} \
     ${KERNEL_PATCH_FIX_ATTRIBUTES_GCC9} \

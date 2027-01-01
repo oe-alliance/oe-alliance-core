@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Two-coloured LED at one GPIO (0: green, 1: red). Enigma2 (FrontPanelLed) reads the possible colours from
+ * Two-coloured LED at one GPIO (level of red: HIDVB_BOARD_LED_RED_LEVEL). Enigma2 (FrontPanelLed) reads the possible colours from
  * /proc/stb/fp/led_colors and sets led_color and led_blink. The LED cannot be switched off, so it blinks
  * by changing the colour.
  */
@@ -33,7 +33,7 @@ static struct {
 
 static void led_show(void)
 {
-	gpio_set_value_cansleep(HIDVB_BOARD_LED_GPIO, led.red ^ led.other);
+	gpio_set_value_cansleep(HIDVB_BOARD_LED_GPIO, (led.red ^ led.other) == HIDVB_BOARD_LED_RED_LEVEL);
 }
 
 static void led_blink(struct work_struct *work)
@@ -141,7 +141,8 @@ int panel_led_init(struct proc_dir_entry *root)
 		return -ENODEV;
 	mutex_init(&led.lock);
 	INIT_DELAYED_WORK(&led.work, led_blink);
-	ret = gpio_request_one(HIDVB_BOARD_LED_GPIO, GPIOF_OUT_INIT_LOW, "panel-led");
+	ret = gpio_request_one(HIDVB_BOARD_LED_GPIO,
+			       HIDVB_BOARD_LED_RED_LEVEL ? GPIOF_OUT_INIT_LOW : GPIOF_OUT_INIT_HIGH, "panel-led");
 	if (ret)
 		return ret;
 	if (proc_create_data("fp/led_color", 0644, root, &led_fops, (void *)LED_COLOR) &&

@@ -1,0 +1,79 @@
+msp/vfmw: HDR for VP9
+
+HDR10 and HLG in VP9 went out as SDR with a pale picture: the stream carries
+no transfer characteristics, only the container does. Take them from
+HDR_SetContainerTransfer(), which hi-dvb calls when a player writes
+/proc/stb/vmpeg/0/transfer, and treat the pictures like those of HEVC.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+--- a/source/msp/drv/vfmw/vfmw_v5.0/module/hdr_info/hdr_info.c
++++ b/source/msp/drv/vfmw/vfmw_v5.0/module/hdr_info/hdr_info.c
+@@ -648,6 +648,7 @@
+ 
+             break;
+ 
++        case VFMW_VP9: /* HDR_SetVp9Color() has filled the input */
+         case VFMW_HEVC:
+             HDR_CheckType_HEVC(pstHDRInput, pstHDROutput);
+         #ifdef VFMW_DPT_PRODUCT
+@@ -1203,6 +1204,7 @@
+ {
+     if ( eVidStd == VFMW_H264
+       || eVidStd == VFMW_HEVC
++      || eVidStd == VFMW_VP9
+       || eVidStd == VFMW_AVS2)
+     {
+         return 1;
+@@ -1211,6 +1213,30 @@
+     return 0;
+ }
+ 
++/* A VP9 stream does not carry the transfer characteristics, HDR10 and HLG are
++ * known only from the container. The player passes them on by the DVB driver:
++ * 16 is PQ, 18 is HLG, everything else is SDR. */
++static UINT32 g_ContainerTransfer = 0;
++
++VOID HDR_SetContainerTransfer(UINT32 Transfer)
++{
++    g_ContainerTransfer = Transfer;
++}
++EXPORT_SYMBOL(HDR_SetContainerTransfer);
++
++static VOID HDR_SetVp9Color(HDR_INPUT_S *pstHDRInput)
++{
++    UINT32 Transfer = g_ContainerTransfer;
++
++    memset(pstHDRInput, 0, sizeof(*pstHDRInput));
++    if (Transfer == 16 || Transfer == 18)
++    {
++        pstHDRInput->ColourInfo.ColourPrimaries = 9;
++        pstHDRInput->ColourInfo.MatrixCoeffs = 9;
++        pstHDRInput->ColourInfo.TransferCharacteristics = Transfer;
++    }
++}
++
+ SINT32 HDR_Info_Convert(SINT32 ChanID, IMAGE *pstImage)
+ {
+     HDR_INPUT_S *pstHDRInput;
+@@ -1232,6 +1258,10 @@
+     }
+ 
+     pstHDRInput = &(pstImage->stHDRInput);
++    if (eVidStd == VFMW_VP9)
++    {
++        HDR_SetVp9Color(pstHDRInput);
++    }
+ 
+     pstFrame = (HI_DRV_VIDEO_FRAME_S *)(ULONG)(pstImage->pOutFrame);
+     VFMW_ASSERT_RETURN(pstFrame != NULL, VDEC_ERR);
+--- a/source/msp/drv/vdec/vdec_v2.0/drv_vdec_intf_k.c
++++ b/source/msp/drv/vdec/vdec_v2.0/drv_vdec_intf_k.c
+@@ -7066,6 +7066,7 @@
+     switch (enType)
+     {
+         case HI_UNF_VCODEC_TYPE_HEVC:
++        case HI_UNF_VCODEC_TYPE_VP9:
+             if (pstImage->stHDRInput.ColourInfo.ColourPrimaries == 9)
+             {
+                 ColorSpace = HI_DRV_CS_BT2020_YUV_LIMITED;

@@ -12,6 +12,7 @@
 #include "frontend-board.h"
 #include "frontend-dmx.h"
 #include "frontend-proc.h"
+#include "frontend-vtuner.h"
 #include "stb.h"
 #include "decoder.h"
 
@@ -55,6 +56,7 @@ static int nim_show(struct seq_file *file, void *unused)
 			   "\tI2C_Device: %u\n", frontends[i].fe->ops.info.name,
 			   frontends[i].fe->id, slots[i].bus);
 	}
+	hidvb_vtuner_nims(file);
 	return 0;
 }
 
@@ -139,6 +141,7 @@ static void release_resources(void)
 			hidvb_dmx_destroy(demuxes[i]);
 		demuxes[i] = NULL;
 	}
+	hidvb_vtuner_destroy();
 	for (i = HIDVB_BOARD_TUNERS - 1; i >= 0; i--)
 		release_slot(&frontends[i]);
 	if (decoder_registered) {
@@ -185,6 +188,10 @@ static int __init hidvb_init(void)
 		else
 			ports[--last] = slots[i].ts_port;
 	}
+	/* before the demuxes: each one needs a memory port of the SDK demux */
+	ret = hidvb_vtuner_create(&adapter, count);
+	if (ret < 0)
+		goto fail;
 	for (i = 0; i < HIDVB_LINUX_DEMUXES; i++) {
 		unsigned int tsi = i < HIDVB_BOARD_TUNERS ? ports[i] : 0;
 		ret = hidvb_dmx_create(&adapter, i, tsi, &demuxes[i]);

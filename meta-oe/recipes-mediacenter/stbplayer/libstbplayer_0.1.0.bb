@@ -41,6 +41,7 @@ HISI_DVB_AUDIO_VIDEO_CLOCK = "${@'1' if d.getVar('MACHINE') in d.getVar('HISI_LI
 # hisi-dvb: the PTS of compressed sound stands still until the picture has reached it. Kodi took this for a full
 # queue and restarted the sound each second, the clock of the picture runs in this time.
 HISI_DVB_AUDIO_VIDEO_CLOCK:abcomtwo = "1"
+HISI_DVB_AUDIO_VIDEO_CLOCK:xsariusq8 = "1"
 # Use native PCM for both Linux-DVB families and DAGS/Dinobot's AVPLAY path.
 # RAW-PCM can stall; libreader audio resets also reset video, delaying MP4
 # startup and seek. Do not change video drivers or compressed-audio clocks.
@@ -49,7 +50,7 @@ HISI_DVB_AUDIO_PCM_TRACK = "${@'1' if d.getVar('HISI_USE_LINUX_DVB') == '1' or d
 # With native audio, libreader must own both decoders and their shared clock.
 # gbmv200 covers gbip4k, gbtrio4k and gbtrio4kpro; viper4k is not Dinobot u571.
 # DAGS app_init and Dinobot showiframe are different service/SDK families.
-HISI_LIBREADER_MACHINES = "abcomtwo beyonwizv2 gbmv200 ip8 og2ott4k og2s4k ocmv200 sx88v2 sx988 ustym4kottpremium ustym4kpro ustym4ks2ottx viper4k"
+HISI_LIBREADER_MACHINES = "abcomtwo beyonwizv2 gbmv200 ip8 og2ott4k og2s4k ocmv200 sx88v2 sx988 ustym4kottpremium ustym4kpro ustym4ks2ottx viper4k xsariusq8"
 HISI_USE_LINUX_DVB = "${@'1' if d.getVar('MACHINE') in d.getVar('HISI_LINUX_DVB_MACHINES').split() or d.getVar('MACHINE') in d.getVar('HISI_LIBREADER_MACHINES').split() else '0'}"
 DREAM_AMLOGIC_STB:gtmedia-combo = "1"
 DVB_AUDIO_VARIANT:gtmedia-combo = "dreambox"

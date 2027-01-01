@@ -1,0 +1,37 @@
+From: OE-Alliance <oe-alliance@users.noreply.github.com>
+Subject: [PATCH] stb: do not spin while a film runs on its own video plane
+
+RenderSystem::PresentRender() sleeps when the GUI has drawn nothing, but not
+when the video is on a layer of its own: the window system has to pace the main
+loop then. PresentRenderImpl() returned at once, and the loop took a whole CPU
+core for the time of every film. Measured on a Hi3798MV200 with the Mali-450,
+main thread and decoder threads of a 1080p film: 112 % of a core before, 13 %
+with this patch. 5 ms leave 200 rounds a second, enough for 60 pictures.
+
+Upstream-Status: Inappropriate [STB window system]
+
+---
+diff --git a/xbmc/windowing/egl/WinSystemstb.cpp b/xbmc/windowing/egl/WinSystemstb.cpp
+--- a/xbmc/windowing/egl/WinSystemstb.cpp
++++ b/xbmc/windowing/egl/WinSystemstb.cpp
+@@ -33,6 +33,7 @@
+ #include <vector>
+ #include <float.h>
+ #include <string.h>
++#include <unistd.h>
+ 
+ #include "EGLWrapper.h"
+ #include "EGLQuirks.h"
+@@ -520,8 +521,12 @@ void CWinSystemstb::PresentRenderImpl(bool rendered)
+     for (std::vector<IDispResource *>::iterator i = m_resources.begin(); i != m_resources.end(); ++i)
+       (*i)->OnResetDisplay();
+   }
+   if (!rendered)
++  {
++    // nothing waits for the display here, see RenderSystem::PresentRender()
++    usleep(5000);
+     return;
++  }
+   m_egl->SwapBuffers(m_display, m_surface);
+ }
+ 

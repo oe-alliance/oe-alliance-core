@@ -1,0 +1,18 @@
+msp: ao: build the DAC of the Hi3798MV300 without a mute GPIO
+
+The driver of the MV200 contains the DAC of the MV300 (V700), it is used on that chip only. Without
+CFG_HI_SND_MUTECTL_SUPPORT it sets two bits that this DAC does not have, the reference board never builds that.
+
+Upstream-Status: Inappropriate [no upstream]
+---
+--- a/source/msp/drv/aiao/aiao_v1_1/common/src/hal_tianlai_adac_v700.c
++++ b/source/msp/drv/aiao/aiao_v1_1/common/src/hal_tianlai_adac_v700.c
+@@ -470,8 +470,6 @@
+         msleep(2 * 1000);
+         Adac2.u32 = g_pstRegPeri->PERI_TIANLA_ADAC2.u32;
+         Adac2.bits_mv300.adac_fs = 1;
+-        Adac2.bits_mv300.adac_popfreel = 0;
+-        Adac2.bits_mv300.adac_popfreer = 0;
+         g_pstRegPeri->PERI_TIANLA_ADAC2.u32 = Adac2.u32;
+     }
+     else

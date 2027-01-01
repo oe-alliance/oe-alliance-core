@@ -8,16 +8,16 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 from threading import Lock
 
+import android
 import disks
 import emmc
 import images
 import slots
 from config import MODEL, NAME
-from disks import RecoveryError, mounted
+from disks import EMMC, RecoveryError, mounted
 from jobs import Jobs
 from slots import slotName, slotText
 
-EMMC = "/run/hisi/emmc"  # of the boot menu, starts Android
 UPLOADS = "/tmp/upload"
 
 
@@ -57,6 +57,7 @@ class Actions:
 			state["storage"], state["images"] = images.findImages(progress)
 			state["upload"] = self.uploaded()
 			state["android"] = exists(EMMC) and run(["sh", EMMC, "android-possible"], capture_output=True).returncode == 0
+			state["androidSize"] = android.needed()
 			state["boot"] = disks.installedBootVersion()
 		with self.stateLock:
 			self.state = state
@@ -136,6 +137,9 @@ class Actions:
 
 	def backup(self, medium, slot, device, progress):
 		return images.backupSlot(medium, slot, device, progress)
+
+	def backupAndroid(self, device, progress):
+		return android.backup(device, progress)
 
 	def delete(self, medium, slot, progress):
 		return images.deleteSlot(medium, slot, progress)

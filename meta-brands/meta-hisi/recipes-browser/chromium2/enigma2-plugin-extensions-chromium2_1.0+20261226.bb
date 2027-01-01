@@ -1,10 +1,10 @@
-SUMMARY = "Chromium2 framebuffer browser, YouTube TV and portals for the AB-COM Two"
+SUMMARY = "Chromium2 framebuffer browser, YouTube TV and portals for the HiSilicon receivers"
 DESCRIPTION = "Chromium 92 for 32-bit ARM (the build of the HiSilicon receivers: \
 ozone platform egl on the framebuffer window of the Mali library). H.264 up to \
 1080 lines goes to the hardware decoder, through the DVB video device, and lies \
 below the page. From the recipe of the first WeTek Play (meta-wetek)."
 require conf/license/license-close.inc
-COMPATIBLE_MACHINE = "^abcomtwo$"
+COMPATIBLE_MACHINE = "^(abcomtwo|xsariusq8)$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 require conf/python/python3-compileall.inc
 

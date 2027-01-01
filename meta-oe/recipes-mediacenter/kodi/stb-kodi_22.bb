@@ -83,7 +83,7 @@ SRCREV = "04f6b7b0088651ca6d7127532467e8e74c4c7a13"
 # 'patch' doesn't support binary diffs
 PATCHTOOL = "git"
 
-PR = "r133"
+PR = "r134"
 
 PV = "22.0+gitr"
 # Piers has fewer commits than the previous master pin; keep upgrades monotonic.
@@ -193,6 +193,8 @@ SRC_URI:append = " file://0064-stb-hardware-process-info.patch"
 SRC_URI:append = " file://0065-stb-respect-enigma2-cec-disabled.patch"
 SRC_URI:append = " file://0067-nfs-link-capability-check.patch"
 SRC_URI:append = " file://0068-retroplayer-egl14-headers.patch"
+SRC_URI:append = " file://0068-stb-pace-the-main-loop-during-video.patch"
+SRC_URI:append = " file://0069-gles-keep-off-the-near-clipping-plane.patch"
 SRC_URI:append = " file://0066-stb-serialize-codec-replacement.patch"
 SRC_URI:append = "${@' file://0059-hisi-match-desktop-hdmi-mode.patch' if d.getVar('HISI_STB') == '1' else ''}"
 SRC_URI:append = " file://0057-stb-cec-handover-defaults.patch"

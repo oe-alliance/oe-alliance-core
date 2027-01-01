@@ -1,0 +1,65 @@
+From: OE-Alliance <oe-alliance@users.noreply.github.com>
+Subject: [PATCH] gles: keep everything off the near clipping plane
+
+Videos decoded by the processor, subtitles and the picture slideshow are drawn
+with a depth of exactly -1.0, which puts them on the near clipping plane. By
+the specification that is still inside the view, but the Mali-450 drops all of
+it: the screen stayed black, without any GL error. -0.9999 is visible there
+and still in front of everything else, a layer of the GUI is 2.0 divided by
+the number of layers.
+
+Upstream-Status: Pending
+
+---
+diff --git a/system/shaders/GLES/2.0/gles_shader.vert b/system/shaders/GLES/2.0/gles_shader.vert
+index 17b4ad7..bb62889 100644
+--- a/system/shaders/GLES/2.0/gles_shader.vert
++++ b/system/shaders/GLES/2.0/gles_shader.vert
+@@ -36,7 +36,7 @@ void main ()
+ {
+   mat4 mvp = m_proj * m_model;
+   gl_Position = mvp * m_attrpos;
+-  gl_Position.z = m_depth * gl_Position.w;
++  gl_Position.z = max(m_depth, -0.9999) * gl_Position.w;
+   m_colour = m_attrcol;
+   m_cord0 = m_coord0Matrix * m_attrcord0;
+   m_cord1 = m_attrcord1;
+diff --git a/system/shaders/GLES/2.0/gles_shader_clip.vert b/system/shaders/GLES/2.0/gles_shader_clip.vert
+index 1b1cf3f..7814fa5 100644
+--- a/system/shaders/GLES/2.0/gles_shader_clip.vert
++++ b/system/shaders/GLES/2.0/gles_shader_clip.vert
+@@ -32,7 +32,7 @@ void main()
+   gl_Position = m_matrix * position;
+ 
+   // set rendering depth
+-  gl_Position.z = m_depth * gl_Position.w;
++  gl_Position.z = max(m_depth, -0.9999) * gl_Position.w;
+ 
+   // correct texture coordinates for clipped vertices
+   vec2 clipDist = m_attrpos.xy - position.xy;
+diff --git a/system/shaders/GLES/2.0/gles_shader_simple.vert b/system/shaders/GLES/2.0/gles_shader_simple.vert
+index 2f34f8b..5fa773e 100644
+--- a/system/shaders/GLES/2.0/gles_shader_simple.vert
++++ b/system/shaders/GLES/2.0/gles_shader_simple.vert
+@@ -23,7 +23,7 @@ void main()
+   gl_Position = m_matrix * m_attrpos;
+ 
+   // set rendering depth
+-  gl_Position.z = m_depth * gl_Position.w;
++  gl_Position.z = max(m_depth, -0.9999) * gl_Position.w;
+   m_colour    = m_attrcol;
+   m_cord0     = m_attrcord0;
+   m_cord1     = m_attrcord1;
+diff --git a/system/shaders/GLES/2.0/gles_yuv2rgb.vert b/system/shaders/GLES/2.0/gles_yuv2rgb.vert
+index c96a6a9..48bdc2c 100644
+--- a/system/shaders/GLES/2.0/gles_yuv2rgb.vert
++++ b/system/shaders/GLES/2.0/gles_yuv2rgb.vert
+@@ -34,7 +34,7 @@ void main ()
+ {
+   mat4 mvp = m_proj * m_model;
+   gl_Position = mvp * m_attrpos;
+-  gl_Position.z = -1. * gl_Position.w;
++  gl_Position.z = -0.9999 * gl_Position.w;
+   m_cordY = m_attrcordY;
+   m_cordU = m_attrcordU;
+   m_cordV = m_attrcordV;

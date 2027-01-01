@@ -15,8 +15,8 @@
 # the recovery once, for those without the remote control or from Enigma2.
 #
 # Only the two partitions of the eMMC that the recovery made for Enigma2 are
-# mounted here. One other sector of it is written when the user chooses Android,
-# see /etc/hisi/emmc. The recovery is read from it into the RAM, see
+# mounted here. Two other sectors of it are the switch for Android, see
+# /etc/hisi/emmc. The recovery is read from it into the RAM, see
 # start_recovery().
 
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
@@ -230,6 +230,7 @@ start_slot()
 {
     SS=$(value "$ROOT_MEDIUM" SLOT)
     [ -z "$SS" ] || [ "$SS" = "$ROOT_SLOT" ] || log "Slot $SS is not bootable, using slot $ROOT_SLOT"
+    started
     log "Starting slot $ROOT_SLOT from $(value "$ROOT_MEDIUM" ROOT)"
     mount -o bind "/mnt/$ROOT_MEDIUM/linuxrootfs$ROOT_SLOT" /newroot || return 1
     umount_slots
@@ -243,6 +244,14 @@ start_slot()
 # The menu
 
 seconds() { sed 's/[. ].*//' /proc/uptime; }
+
+# The drivers of the menu work, or nobody needs them. Until then the next start is Android on receivers without a button.
+started()
+{
+    [ "$STARTED" = 0 ] || return 0
+    STARTED=1
+    "$EMMC" started || log "The switch for the next start was not written"
+}
 
 start_android()
 {
@@ -281,6 +290,7 @@ start_recovery()
         mount -t tmpfs -o mode=0755 tmpfs /newroot/run
         mkdir -p /newroot/run/hisi
         cp "$EMMC" /newroot/run/hisi/emmc
+        started
         [ -z "$1" ] || echo "$1" > /newroot/run/hisi/videomode
         umount_slots
         mount -o move /proc /newroot/proc
@@ -395,6 +405,7 @@ menu()
     ) < /dev/null > /run/bootmenu.log 2>&1 &
     MENU_PID=$!
     while [ ! -e /run/bootmenu.done ]; do
+        [ ! -e /run/bootmenu.shown ] || started
         if [ $(($(seconds) - $(cat /run/bootmenu.alive))) -gt "$MENU_SILENCE" ]; then
             log "The menu does not respond, starting without it"
             kill -9 "$MENU_PID" $(pidof hisi-bootmenu) 2>/dev/null
@@ -458,6 +469,7 @@ rescue_screen()
 rescue()
 {
     log "Rescue mode: shell on this console, SSH as root over LAN"
+    started
     mkdir -p /dev/pts /tmp
     mount -t devpts devpts /dev/pts
     /etc/hisi/network
@@ -473,6 +485,8 @@ rescue()
 mkdir -p /mnt/boot /mnt/emmc /mnt/card /newroot /run
 ANDROID=0
 ! "$EMMC" android-possible || ANDROID=1
+STARTED=0
+"$EMMC" starting || log "The switch for the next start was not written"
 
 start_recovery_once()
 {

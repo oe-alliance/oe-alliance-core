@@ -44,7 +44,7 @@ progress { width: 100%; height: 14px; }
 
 <section id="login" hidden>
 <h2>Enter the PIN</h2>
-<p>Its four digits are on the TV and on the front display of the receiver.</p>
+<p>Its four digits are @SCREENS@.</p>
 <form id="loginform">
 <input id="pin" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" aria-label="PIN on the TV" required>
 <button class="main">Open</button>
@@ -80,9 +80,9 @@ progress { width: 100%; height: 14px; }
 </section>
 
 <section>
-<h2>Back up a slot</h2>
+<h2>Back up</h2>
 <div id="backupform">
-<label>Slot<select id="backupslot"></select></label>
+<label>What<select id="backupslot"></select></label>
 <label>USB stick<select id="backupdevice"></select></label>
 <button id="dobackup">Back up</button>
 </div>
@@ -201,11 +201,14 @@ function draw() {
 	show("install", ready);
 
 	const media = state.storage.filter(x => x.writable), slots = state.slots.filter(s => s.bootable);
-	options("backupslot", slots.map(s => [slotKey(s), slotName(s) + ": " + slotText(s)]));
+	const saved = slots.map(s => [slotKey(s), slotName(s) + ": " + slotText(s)]);
+	if (state.androidSize)
+		saved.push(["android", "Android without its apps and data (" + size(state.androidSize) + ")"]);
+	options("backupslot", saved);
 	options("backupdevice", media.map(x => [x.device, x.device + " " + (x.label || x.type) + ", " + size(x.free) + " free"]));
-	show("backupform", slots.length && media.length);
-	$("backupnote").textContent = !slots.length ? "There is no slot to save." : !media.length ? "Plug a USB stick with FAT32 or ext4 into the receiver."
-		: "Writes an image into the folder imagebackups of the stick. It can be installed above.";
+	show("backupform", saved.length && media.length);
+	$("backupnote").textContent = !saved.length ? "There is nothing to save." : !media.length ? "Plug a USB stick with FAT32 or ext4 into the receiver."
+		: "A slot becomes an image in the folder imagebackups of the stick, it can be installed above. The backup of Android goes to androidbackups and is only to keep, this recovery cannot write it back.";
 
 	$("cardtext").textContent = card ? "SD card with " + size(card.size) + "\n" + (card.contents.join("\n") || "No partitions") : "There is no SD card in the receiver. Insert one.";
 	show("cardform", card);
@@ -348,7 +351,10 @@ $("doinstall").onclick = async () => {
 		start({device: picked().device, path: picked().path});
 };
 $("doonline").onclick = () => job({action: "online"});
-$("dobackup").onclick = () => job({action: "backup", ...where(findSlot("backupslot")), device: $("backupdevice").value});
+$("dobackup").onclick = () => {
+	const what = $("backupslot").value === "android" ? {action: "backup-android"} : {action: "backup", ...where(findSlot("backupslot"))};
+	job({...what, device: $("backupdevice").value});
+};
 function lost(medium) {
 	const used = state.slots.filter(s => s.used && s.medium === medium).map(s => slotName(s) + ": " + slotText(s));
 	return used.length ? "\n\nThese slots will be lost:\n" + used.join("\n") : "";

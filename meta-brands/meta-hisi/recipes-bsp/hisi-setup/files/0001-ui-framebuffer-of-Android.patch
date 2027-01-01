@@ -1,0 +1,20 @@
+Subject: [PATCH] ui: framebuffer of Android
+
+The setup package runs in the Android recovery, which has its devices in /dev/graphics.
+
+Upstream-Status: Inappropriate [only for programs in an Android recovery]
+---
+ src/ui.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/src/ui.c
++++ b/src/ui.c
+@@ -803,7 +803,7 @@
+ static void open_device(struct ui_context *ui)
+ {
+ 	static const char *const devices[] = {
+-		"/dev/fb0", "/dev/fb/0", "/dev/fb1", NULL
++		"/dev/graphics/fb0", "/dev/fb0", "/dev/fb/0", "/dev/fb1", NULL
+ 	};
+ 	for (int i = 0; devices[i]; ++i) {
+ 		ui->fd = open(devices[i], O_RDWR | O_CLOEXEC);

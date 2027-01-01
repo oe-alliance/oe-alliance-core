@@ -1,0 +1,22 @@
+From: OpenATV <openatv@gmail.com>
+Subject: [PATCH] tsdemux: DTS in Blu-ray streams
+
+A Blu-ray stream marks DTS without the HD extension by the stream type 0x82.
+Only 0x85 and 0x86 (DTS-HD) were known, files with 0x82 played without sound.
+
+Upstream-Status: Pending
+---
+--- a/gst/mpegtsdemux/tsdemux.c
++++ b/gst/mpegtsdemux/tsdemux.c
+@@ -1398,6 +1398,11 @@
+         caps = gst_caps_new_empty_simple ("subpicture/x-pgs");
+         sparse = TRUE;
+         break;
++      case ST_BD_AUDIO_DTS:
++        /* only the core, there is no substream to choose */
++        is_audio = TRUE;
++        caps = gst_caps_new_empty_simple ("audio/x-dts");
++        break;
+       case ST_BD_AUDIO_DTS_HD:
+       case ST_BD_AUDIO_DTS_HD_MASTER_AUDIO:
+         is_audio = TRUE;

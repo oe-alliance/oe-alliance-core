@@ -29,6 +29,7 @@
 #define MAX_ENTRIES 10
 #define MAX_INPUTS 16
 #define ALIVE_FILE "/run/bootmenu.alive"
+#define SHOWN_FILE "/run/bootmenu.shown"	/* the drivers work, init needs to know */
 #define FRONT_KEY_DEVICE "Hisi Front Panel Button Controls"
 #define KEY_FRONT (KEY_MAX + 1)	/* the only key at the box */
 #define FRONT_KEY_SECONDS 5
@@ -264,8 +265,12 @@ static int run_menu(const char *mode, const char *first, int timeout, const char
 		}
 		tv_menu(entries, count, selected, seconds);
 		lcd_menu(entries, count, selected, seconds);
-		if (first_picture)
+		if (first_picture) {
+			int file = open(SHOWN_FILE, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+			if (file >= 0)
+				close(file);
 			note("menu shown");
+		}
 		first_picture = 0;
 		key = input_key(timeout > 0 ? 200 : 500);
 		if (milliseconds() - tick >= 1000) {

@@ -8,19 +8,27 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 INHIBIT_DEFAULT_DEPS = "1"
 PV = "1.0"
+PR = "r1"
+
+# DS3103: firmware 3.B, the one of the LibreELEC dvb-firmware collection
+M88DS3103_FIRMWARE_REV = "90261ae2934329f6ca84dd6c72d10d0777bf4b0e"
+SRC_URI = "https://raw.githubusercontent.com/LibreELEC/dvb-firmware/${M88DS3103_FIRMWARE_REV}/firmware/dvb-demod-m88ds3103.fw;name=ds3103;downloadfilename=dvb-demod-m88ds3103-3.B.fw"
+SRC_URI[ds3103.sha256sum] = "4767ab80ceba4a66315cbec2a07ae1f7ebbd19c5758fd098b932e02c9108eff9"
 
 do_configure[noexec] = "1"
 do_compile[noexec] = "1"
 
 do_install() {
-    # The mainline m88ds3103 asks for dvb-demod-m88ds3103.fw: the same DS3103
-    # firmware as dvb-fe-ds3103.fw of firmware-dvb-fe-ds3xxx (DVBSky S960CI on
-    # the Hub, 25.12.2026: firmware version 3.7).
+    # The mainline m88ds3103 asks for dvb-demod-m88ds3103.fw (DS3103) or
+    # dvb-demod-m88ds3103b.fw (DS3103B). dvb-fe-ds3103.fw of firmware-dvb-fe-ds3xxx is the
+    # one of the DS3103B: some DS3103 run with it (DVBSky S960CI), others do not
+    # ("firmware did not run", TeVii S662).
     install -d ${D}${nonarch_base_libdir}/firmware
-    ln -sf dvb-fe-ds3103.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103.fw
+    install -m 0644 ${UNPACKDIR}/dvb-demod-m88ds3103-3.B.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103.fw
+    ln -sf dvb-fe-ds3103.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103b.fw
 }
 
-FILES:${PN} = "${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103.fw"
+FILES:${PN} = "${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103*.fw"
 RDEPENDS:${PN} = "firmware-dvb-fe-ds3xxx"
 # dvbsky loads its i2c drivers by name (dvb_module_probe), not by symbol: list them all.
 # sp2 is the CI of the S960CI/T680CI.

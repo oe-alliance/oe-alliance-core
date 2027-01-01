@@ -29,6 +29,8 @@ MIB = 2048  # sectors
 BOOT_START, BOOT_SIZE = 4 * MIB, 64 * MIB
 SMALLEST_CARD = 2 << 30
 UIMAGE = 0x6000  # in the boot image, see mkbootimage.py
+EMMC = "/run/hisi/emmc"  # of the boot menu, the switch for Android
+INCOMPLETE = b"not complete".ljust(512, b"\0")
 READABLE = ("vfat", "ext4", "ext3", "ext2", "ntfs")
 WRITABLE = ("vfat", "ext4", "ext3", "ext2")
 
@@ -278,7 +280,9 @@ def bootVersion(data):
 	if data[:15] != b"Hisilicon_ADVCA" or data[0x2000:0x2008] != b"ANDROID!" or data[UIMAGE:UIMAGE + 4] != b"\x27\x05\x19\x56":
 		return ""
 	name = data[UIMAGE + 32:UIMAGE + 64].split(b"\0")[0].decode("ascii", "replace")
-	return name.removeprefix(f"{MODEL} boot ") if name.startswith(f"{MODEL} boot ") else "old"
+	if name.startswith(f"{MODEL} boot "):
+		return name.removeprefix(f"{MODEL} boot ")
+	return "" if " boot " in name else "old"  # that of another receiver, one from before the menu
 
 
 def versionKey(version):
@@ -332,18 +336,35 @@ def checkBootImage(data):
 		raise RecoveryError("The boot image of the package is damaged.")
 
 
+def bootSwitch(action):
+	"""The switch for Android, see the file emmc of hisi-initramfs. 2: the boot image that runs does not know this yet."""
+	if exists(EMMC) and run(["sh", EMMC, action], capture_output=True).returncode not in (0, 2):
+		raise RecoveryError("The switch for the next start cannot be written.")
+
+
 def writeBootImage(data, progress):
+	"""When the power goes away in between, Android starts: the first sector, without which the loader does not start
+	our kernel, comes last."""
 	checkBootImage(data)
 	name = bootPartition()
 	if not name:
 		raise RecoveryError("The eMMC has another layout, the boot image was not written.")
-	for _ in range(3):
-		progress("Writing the boot image, do not switch off", None)
-		with open(f"/dev/{name}", "r+b", buffering=0) as sink:
-			view = memoryview(data)
+	bootSwitch("kernel-off")
+	with open(f"/dev/{name}", "r+b", buffering=0) as sink:
+		def write(place, part):
+			sink.seek(place)
+			view = memoryview(part)
 			while view:
 				view = view[sink.write(view[:1 << 20]):]
 			fsync(sink.fileno())
-		if readDirect(name, len(data)) == data:
-			return
+
+		for _ in range(3):
+			progress("Writing the boot image, do not switch off", None)
+			write(0, INCOMPLETE)
+			write(512, data[512:])
+			if readDirect(name, len(data))[512:] == data[512:]:
+				write(0, data[:512])
+				if readDirect(name, len(data)) == data:
+					bootSwitch("kernel-on")
+					return
 	raise RecoveryError("The boot image reads back something else. Do not switch off, repeat it.")

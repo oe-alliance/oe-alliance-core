@@ -1,0 +1,60 @@
+media: dvbsky: give the bulk stream more room
+
+The DVBSky USB tuners deliver the whole transponder. 8 buffers of 4 KiB hold about 6 ms of a DVB-S2 transponder: when
+the host resubmits them later, the tuner drops packets and the picture breaks up. Use the maximum of 10 buffers with
+32 KiB each, about 60 ms. The same change is in linux-gtx and linux-amlgx.
+
+On 32-bit ARM the buffers came from the pool for atomic allocations, it has 256 KiB for all drivers together: the probe
+failed with -ENOMEM. The buffers are allocated in the probe, which may sleep: take them from the normal memory.
+
+Upstream-Status: Pending
+---
+--- a/drivers/media/usb/dvb-usb-v2/dvbsky.c
++++ b/drivers/media/usb/dvb-usb-v2/dvbsky.c
+@@ -744,7 +744,7 @@
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, 10, 32768),
+ 		}
+ 	}
+ };
+@@ -771,7 +771,7 @@
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, 10, 32768),
+ 		}
+ 	}
+ };
+@@ -798,7 +798,7 @@
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, 10, 32768),
+ 		}
+ 	}
+ };
+@@ -825,7 +825,7 @@
+ 	.num_adapters = 1,
+ 	.adapter = {
+ 		{
+-			.stream = DVB_USB_STREAM_BULK(0x82, 8, 4096),
++			.stream = DVB_USB_STREAM_BULK(0x82, 10, 32768),
+ 		}
+ 	}
+ };
+--- a/drivers/media/usb/dvb-usb-v2/usb_urb.c
++++ b/drivers/media/usb/dvb-usb-v2/usb_urb.c
+@@ -236,7 +236,7 @@
+ 
+ 	for (stream->buf_num = 0; stream->buf_num < num; stream->buf_num++) {
+ 		stream->buf_list[stream->buf_num] = usb_alloc_coherent(
+-				stream->udev, size, GFP_ATOMIC,
++				stream->udev, size, GFP_KERNEL,
+ 				&stream->dma_addr[stream->buf_num]);
+ 		if (!stream->buf_list[stream->buf_num]) {
+ 			dev_dbg(&stream->udev->dev, "%s: alloc buf=%d failed\n",
