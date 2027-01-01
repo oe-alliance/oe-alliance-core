@@ -443,7 +443,6 @@ RRECOMMENDS:${PN}:append = " libcec \
                              ${PYTHON_PN}-sqlite3 \
                              ${PYTHON_PN}-compression \
                              ${PYTHON_PN}-xmlrpc \
-                             ${PYTHON_PN}-pycryptodomex \
                              ${PYTHON_PN}-mechanize \
                              ${PYTHON_PN}-profile \
                              tzdata-africa \

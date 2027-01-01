@@ -1,9 +1,6 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 SRC_URI += "file://use-legacy-path-for-pycs.patch"
 
-PV = "3.14.9"
-SRC_URI[sha256sum] = "e02d9ac21cebda6e46435369744a92c65cc7cd8669697694122cf97ffacd1e53"
-
 PACKAGECONFIG = "readline gdbm ${@bb.utils.filter('DISTRO_FEATURES', 'lto', d)}"
 
 # The distributions build with -Os, which slows down the interpreter considerably. Together with
@@ -14,15 +11,6 @@ PACKAGECONFIG:append:class-target = "${@bb.utils.contains('MACHINE_FEATURES', 'q
 CACHED_CONFIGUREVARS:append:mipsarch = " ax_cv_check_cflags___fprofile_update_atomic=no"
 
 inherit python3-dir
-
-FILES:${PN}-src += " \
-    ${libdir}/${PYTHON_DIR}/*.py \
-    ${libdir}/${PYTHON_DIR}/*/*.py \
-    ${libdir}/${PYTHON_DIR}/*/*/*.py \
-    ${libdir}/${PYTHON_DIR}/*/*/*/*.py \
-    ${libdir}/${PYTHON_DIR}/*/*/*/*/*.py \
-    ${libdir}/${PYTHON_DIR}/*/*/*/*/*/*.py \
-    "
 
 # for importlib patch
 # add dummy __pycache__ files to make rm happy later...

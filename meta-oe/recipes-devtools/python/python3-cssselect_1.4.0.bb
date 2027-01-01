@@ -12,4 +12,6 @@ SRC_URI[sha256sum] = "fdaf0a1425e17dfe8c5cf66191d211b357cf7872ae8afc4c6762ddd8ac
 
 inherit pypi python_hatchling
 
+BBCLASSEXTEND = "native nativesdk"
+
 include python3-package-split.inc
