@@ -1,6 +1,6 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 
-PR = "r2"
+PR = "r3"
 
 PACKAGE_NO_LOCALE = "1"
 SRC_URI:append = " \
@@ -24,6 +24,7 @@ SRC_URI:append = " \
         file://0018-hls-one-time-reference-per-discontinuity-sequence.patch \
         file://0019-tsdemux-keep-the-pcr-observations-valid-over-a-seek.patch \
         file://0020-dash-live-start-and-period-changes.patch \
+        file://0021-tsdemux-dts-in-blu-ray-streams.patch \
 "
 
 PACKAGECONFIG:append = " \
