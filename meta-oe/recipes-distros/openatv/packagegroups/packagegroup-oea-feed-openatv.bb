@@ -56,6 +56,7 @@ RRECOMMENDS:${PN} = "\
     enigma2-plugin-skins-plifullnightwqhd-stein17-mod \
     enigma2-plugin-skins-gradient-fhd-4atv \
     enigma2-plugin-skins-steampunk \
+    enigma2-plugin-skins-tuneros \
     enigma2-plugin-skins-iflatfhd \
     enigma2-plugin-skins-glamouraurafhd-atv \
     enigma2-plugin-skins-madmax-impossible \
