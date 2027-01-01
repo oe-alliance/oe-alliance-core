@@ -1,5 +1,5 @@
-PV = "4.25.0"
-PR = "r4"
+PV = "4.25.2"
+PR = "r0"
 HOMEPAGE = "https://www.samba.org/"
 SECTION = "console/network"
 
@@ -68,5 +68,5 @@ SRC_URI:append:openbh = " \
            file://smb-local.conf \
           "
 
-SRC_URI[sha256sum] = "2e2cb7296833b35b8f7a7fb76045e0c57adc0c2cd03264b37df5d58e40f28437"
+SRC_URI[sha256sum] = "d9b01dace5cadbc39f103eec4def471edce9af6c84f5ade95ecf47ddf0509f26"
 UPSTREAM_CHECK_REGEX = "samba\-(?P<pver>4\.25(\.\d+)+).tar.gz"
