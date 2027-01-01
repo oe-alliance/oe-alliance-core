@@ -13,7 +13,7 @@ struct gx1137_config {
 
 /* The chip has to be out of its reset. The tuner is attached by the caller. */
 struct dvb_frontend *gx1137_attach(const struct gx1137_config *cfg, struct i2c_adapter *i2c);
-/* Start values, once the tuner is attached. */
+/* Start values, once the tuner is attached and right after another reset. 1: see there. */
 int gx1137_start(struct dvb_frontend *fe);
 
 #endif

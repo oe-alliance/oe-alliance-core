@@ -31,7 +31,7 @@ SRC_URI[ds3103.sha256sum] = "4767ab80ceba4a66315cbec2a07ae1f7ebbd19c5758fd098b93
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
-PR = "r6"
+PR = "r7"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 inherit gitpkgv module

@@ -99,7 +99,7 @@ static int a3500c_calibrate(struct a3500c *priv)
 	static const s8 step[] = { -1, 1, -2, 2 };
 	int i, ret, level, found, best, low, tries;
 
-	msleep(25);
+	msleep(40);
 	ret = a3500c_wr(priv, 0x21, 0x39);
 	if (ret)
 		return ret;

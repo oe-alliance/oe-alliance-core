@@ -40,6 +40,7 @@
 #define GX_TS_PIN(n)		(0xffc8 + (n))	/* two pins each */
 #define GX_CHIP_ID		0xfff0
 #define GX_MEM_RESULT		0xfffd
+#define   GX_MEM_OK		0x77
 #define GX_MEM_CTRL		0xfffe
 
 #define GX_DISEQC_MODE		0xff70
@@ -50,6 +51,7 @@
 #define   GX_DISEQC_DONE	BIT(4)
 #define GX_DISEQC_DATA		0xff80
 
+/* written by the program in the chip, they stay as they are if its memory test failed */
 #define GX_SNR_S		0x0fe5		/* DVB-S: 16 bits, 1/512 dB */
 #define GX_NOISE_S2		0x0fe7		/* DVB-S2: 16 bits, 32768 = 0 dB */
 
@@ -76,6 +78,7 @@
 #define GX_FC_OFFSET_H		0xf276
 #define GX_TIM_LOOP_BW		0xf279
 #define GX_BW_CTRL2		0xf287
+#define GX_NOISE		0xf292		/* 12 bits, 2048 = 0 dB; also in the GX1133 */
 #define GX_PLS_H		0xf296
 #define   GX_PLS_AUTO		(BIT(6) | BIT(5))	/* while it looks for the signal */
 #define GX_PLS_M		0xf29b
@@ -94,15 +97,18 @@
 #define GX_LOW_OFFSET		3000	/* kHz */
 #define GX_TIMEOUT		(5 * HZ)
 
-struct gx1137_sys {
-	u32 reg;
-	u32 val;
+enum gx1137_op {
+	GX_OP_WRITE,
+	GX_OP_CHANGE,		/* read, then write */
+	GX_OP_READ,
+	GX_OP_WAIT,
 };
 
-struct gx1137_reg {
-	u16 reg;
-	u8 val;
-	u16 wait;		/* ms */
+struct gx1137_step {
+	u32 reg;		/* from 0x80000000: one of the 32-bit registers */
+	u32 val;		/* GX_OP_WAIT: ms */
+	u8 op;
+	u8 count;
 };
 
 #include "gx1137_init.h"
@@ -115,6 +121,7 @@ struct gx1137 {
 	struct i2c_adapter *i2c;
 	u8 addr;
 	bool started;
+	bool program;		/* the one in the chip runs: memory test passed */
 	bool locked;		/* set up for the signal it found */
 	unsigned long since;	/* start of the search */
 	int cnr;		/* DVB-S: mean of the last values, 1/1000 dB */
@@ -216,18 +223,28 @@ static int gx1137_set(struct gx1137 *priv, u16 reg, u8 mask, u8 val)
 	return old < 0 ? old : gx1137_wr(priv, reg, (old & ~mask) | val);
 }
 
-static int gx1137_table(struct gx1137 *priv, const struct gx1137_reg *reg, int count)
+static int gx1137_steps(struct gx1137 *priv, const struct gx1137_step *step, int count)
 {
-	int ret;
+	int i, ret = 0;
+	bool wide;
+	u32 old;
 
-	for (; count; count--, reg++) {
-		ret = gx1137_wr(priv, reg->reg, reg->val);
-		if (ret)
-			return ret;
-		if (reg->wait)
-			msleep(reg->wait);
+	for (; count && ret >= 0; count--, step++) {
+		if (step->op == GX_OP_WAIT) {
+			usleep_range(step->val * 1000, step->val * 1000 + 1000);
+			continue;
+		}
+		wide = step->reg >= GX_BASE;
+		for (i = 0; i < step->count && ret >= 0; i++) {
+			if (step->op != GX_OP_WRITE)
+				ret = wide ? gx1137_rd32(priv, step->reg, &old) :
+					gx1137_rd(priv, step->reg);
+			if (step->op != GX_OP_READ && ret >= 0)
+				ret = wide ? gx1137_wr32(priv, step->reg, step->val) :
+					gx1137_wr(priv, step->reg, step->val);
+		}
 	}
-	return 0;
+	return min(ret, 0);
 }
 
 /* ---- start ---- */
@@ -241,87 +258,125 @@ static int gx1137_ts(struct gx1137 *priv, bool on)
 	return ret ? ret : gx1137_set(priv, GX_I2C_MODE, GX_TS_OFF, on ? 0 : GX_TS_OFF);
 }
 
+/* read, write the value */
+static int gx1137_change(struct gx1137 *priv, u16 reg, u8 val)
+{
+	int old = gx1137_rd(priv, reg);
+
+	return old < 0 ? old : gx1137_wr(priv, reg, val);
+}
+
+static int gx1137_write_index(struct gx1137 *priv, u8 index, bool last)
+{
+	int i, val, ret = gx1137_wr(priv, 0xf224, index);
+
+	if (!ret)
+		ret = gx1137_change(priv, 0xf225, 0x5f);
+	if (!ret)
+		ret = gx1137_wr(priv, 0xf225, 0x4f);
+	if (ret || last)
+		return ret;
+	for (i = 0; i < 10; i++) {
+		val = gx1137_rd(priv, 0xf225);
+		if (val < 0)
+			return val;
+		if (val & BIT(7))
+			break;
+	}
+	ret = gx1137_wr(priv, 0xf225, val);
+	return ret ? ret : gx1137_change(priv, 0xf225, val);
+}
+
+/* the chip tests its memory and then starts a program, which also measures the noise */
+static int gx1137_memory(struct gx1137 *priv)
+{
+	int i, ret, val;
+
+	ret = gx1137_change(priv, GX_MEM_CTRL, 0x40);
+	if (!ret)
+		ret = gx1137_change(priv, GX_MEM_CTRL, 0x42);
+	if (ret)
+		return ret;
+	msleep(284);
+	for (i = 0; i < 10; i++) {
+		val = gx1137_rd(priv, GX_MEM_RESULT);
+		if (val < 0)
+			return val;
+		if (val == GX_MEM_OK)
+			break;
+		msleep(20);
+	}
+	priv->program = val == GX_MEM_OK;
+	if (!priv->program)
+		dev_warn(&priv->i2c->dev, "gx1137: memory test gives 0x%02x, not 0x%02x\n",
+			 val, GX_MEM_OK);
+	ret = gx1137_change(priv, GX_MEM_CTRL, 0x40);
+	return ret ? ret : gx1137_wr(priv, GX_MEM_CTRL, 0x41);
+}
+
+/*
+ * To be called right after a reset of the chip: the tuner gives the clock and comes first.
+ * Returns 1 if the chip receives, but has failed its memory test.
+ */
 int gx1137_start(struct dvb_frontend *fe)
 {
 	struct gx1137 *priv = fe->demodulator_priv;
-	int i, j, ret, val;
+	u32 clock, id;
+	int i, ret;
+	u8 val;
 
-	if (priv->started)
-		return 0;
 	if (fe->ops.tuner_ops.init) {
 		ret = fe->ops.tuner_ops.init(fe);
 		if (ret)
 			return ret;
 	}
-	for (i = 0; i < ARRAY_SIZE(gx1137_sys_init); i++) {
-		ret = gx1137_wr32(priv, gx1137_sys_init[i].reg, gx1137_sys_init[i].val);
-		if (ret)
-			return ret;
-	}
-	ret = gx1137_table(priv, gx1137_init_1, ARRAY_SIZE(gx1137_init_1));
-	if (ret)
-		return ret;
-	for (i = 0; i < ARRAY_SIZE(gx1137_index); i++) {
-		ret = gx1137_wr(priv, 0xf224, gx1137_index[i]);
-		if (!ret)
-			ret = gx1137_wr(priv, 0xf225, 0x5f);
-		if (!ret)
-			ret = gx1137_wr(priv, 0xf225, 0x4f);
-		if (ret)
-			return ret;
-		for (j = 0; j < 10; j++) {
-			val = gx1137_rd(priv, 0xf225);
-			if (val < 0)
-				return val;
-			if (val & BIT(7))
-				break;
-		}
-		ret = gx1137_wr(priv, 0xf225, val);
-		if (ret)
-			return ret;
-	}
-	ret = gx1137_table(priv, gx1137_init_2, ARRAY_SIZE(gx1137_init_2));
-	if (ret)
-		return ret;
-
-	/* the chip sets up its memory, needed for DVB-S2 */
-	ret = gx1137_wr(priv, GX_MEM_CTRL, 0x40);
+	usleep_range(18000, 19000);
+	/* without the base, as the maker's driver looks for an older chip */
+	ret = gx1137_receive(priv, GX_CHIP_ID + 2, &val, 1);
 	if (!ret)
-		ret = gx1137_wr(priv, GX_MEM_CTRL, 0x42);
-	if (ret)
-		return ret;
-	msleep(285);
-	val = gx1137_rd(priv, GX_MEM_RESULT);
-	if (val != 0x77)
-		dev_warn(&priv->i2c->dev, "gx1137: memory test gives 0x%02x, not 0x77\n", val);
-	ret = gx1137_wr(priv, GX_MEM_CTRL, 0x40);
+		ret = gx1137_rd32(priv, GX_CLOCK, &clock);
 	if (!ret)
-		ret = gx1137_wr(priv, GX_MEM_CTRL, 0x41);
+		ret = gx1137_wr32(priv, GX_CLOCK, 0x14);
+	for (i = 0; i < 2 && !ret; i++)
+		ret = gx1137_rd32(priv, GX_ID, &id);
 	if (!ret)
-		ret = gx1137_wr(priv, 0xfd1f, 0x88);
+		ret = gx1137_steps(priv, gx1137_init_1, ARRAY_SIZE(gx1137_init_1));
+	for (i = 0; i < ARRAY_SIZE(gx1137_index) && !ret; i++)
+		ret = gx1137_write_index(priv, gx1137_index[i], i == ARRAY_SIZE(gx1137_index) - 1);
+	if (!ret)
+		ret = gx1137_steps(priv, gx1137_init_2, ARRAY_SIZE(gx1137_init_2));
+	if (!ret)
+		ret = gx1137_memory(priv);
+	if (!ret)
+		ret = gx1137_change(priv, 0xfd1f, 0x88);
 	if (!ret)
 		ret = gx1137_wr(priv, 0x0f66, 0x01);
 	/* AGC once by hand, from zero */
 	if (!ret)
-		ret = gx1137_wr(priv, GX_AGC_MODE, 0xfc);
+		ret = gx1137_change(priv, GX_AGC_MODE, 0xfc);
 	if (!ret)
 		ret = gx1137_wr(priv, GX_AGC_MODE - 1, 0x00);
-	msleep(10);
+	if (ret)
+		return ret;
+	usleep_range(10000, 11000);
+	ret = gx1137_change(priv, GX_AGC_MODE, 0xdc);
 	if (!ret)
-		ret = gx1137_wr(priv, GX_AGC_MODE, 0xdc);
+		ret = gx1137_change(priv, GX_AUTO_RST, 0x47);
 	if (ret)
 		return ret;
 	priv->started = true;
 	dev_info(&priv->i2c->dev, "gx1137: chip %02x%02x, version %02x started\n",
 		 gx1137_rd(priv, GX_CHIP_ID) & 0xff, gx1137_rd(priv, GX_CHIP_ID + 1) & 0xff,
 		 gx1137_rd(priv, GX_CHIP_ID + 2) & 0xff);
-	return 0;
+	return !priv->program;
 }
 EXPORT_SYMBOL_GPL(gx1137_start);
 
 static int gx1137_init(struct dvb_frontend *fe)
 {
-	return gx1137_start(fe);
+	struct gx1137 *priv = fe->demodulator_priv;
+
+	return priv->started ? 0 : min(gx1137_start(fe), 0);
 }
 
 /* The LNB keeps its supply: other boxes may be behind the same cable. */
@@ -613,6 +668,17 @@ static int gx1137_cnr(struct gx1137 *priv)
 
 	if (val < 0)
 		return val;
+	if (!priv->program) {
+		/* without the program: the coarse value of the demodulator itself */
+		val = gx1137_rd16(priv, GX_NOISE);
+		if (val < 0)
+			return val;
+		val &= 0xfff;
+		if (!val || val >= 2048)
+			return 0;
+		val = (u64)(intlog10(2048) - intlog10(val)) * 10000 >> 24;
+		goto mean;
+	}
 	if (val & BIT(7)) {
 		val = gx1137_rd16(priv, GX_NOISE_S2);
 		if (val < 0)
@@ -625,6 +691,7 @@ static int gx1137_cnr(struct gx1137 *priv)
 	if (val < 0)
 		return val;
 	val = max_t(s16, val, 0) * 1000 / 512;
+mean:
 	/* it varies by 1 dB */
 	priv->cnr = priv->cnr ? (7 * priv->cnr + val) / 8 : val;
 	return priv->cnr;
