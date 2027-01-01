@@ -22,8 +22,8 @@ BRCM_BOARDS_4339 = "maxytec,infinity-dark"
 # Transpeed 8K618-T: AP6334 (BCM4334, 02d0:4334), its Bluetooth on uart1.
 BRCM_BOARDS_4334 = "transpeed,8k618-t"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -d ${D}${nonarch_base_libdir}/firmware/brcm

@@ -18,7 +18,7 @@ SRC_URI = "git://github.com/videolan/dvblast.git;protocol=https;branch=master"
 
 inherit autotools-brokensep
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile:prepend() {
         sed -i 's#/usr/local#/usr#' ${S}/Makefile

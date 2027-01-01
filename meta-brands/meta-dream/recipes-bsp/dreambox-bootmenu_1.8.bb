@@ -21,8 +21,8 @@ RDEPENDS:${PN} = "u-boot-tools-mkimage"
 # bootmenu.bin is a raw u-boot standalone program, not an ELF file.
 INSANE_SKIP:${PN} = "arch"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -d ${D}/data/bootmenu

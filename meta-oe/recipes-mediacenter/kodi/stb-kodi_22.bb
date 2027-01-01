@@ -262,7 +262,7 @@ KODI_DISABLE_INTERNAL_LIBRARIES = " \
 "
 
 # Allow downloads during internals build
-do_compile[network] = "1"
+do_compile[network] = True
 
 #RUNTIME:arm ?= "llvm"
 

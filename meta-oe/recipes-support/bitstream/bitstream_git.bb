@@ -15,7 +15,7 @@ SRC_URI = "git://github.com/videolan/bitstream.git;protocol=https;branch=master"
 
 inherit autotools-brokensep pkgconfig
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile:prepend() {
     sed -i 's#/usr/local#/usr#' ${S}/Makefile

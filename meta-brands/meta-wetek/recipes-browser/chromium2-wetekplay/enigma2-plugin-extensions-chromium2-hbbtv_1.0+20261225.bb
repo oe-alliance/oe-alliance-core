@@ -14,7 +14,7 @@ RDEPENDS:${PN} = "enigma2-plugin-extensions-chromium2 (>= 1.0+20261225) python3-
 RCONFLICTS:${PN} = "enigma2-plugin-extensions-openhbbtvbrowser"
 FILES:${PN} += "/usr/share/chromium2-hbbtv ${libdir}/enigma2/python/Plugins/Extensions/Chromium2HbbTV"
 
-do_compile[noexec] = "1"
+do_compile[noexec] = True
 
 do_install() {
     install -d ${D}/usr/share/chromium2-hbbtv ${D}${libdir}/enigma2/python/Plugins/Extensions/Chromium2HbbTV ${D}${bindir}

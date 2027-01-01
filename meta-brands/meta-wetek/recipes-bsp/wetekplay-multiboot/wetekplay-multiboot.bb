@@ -17,7 +17,7 @@ inherit python3native update-rc.d
 
 PACKAGES =+ "wetekplay-slot-init"
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 # The splash artwork of the distribution's bootlogo recipe: openATV deploys
 # splash1280.jpg for this box, the others have splash576.bmp only

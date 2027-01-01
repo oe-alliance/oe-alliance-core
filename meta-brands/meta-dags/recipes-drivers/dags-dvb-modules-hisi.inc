@@ -14,8 +14,8 @@ SRC_URI = "https://source.mynonpublic.com/dags/${MACHINEBUILD}-hiko-${SRCDATE}.t
 
 S = "${UNPACKDIR}/lib/modules/${KV}/extra"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 
 FILES:${PN} += "${sysconfdir}/modules-load.d/_${MACHINEBUILD}.conf"
 FILES:${PN} += "/lib/modules/${KV}/extra"

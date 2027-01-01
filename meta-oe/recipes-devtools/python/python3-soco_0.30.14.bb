@@ -14,4 +14,4 @@ inherit pypi setuptools3
 include python3-package-split.inc
 
 # Make clean requires sphinx which we don't have
-CLEANBROKEN = "1"
+CLEANBROKEN = True

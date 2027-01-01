@@ -27,4 +27,4 @@ do_install:append() {
     chown -R root:root ${D}
 }
 
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True

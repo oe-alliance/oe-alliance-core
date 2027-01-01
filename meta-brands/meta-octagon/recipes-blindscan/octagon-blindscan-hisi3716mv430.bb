@@ -28,10 +28,10 @@ FILES:${PN}  = "${bindir}/octagon-blindscan"
 SRC_URI[md5sum] = "5c05940bc66cc371bdaef515a25fa005"
 SRC_URI[sha256sum] = "4263bd7d0ed3ce0ecb66f3d1db9cb5cdfe40c454ad863adc040bac1ee17af9de"
 
-do_prepare_recipe_sysroot[noexec] = "1"
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
-do_compile[noexec] = "1"
+do_prepare_recipe_sysroot[noexec] = True
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
+do_compile[noexec] = True
 deltask do_populate_sysroot
 
 INSANE_SKIP = "32bit-time"

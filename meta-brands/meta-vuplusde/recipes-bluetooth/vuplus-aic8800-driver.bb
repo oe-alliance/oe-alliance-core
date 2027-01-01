@@ -18,8 +18,8 @@ SRCREV = "${AUTOREV}"
 UNPACKDIR = "${WORKDIR}/u"
 S = "${UNPACKDIR}/s/src/USB/driver_fw/drivers"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 
 # Selects /lib/firmware over the Android path for the firmware lookup.
 EXTRA_OEMAKE = "CONFIG_PLATFORM_UBUNTU=y"

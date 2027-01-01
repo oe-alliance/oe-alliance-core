@@ -12,8 +12,8 @@ S = "${UNPACKDIR}"
 # SoC of the machine for README.txt (machine conf)
 ALLWINNERSD_SOC ??= ""
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 do_deploy() {
     install -d ${DEPLOYDIR}/allwinnersd-boot
     install -m 0644 ${S}/boot.cmd.in ${DEPLOYDIR}/allwinnersd-boot/

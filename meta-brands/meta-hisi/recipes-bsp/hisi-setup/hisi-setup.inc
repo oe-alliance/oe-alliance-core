@@ -5,7 +5,7 @@ No image needs it, build it with: bitbake ${BPN}"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=1ebbd3e34237af26da5dc08a4e440464"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-EXCLUDE_FROM_WORLD = "1"
+EXCLUDE_FROM_WORLD = True
 inherit deploy nopackages python3native
 DEPENDS = "openssl-native"
 
@@ -55,7 +55,7 @@ do_compile() {
     setup_packages
 }
 
-do_install[noexec] = "1"
+do_install[noexec] = True
 
 # The name on the USB stick has to be update.zip, so every package has a directory of its own.
 do_deploy() {

@@ -26,7 +26,7 @@ SRC_URI = "git://github.com/oe-alliance-plugins/DMBluetoothSetup.git;protocol=ht
 
 FILES:${PN} += "/usr/lib/enigma2/python/Plugins/SystemPlugins/BluetoothSetup/"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 INSANE_SKIP:${PN} += "ldflags"
 INSANE_SKIP = "32bit-time"

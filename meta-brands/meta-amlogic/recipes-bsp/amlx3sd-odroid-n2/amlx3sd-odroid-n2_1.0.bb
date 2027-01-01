@@ -13,8 +13,8 @@ SRC_URI = "${AMLOGIC_SOURCE_MIRROR}/odroid-n2-u-boot-coreelec-22.0rc2.bin file:/
 SRC_URI[sha256sum] = "1692e41ba5bda17429b33211a6d74a9eba50b9caee6c5d655a6a6a76f8cbdde8"
 S = "${UNPACKDIR}"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 do_deploy() {
     install -d ${DEPLOYDIR}/amlx3sd-boot-odroid-n2
     install -m 0644 ${UNPACKDIR}/odroid-n2-u-boot-coreelec-22.0rc2.bin ${DEPLOYDIR}/amlx3sd-boot-odroid-n2/u-boot.bin

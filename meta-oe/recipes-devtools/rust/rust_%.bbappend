@@ -26,8 +26,8 @@ RUST_PREBUILT_SYS = "${BUILD_ARCH}-unknown-linux-gnu"
 # do_configure is a python task upstream, so disable rather than override it.
 python () {
     if bb.data.inherits_class('native', d):
-        d.setVarFlag('do_configure', 'noexec', '1')
-        d.setVarFlag('do_rust_setup_snapshot', 'noexec', '1')
+        d.setVarFlag('do_configure', 'noexec', True)
+        d.setVarFlag('do_rust_setup_snapshot', 'noexec', True)
 }
 
 do_install:class-native () {
@@ -73,7 +73,7 @@ EOF
 # Stripping them again uses the host binutils, and an older strip has been seen
 # to produce a rustc that segfaults. Target builds use the cross strip and are
 # not affected.
-INHIBIT_SYSROOT_STRIP:class-native = "1"
+INHIBIT_SYSROOT_STRIP:class-native = True
 
 do_install[depends] += "patchelf-native:do_populate_sysroot"
 do_install[vardepsexclude] += "UNINATIVE_LOADER"

@@ -75,3 +75,4 @@ rm -rf ${libdir}/enigma2/python/Plugins/Extensions/EnigmaLight
 rm -rf /home/elight-addons
 exit 0
 }
+

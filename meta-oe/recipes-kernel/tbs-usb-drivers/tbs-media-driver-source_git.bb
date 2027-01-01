@@ -35,9 +35,9 @@ SRCREV = "2ce787de9f6e81b4294692a45de15596ae2e1322"
 PV = "1.0+git"
 
 ALLOW_EMPTY:${PN} = "1"
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
-do_install[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
+do_install[noexec] = True
 
 SYSROOT_PREPROCESS_FUNCS += "tbs_stage_driver_sources"
 

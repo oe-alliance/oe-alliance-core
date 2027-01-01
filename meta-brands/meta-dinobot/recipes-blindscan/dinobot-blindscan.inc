@@ -20,10 +20,10 @@ do_package_qa() {
 
 FILES:${PN}  = "${bindir}/dinobot-blindscan"
 
-do_prepare_recipe_sysroot[noexec] = "1"
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
-do_compile[noexec] = "1"
+do_prepare_recipe_sysroot[noexec] = True
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
+do_compile[noexec] = True
 deltask do_populate_sysroot
 
 INSANE_SKIP = "32bit-time"

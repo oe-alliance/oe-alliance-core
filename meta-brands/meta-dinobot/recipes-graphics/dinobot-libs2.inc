@@ -70,8 +70,8 @@ do_install() {
 	ln -sf libchipid.so.0.0.0 libchipid.so 
 }
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 
 do_package_qa() {
 }

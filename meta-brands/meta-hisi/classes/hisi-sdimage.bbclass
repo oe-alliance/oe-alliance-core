@@ -25,7 +25,7 @@ do_hisi_sdimage[depends] += "util-linux-native:do_populate_sysroot mtools-native
 do_hisi_sdimage[depends] += "${@'%s:do_deploy' % d.getVar('HISI_BOOTIMAGE') if d.getVar('HISI_BOOTIMAGE') else ''}"
 do_hisi_sdimage[cleandirs] = "${WORKDIR}/hisi-sdimage"
 do_hisi_sdimage[dirs] = "${WORKDIR}/hisi-sdimage"
-do_hisi_sdimage[fakeroot] = "1"
+do_hisi_sdimage[fakeroot] = True
 do_hisi_sdimage[umask] = "022"
 PSEUDO_INCLUDE_PATHS .= ",${WORKDIR}/hisi-sdimage/slots"
 

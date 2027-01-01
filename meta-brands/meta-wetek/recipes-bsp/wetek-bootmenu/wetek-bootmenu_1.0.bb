@@ -27,7 +27,7 @@ B = "${WORKDIR}/build"
 # (0x20000000 and up, make-bootscript.py)
 WETEK_BOOTMENU_ADDR = "0x03000000"
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile() {
     python3 ${S}/dream/mkfont.py ${S}/dream/fonts/Roboto-Regular.ttf ${B}/wetek-fonts.h \
@@ -43,7 +43,7 @@ do_compile() {
     test $(stat -c %s ${B}/bootmenu.bin) -lt 1048576
 }
 
-do_install[noexec] = "1"
+do_install[noexec] = True
 
 do_deploy() {
     install -D -m 0644 ${B}/bootmenu.bin ${DEPLOYDIR}/wetek-boot/bootmenu.bin

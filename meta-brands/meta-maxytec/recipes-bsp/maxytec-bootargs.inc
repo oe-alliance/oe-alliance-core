@@ -12,7 +12,7 @@ SRC_URI = "https://source.mynonpublic.com/maxytec/${MACHINE}-bootargs-${SRCDATE}
 S = "${UNPACKDIR}"
 
 ALLOW_EMPTY:${PN} = "1"
-do_configure[nostamp] = "1"
+do_configure[nostamp] = True
 
 do_install() {
     install -d ${D}/usr/share

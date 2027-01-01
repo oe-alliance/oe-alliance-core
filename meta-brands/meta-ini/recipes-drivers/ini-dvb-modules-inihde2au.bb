@@ -16,8 +16,8 @@ SRC_URI = "https://source.mynonpublic.com/ini/ini-442dt-drivers-${KV}-${SRCDATE}
 
 S = "${UNPACKDIR}"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 
 do_compile() {
 }

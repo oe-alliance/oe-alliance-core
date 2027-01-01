@@ -25,4 +25,4 @@ do_install() {
     mv ${D}/usr/share/enigma2/GigabluePax ${D}/usr/share/enigma2/GigabluePaxV2
 }
 
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True

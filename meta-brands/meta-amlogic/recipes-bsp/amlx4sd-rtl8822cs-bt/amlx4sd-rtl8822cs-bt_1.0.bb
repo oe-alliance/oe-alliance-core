@@ -44,7 +44,7 @@ amlx4sd_rtl8822cs_bt_unpack_firmware() {
     rm ${UNPACKDIR}/linux-firmware-${LINUX_FIRMWARE_PV}.tar.xz
 }
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile() {
     ${CC} ${CFLAGS} ${LDFLAGS} -o ${B}/rtk_hciattach ${S}/git/uart/rtk_hciattach/*.c

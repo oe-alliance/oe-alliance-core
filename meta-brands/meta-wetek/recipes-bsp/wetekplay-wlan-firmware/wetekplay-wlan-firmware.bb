@@ -6,7 +6,7 @@ LibreELEC 9.0."
 require conf/license/license-close.inc
 COMPATIBLE_MACHINE = "^wetek-linux310$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-INHIBIT_DEFAULT_DEPS = "1"
+INHIBIT_DEFAULT_DEPS = True
 PR = "r1"
 
 FW_REV = "b74369c"
@@ -15,8 +15,8 @@ SRC_URI[sha256sum] = "a5c3e42c213e9cf9e0ee691b7e5af6484a6913446b41120bea4f71ee9e
 PV = "0+git-${FW_REV}"
 S = "${UNPACKDIR}/wlan-firmware-aml-${FW_REV}"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install:wetek-meson8() {
     fw=${D}${nonarch_base_libdir}/firmware/brcm

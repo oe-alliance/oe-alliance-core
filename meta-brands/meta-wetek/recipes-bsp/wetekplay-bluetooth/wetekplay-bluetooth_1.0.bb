@@ -17,8 +17,8 @@ inherit update-rc.d
 INITSCRIPT_NAME = "wetekplay-bluetooth"
 INITSCRIPT_PARAMS = "start 19 2 3 4 5 . stop 21 0 1 6 ."
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -D -m 0755 ${S}/wetekplay-bluetooth.init ${D}${sysconfdir}/init.d/wetekplay-bluetooth

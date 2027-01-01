@@ -20,4 +20,4 @@ do_install() {
     cp -r --no-preserve=ownership ${S}/usr/lib/* ${D}${libdir}/
 }
 
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True

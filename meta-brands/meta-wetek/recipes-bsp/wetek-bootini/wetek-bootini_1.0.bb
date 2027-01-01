@@ -11,8 +11,8 @@ DEPENDS += "python3-pillow-native"
 SRC_URI = "file://boot.cmd.in file://boot-emmc.cmd.in file://make-bootscript.py file://make-shortscript.py file://settings.txt file://make-splash.py"
 S = "${UNPACKDIR}"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 # splash.bmp from the splash artwork of the distribution's bootlogo recipe
 # (openatv-bootlogo deploys splash576.bmp when BOOTLOGO_FILENAME is unset)

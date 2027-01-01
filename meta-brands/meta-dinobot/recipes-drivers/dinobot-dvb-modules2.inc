@@ -18,8 +18,8 @@ INITSCRIPT_PARAMS = "start 05 S ."
 
 inherit update-rc.d hisi-hifb-wqhd
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 
 FILES:${PN} += "${nonarch_base_libdir}/modules/${KV}/extra"
 FILES:${PN} += "/usr/bin/komession"

@@ -14,7 +14,7 @@ COMPATIBLE_MACHINE = "^allwinnerh6$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 # A firmware for another CPU (or1k): no target toolchain or C library. Kconfig needs flex
 # and bison on the build host.
-INHIBIT_DEFAULT_DEPS = "1"
+INHIBIT_DEFAULT_DEPS = True
 DEPENDS = "bison-native flex-native"
 
 # Release 0.6 (as LibreELEC) and "Makefile: Disable stack protector", which compilers that
@@ -40,16 +40,16 @@ inherit deploy
 CRUST_PROFILES ??= "infinity-dark"
 
 # crust sets its own flags; the build host compiles Kconfig.
-CFLAGS[unexport] = "1"
-CPPFLAGS[unexport] = "1"
-LDFLAGS[unexport] = "1"
-AS[unexport] = "1"
-LD[unexport] = "1"
+CFLAGS[unexport] = True
+CPPFLAGS[unexport] = True
+LDFLAGS[unexport] = True
+AS[unexport] = True
+LD[unexport] = True
 OR1K_PREFIX = "${UNPACKDIR}/or1k/${OR1K_TOOLCHAIN}/bin/or1k-buildroot-linux-musl-"
 EXTRA_OEMAKE = 'CROSS_COMPILE=${OR1K_PREFIX} BUILDCC="${BUILD_CC}" BUILDAR="${BUILD_AR}" \
     LEX=flex YACC=bison V=1'
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 do_compile[cleandirs] = "${B}"
 
 # Kconfig keeps .config in the folder make runs in: one copy of the source per profile.

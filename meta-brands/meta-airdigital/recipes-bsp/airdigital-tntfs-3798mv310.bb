@@ -15,7 +15,7 @@ SRC_URI = "https://source.mynonpublic.com/tntfs/${HICHIPSET}-tntfs-${KV}-${SRCDA
 
 S = "${UNPACKDIR}"
 
-INHIBIT_PACKAGE_STRIP = "1"
+INHIBIT_PACKAGE_STRIP = True
 
 do_compile() {
 }

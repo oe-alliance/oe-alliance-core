@@ -14,7 +14,7 @@ PR = "r3"
 PACKAGES = "enigma2-skindefault"
 PROVIDES = "enigma2-skindefault"
 
-do_populate_sysroot[noexec] = "1"
+do_populate_sysroot[noexec] = True
 
 SRC_URI = "git://github.com/oe-alliance/oe-alliance-e2-skindefault.git;protocol=https;branch=master"
 SRC_URI:openatv = "git://github.com/openatv/oe-alliance-e2-skindefault.git;protocol=https;branch=master"

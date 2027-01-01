@@ -16,7 +16,7 @@ SRC_URI = "git://github.com/oe-alliance-drivers/bcmdhd.git;protocol=https;branch
 S = "${UNPACKDIR}/s"
 
 # The clean target of this Makefile points at the kernel tree of its origin.
-CLEANBROKEN = "1"
+CLEANBROKEN = True
 
 COMPATIBLE_MACHINE = "^(vuduo4k|vuduo4kse|vuultimo4k)$"
 

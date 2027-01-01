@@ -10,8 +10,8 @@ inherit deploy nopackages
 SRC_URI = "file://aml_autoscript.cmd.in file://README.txt"
 S = "${UNPACKDIR}"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 do_deploy() {
     install -d ${DEPLOYDIR}/amlx3sd-boot
     install -m 0644 ${S}/aml_autoscript.cmd.in ${S}/README.txt ${DEPLOYDIR}/amlx3sd-boot/

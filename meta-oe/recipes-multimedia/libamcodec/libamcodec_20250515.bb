@@ -12,8 +12,8 @@ S = "${UNPACKDIR}/libamcodec-aarch64-${LIBAMCODEC_REV}"
 PACKAGE_ARCH = "${TUNE_PKGARCH}"
 COMPATIBLE_MACHINE = "^(dreamone|dreamtwo|gtmedia-combo)$"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -d ${D}${includedir}/amcodec
@@ -28,6 +28,6 @@ FILES:${PN} = "${libdir}/libamcodec.so*"
 FILES:${PN}-dev = "${includedir}/amcodec"
 FILES_SOLIBSDEV = ""
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 INSANE_SKIP:${PN} += "already-stripped dev-so"

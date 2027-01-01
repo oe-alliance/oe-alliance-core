@@ -23,4 +23,4 @@ do_install() {
     cp --no-preserve=ownership --recursive ${S}/piconlcd ${D}/
 }
 
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True

@@ -16,7 +16,7 @@ S = "${UNPACKDIR}"
 
 inherit module
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 # This package is pulled in only by BCM STB player builds. Runtime symbol

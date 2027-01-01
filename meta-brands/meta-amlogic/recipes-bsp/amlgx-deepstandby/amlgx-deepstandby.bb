@@ -6,7 +6,7 @@ PR = "r1"
 
 COMPATIBLE_MACHINE = "^amlgx$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-INHIBIT_DEFAULT_DEPS = "1"
+INHIBIT_DEFAULT_DEPS = True
 
 SRC_URI = "file://enigma2-deepstandby"
 S = "${UNPACKDIR}"

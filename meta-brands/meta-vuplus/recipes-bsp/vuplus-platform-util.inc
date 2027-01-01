@@ -39,6 +39,6 @@ INITSCRIPT_NAME = "vuplus-platform-util"
 PLATFORM_EARLY_INIT = "${VUPLUS_EARLY_INIT}"
 require recipes-bsp/platform-startup/platform-startup.inc
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 INSANE_SKIP:${PN} += "already-stripped"

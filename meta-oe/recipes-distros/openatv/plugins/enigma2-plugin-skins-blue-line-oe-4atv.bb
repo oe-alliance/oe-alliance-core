@@ -72,5 +72,5 @@ echo "                                                           "
 exit 0
 }
 
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True
 

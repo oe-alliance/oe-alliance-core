@@ -22,8 +22,8 @@ do_install() {
     cp -r --no-preserve=ownership ${S}/usr/* ${D}/usr
 }
 
-do_populate_sysroot[noexec] = "1"
-do_package_qa[noexec] = "1"
+do_populate_sysroot[noexec] = True
+do_package_qa[noexec] = True
 
 pkg_postinst:${PN} () {
 #!/bin/sh

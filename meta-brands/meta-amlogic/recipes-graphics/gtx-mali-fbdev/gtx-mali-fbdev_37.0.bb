@@ -11,8 +11,8 @@ GPU_REV = "8bfb8ebe38f615907852ada7ff375a04f53f3e81"
 SRC_URI = "${AMLOGIC_SOURCE_MIRROR}/opengl-meson-${GPU_REV}.tar.gz"
 SRC_URI[sha256sum] = "9468dad254ef7b2486f738f594c5a78fbb1926a6661923ae10054d9960978ec7"
 S = "${UNPACKDIR}/opengl-meson-${GPU_REV}"
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -d ${D}${includedir} ${D}${libdir}/pkgconfig

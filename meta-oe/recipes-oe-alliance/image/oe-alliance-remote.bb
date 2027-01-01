@@ -12,7 +12,7 @@ PKGV = "${IMAGE_VERSION}+git${GITPKGV}"
 # r4: universal images choose the pictures of the box at every start
 PR = "r4-${MACHINEBUILD}"
 
-do_configure[nostamp] = "1"
+do_configure[nostamp] = True
 
 SRC_URI = "git://github.com/oe-alliance/remotes.git;protocol=https;branch=master \
     file://box-pictures \

@@ -12,9 +12,9 @@ SRC_URI[sha256sum] = "dc990f0a89e671f03edd2979e0254a816b51bcaff92f4e7ba303360c3d
 PV = "1.0+${SRCDATE}"
 PR = "r0"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
-do_package_qa[noexec] = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
+do_package_qa[noexec] = True
 
 INSANE_SKIP:${PN} += "already-stripped"
 SOLIBS = ".so"

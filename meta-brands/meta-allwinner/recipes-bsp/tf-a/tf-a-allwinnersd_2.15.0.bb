@@ -52,15 +52,15 @@ TFA_PLATFORMS:allwinnera523 = "sun55i_a523"
 
 # A standalone firmware: TF-A sets its own flags. The linker comes from the C compiler,
 # objcopy and objdump would otherwise be the host's.
-CFLAGS[unexport] = "1"
-CPPFLAGS[unexport] = "1"
-LDFLAGS[unexport] = "1"
-AS[unexport] = "1"
-LD[unexport] = "1"
+CFLAGS[unexport] = True
+CPPFLAGS[unexport] = True
+LDFLAGS[unexport] = True
+AS[unexport] = True
+LD[unexport] = True
 EXTRA_OEMAKE = "CROSS_COMPILE=${TARGET_PREFIX} OC=${TARGET_PREFIX}objcopy OD=${TARGET_PREFIX}objdump \
     DEBUG=0 V=1 BUILD_BASE=${B}"
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 do_compile[cleandirs] = "${B}"
 
 do_compile() {

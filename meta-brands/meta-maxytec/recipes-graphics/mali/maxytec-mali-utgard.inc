@@ -41,8 +41,8 @@ do_install:append() {
 FILES:${PN} = "${libdir} /etc/udev/rules.d/50-mali.rules"
 FILES:${PN}-dev = "${includedir}/*"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 INSANE_SKIP:${PN} += "already-stripped dev-so ldflags"
 INSANE_SKIP = "32bit-time"
 

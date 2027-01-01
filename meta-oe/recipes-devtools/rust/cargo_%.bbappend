@@ -5,9 +5,9 @@ RUST_PREBUILT_SYS = "${BUILD_ARCH}-unknown-linux-gnu"
 
 python () {
     if bb.data.inherits_class('native', d):
-        d.setVarFlag('do_configure', 'noexec', '1')
-        d.setVarFlag('do_compile', 'noexec', '1')
-        d.setVarFlag('do_cargo_setup_snapshot', 'noexec', '1')
+        d.setVarFlag('do_configure', 'noexec', True)
+        d.setVarFlag('do_compile', 'noexec', True)
+        d.setVarFlag('do_cargo_setup_snapshot', 'noexec', True)
 }
 
 do_install:class-native () {
@@ -27,5 +27,5 @@ do_install:class-native () {
 do_install[depends] += "patchelf-native:do_populate_sysroot"
 do_install[vardepsexclude] += "UNINATIVE_LOADER"
 
-INHIBIT_SYSROOT_STRIP:class-native = "1"
+INHIBIT_SYSROOT_STRIP:class-native = True
 INSANE_SKIP:${PN}:class-native = "already-stripped"

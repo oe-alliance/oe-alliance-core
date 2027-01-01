@@ -21,8 +21,8 @@ WETEK_BRCM_FILES:wetekplay2 = "brcmfmac4330-sdio.wetek,play2.bin brcmfmac4330-sd
 WETEK_BRCM_FILES:wetekhub = "brcmfmac4339-sdio.wetek,hub.bin brcmfmac4339-sdio.wetek,hub.txt BCM4335C0.hcd \
     brcmfmac43455-sdio.wetek,hub.bin brcmfmac43455-sdio.wetek,hub.txt BCM4345C0.hcd"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -d ${D}${nonarch_base_libdir}/firmware/brcm

@@ -17,15 +17,15 @@ SRC_URI = "https://source.mynonpublic.com/dags/bcmlinuxdvb_7252S-200mm-${KV}-${S
 
 S = "${UNPACKDIR}"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 
 inherit module
 
 do_compile() {
 }
 
-do_populate_sysroot[noexec] = "1"
+do_populate_sysroot[noexec] = True
 
 do_install() {
     install -d ${D}/lib/modules/${KV}/extra

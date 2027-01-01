@@ -18,7 +18,7 @@ SRC_URI = "https://source.mynonpublic.com/dreambox/${BPN}_${PV}_${PACKAGE_ARCH}.
 
 S = "${UNPACKDIR}/${PN}_${PV}_${PACKAGE_ARCH}"
 INITSCRIPT_NAME = "${PN}"
-INHIBIT_PACKAGE_STRIP = "1"
+INHIBIT_PACKAGE_STRIP = True
 INITSCRIPT_PARAMS = "start 60 S ."
 
 INSANE_SKIP:${PN} += "file-rdeps"

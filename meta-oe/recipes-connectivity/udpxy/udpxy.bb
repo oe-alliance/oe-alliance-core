@@ -21,7 +21,7 @@ S = "${UNPACKDIR}/udpxy-1+git/chipmunk"
 
 FILES:${PN} = "${bindir}/* /etc/init.d/udpxy.sh"
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile() {
     oe_runmake -f Makefile udpxy

@@ -17,7 +17,7 @@ SRC_URI = "https://source.mynonpublic.com/xtrend/${MACHINE_DRIVER}-drivers-${KV}
 
 S = "${UNPACKDIR}"
 
-INHIBIT_PACKAGE_STRIP = "1"
+INHIBIT_PACKAGE_STRIP = True
 
 do_compile() {
 }

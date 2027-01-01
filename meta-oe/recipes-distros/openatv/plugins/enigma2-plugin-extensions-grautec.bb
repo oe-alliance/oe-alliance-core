@@ -12,7 +12,7 @@ PV = "1.0+git"
 PKGV = "1.0+git${GITPKGV}"
 PR = "r0"
 
-INHIBIT_PACKAGE_STRIP = "1"
+INHIBIT_PACKAGE_STRIP = True
 
 SRC_URI = "git://github.com/openatv/grautec.git;protocol=https;branch=master"
 

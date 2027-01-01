@@ -27,5 +27,5 @@ do_install:append() {
     find ${D}${PLUGINPATH} -name "*.py" -delete
 }
 
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True
 deltask do_populate_sysroot

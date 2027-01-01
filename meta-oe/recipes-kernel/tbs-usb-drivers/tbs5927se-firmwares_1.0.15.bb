@@ -4,8 +4,8 @@ require tbs5927se-vendor.inc
 
 inherit allarch
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 PACKAGES = "${PN} firmware-dvb-usb-tbs5927se firmware-dvb-demod-avl62x1"
 ALLOW_EMPTY:${PN} = "1"

@@ -20,10 +20,10 @@ do_install() {
 SRC_URI[md5sum] = "0ff7ec890b2397fc7ae333de0d33e81b"
 SRC_URI[sha256sum] = "e6dc2af7fd4c07fd7a6e0aa1730fd20e21793c1f6f4dd6554f75eda5436ac850"
 
-do_prepare_recipe_sysroot[noexec] = "1"
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
-do_compile[noexec] = "1"
+do_prepare_recipe_sysroot[noexec] = True
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
+do_compile[noexec] = True
 deltask do_populate_sysroot
 
 INSANE_SKIP = "32bit-time ldflags"

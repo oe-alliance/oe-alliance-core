@@ -73,6 +73,6 @@ do_deploy() {
     fi
 }
 
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True
 
 addtask deploy before do_package after do_install

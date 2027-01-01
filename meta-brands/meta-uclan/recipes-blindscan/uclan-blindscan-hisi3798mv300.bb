@@ -28,10 +28,10 @@ FILES:${PN}  = "${bindir}/uclan-blindscan"
 SRC_URI[md5sum] = "f02887e83991ea61ca63e4eb6ae1787a"
 SRC_URI[sha256sum] = "c628e088e0547d8b81b39347df3c5b3347110aaba69242fb444b79e12953f7c8"
 
-do_prepare_recipe_sysroot[noexec] = "1"
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
-do_compile[noexec] = "1"
+do_prepare_recipe_sysroot[noexec] = True
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
+do_compile[noexec] = True
 deltask do_populate_sysroot
 
 INSANE_SKIP = "32bit-time"

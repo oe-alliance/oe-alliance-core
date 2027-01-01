@@ -26,8 +26,8 @@ amlx3sd_bluetooth_unpack_firmware() {
     rm ${UNPACKDIR}/linux-firmware-${LINUX_FIRMWARE_PV}.tar.xz
 }
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -Dm0644 ${S}/mediatek/mt7668pr2h.bin ${D}${nonarch_base_libdir}/firmware/mediatek/mt7668pr2h.bin

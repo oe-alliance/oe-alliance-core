@@ -21,7 +21,7 @@ INITSCRIPT_NAME = "flash-apploader"
 INITSCRIPT_PARAMS = "start 90 S ."
 
 ALLOW_EMPTY:${PN} = "1"
-do_configure[nostamp] = "1"
+do_configure[nostamp] = True
 
 do_install() {
     install -d ${D}/usr/share

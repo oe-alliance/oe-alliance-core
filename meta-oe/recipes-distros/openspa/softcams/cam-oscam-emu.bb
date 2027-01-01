@@ -94,8 +94,8 @@ rm -rf /usr/script/Oscam-emu_cam.sh > /dev/null 2>&1
 exit 0
 }
 
-do_prepare_recipe_sysroot[noexec] = "1"
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+do_prepare_recipe_sysroot[noexec] = True
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 deltask do_populate_sysroot
 deltask do_package_qa

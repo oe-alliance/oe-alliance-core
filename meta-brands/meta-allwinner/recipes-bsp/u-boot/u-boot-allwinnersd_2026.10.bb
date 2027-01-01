@@ -68,7 +68,7 @@ EXTRA_OEMAKE += 'CC="${TARGET_PREFIX}gcc ${TOOLCHAIN_OPTIONS} ${DEBUG_PREFIX_MAP
 EXTRA_OEMAKE += 'HOSTCC="${BUILD_CC} ${BUILD_CFLAGS} ${BUILD_LDFLAGS}"'
 EXTRA_OEMAKE += 'STAGING_INCDIR=${STAGING_INCDIR_NATIVE} STAGING_LIBDIR=${STAGING_LIBDIR_NATIVE}'
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 do_compile[cleandirs] = "${B}"
 
 do_compile() {
@@ -98,7 +98,7 @@ do_compile() {
     done
 }
 
-do_install[noexec] = "1"
+do_install[noexec] = True
 ALLOW_EMPTY:${PN} = "1"
 
 do_deploy() {

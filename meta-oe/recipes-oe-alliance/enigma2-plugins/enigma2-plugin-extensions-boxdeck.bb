@@ -38,8 +38,8 @@ RRECOMMENDS:${PN} = "aio-grab openssl-bin python3-cryptography python3-pyopenssl
 
 PLUGINDIR = "${libdir}/enigma2/python/Plugins/Extensions/BoxDeck"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 # Without python3-compileall.inc on purpose: the .py files must be in the package. BoxDeck runs some
 # of them by their path, and copies itself into other images, whose Python may be another version.

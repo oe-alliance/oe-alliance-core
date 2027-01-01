@@ -20,7 +20,7 @@ FILES:${PN} = "/usr/share/enigma2"
 
 PACKAGES = "${PN}"
 
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True
 deltask do_populate_sysroot
 
 do_install() {

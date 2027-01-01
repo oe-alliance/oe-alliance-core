@@ -10,8 +10,8 @@ SRC_URI = "https://source.mynonpublic.com/tripledot/${MACHINE}-drivers-${KV}-${S
 
 S = "${UNPACKDIR}"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 
 do_compile() {
 }

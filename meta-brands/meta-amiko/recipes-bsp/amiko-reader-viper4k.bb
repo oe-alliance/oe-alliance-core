@@ -41,8 +41,8 @@ PY
 do_package_qa() {
 }
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 FILES:${PN}  = "${bindir}/libreader"
 
 SRC_URI[md5sum] = "525a1bb7a04808573df1cd7b76ee50da"

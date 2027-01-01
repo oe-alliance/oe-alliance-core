@@ -25,7 +25,7 @@ OFGWRITE_SLOTS_PARTITION ?= ""
 EXTRA_OEMAKE:append = "${@' SLOTS_PARTITION=' + d.getVar('OFGWRITE_SLOTS_PARTITION') if d.getVar('OFGWRITE_SLOTS_PARTITION') else ''}"
 PACKAGE_ARCH = "${@d.getVar('MACHINE_ARCH') if d.getVar('OFGWRITE_SLOTS_PARTITION') else d.getVar('TUNE_PKGARCH')}"
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_install() {
     install -d ${D}/usr/bin

@@ -10,4 +10,4 @@ IMAGE_INSTALL = "\
 
 IMAGE_FEATURES += "package-management allow-empty-password empty-root-password allow-root-login"
 
-INHIBIT_DEFAULT_DEPS = "1"
+INHIBIT_DEFAULT_DEPS = True

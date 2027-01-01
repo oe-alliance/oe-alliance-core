@@ -29,10 +29,10 @@ do_install() {
 SRC_URI[md5sum] = "b043f80fa8434fb3eed5f974230684cf"
 SRC_URI[sha256sum] = "deb0d60c00ace9f05a911ce14e9ad3ba525fa6eb0770dc203c648056fbfee432"
 
-do_prepare_recipe_sysroot[noexec] = "1"
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
-do_compile[noexec] = "1"
+do_prepare_recipe_sysroot[noexec] = True
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
+do_compile[noexec] = True
 deltask do_populate_sysroot
 INSANE_SKIP:edision-blindscan-dvbs-utils-osmio4k = "file-rdeps already-stripped"
 INSANE_SKIP:edision-blindscan-dvbc-utils-osmio4k = "file-rdeps already-stripped"

@@ -34,6 +34,6 @@ rm -r ${libdir}/enigma2/python/Plugins/Extensions/dFlash > /dev/null 2>&1
 exit 0
 }
 
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True
 INSANE_SKIP:${PN} += "already-stripped"
 

@@ -26,8 +26,8 @@ SRC_URI[lib.sha256sum] = "${LIB_SHA256}"
 SRC_URI[headers.sha256sum] = "9468dad254ef7b2486f738f594c5a78fbb1926a6661923ae10054d9960978ec7"
 S = "${UNPACKDIR}"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -d ${D}${includedir} ${D}${libdir}/pkgconfig ${D}${sysconfdir}/udev/rules.d
@@ -56,6 +56,6 @@ do_install() {
 FILES:${PN} = "${libdir}/*.so ${libdir}/*.so.* ${sysconfdir}/udev"
 FILES:${PN}-dev = "${includedir} ${libdir}/pkgconfig"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 INSANE_SKIP:${PN} += "already-stripped dev-so ldflags 32bit-time textrel"

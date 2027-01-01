@@ -30,7 +30,7 @@ MALI_NAME:hisi3798mv200 = "Mali-450"
 MALI_GLES2:hisi3798mv200 = "2.0"
 MALI_HEADERS:hisi3798mv200 = "EGL GLES GLES2 KHR"
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 # libEGL.so.1: a window for programs that ask for the native window 0, see hisi-egl.c
 do_compile() {
@@ -80,7 +80,7 @@ FILES:${PN}-dev = "${includedir} ${libdir}/pkgconfig"
 
 # prebuilt, needs no newer C library than 2.7
 EXCLUDE_FROM_SHLIBS = "1"
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
-INHIBIT_SYSROOT_STRIP = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
+INHIBIT_SYSROOT_STRIP = True
 INSANE_SKIP:${PN} += "already-stripped dev-so ldflags file-rdeps textrel 32bit-time"

@@ -49,4 +49,4 @@ python populate_packages:prepend () {
     d.setVar('PACKAGES', ' '.join(newlist))
 }
 
-do_populate_sysroot[noexec] = "1"
+do_populate_sysroot[noexec] = True

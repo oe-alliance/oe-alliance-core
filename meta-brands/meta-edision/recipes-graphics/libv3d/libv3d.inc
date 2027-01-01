@@ -20,13 +20,13 @@ FILES_SOLIBSDEV = ""
 FILES:${PN} += "${libdir}/lib*${SOLIBSDEV}"
 INSANE_SKIP:${PN} += "already-stripped dev-so ldflags"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_SYSROOT_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT  = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_SYSROOT_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT  = True
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
-do_compile[noexec] = "1"
+do_compile[noexec] = True
 
 INSANE_SKIP:${PN} += "file-rdeps"
 

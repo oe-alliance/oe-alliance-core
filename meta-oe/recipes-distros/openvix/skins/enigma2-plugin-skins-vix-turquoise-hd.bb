@@ -31,4 +31,4 @@ do_install() {
 	cp -r --no-preserve=ownership ${S}/usr/lib/enigma2/python/Components/* ${D}${libdir}/enigma2/python/Components
 }
 
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True

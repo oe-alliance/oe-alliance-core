@@ -123,7 +123,7 @@ fakeroot do_initramfs() {
 }
 addtask initramfs after do_compile before do_deploy
 
-do_install[noexec] = "1"
+do_install[noexec] = True
 do_deploy() {
     install -m 0644 ${WORKDIR}/initramfs.cpio.xz ${DEPLOYDIR}/hisi-initramfs-${MACHINE}.cpio.xz
 }

@@ -28,4 +28,4 @@ python populate_packages:prepend () {
     do_split_packages(d, enigma2_skinpartsdir, '(.*?)/.*', 'enigma2-plugin-skincomponents-%s', 'Enigma2 Skinpart: %s', recursive=True, match_path=True, prepend=True, extra_depends='')
 }
 
-do_populate_sysroot[noexec] = "1"
+do_populate_sysroot[noexec] = True

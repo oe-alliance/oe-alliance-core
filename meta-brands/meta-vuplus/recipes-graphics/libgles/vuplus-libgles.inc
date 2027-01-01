@@ -17,8 +17,8 @@ SRC_URI = "https://source.mynonpublic.com/vuplus/release/libgles/libgles-${MACHI
 S = "${UNPACKDIR}/libgles-${MACHINEBUILD}"
 
 INSANE_SKIP:${PN} += "already-stripped dev-so ldflags"
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 PRIVATE_LIBS:${PN} = "libEGL.so \
 libGLESv2.so"
 

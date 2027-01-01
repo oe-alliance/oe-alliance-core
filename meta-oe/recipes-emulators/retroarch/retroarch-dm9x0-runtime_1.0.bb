@@ -14,8 +14,8 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 COMPATIBLE_MACHINE = "${@bb.utils.contains('MACHINE_FEATURES', 'retrogaming-dream-vc5', '.*', '^$', d)}"
 RDEPENDS:${PN} = "libvc5dream"
 PRIVATE_LIBS:${PN} = "libvc5dream.so.1"
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 INSANE_SKIP:${PN} += "already-stripped ldflags"
 
 do_install() {

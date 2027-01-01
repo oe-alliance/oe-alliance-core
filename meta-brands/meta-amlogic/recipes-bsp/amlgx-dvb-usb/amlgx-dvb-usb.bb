@@ -6,7 +6,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda
 COMPATIBLE_MACHINE = "^amlgx$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
-INHIBIT_DEFAULT_DEPS = "1"
+INHIBIT_DEFAULT_DEPS = True
 PV = "1.0"
 PR = "r1"
 
@@ -15,8 +15,8 @@ M88DS3103_FIRMWARE_REV = "90261ae2934329f6ca84dd6c72d10d0777bf4b0e"
 SRC_URI = "https://raw.githubusercontent.com/LibreELEC/dvb-firmware/${M88DS3103_FIRMWARE_REV}/firmware/dvb-demod-m88ds3103.fw;name=ds3103;downloadfilename=dvb-demod-m88ds3103-3.B.fw"
 SRC_URI[ds3103.sha256sum] = "4767ab80ceba4a66315cbec2a07ae1f7ebbd19c5758fd098b932e02c9108eff9"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     # The mainline m88ds3103 asks for dvb-demod-m88ds3103.fw (DS3103) or

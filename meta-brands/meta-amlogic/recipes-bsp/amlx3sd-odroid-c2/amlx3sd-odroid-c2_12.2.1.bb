@@ -15,8 +15,8 @@ SRC_URI = "${AMLOGIC_SOURCE_MIRROR}/odroid-c2-bootloader-libreelec-${PV}.bin;nam
 SRC_URI[firmware.sha256sum] = "c5f3033f124803fce39f38dcda8b0d7ea2269adeaf64a84f96693e58d7e59e33"
 S = "${UNPACKDIR}"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 # bootcode.bin: into the first sector, in front of the partition table. u-boot.bin: from sector 1 on.
 do_deploy() {
     install -d ${DEPLOYDIR}/amlx3sd-boot-odroid-c2

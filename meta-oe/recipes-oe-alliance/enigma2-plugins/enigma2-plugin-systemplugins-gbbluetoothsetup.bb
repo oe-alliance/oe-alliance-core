@@ -21,7 +21,7 @@ inherit setuptools3-openplugins
 
 SRC_URI = "git://github.com/oe-alliance-plugins/GigaBlueBluetoothSetup.git;protocol=https;branch=main"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 INSANE_SKIP:${PN} += "ldflags"
 INSANE_SKIP = "32bit-time"

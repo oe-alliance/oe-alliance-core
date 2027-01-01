@@ -7,7 +7,7 @@ NO_GENERIC_LICENSE[Amlogic] = "LICENSE"
 # A copy of wetek-vdec-firmware (meta-wetek): keep both in step.
 COMPATIBLE_MACHINE = "^amlgx$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-INHIBIT_DEFAULT_DEPS = "1"
+INHIBIT_DEFAULT_DEPS = True
 PR = "r1"
 
 # The amrisc branch carries the same blobs as the commit LibreELEC packages
@@ -20,7 +20,7 @@ S = "${UNPACKDIR}/${BP}"
 
 inherit python3native
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 # AVS+ (aec_enable) needs the software AEC path, which on GX only the
 # single-instance AVS firmware supports; it is shipped inside the package only.

@@ -28,7 +28,7 @@ S = "${UNPACKDIR}/media_build-bst-14"
 
 EXTRA_OEMAKE = "KDIR=${STAGING_KERNEL_DIR} SRCDIR=${STAGING_KERNEL_DIR} OUTDIR=${STAGING_KERNEL_BUILDDIR}"
 
-do_populate_sysroot[noexec] = "1"
+do_populate_sysroot[noexec] = True
 
 do_configure:prepend:mipsel() {
     CUR=`pwd`

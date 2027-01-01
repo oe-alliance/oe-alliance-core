@@ -16,8 +16,8 @@ GSTVER = "1.4.5"
 
 S = "${UNPACKDIR}/opera-hbbtv"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 PRIVATE_LIBS:${PN} = "libopera_hbbtv.so \
 libdsmcc.so \
 libdirect-1.4.so.6 \

@@ -48,4 +48,4 @@ do_install() {
 
 FILES:${PN} = "${LOCALEDIR} ${LOCALEDIR2} ${sysconfdir}/profile.d"
 
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True

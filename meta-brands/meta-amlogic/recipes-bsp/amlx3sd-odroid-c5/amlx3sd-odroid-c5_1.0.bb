@@ -13,8 +13,8 @@ SRC_URI = "${AMLOGIC_SOURCE_MIRROR}/odroid-c5-boot-coreelec-22.0rc2.tar.gz;name=
 SRC_URI[firmware.sha256sum] = "cfc22227030372bc570ad789527c6702723ccfa6be8ccaa867731356b0447926"
 S = "${UNPACKDIR}/odroid-c5-boot-coreelec-22.0rc2"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 # bootcode.bin: into the first sector, in front of the partition table. u-boot.bin: from sector 1 on,
 # 3.2 MiB, so the first partition starts at 8 MiB (first-mib). card/: files for the first partition.
 do_deploy() {

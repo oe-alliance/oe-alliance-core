@@ -15,7 +15,7 @@ SRC_URI = "gitsm://github.com/openatv/autorestore.git;protocol=https;branch=mast
 
 RDEPENDS:${PN} += "bash"
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile() {
 	oe_runmake fbprogress

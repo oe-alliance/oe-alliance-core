@@ -27,9 +27,9 @@ do_install() {
 	sed -i -e 's/^Requires:.*/Requires: libgles nxpl/' ${D}${libdir}/pkgconfig/libvupl.pc
 }
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_SYSROOT_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_SYSROOT_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 
 SOLIBS = ".so"
 FILES_SOLIBSDEV = ""

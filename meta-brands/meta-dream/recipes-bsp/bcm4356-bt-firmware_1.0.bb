@@ -8,8 +8,8 @@ COMPATIBLE_MACHINE = "^(dreamone|dreamtwo)$"
 SRCREV = "c44d5848cff873686968151a6b83156282f6a864"
 SRC_URI = "git://github.com/LibreELEC/brcmfmac_sdio-firmware.git;protocol=https;branch=master"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
 	install -d ${D}${nonarch_base_libdir}/firmware/brcm ${D}${sysconfdir}/firmware

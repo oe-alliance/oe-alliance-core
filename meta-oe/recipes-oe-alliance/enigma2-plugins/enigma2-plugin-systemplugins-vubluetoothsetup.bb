@@ -55,7 +55,7 @@ do_install:append() {
 
 FILES:${PN} += "${libdir}/enigma2/python/Plugins/SystemPlugins/BluetoothSetup/"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 INSANE_SKIP:${PN} += "ldflags already-stripped"
 INSANE_SKIP = "32bit-time"

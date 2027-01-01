@@ -3,7 +3,7 @@ inherit allarch
 
 RDEPENDS:${PN} += "showiframe"
 
-INHIBIT_PACKAGE_STRIP = "1"
+INHIBIT_PACKAGE_STRIP = True
 
 S = "${UNPACKDIR}"
 

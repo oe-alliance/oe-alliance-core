@@ -38,9 +38,9 @@ def oea_package_drop_match(pkg, d):
 
 # Extracting debug info is pointless for a -dbg package that gets dropped, but the
 # kept ones have to be filled, so this follows the lists instead of being a switch
-# of its own. vardepvalue pins the signature to the resulting 0 or 1, so editing
-# the lists only rebuilds recipes whose answer actually changes.
-INHIBIT_PACKAGE_DEBUG_SPLIT ?= "${@'1' if oea_package_drop_match(d.getVar('PN') + '-dbg', d) else '0'}"
+# of its own. vardepvalue pins the signature to the resulting True or False, so
+# editing the lists only rebuilds recipes whose answer actually changes.
+INHIBIT_PACKAGE_DEBUG_SPLIT ?= "${@True if oea_package_drop_match(d.getVar('PN') + '-dbg', d) else False}"
 INHIBIT_PACKAGE_DEBUG_SPLIT[vardepvalue] = "${INHIBIT_PACKAGE_DEBUG_SPLIT}"
 
 python read_subpackage_metadata:append () {

@@ -16,7 +16,7 @@ B = "${WORKDIR}/build"
 
 inherit deploy
 DEPENDS = "u-boot-tools-native"
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile() {
     ${CC} ${CFLAGS} -Wall ${LDFLAGS} -o sdboot ${S}/sdboot.c

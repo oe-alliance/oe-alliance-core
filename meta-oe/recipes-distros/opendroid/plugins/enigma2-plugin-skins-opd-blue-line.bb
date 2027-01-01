@@ -69,4 +69,4 @@ echo "              OPD-Blue-Line is now being removed...        "
 echo "                                                           "
 exit 0
 }
-do_package_qa[noexec] = "1"
+do_package_qa[noexec] = True

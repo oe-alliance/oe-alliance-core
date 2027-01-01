@@ -6,7 +6,7 @@ NO_GENERIC_LICENSE[Amlogic] = "LICENSE"
 
 COMPATIBLE_MACHINE = "^wetek-gxbb$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-INHIBIT_DEFAULT_DEPS = "1"
+INHIBIT_DEFAULT_DEPS = True
 
 # The amrisc branch carries the same blobs as the commit LibreELEC packages
 # (d77a42f, reachable from no branch) for the files installed here.
@@ -20,7 +20,7 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/../../scripts:"
 
 inherit python3native
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 # AVS+ (aec_enable) needs the software AEC path, which on GXBB only the
 # single-instance AVS firmware supports; it is shipped inside the package only.

@@ -21,8 +21,8 @@ inherit update-rc.d
 INITSCRIPT_NAME = "amlx3sd-bcm43455-bt"
 INITSCRIPT_PARAMS = "start 40 S ."
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -d ${D}${nonarch_base_libdir}/firmware/brcm

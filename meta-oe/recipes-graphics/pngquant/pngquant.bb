@@ -16,7 +16,7 @@ SRC_URI = "git://github.com/kornelski/pngquant.git;protocol=https;branch=main \
 
 inherit autotools-brokensep
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_install() {
     install -d ${D}/usr/bin

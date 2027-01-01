@@ -24,9 +24,9 @@ do_install() {
     cp --no-preserve=ownership --recursive ${S}/usr/lib/* ${D}${libdir}/
 }
 
-do_patch[noexec] = "1"
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_patch[noexec] = True
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 pkg_postinst:${PN} () {
 #!/bin/sh

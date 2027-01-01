@@ -21,11 +21,11 @@ FILES:${PN} = " ${libdir}/enigma2/python/Components/Converter/* \
                 ${libdir}/enigma2/python/Components/Renderer/* \
                 ${libdir}/enigma2/python/Plugins/Extensions/EStalker/*"
 
-do_patch[noexec] = "1"
+do_patch[noexec] = True
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
-do_compile[noexec] = "1"
+do_compile[noexec] = True
 
 do_install() {
 install -d ${D}${libdir}/enigma2/python/Components/Converter

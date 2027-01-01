@@ -14,7 +14,7 @@ PKGV = "${IMAGE_VERSION}+git${GITPKGV}"
 
 BRANCH = "master"
 
-do_configure[nostamp] = "1"
+do_configure[nostamp] = True
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 SRC_URI = "git://github.com/oe-mirrors/branding-module.git;protocol=https;branch=${BRANCH}"

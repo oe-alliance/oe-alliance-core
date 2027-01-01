@@ -41,7 +41,7 @@ export KCFLAGS = "-std=gnu17 -w -Wno-error=incompatible-pointer-types -Wno-error
 # The initramfs that starts the slot is part of the kernel image: the vendor
 # U-Boot loads one file, kernel.img (wetekplay-kernel-bin)
 INITRAMFS_IMAGE = "wetekplay-slot-initramfs"
-INITRAMFS_IMAGE_BUNDLE = "1"
+INITRAMFS_IMAGE_BUNDLE = True
 
 # the first file is the configuration of LibreELEC, the others go on top
 do_configure:prepend() {

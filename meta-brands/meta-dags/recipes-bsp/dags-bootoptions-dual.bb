@@ -22,7 +22,7 @@ do_package_qa() {
 }
 
 INSANE_SKIP:${PN} += "already-stripped"
-INHIBIT_PACKAGE_STRIP = "1"
+INHIBIT_PACKAGE_STRIP = True
 
 SRC_URI[md5sum] = "79129766eda48ab19a3e36d88564afb1"
 SRC_URI[sha256sum] = "0dcae13526db0981a0900ce7102f2eb11330e06bf42e687396f1046a25491293"

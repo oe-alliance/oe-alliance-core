@@ -36,6 +36,6 @@ do_install() {
 	install -m 0644 ${UNPACKDIR}/99-gigablue-bluetooth.rules ${D}${sysconfdir}/udev/rules.d/99-gigablue-bluetooth.rules
 }
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 INSANE_SKIP:${PN} = "already-stripped"

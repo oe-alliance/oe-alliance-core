@@ -21,4 +21,4 @@ fakeroot rootfs_postprocess() {
 }
 
 ROOTFS_POSTPROCESS_COMMAND += "rootfs_postprocess; "
-do_rootfs[network] = "1"
+do_rootfs[network] = True

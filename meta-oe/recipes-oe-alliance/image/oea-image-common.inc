@@ -38,7 +38,7 @@ IMAGE_FEATURES += "package-management allow-empty-password empty-root-password a
 
 inherit image
 
-do_package_index[nostamp] = "1"
+do_package_index[nostamp] = True
 do_package_index[depends] += "${PACKAGEINDEXDEPS}"
 
 python do_package_index() {

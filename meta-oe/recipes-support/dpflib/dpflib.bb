@@ -18,8 +18,8 @@ SRCREV = "${AUTOREV}"
 PV = "4.0.+git"
 PKGV = "4.0.+git${GITPKGV}"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 
 EXTRA_OEMAKE = "'CC=${CC}' 'CFLAGS=${CFLAGS} -I${S}include -I${S}src' 'BUILDDIR=${S}'"
 
@@ -31,7 +31,7 @@ EXTRA_OECONF = " \
         DEVLIB=${S} \
 "
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile:prepend() {
     export BUILD_SYS=${BUILD_SYS}

@@ -47,8 +47,8 @@ rm -rf /usr/lib/enigma2/python/Plugins/Extensions/Stalker
 exit 0
 }
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
-do_package_qa[noexec] = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
+do_package_qa[noexec] = True
 
 INSANE_SKIP:${PN} += "already-stripped"

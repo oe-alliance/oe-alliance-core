@@ -12,7 +12,7 @@ SRC_URI = "https://source.mynonpublic.com/gfutures/${MACHINE}-partitions-${SRCDA
 S = "${UNPACKDIR}"
 
 ALLOW_EMPTY:${PN} = "1"
-do_configure[nostamp] = "1"
+do_configure[nostamp] = True
 
 do_install() {
     install -d ${D}/usr/share

@@ -49,7 +49,7 @@ RECOVERY_EMMC_ROOT ?= "/dev/mmcblk0p23"
 # one line per distribution, as for the Amlogic receivers
 RECOVERY_IMAGES ?= "https://raw.githubusercontent.com/oe-alliance/bootmenu/master/${MACHINE}/images"
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 do_compile() {
     cat > ${B}/config.py <<EOT
 # Made by the recipe hisi-recovery.

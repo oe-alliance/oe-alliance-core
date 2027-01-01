@@ -9,7 +9,7 @@ SRC_URI[mips32el.sha256sum] = "fa42e5c365b091d75617fa8e0fe47e21c0acc3ca46426f7a1
 inherit opendreambox-precompiled-binary3 update-rc.d
 
 INITSCRIPT_NAME = "${PN}"
-INHIBIT_PACKAGE_STRIP = "1"
+INHIBIT_PACKAGE_STRIP = True
 INITSCRIPT_PARAMS = "start 60 S ."
 
 FILES:${PN}-src += " \

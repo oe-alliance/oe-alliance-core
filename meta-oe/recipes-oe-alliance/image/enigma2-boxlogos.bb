@@ -13,7 +13,7 @@ SRCREV = "${AUTOREV}"
 PV = "1.0+gitr${SRCPV}"
 PKGV = "1.0+gitr${GITPKGV}"
 
-do_configure[nostamp] = "1"
+do_configure[nostamp] = True
 
 SRC_URI = "git://github.com/DimitarCC/e2-boxlogos.git;protocol=https;branch=main"
 

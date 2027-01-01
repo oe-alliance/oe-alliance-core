@@ -34,7 +34,7 @@ FILES:${PN} = "${SKIN_DIR} ${PLUGIN_DIR} ${CONVERTER}.pyc ${RENDERER}.pyc"
 FILES:${PN}-src = "${PLUGIN_DIR}/*.py ${CONVERTER}.py ${RENDERER}.py"
 FILES:${PN}-doc += "${datadir}/doc/enigma2-plugin-skins-umbra"
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile() {
     for po in "${S}"/locale/*.po; do

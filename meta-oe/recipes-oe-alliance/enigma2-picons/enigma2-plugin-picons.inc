@@ -88,6 +88,6 @@ python populate_packages:prepend() {
     d.setVar('PKGD', dir)
 }
 
-do_prepare_recipe_sysroot[noexec] = "1"
-do_populate_sysroot[noexec] = "1"
-do_package_qa[noexec] = "1"
+do_prepare_recipe_sysroot[noexec] = True
+do_populate_sysroot[noexec] = True
+do_package_qa[noexec] = True

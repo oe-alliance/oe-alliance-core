@@ -21,7 +21,7 @@ SRCREV_dream = "e951143d33d2b7a16c2c781e77bae8186a8f34df"
 S = "${UNPACKDIR}"
 B = "${WORKDIR}/build"
 
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile() {
     ${PYTHON} ${S}/dream/mkfont.py --ascii ${S}/dream/fonts/Roboto-Regular.ttf ${B}/bootmenu-fonts.h \

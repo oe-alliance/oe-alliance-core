@@ -9,7 +9,7 @@ NO_GENERIC_LICENSE[LicenseRef-Proprietary] = "README.md"
 
 COMPATIBLE_MACHINE = "^wetek-linux310$"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-INHIBIT_DEFAULT_DEPS = "1"
+INHIBIT_DEFAULT_DEPS = True
 PR = "r1"
 
 SRCREV = "90261ae2934329f6ca84dd6c72d10d0777bf4b0e"
@@ -20,8 +20,8 @@ WETEK_TUNER_FIRMWARE = "dvb-demod-m88ds3103.fw dvb-demod-si2168-a20-01.fw \
     dvb-demod-si2168-a30-01.fw dvb-demod-si2168-b40-01.fw dvb-tuner-si2158-a20-01.fw"
 WETEK_TUNER_FIRMWARE:append:wetek-meson6 = " dvb-fe-avl6211.fw dvb-fe-mn88436-atsc.fw dvb-fe-mn88436-pseq.fw"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -d ${D}${nonarch_base_libdir}/firmware

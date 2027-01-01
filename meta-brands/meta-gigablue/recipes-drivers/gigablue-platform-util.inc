@@ -12,8 +12,8 @@ PR = "r9"
 # applications are removed, including framebuffer-only Enigma2 images.
 RDEPENDS:${PN} += "gb-v3ddriver-${MACHINE_DRIVER}"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 
 SRC_URI = " \
     https://source.mynonpublic.com/gigablue/drivers/platform-util-${MACHINE}-${KV}-${SRCDATE}.zip \

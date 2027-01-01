@@ -37,8 +37,8 @@ BRCM_BOARDS_43455 = "videostrong,kii-pro videostrong,gxl-ki-pro"
 # asks for as BCM43430A1 (001.002.009). Under the board names only, as the 43455.
 BRCM_BOARDS_43430 = "gtmedia,gts"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -d ${D}${nonarch_base_libdir}/firmware/brcm

@@ -58,7 +58,7 @@ rm -rf /usr/script/${CAMNAME}_cam.sh > /dev/null 2>&1
 exit 0
 }
 
-INHIBIT_PACKAGE_STRIP = "1"
+INHIBIT_PACKAGE_STRIP = True
 INSANE_SKIP:${PN} = "already-stripped build-deps file-rdeps"
 INSANE_SKIP:${PN}_aarch64 = "already-stripped arch build-deps file-rdeps"
 INSANE_SKIP:${PN} += "ldflags"

@@ -19,7 +19,7 @@ do_compile[depends] += "virtual/kernel:do_deploy"
 
 S = "${UNPACKDIR}"
 B = "${WORKDIR}/build"
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile() {
     dtb="${DEPLOY_DIR_IMAGE}/${WETEK_DTS}.dtb"

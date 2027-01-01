@@ -14,8 +14,8 @@ SRC_URI = "${HISI_SOURCE_MIRROR}/${MACHINE}-boot-${PV}.tar.xz;name=boot \
 "
 S = "${UNPACKDIR}"
 
-do_configure[noexec] = "1"
-do_install[noexec] = "1"
+do_configure[noexec] = True
+do_install[noexec] = True
 do_compile[depends] += "virtual/kernel:do_deploy hisi-initramfs:do_deploy"
 do_compile() {
     ${PYTHON} ${S}/mkbootimage.py --header ${S}/boot-header.bin --signature ${S}/boot-signature.bin \

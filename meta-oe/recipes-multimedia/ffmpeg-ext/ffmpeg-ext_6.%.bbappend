@@ -2,8 +2,8 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 
 PR = "r5"
 
-EXCLUDE_FROM_WORLD = "1"
-EXCLUDE_FROM_WORLD:openvix = ""
+EXCLUDE_FROM_WORLD = True
+EXCLUDE_FROM_WORLD:openvix = False
 
 # Keep only downstream changes not supplied by release/6.1-patched.
 # ffmpeg_ac4.patch retains our Librempeg decoder, not the different upstream one.

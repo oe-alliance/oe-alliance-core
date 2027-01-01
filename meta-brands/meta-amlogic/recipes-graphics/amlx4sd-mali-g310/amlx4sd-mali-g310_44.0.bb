@@ -15,7 +15,7 @@ S = "${UNPACKDIR}"
 
 # EGL and OpenGL ES headers; the libraries the Arm library needs.
 DEPENDS = "gtx-mali-fbdev libdrm wayland patchelf-native"
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 do_compile() {
     cp ${S}/libMali-g310-r44p0-wayland-drm.so ${B}/libMali-g310.so

@@ -17,8 +17,8 @@ inherit update-rc.d
 
 PACKAGES =+ "wetek-slot-init wetek-bootsync"
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -D -m 0755 ${S}/slot-init.sh ${D}/init

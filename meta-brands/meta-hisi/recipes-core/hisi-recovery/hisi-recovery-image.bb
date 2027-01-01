@@ -19,7 +19,7 @@ IMAGE_ROOTFS_SIZE = "8192"
 IMAGE_ROOTFS_EXTRA_SPACE = "0"
 IMAGE_OVERHEAD_FACTOR = "1.0"
 # no SD card image of this one
-do_hisi_sdimage[noexec] = "1"
+do_hisi_sdimage[noexec] = True
 
 ROOTFS_POSTPROCESS_COMMAND += "hisi_recovery_rootfs"
 hisi_recovery_rootfs() {

@@ -17,7 +17,7 @@ PV = "${IMAGE_VERSION}"
 PR = "${BUILD_VERSION}"
 PACKAGE_ARCH = "${MACHINEBUILD}"
 
-SSTATE_SKIP_CREATION = "1"
+SSTATE_SKIP_CREATION = True
 
 URL = "https://openspa.info"
 
@@ -28,7 +28,7 @@ S = "${UNPACKDIR}"
 
 PACKAGES = "${PN}"
 
-do_install[nostamp] = "1"
+do_install[nostamp] = True
 
 do_install() {
     install -d ${D}${sysconfdir}

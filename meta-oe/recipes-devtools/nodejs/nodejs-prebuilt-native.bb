@@ -27,8 +27,8 @@ PROVIDES = "nodejs-native"
 
 inherit native
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install () {
     install -d ${D}${bindir} ${D}${libdir} ${D}${includedir}
@@ -37,7 +37,7 @@ do_install () {
     cp -a ${S}/include/. ${D}${includedir}/
 }
 
-INHIBIT_SYSROOT_STRIP = "1"
+INHIBIT_SYSROOT_STRIP = True
 
 # Upstream binaries: stripped already, and not built by us.
 INSANE_SKIP:${PN} += "already-stripped arch staticdev ldflags textrel file-rdeps"

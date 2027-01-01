@@ -7,8 +7,8 @@ require conf/license/license-close.inc
 PV = "${KV}+${SRCDATE}"
 PR = "r0"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 
 SRC_URI = " \
     https://source.mynonpublic.com/vuplus.de/drivers/platform-util-${MACHINE}-${SRCDATE}.zip \

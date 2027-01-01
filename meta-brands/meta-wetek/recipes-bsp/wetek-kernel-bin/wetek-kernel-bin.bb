@@ -16,7 +16,7 @@ do_compile[depends] += "virtual/kernel:do_deploy wetek-slot-initramfs:do_image_c
 
 S = "${UNPACKDIR}"
 B = "${WORKDIR}/build"
-do_configure[noexec] = "1"
+do_configure[noexec] = True
 
 # The device tree with the tuner detection (3-wetek/0041)
 WETEK_KERNEL_DTB ?= "${WETEK_DTB_BASE}-auto.dtb"

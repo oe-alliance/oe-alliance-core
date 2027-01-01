@@ -28,10 +28,10 @@ FILES:${PN}  = "${bindir}/qviart-blindscan"
 SRC_URI[md5sum] = "e89dba8e3d3d905953ae5d4569209174"
 SRC_URI[sha256sum] = "bec142c10130723ef034768e39d130b94d00ae10c6a5c0f787de79997ec4d53f"
 
-do_prepare_recipe_sysroot[noexec] = "1"
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
-do_compile[noexec] = "1"
+do_prepare_recipe_sysroot[noexec] = True
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
+do_compile[noexec] = True
 deltask do_populate_sysroot
 
 INSANE_SKIP = "32bit-time"

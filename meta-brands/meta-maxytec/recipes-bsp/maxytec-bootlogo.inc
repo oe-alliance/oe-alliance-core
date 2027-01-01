@@ -12,7 +12,7 @@ SRC_URI = "https://source.mynonpublic.com/maxytec/${HICHIPSET}-bootlogo-${SRCDAT
 S = "${UNPACKDIR}"
 
 ALLOW_EMPTY:${PN} = "1"
-do_configure[nostamp] = "1"
+do_configure[nostamp] = True
 
 do_deploy() {
     install -d ${DEPLOY_DIR_IMAGE}/maxytec-partitions-${MACHINE}/${MACHINE}

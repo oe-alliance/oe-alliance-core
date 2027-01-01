@@ -14,6 +14,6 @@ do_install(){
     install -m 0755 ${S}/build/release/upx ${D}${bindir}/
 }
 
-CLEANBROKEN = "1"
+CLEANBROKEN = True
 
 BBCLASSEXTEND = "native"

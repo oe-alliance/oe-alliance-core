@@ -12,8 +12,8 @@ RPROVIDES:${PN} += "enigma2-plugin-extensions-chromium"
 RCONFLICTS:${PN} += "enigma2-plugin-extensions-chromium enigma2-plugin-extensions-netflix"
 RREPLACES:${PN} += "enigma2-plugin-extensions-chromium"
 
-INHIBIT_PACKAGE_STRIP = "1"
-INHIBIT_PACKAGE_DEBUG_SPLIT = "1"
+INHIBIT_PACKAGE_STRIP = True
+INHIBIT_PACKAGE_DEBUG_SPLIT = True
 # Chromium locates its private SwiftShader libraries relative to the binary.
 INSANE_SKIP:${PN} += "already-stripped dev-so libdir"
 FILES:${PN} += "/usr/share/netflix ${libdir}/enigma2/python/Plugins/Extensions/Chromium"

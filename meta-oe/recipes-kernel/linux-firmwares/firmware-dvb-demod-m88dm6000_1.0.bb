@@ -14,8 +14,8 @@ S = "${UNPACKDIR}"
 
 inherit allarch
 
-do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+do_configure[noexec] = True
+do_compile[noexec] = True
 
 do_install() {
     install -d ${D}${nonarch_base_libdir}/firmware
