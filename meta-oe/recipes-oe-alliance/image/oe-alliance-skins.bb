@@ -14,10 +14,6 @@ inherit packagegroup
 DEPENDS = "enigma2"
 
 RDEPENDS:${PN} = "\
-	enigma2-plugin-skins-mynovumhd2 \
-	enigma2-plugin-skins-mynovumhd2black \
-	enigma2-plugin-skins-novum-hd-slim \
-	${@bb.utils.contains("MACHINE_FEATURES", "skins1080", "enigma2-plugin-skins-novum-fhd-light", "", d)} \
 	enigma2-plugin-skins-army-moodblue-hd \
 	enigma2-plugin-skins-kravenhd \
 	enigma2-plugin-skins-pli-hd-fullnight \
@@ -27,10 +23,6 @@ RDEPENDS:${PN} = "\
 	"
 
 RDEPENDS:${PN}:remove:openvix = "\
-	enigma2-plugin-skins-mynovumhd2 \
-	enigma2-plugin-skins-mynovumhd2black \
-	enigma2-plugin-skins-novum-hd-slim \
-	enigma2-plugin-skins-novum-fhd-light \
 	enigma2-plugin-skins-army-moodblue-hd \
 	enigma2-plugin-skins-kravenhd \
 	"
