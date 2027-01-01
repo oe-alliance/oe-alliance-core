@@ -24,10 +24,14 @@ SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=h
     file://82-amlx3sd-dvb.rules \
     file://amlx3sd-dvb.conf \
 "
+# DS3103: firmware 3.B, the one of the LibreELEC dvb-firmware collection
+M88DS3103_FIRMWARE_REV = "90261ae2934329f6ca84dd6c72d10d0777bf4b0e"
+SRC_URI:append = " https://raw.githubusercontent.com/LibreELEC/dvb-firmware/${M88DS3103_FIRMWARE_REV}/firmware/dvb-demod-m88ds3103.fw;name=ds3103;downloadfilename=dvb-demod-m88ds3103-3.B.fw"
+SRC_URI[ds3103.sha256sum] = "4767ab80ceba4a66315cbec2a07ae1f7ebbd19c5758fd098b932e02c9108eff9"
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
-PR = "r5"
+PR = "r6"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 inherit gitpkgv module
@@ -51,9 +55,13 @@ do_compile:append() {
 do_install:append() {
     install -Dm0644 ${UNPACKDIR}/82-amlx3sd-dvb.rules ${D}${sysconfdir}/udev/rules.d/82-amlx3sd-dvb.rules
     install -Dm0644 ${UNPACKDIR}/amlx3sd-dvb.conf ${D}${sysconfdir}/modprobe.d/amlx3sd-dvb.conf
-    # ${PN}-usb: DVBSky S960/S952 (mainline m88ds3103) ask for this name; same DS3103 firmware.
+    # ${PN}-usb: the mainline m88ds3103 asks for dvb-demod-m88ds3103.fw (DS3103) or
+    # dvb-demod-m88ds3103b.fw (DS3103B). dvb-fe-ds3103.fw of firmware-dvb-fe-ds3xxx is the
+    # one of the DS3103B: some DS3103 run with it (DVBSky S960CI), others do not
+    # ("firmware did not run", TeVii S662).
     install -d ${D}${nonarch_base_libdir}/firmware
-    ln -sf dvb-fe-ds3103.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103.fw
+    install -m 0644 ${UNPACKDIR}/dvb-demod-m88ds3103-3.B.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103.fw
+    ln -sf dvb-fe-ds3103.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103b.fw
     # MxL248 (Beacon UCA-BI60R): the boot menu reads its firmware from Android (read only)
     # to amlx3sd/tee/, amlx3sd-vdec-tee copies it from there.
     ln -sf /run/amlx3sd-tee/dvb-demod-mxl248.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-mxl248.fw
@@ -72,7 +80,7 @@ RDEPENDS:${PN} += "kernel-module-dvb-meson"
 # pulls it into the image only for the first USB tuner tests.
 PACKAGES =+ "${PN}-usb"
 ALLOW_EMPTY:${PN}-usb = "1"
-FILES:${PN}-usb = "${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103.fw"
+FILES:${PN}-usb = "${nonarch_base_libdir}/firmware/dvb-demod-m88ds3103*.fw"
 RDEPENDS:${PN}-usb = "firmware-dvb-fe-ds3xxx"
 # dvbsky loads its i2c drivers by name (dvb_module_probe), not by symbol: list them all.
 # sp2 is the CI of the S960CI/T680CI: without it, the 5.15 error path of
