@@ -13,7 +13,7 @@ PKGV = "${PV}+git${GITPKGV}"
 # r5 (gtcombo r7, gtxcombo r6): an update puts the kernel into the shared boot image
 # r6 (gtcombo r8, gtxcombo r7): an old wake-up time is cleared at power-off (0029)
 # r7 (gtcombo r9, gtxcombo r8): PiP no longer stops for good (0032)
-PR = "r15"
+PR = "r16"
 PR:gtcombo = "r10"
 PR:gtxcombo = "r9"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
@@ -88,7 +88,9 @@ SRC_URI:append:amlsd = " file://0030-media-sc2-demux-share-a-pid-between-the-fee
     file://0041-amlx3sd-starsat-sr-x77-board.patch \
     file://0043-amlx4sd-odroid-c5-board.patch \
     file://0044-media-cec-S7-and-S7D-in-the-standard-driver.patch \
-    file://0045-amlx4sd-s905x5m-gx1137-tuner-board.patch"
+    file://0045-amlx4sd-s905x5m-gx1137-tuner-board.patch \
+    file://0046-media-sc2-demux-start-on-the-tuner.patch \
+    file://0047-arm64-dts-amlx4sd-eight-demuxes-on-the-boards-with-a-tuner.patch"
 
 DEPENDS += "flex-native openssl-native"
 

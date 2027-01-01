@@ -1,0 +1,70 @@
+From 42389f93bab1800ee27b9286057481ed80f0261b Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Fri, 1 Jan 2027 12:30:46 +0000
+Subject: [PATCH 51/52] media: M88RS6060: register the driver and ask for it by
+ its name
+
+The M88RS6060 of the beoutQ B9S2X was never probed ("no M88RS6060 at
+0x69", although the chip answers there), for two reasons:
+
+- The driver comes from gtx-dvb-frontends, where the module around it
+  calls m88rs6060_i2c_register(). As a module of its own it had no init
+  function: loaded, but not registered with the I2C core.
+- It is called gtx-m88rs6060 there, to stand beside the driver of the
+  TBS sticks; meson-demux asked for an I2C client named m88rs6060.
+
+Use module_i2c_driver() and the right name. Log the chip ID when it is
+not the one of an M88RS6060.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/dvb-frontends/m88rs6060.c              | 11 ++---------
+ drivers/media/platform/amlogic/meson-demux/aml_dvb.c |  3 ++-
+ 2 files changed, 4 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/media/dvb-frontends/m88rs6060.c b/drivers/media/dvb-frontends/m88rs6060.c
+index e261b707a..bbfdcbb4b 100644
+--- a/drivers/media/dvb-frontends/m88rs6060.c
++++ b/drivers/media/dvb-frontends/m88rs6060.c
+@@ -3755,6 +3755,7 @@ static int m88rs6060_probe(struct i2c_client *client)
+ 		goto err_regmap_exit;	
+ 	if (tmp != 0xe2)
+ 	{
++		dev_err(&client->dev, "chip ID 0x%02x, not an M88RS6060\n", tmp);
+ 		ret = -ENODEV;
+ 		goto err_regmap_exit;
+ 	}
+@@ -3889,15 +3890,7 @@ static struct i2c_driver m88rs6060_driver = {
+ 	.id_table = m88rs6060_id_table,
+ };
+ 
+-int m88rs6060_i2c_register(void)
+-{
+-	return i2c_add_driver(&m88rs6060_driver);
+-}
+-
+-void m88rs6060_i2c_unregister(void)
+-{
+-	i2c_del_driver(&m88rs6060_driver);
+-}
++module_i2c_driver(m88rs6060_driver);
+ 
+ MODULE_AUTHOR("Davin zhang <Davin@tbsdtv.com>");
+ MODULE_DESCRIPTION("Montage M88RS6060 driver");
+diff --git a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+index 816abd7ec..ea96c3251 100644
+--- a/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
++++ b/drivers/media/platform/amlogic/meson-demux/aml_dvb.c
+@@ -2993,7 +2993,8 @@ static struct dvb_frontend *beoutq_attach_m88rs6060(struct device *dev,
+ 	cfg.tuner_adr = 0x2c;
+ 	cfg.repeater_value = 0x11;
+ 
+-	client = dvb_module_probe("m88rs6060", NULL, i2c, addr, &cfg);
++	/* the driver has a name of its own, apart from the one of the TBS sticks */
++	client = dvb_module_probe("m88rs6060", "gtx-m88rs6060", i2c, addr, &cfg);
+ 	if (!client || !fe) {
+ 		dev_err(dev, "B9S2X: no M88RS6060 at 0x%02x\n", addr);
+ 		if (client)
+-- 
+2.43.0
+
