@@ -23,7 +23,7 @@ index 604e63f..fdb51bb 100644
  
  static void aml_dvb_extern_reset(const struct gpio_config *reset)
  {
-@@ -338,6 +341,39 @@ static struct dvb_frontend *aml_mxl248_attach(const struct demod_config *cfg)
+@@ -338,6 +341,51 @@ static struct dvb_frontend *aml_mxl248_attach(const struct demod_config *cfg)
  	return mxl248_attach(&mxl248cfg, cfg->i2c_adap);
  }
  
@@ -38,6 +38,7 @@ index 604e63f..fdb51bb 100644
 +		.i2c_address = cfg->i2c_addr >> 1,	/* 8 bit in the device tree */
 +	};
 +	struct dvb_frontend *fe;
++	int i, ret;
 +
 +	if (!cfg->i2c_adap)
 +		return NULL;
@@ -50,7 +51,18 @@ index 604e63f..fdb51bb 100644
 +		pr_err("GX1137: no A3500C and no RDA5815M found\n");
 +	} else {
 +		pr_info("GX1137: tuner %s\n", fe->ops.tuner_ops.info.name);
-+		if (!gx1137_start(fe))
++		/*
++		 * The tuner gives the clock: after another reset it starts before the
++		 * demodulator. Without its memory the chip still receives, but cannot tell
++		 * the signal quality; take that after three attempts.
++		 */
++		for (i = 0; i < 3; i++) {
++			aml_dvb_extern_reset(&cfg->reset);
++			ret = gx1137_start(fe);
++			if (!ret)
++				break;
++		}
++		if (ret >= 0)
 +			return fe;
 +		pr_err("GX1137: failed to start\n");
 +	}
@@ -63,7 +75,7 @@ index 604e63f..fdb51bb 100644
  static int __init aml_dvb_extern_wrappers_init(void)
  {
  	int m88rs6060_i2c_register(void);
-@@ -357,6 +393,7 @@ static int __init aml_dvb_extern_wrappers_init(void)
+@@ -357,6 +405,7 @@ static int __init aml_dvb_extern_wrappers_init(void)
  	demod_attach_register_cb(AM_DTV_DEMOD_AVL6221C, aml_avl6221c_attach);
  	demod_attach_register_cb(AM_DTV_DEMOD_CXD2878, aml_cxd2878_attach);
  	demod_attach_register_cb(AM_DTV_DEMOD_MXL248, aml_mxl248_attach);
