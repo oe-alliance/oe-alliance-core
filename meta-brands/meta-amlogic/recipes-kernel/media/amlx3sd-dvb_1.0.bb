@@ -1,6 +1,6 @@
 SUMMARY = "Tuner drivers for S905X3 boxes with an internal DVB frontend (e.g. Mecool K5)"
 DESCRIPTION = "Builds dvb_meson.ko (AVL6862/AVL6762, R848, R912, MxL603/608, AV201x, \
-M88RS6060, CXD2878, MxL248 and more) from gtx-dvb-frontends. The module plugs into the \
+M88RS6060, CXD2878, MxL248, GX1137 and more) from gtx-dvb-frontends. The module plugs into the \
 built-in aml_dvb_extern driver and is loaded only on boxes whose device tree \
 enables dvb-extern. Boxes without a tuner (e.g. Mecool KM1) never load it."
 LICENSE = "GPL-2.0-or-later"
@@ -10,8 +10,16 @@ COMPATIBLE_MACHINE = "^amlsd$"
 SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=https;branch=${GTMEDIA_KERNEL_BRANCH} \
     file://0001-aml_dvb_extern_wrappers-add-the-mxl248.patch \
     file://0002-aml_dvb_extern_wrappers-attach-the-m88rs6060.patch \
+    file://0003-aml_dvb_extern_wrappers-attach-the-gx1137.patch \
     file://mxl248.c \
     file://mxl248.h \
+    file://gx1137_core.c \
+    file://gx1137_init.h \
+    file://gx1137.h \
+    file://a3500c.c \
+    file://a3500c.h \
+    file://rda5815m_sat.c \
+    file://rda5815m_sat.h \
     file://Kbuild.amlx3sd \
     file://82-amlx3sd-dvb.rules \
     file://amlx3sd-dvb.conf \
@@ -19,7 +27,7 @@ SRC_URI = "git://github.com/oe-alliance-kernels/gtx-dvb-frontends.git;protocol=h
 SRCREV = "${AUTOREV}"
 PV = "git"
 PKGV = "git${GITPKGV}"
-PR = "r2"
+PR = "r5"
 S = "${UNPACKDIR}/${BB_GIT_DEFAULT_DESTSUFFIX}"
 
 inherit gitpkgv module
@@ -28,6 +36,9 @@ inherit gitpkgv module
 do_configure:prepend() {
     install -m 0644 ${UNPACKDIR}/Kbuild.amlx3sd ${S}/Kbuild
     install -m 0644 ${UNPACKDIR}/mxl248.c ${UNPACKDIR}/mxl248.h ${S}/
+    install -m 0644 ${UNPACKDIR}/gx1137_core.c ${UNPACKDIR}/gx1137_init.h ${UNPACKDIR}/gx1137.h \
+        ${UNPACKDIR}/a3500c.c ${UNPACKDIR}/a3500c.h \
+        ${UNPACKDIR}/rda5815m_sat.c ${UNPACKDIR}/rda5815m_sat.h ${S}/
 }
 
 MAKE_TARGETS = "modules"
@@ -46,10 +57,13 @@ do_install:append() {
     # MxL248 (Beacon UCA-BI60R): the boot menu reads its firmware from Android (read only)
     # to amlx3sd/tee/, amlx3sd-vdec-tee copies it from there.
     ln -sf /run/amlx3sd-tee/dvb-demod-mxl248.fw ${D}${nonarch_base_libdir}/firmware/dvb-demod-mxl248.fw
+    # AVL6261 (Mecool KT1 S2X): without this file its driver gives up.
+    install -m 0644 ${S}/firmware/avl6261.patch ${D}${nonarch_base_libdir}/firmware/avl6261.patch
 }
 
 # ${PN}: built-in tuners only (goes into the image).
 FILES:${PN} += "${sysconfdir}/udev/rules.d ${sysconfdir}/modprobe.d \
+    ${nonarch_base_libdir}/firmware/avl6261.patch \
     ${nonarch_base_libdir}/firmware/dvb-demod-mxl248.fw \
     ${nonarch_base_libdir}/modules/${KERNEL_VERSION}/extra/modules.order.*"
 RDEPENDS:${PN} += "kernel-module-dvb-meson"

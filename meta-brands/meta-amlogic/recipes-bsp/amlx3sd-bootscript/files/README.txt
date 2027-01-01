@@ -84,6 +84,8 @@ ODROID-N2 (S922X): use the image with "odroid-n2" in its name, it has the U-Boot
 
 amlx4sd, S905X5M and S905A:
   s7d_s905a_x88_pro_x5m.dtb             X88 Pro X5M, S905A, 2 GB RAM (tested)
+  s7d_s905x5m_4g_gx1137.dtb             4 GB RAM, satellite tuner GX1137, e.g. Gazal Special One
+                                        Forever, Premium X18800 (not tested)
   s7d_s905x5m_2g.dtb, s7d_s905x5m_4g.dtb
                                         generic, 2 or 4 GB RAM, 100 Mbit/s Ethernet
   s7d_s905x5m_2g_1gbit.dtb, s7d_s905x5m_4g_1gbit.dtb
