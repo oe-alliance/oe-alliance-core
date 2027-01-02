@@ -8,3 +8,5 @@ inherit opendreambox-git
 BRANCH = "master"
 
 COMPATIBLE_MACHINE = "^(dm520|dm7435|dm7252s|dms922x)$"
+
+INSANE_SKIP:${PN} += "already-stripped"
