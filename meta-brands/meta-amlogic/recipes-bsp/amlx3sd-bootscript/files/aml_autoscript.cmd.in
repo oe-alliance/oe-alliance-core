@@ -16,26 +16,38 @@ else
     if test "x${ethaddr}" != "x"; then setenv amlx3_args "${amlx3_args} mac=${ethaddr}"; fi
     setenv amlx3_saved "${bootargs}"
     setenv amlx3_nodtb
+    # Some boxes (Beacon UCA-BI60R) refuse a kernel that is not their maker's in "bootm", and the
+    # error code of it would end this script: "run" keeps it going. The single steps then start
+    # the kernel, as in the cfgload of CoreELEC.
+    setenv amlx3_bootm "bootm @LOADADDR@"
+    setenv amlx3_steps "if bootm start @LOADADDR@; then if bootm loados; then bootm prep; bootm go; fi; fi"
     for amlx3_if in mmc usb; do
         if test "${amlx3_if}" = usb; then usb start; setenv amlx3_devs "0 1 2 3"; else setenv amlx3_devs "0"; fi
         for amlx3_dev in ${amlx3_devs}; do
             if fatsize ${amlx3_if} ${amlx3_dev}:1 amlx3sd/amlx3sd-boot; then
                 if fatload ${amlx3_if} ${amlx3_dev}:1 ${dtb_mem_addr} dtb.img; then
-                    setenv bootargs "${amlx3_args}"
-                    if test "${amlx3_if}" = mmc; then
-                        mmc dev ${amlx3_dev}
-                        mmc read @LOADADDR@ @KERNEL_START@ @KERNEL_COUNT@
-                    else
-                        usb dev ${amlx3_dev}
-                        usb read @LOADADDR@ @KERNEL_START@ @KERNEL_COUNT@
-                    fi
-                    echo "AMLX3SD: booting ${amlx3_if} ${amlx3_dev}"
-                    bootm @LOADADDR@
-                    # Rescue copy of the first kernel on the FAT partition.
-                    if fatload ${amlx3_if} ${amlx3_dev}:1 @LOADADDR@ amlx3sd/kernel.img; then
+                    for amlx3_way in amlx3_bootm amlx3_steps; do
+                        setenv bootargs "${amlx3_args}"
+                        if test "${amlx3_if}" = mmc; then
+                            mmc dev ${amlx3_dev}
+                            mmc read @LOADADDR@ @KERNEL_START@ @KERNEL_COUNT@
+                        else
+                            usb dev ${amlx3_dev}
+                            usb read @LOADADDR@ @KERNEL_START@ @KERNEL_COUNT@
+                        fi
+                        echo "AMLX3SD: booting ${amlx3_if} ${amlx3_dev} (${amlx3_way})"
+                        run ${amlx3_way}
                         fatload ${amlx3_if} ${amlx3_dev}:1 ${dtb_mem_addr} dtb.img
-                        bootm @LOADADDR@
-                    fi
+                    done
+                    # Rescue copy of the first kernel on the FAT partition.
+                    for amlx3_way in amlx3_bootm amlx3_steps; do
+                        if fatload ${amlx3_if} ${amlx3_dev}:1 @LOADADDR@ amlx3sd/kernel.img; then
+                            setenv bootargs "${amlx3_args}"
+                            echo "AMLX3SD: booting the rescue copy (${amlx3_way})"
+                            run ${amlx3_way}
+                            fatload ${amlx3_if} ${amlx3_dev}:1 ${dtb_mem_addr} dtb.img
+                        fi
+                    done
                 else
                     echo "AMLX3SD: ${amlx3_if} ${amlx3_dev} has no dtb.img: copy the file for this box from device_trees/ to dtb.img"
                     setenv amlx3_nodtb 1
