@@ -1,0 +1,216 @@
+From 4c787e677bf35d775ea5c0ee8edaf2c55da4626b Mon Sep 17 00:00:00 2001
+From: atvcaptain <openatv@gmail.com>
+Date: Sat, 2 Jan 2027 10:39:36 +0000
+Subject: [PATCH 53/53] drm: meson: overlay: leave out lines of a picture that is
+ scaled down far
+
+On the GTMedia GTS and the beoutQ B9S2X (S905D) the OSD is torn up when the
+channel list or a menu opens on a 2160p channel; with HD channels it is
+clean.
+
+For a line on the screen the vertical scaler takes in all the picture lines
+that go into it. A 2160p picture in the small window of a channel list or
+an EPG, a quarter to 40 % of the height, needs 1100 to 1800 MHz that way,
+and the VPU runs at 666 MHz. Full screen (459 MHz at 1080p50) and HD
+pictures in the same window fit. The VPP falls behind and the OSD, mixed in
+behind the scaler, suffers as well.
+
+Do what the vendor kernel does in vpp_process_speed_check(): read every
+n-th line only, with the smallest n that fits. The register values of all
+pictures that fit without it stay as they are. Compressed pictures (AFBC)
+have a fetch of their own and are not touched.
+
+The vendor kernel also leaves out every other line of an uncompressed 2160p
+picture on any smaller screen above 30 Hz on the GXL, for the memory
+bandwidth. That costs sharpness and our boxes did not need it so far, so it
+is a switch only: meson_drm.overlay_vstep=2, or at run time
+/sys/module/meson_drm/parameters/overlay_vstep.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/meson/meson_ext_video.c |  3 ++
+ drivers/gpu/drm/meson/meson_ext_video.h |  2 +
+ drivers/gpu/drm/meson/meson_overlay.c   | 64 +++++++++++++++++++++----
+ drivers/gpu/drm/meson/meson_overlay.h   |  2 +
+ 4 files changed, 62 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/gpu/drm/meson/meson_ext_video.c b/drivers/gpu/drm/meson/meson_ext_video.c
+index bbb976c..330b872 100644
+--- a/drivers/gpu/drm/meson/meson_ext_video.c
++++ b/drivers/gpu/drm/meson/meson_ext_video.c
+@@ -117,6 +117,7 @@ static void meson_ext_video_program(struct meson_ext_video *ev)
+ 
+ 	f.crtc_w = ev->mode.hdisplay;
+ 	f.crtc_h = ev->mode.vdisplay;
++	f.line_rate = ev->mode.line_rate;
+ 	f.interlace = ev->mode.interlace;
+ 	if (fr->field == MESON_EXT_FIELD_TOP)
+ 		f.field = MESON_OVERLAY_FIELD_TOP;
+@@ -425,6 +426,8 @@ void meson_ext_video_mode_set(struct meson_drm *priv,
+ 			ev->mode.refresh_mhz = lines ?
+ 				div64_u64((u64)mode->clock * 1000000 *
+ 					  (interlace ? 2 : 1), lines) : 0;
++			ev->mode.line_rate = mode->htotal ?
++				mode->clock * 1000 / mode->htotal : 0;
+ 			ev->mode_valid = mode->hdisplay && mode->vdisplay;
+ 		}
+ 		ev->mode.seq++;
+diff --git a/drivers/gpu/drm/meson/meson_ext_video.h b/drivers/gpu/drm/meson/meson_ext_video.h
+index 4c06215..18ba75c 100644
+--- a/drivers/gpu/drm/meson/meson_ext_video.h
++++ b/drivers/gpu/drm/meson/meson_ext_video.h
+@@ -65,12 +65,14 @@ struct meson_ext_frame {
+  * @hdisplay: visible pixels per line
+  * @vdisplay: visible lines
+  * @refresh_mhz: vsyncs per 1000 s; fields for an interlaced mode
++ * @line_rate: lines per second
+  * @interlace: interlaced mode
+  * @seq: changes with every mode set
+  */
+ struct meson_ext_mode {
+ 	unsigned int hdisplay, vdisplay;
+ 	unsigned int refresh_mhz;
++	unsigned int line_rate;
+ 	bool interlace;
+ 	u32 seq;
+ };
+diff --git a/drivers/gpu/drm/meson/meson_overlay.c b/drivers/gpu/drm/meson/meson_overlay.c
+index 84bc22e..a3bfd9f 100644
+--- a/drivers/gpu/drm/meson/meson_overlay.c
++++ b/drivers/gpu/drm/meson/meson_overlay.c
+@@ -236,6 +236,37 @@ static void meson_overlay_get_vertical_phase(unsigned int ratio_y, int *phase,
+ 	*repeat = skip_tab[repeat_skip];
+ }
+ 
++/* assigned-clock-rates of the VPU in the device trees of all these SoCs */
++#define VPU_CLK_RATE	666666666ULL
++
++static unsigned int overlay_vstep = 1;
++module_param(overlay_vstep, uint, 0644);
++MODULE_PARM_DESC(overlay_vstep, "the video layer reads every n-th line only, if not fewer for lack of time (default 1)");
++
++/*
++ * For a line on the screen the vertical scaler takes in all the lines of the
++ * picture that go into it, a pixel per VPU clock. A 2160p picture in a small
++ * window is more than it can do in the time of a line: 1080p50 leaves 11851
++ * clocks, a quarter of the height needs eight lines of 3840 pixels. The whole
++ * VPP then falls behind and the OSD is torn up as well. Leave out lines until
++ * it fits, with the 1/16 to spare of the vendor kernel
++ * (vpp_process_speed_check()).
++ *
++ * Returns n to read every n-th of the lines that would be read otherwise.
++ */
++static unsigned int meson_overlay_vstep(const struct meson_overlay_frame *f,
++					unsigned int line_w,
++					unsigned int ratio_y, unsigned int limit)
++{
++	u64 clocks = mul_u32_u32(line_w, ratio_y) >> 18;
++	unsigned int vstep;
++
++	clocks = (clocks * f->line_rate * 17) >> 4;
++	vstep = div64_u64(clocks + VPU_CLK_RATE - 1, VPU_CLK_RATE);
++
++	return clamp(max(vstep, READ_ONCE(overlay_vstep)), 1U, limit);
++}
++
+ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 					      const struct meson_overlay_frame *f)
+ {
+@@ -262,6 +293,7 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 	int afbc_top, afbc_bottom;
+ 	int temp, start, end;
+ 	unsigned int hskip, line_w;
++	unsigned int vstep, lines;
+ 
+ 	crtc_height = f->crtc_h;
+ 	crtc_width = f->crtc_w;
+@@ -295,11 +327,6 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 
+ 	DRM_DEBUG("ratio x 0x%x y 0x%x\n", ratio_x, ratio_y);
+ 
+-	meson_overlay_get_vertical_phase(ratio_y, &vphase, &vphase_repeat_skip,
+-					 interlace_mode);
+-
+-	DRM_DEBUG("vphase 0x%x skip %d\n", vphase, vphase_repeat_skip);
+-
+ 	/* Vertical */
+ 
+ 	start = video_top + video_height / 2 - ((h_in << 17) / ratio_y);
+@@ -412,6 +439,26 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 		ratio_x = (ratio_x + 1) >> 1;
+ 	}
+ 
++	/*
++	 * The fetch reads every n-th line, up to every ninth, from the luma
++	 * and the chroma alike; the scaler gets a picture of fewer lines.
++	 * Interlaced output and bob read every other line to begin with.
++	 */
++	lines = interlace_mode || bob ? 2 : 1;
++	vstep = priv->viu.vd1_afbc ? 1 :
++		meson_overlay_vstep(f, line_w >> hskip, ratio_y, 9 / lines);
++	ratio_y /= vstep;
++	lines *= vstep;
++	/* 8: leave out lines, the low bits say how many more than one */
++	priv->viu.vd1_if0_luma0_rpt_pat = lines > 1 ? 8 | (lines - 2) : 0;
++	priv->viu.vd1_if0_chroma0_rpt_pat = priv->viu.vd1_if0_luma0_rpt_pat;
++
++	meson_overlay_get_vertical_phase(ratio_y, &vphase, &vphase_repeat_skip,
++					 interlace_mode);
++
++	DRM_DEBUG("vstep %u vphase 0x%x skip %d\n", vstep, vphase,
++		  vphase_repeat_skip);
++
+ 	priv->viu.vpp_vsc_start_phase_step = ratio_y << 6;
+ 
+ 	priv->viu.vpp_vsc_ini_phase = vphase << 8;
+@@ -481,7 +528,7 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+ 					      VD_Y_END(vd_end_lines >> 1);
+ 	}
+ 
+-	priv->viu.vpp_pic_in_height = h_in;
++	priv->viu.vpp_pic_in_height = h_in / vstep;
+ 
+ 	priv->viu.vpp_postblend_vd1_h_start_end = VD_H_START(hsc_startp) |
+ 						  VD_H_END(hsc_endp);
+@@ -619,9 +666,6 @@ void meson_overlay_program(struct meson_drm *priv,
+ 	priv->viu.vd1_if0_repeat_loop = 0;
+ 	bob = f->field != MESON_OVERLAY_FIELD_NONE && !f->interlace &&
+ 	      !priv->viu.vd1_afbc;
+-	/* 8: skip every other line */
+-	priv->viu.vd1_if0_luma0_rpt_pat = f->interlace || bob ? 8 : 0;
+-	priv->viu.vd1_if0_chroma0_rpt_pat = f->interlace || bob ? 8 : 0;
+ 	priv->viu.vd1_range_map_y = 0;
+ 	priv->viu.vd1_range_map_cb = 0;
+ 	priv->viu.vd1_range_map_cr = 0;
+@@ -811,6 +855,8 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
+ 	f.dst_h = new_state->crtc_h;
+ 	f.crtc_w = crtc_state->mode.hdisplay;
+ 	f.crtc_h = crtc_state->mode.vdisplay;
++	f.line_rate = crtc_state->mode.htotal ?
++		crtc_state->mode.clock * 1000 / crtc_state->mode.htotal : 0;
+ 	f.interlace = new_state->crtc->mode.flags & DRM_MODE_FLAG_INTERLACE;
+ 
+ 	spin_lock_irqsave(&priv->drm->event_lock, flags);
+diff --git a/drivers/gpu/drm/meson/meson_overlay.h b/drivers/gpu/drm/meson/meson_overlay.h
+index 4da67e1..1200442 100644
+--- a/drivers/gpu/drm/meson/meson_overlay.h
++++ b/drivers/gpu/drm/meson/meson_overlay.h
+@@ -28,6 +28,7 @@
+  * @dst_h: where it goes on the screen
+  * @crtc_w: size of the screen
+  * @crtc_h: size of the screen
++ * @line_rate: lines per second of the screen mode
+  * @interlace: the screen mode is interlaced
+  * @field: MESON_OVERLAY_FIELD_NONE for the whole picture, or one field of
+  *	an interlaced picture, scaled to the full height (bob); taken on a
+@@ -42,6 +43,7 @@ struct meson_overlay_frame {
+ 	int src_x, src_y, src_w, src_h;
+ 	int dst_x, dst_y, dst_w, dst_h;
+ 	unsigned int crtc_w, crtc_h;
++	unsigned int line_rate;
+ 	bool interlace;
+ 	unsigned int field;
+ };
+-- 
+2.43.0
+
