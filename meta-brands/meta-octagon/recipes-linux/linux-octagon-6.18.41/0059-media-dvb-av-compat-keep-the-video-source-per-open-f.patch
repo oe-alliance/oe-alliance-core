@@ -1,0 +1,256 @@
+From bd268550ec6e1267ecc418768b6259eff1051c0a Mon Sep 17 00:00:00 2001
+From: Tillmann Severin <tillmann.severin@mailbox.org>
+Date: Sun, 6 Dec 2026 12:24:15 +0100
+Subject: [PATCH 59/59] media: dvb-av-compat: keep the video source per open
+ file
+
+enigma2 shows its boot logo by opening the video device a second time,
+selecting the memory source and writing a still picture.  It keeps
+that file open while it starts the first service from the demux on its
+main file.  The layer kept one source for the device, so the daemon
+was left with the memory source and did not show the service until the
+user switched to another one.
+
+Keep the source and stream type for each open file and pass them on
+when a file starts the decoder.  While one file has the decoder
+running, commands and data from the others are ignored, as a single
+hardware decoder would only play one of them.  Tell the daemon about
+the demux source again when the device is reset on the last close.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+---
+ .../media/platform/hisilicon/dvb-av-compat.c  | 133 ++++++++++++++++--
+ 1 file changed, 125 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/media/platform/hisilicon/dvb-av-compat.c b/drivers/media/platform/hisilicon/dvb-av-compat.c
+index 77e894e63080..db6213e46cf5 100644
+--- a/drivers/media/platform/hisilicon/dvb-av-compat.c
++++ b/drivers/media/platform/hisilicon/dvb-av-compat.c
+@@ -94,6 +94,9 @@ struct avc {
+ 	/* The decoders as userspace sees them. */
+ 	struct mutex lock;
+ 	unsigned int video_users;
++	struct list_head video_files;
++	/* The open file that last started the video decoder. */
++	struct file *video_owner;
+ 	unsigned int audio_users;
+ 	struct video_status vstatus;
+ 	int vstreamtype;
+@@ -111,6 +114,22 @@ struct avc {
+ 	wait_queue_head_t event_wq;
+ };
+ 
++/*
++ * Userspace may hold the video device open more than once: enigma2
++ * shows its boot logo through one file, from memory, and keeps that
++ * file open while it plays the first service from the demux through
++ * another.  The decoder can only play one of them, the one started
++ * last, so the source and stream type are kept per file and handed to
++ * the daemon when a file starts the decoder.  The dvb core owns
++ * file->private_data, hence the list.
++ */
++struct avc_video_file {
++	struct list_head list;
++	struct file *file;
++	int source;
++	int streamtype;
++};
++
+ /* The demux has nowhere to keep a pointer back to us. */
+ static struct avc *avc_active;
+ 
+@@ -321,19 +340,86 @@ static int avc_get_event(struct avc *avc, struct video_event *ev)
+ 	return 0;
+ }
+ 
++static struct avc_video_file *avc_video_file(struct avc *avc,
++					     struct file *file)
++{
++	struct avc_video_file *vf;
++
++	list_for_each_entry(vf, &avc->video_files, list)
++		if (vf->file == file)
++			return vf;
++
++	return NULL;
++}
++
++/* Whether another open file has the decoder running. */
++static bool avc_video_busy(struct avc *avc, struct file *file)
++{
++	return avc->video_owner && avc->video_owner != file &&
++	       avc->vstatus.play_state != VIDEO_STOPPED;
++}
++
++/* Hand the decoder to @vf, telling the daemon what it is to play. */
++static void avc_video_take(struct avc *avc, struct avc_video_file *vf)
++{
++	avc->video_owner = vf->file;
++
++	if (avc->vstatus.stream_source != vf->source) {
++		avc->vstatus.stream_source = vf->source;
++		avc_command(avc, DVB_AVC_STREAM_VIDEO, VIDEO_SELECT_SOURCE,
++			    vf->source);
++	}
++	if (vf->streamtype >= 0 && avc->vstreamtype != vf->streamtype) {
++		avc->vstreamtype = vf->streamtype;
++		avc_command(avc, DVB_AVC_STREAM_VIDEO, VIDEO_SET_STREAMTYPE,
++			    vf->streamtype);
++	}
++}
++
+ static int avc_video_ioctl(struct file *file, unsigned int cmd, void *parg)
+ {
+ 	struct dvb_device *dvbdev = file->private_data;
+ 	struct avc *avc = dvbdev->priv;
+ 	int arg = (int)(unsigned long)parg;
++	struct avc_video_file *vf;
+ 
+ 	guard(mutex)(&avc->lock);
+ 
++	vf = avc_video_file(avc, file);
++	if (!vf)
++		return -EBADF;
++
++	switch (cmd) {
++	case VIDEO_STOP:
++	case VIDEO_FREEZE:
++	case VIDEO_CONTINUE:
++	case VIDEO_CLEAR_BUFFER:
++	case VIDEO_FAST_FORWARD:
++	case VIDEO_SLOWMOTION:
++		/* Leave the decoder to whoever started it. */
++		if (avc_video_busy(avc, file))
++			return 0;
++		break;
++	case VIDEO_SELECT_SOURCE:
++		vf->source = arg;
++		if (avc_video_busy(avc, file))
++			return 0;
++		avc_video_take(avc, vf);
++		return 0;
++	case VIDEO_SET_STREAMTYPE:
++		vf->streamtype = arg;
++		if (avc_video_busy(avc, file))
++			return 0;
++		avc_video_take(avc, vf);
++		return 0;
++	}
++
+ 	switch (cmd) {
+ 	case VIDEO_STOP:
+ 		avc->vstatus.play_state = VIDEO_STOPPED;
+ 		break;
+ 	case VIDEO_PLAY:
++		avc_video_take(avc, vf);
+ 		avc->vstatus.play_state = VIDEO_PLAYING;
+ 		break;
+ 	case VIDEO_FREEZE:
+@@ -343,9 +429,6 @@ static int avc_video_ioctl(struct file *file, unsigned int cmd, void *parg)
+ 		if (avc->vstatus.play_state == VIDEO_FREEZED)
+ 			avc->vstatus.play_state = VIDEO_PLAYING;
+ 		break;
+-	case VIDEO_SELECT_SOURCE:
+-		avc->vstatus.stream_source = arg;
+-		break;
+ 	case VIDEO_SET_BLANK:
+ 		avc->vstatus.video_blank = arg;
+ 		break;
+@@ -355,9 +438,6 @@ static int avc_video_ioctl(struct file *file, unsigned int cmd, void *parg)
+ 	case VIDEO_SET_DISPLAY_FORMAT:
+ 		avc->vstatus.display_format = arg;
+ 		break;
+-	case VIDEO_SET_STREAMTYPE:
+-		avc->vstreamtype = arg;
+-		break;
+ 	case VIDEO_CLEAR_BUFFER:
+ 	case VIDEO_FAST_FORWARD:
+ 	case VIDEO_SLOWMOTION:
+@@ -466,9 +546,13 @@ static void avc_video_reset(struct avc *avc)
+ {
+ 	if (avc->vstatus.play_state != VIDEO_STOPPED)
+ 		avc_command(avc, DVB_AVC_STREAM_VIDEO, VIDEO_STOP, 1);
++	if (avc->vstatus.stream_source != VIDEO_SOURCE_DEMUX)
++		avc_command(avc, DVB_AVC_STREAM_VIDEO, VIDEO_SELECT_SOURCE,
++			    VIDEO_SOURCE_DEMUX);
+ 
+ 	memset(&avc->vstatus, 0, sizeof(avc->vstatus));
+ 	avc->vstreamtype = -1;
++	avc->video_owner = NULL;
+ 
+ 	/*
+ 	 * Userspace checks whether the size survives closing the device,
+@@ -497,8 +581,18 @@ static int avc_video_open(struct inode *inode, struct file *file)
+ {
+ 	struct dvb_device *dvbdev = file->private_data;
+ 	struct avc *avc = dvbdev->priv;
++	struct avc_video_file *vf;
++
++	vf = kzalloc(sizeof(*vf), GFP_KERNEL);
++	if (!vf)
++		return -ENOMEM;
++
++	vf->file = file;
++	vf->source = VIDEO_SOURCE_DEMUX;
++	vf->streamtype = -1;
+ 
+ 	guard(mutex)(&avc->lock);
++	list_add(&vf->list, &avc->video_files);
+ 	avc->video_users++;
+ 
+ 	return 0;
+@@ -508,10 +602,26 @@ static int avc_video_release(struct inode *inode, struct file *file)
+ {
+ 	struct dvb_device *dvbdev = file->private_data;
+ 	struct avc *avc = dvbdev->priv;
++	struct avc_video_file *vf;
++
++	scoped_guard(mutex, &avc->lock) {
++		vf = avc_video_file(avc, file);
++		list_del(&vf->list);
++		kfree(vf);
++
++		if (avc->video_owner == file) {
++			avc->video_owner = NULL;
++			if (avc->video_users > 1 &&
++			    avc->vstatus.play_state != VIDEO_STOPPED) {
++				avc->vstatus.play_state = VIDEO_STOPPED;
++				avc_command(avc, DVB_AVC_STREAM_VIDEO,
++					    VIDEO_STOP, 1);
++			}
++		}
+ 
+-	scoped_guard(mutex, &avc->lock)
+ 		if (!--avc->video_users)
+ 			avc_video_reset(avc);
++	}
+ 
+ 	dvb_device_put(dvbdev);
+ 
+@@ -522,8 +632,14 @@ static ssize_t avc_video_write(struct file *file, const char __user *buf,
+ 			       size_t count, loff_t *ppos)
+ {
+ 	struct dvb_device *dvbdev = file->private_data;
++	struct avc *avc = dvbdev->priv;
++
++	/* What the decoder is not playing is dropped, as on hardware. */
++	scoped_guard(mutex, &avc->lock)
++		if (avc_video_busy(avc, file))
++			return count;
+ 
+-	return avc_write(dvbdev->priv, DVB_AVC_STREAM_VIDEO, file, buf, count);
++	return avc_write(avc, DVB_AVC_STREAM_VIDEO, file, buf, count);
+ }
+ 
+ static __poll_t avc_video_poll(struct file *file, poll_table *wait)
+@@ -944,6 +1060,7 @@ static int avc_probe(struct platform_device *pdev)
+ 	init_waitqueue_head(&avc->event_wq);
+ 	mutex_init(&avc->read_lock);
+ 	mutex_init(&avc->lock);
++	INIT_LIST_HEAD(&avc->video_files);
+ 	avc_video_reset(avc);
+ 	avc_audio_reset(avc);
+ 
+-- 
+2.56.1
+

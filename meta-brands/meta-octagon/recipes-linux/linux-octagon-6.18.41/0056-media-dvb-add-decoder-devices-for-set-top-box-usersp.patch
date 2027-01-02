@@ -1,0 +1,1191 @@
+From 59f76dd4c796b647c7cbefecd1fe969e99a6c5e9 Mon Sep 17 00:00:00 2001
+From: Tillmann Severin <tillmann.severin@mailbox.org>
+Date: Sat, 5 Dec 2026 22:24:50 +0100
+Subject: [PATCH 56/59] media: dvb: add decoder devices for set-top box
+ userspace
+
+Enigma2 and its relatives play live television through the audio and
+video decoder devices of the old DVB API: they route a demux filter to
+the decoder and drive it with ioctls on video0 and audio0.  Mainline
+has no drivers behind that API any more, and on a modern set-top box
+SoC much of the work, parsing the streams and decoding audio, has to be
+done in userspace anyway.
+
+Add a layer that only presents those devices, on the adapter of the
+frontend the board points at, and passes everything sent to them on to
+a userspace daemon through /dev/dvb-av-compat: the transport stream
+packets the software demux routes to the decoder, the ioctls, and data
+written to the devices.  The daemon reports what it learns from the
+stream back, and the layer turns that into the events and answers the
+old API expects.
+
+Describe it on the Octagon SF8008.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+---
+ .../hisilicon/hi3798mv200-octagon-sf8008.dts  |    6 +
+ drivers/media/platform/hisilicon/Kconfig      |   17 +
+ drivers/media/platform/hisilicon/Makefile     |    1 +
+ .../media/platform/hisilicon/dvb-av-compat.c  | 1041 +++++++++++++++++
+ include/uapi/linux/dvb/av_compat.h            |   50 +
+ 5 files changed, 1115 insertions(+)
+ create mode 100644 drivers/media/platform/hisilicon/dvb-av-compat.c
+ create mode 100644 include/uapi/linux/dvb/av_compat.h
+
+diff --git a/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts b/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
+index 193e1d8dd563..34560833f374 100644
+--- a/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
++++ b/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
+@@ -89,6 +89,12 @@ nim-sockets {
+ 		dvb-frontends = <&demod_c>;
+ 	};
+ 
++	/* The same software expects the old decoder devices on that adapter. */
++	av-compat {
++		compatible = "linux,dvb-av-compat";
++		dvb-frontends = <&demod_c>;
++	};
++
+ 	reserved-memory {
+ 		#address-cells = <1>;
+ 		#size-cells = <1>;
+diff --git a/drivers/media/platform/hisilicon/Kconfig b/drivers/media/platform/hisilicon/Kconfig
+index 40ea1ad436c0..3ddd60aa520b 100644
+--- a/drivers/media/platform/hisilicon/Kconfig
++++ b/drivers/media/platform/hisilicon/Kconfig
+@@ -49,3 +49,20 @@ config DVB_NIM_SOCKETS
+ 
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called nim-sockets.
++
++config DVB_AV_COMPAT
++	tristate "Decoder devices for set-top box userspace"
++	depends on OF && I2C
++	depends on DVB_CORE
++	help
++	  Set-top box userspace such as Enigma2 plays live television
++	  through the audio and video decoder devices of the old DVB API,
++	  which mainline drivers no longer provide.  Say Y here to present
++	  those devices on the adapter of the frontend the board points
++	  at, and to pass what is sent to them on to a userspace daemon
++	  that decodes it through the V4L2 and ALSA devices of the box.
++
++	  If you are not running set-top box software, say N.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called dvb-av-compat.
+diff --git a/drivers/media/platform/hisilicon/Makefile b/drivers/media/platform/hisilicon/Makefile
+index 35312795b24d..8bfaed40ea73 100644
+--- a/drivers/media/platform/hisilicon/Makefile
++++ b/drivers/media/platform/hisilicon/Makefile
+@@ -4,3 +4,4 @@ obj-$(CONFIG_VIDEO_HISTB_DEMUX) += histb-demux.o
+ histb-vdec-y := histb-vdec-core.o histb-vdec-h264.o
+ obj-$(CONFIG_VIDEO_HISTB_VDEC) += histb-vdec.o
+ obj-$(CONFIG_DVB_NIM_SOCKETS) += nim-sockets.o
++obj-$(CONFIG_DVB_AV_COMPAT) += dvb-av-compat.o
+diff --git a/drivers/media/platform/hisilicon/dvb-av-compat.c b/drivers/media/platform/hisilicon/dvb-av-compat.c
+new file mode 100644
+index 000000000000..77e894e63080
+--- /dev/null
++++ b/drivers/media/platform/hisilicon/dvb-av-compat.c
+@@ -0,0 +1,1041 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * DVB decoder devices for set-top-box userspace
++ *
++ * Enigma2 and its relatives still drive audio and video through the
++ * decoder devices of the old DVB API: they point a demux filter at the
++ * decoder, then start and stop it with ioctls on
++ * /dev/dvb/adapterN/video0 and audio0.  Mainline no longer has drivers
++ * behind that API.  The decoders of a modern set-top box SoC are V4L2
++ * devices, and much of the work, parsing the streams and decoding the
++ * audio, has to happen in userspace anyway.
++ *
++ * So this layer only presents the old devices and hands everything
++ * sent to them to a daemon that does the decoding.  The daemon reads
++ * a stream of records from /dev/dvb-av-compat: the transport stream
++ * packets the demux routes to a decoder, the ioctls userspace issues,
++ * and data written to the decoder devices.  It writes back what it
++ * learns from the stream, which is turned into the events and answers
++ * the old API expects.  The record formats are in
++ * <linux/dvb/av_compat.h>.
++ *
++ * The layer knows nothing about the hardware.  It finds the DVB adapter
++ * through the frontend the board points at and attaches to the demuxes
++ * of that adapter, which must be built on the software demux.  It
++ * offers a single decoder, so userspace does not attempt picture in
++ * picture.
++ */
++
++#include <linux/device.h>
++#include <linux/i2c.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/poll.h>
++#include <linux/sizes.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++#include <linux/wait.h>
++
++#include <linux/dvb/audio.h>
++#include <linux/dvb/av_compat.h>
++#include <linux/dvb/video.h>
++
++#include <media/dmxdev.h>
++#include <media/dvb_demux.h>
++#include <media/dvb_frontend.h>
++#include <media/dvbdev.h>
++
++#define AVC_RING_SIZE		SZ_4M
++/* Room kept free for ioctls, so that they are never dropped. */
++#define AVC_HEADROOM		SZ_64K
++#define AVC_WRITE_CHUNK		SZ_64K
++#define AVC_EVENTS		8
++#define AVC_MAX_DEMUX		8
++
++/* Added by set-top-box userspace, not part of the DVB API. */
++#define AUDIO_GET_PTS		_IOR('o', 19, __u64)
++#define VIDEO_GET_FRAME_RATE	_IOR('o', 56, unsigned int)
++#define VIDEO_EVENT_PROGRESSIVE	16
++#define VIDEO_EVENT_GAMMA	17
++
++/* struct dmx_pes_type numbers the outputs of one decoder after another. */
++#define AVC_PES_PER_DECODER	(DMX_PES_AUDIO1 - DMX_PES_AUDIO0)
++
++struct avc {
++	struct device *dev;
++	struct dvb_adapter *adapter;
++	struct dvb_demux *demux[AVC_MAX_DEMUX];
++	unsigned int demuxes;
++	struct dvb_device *video;
++	struct dvb_device *audio;
++	struct miscdevice misc;
++
++	/*
++	 * The records for the daemon.  The demux fills this from atomic
++	 * context, so it only ever copies into it.
++	 */
++	spinlock_t ring_lock;
++	void *ring;
++	u32 head;
++	u32 tail;
++	bool attached;
++	/* Records that found the ring full, for debugging. */
++	unsigned long dropped;
++	wait_queue_head_t read_wq;
++	wait_queue_head_t space_wq;
++	struct mutex read_lock;
++	unsigned long busy;
++
++	/* The decoders as userspace sees them. */
++	struct mutex lock;
++	unsigned int video_users;
++	unsigned int audio_users;
++	struct video_status vstatus;
++	int vstreamtype;
++	struct audio_status astatus;
++	int astreamtype;
++	video_size_t size;
++	bool size_valid;
++	unsigned int frame_rate;
++	bool frame_rate_valid;
++	u64 video_pts;
++	u64 audio_pts;
++	struct video_event event[AVC_EVENTS];
++	unsigned int event_first;
++	unsigned int event_count;
++	wait_queue_head_t event_wq;
++};
++
++/* The demux has nowhere to keep a pointer back to us. */
++static struct avc *avc_active;
++
++static u32 avc_ring_used(struct avc *avc)
++{
++	return avc->head - avc->tail;
++}
++
++static void avc_ring_copy(struct avc *avc, const void *src, u32 len)
++{
++	u32 pos = avc->head & (AVC_RING_SIZE - 1);
++	u32 first = min(len, AVC_RING_SIZE - pos);
++
++	memcpy(avc->ring + pos, src, first);
++	memcpy(avc->ring, src + first, len - first);
++	avc->head += len;
++}
++
++/*
++ * Queue a record, keeping @reserve bytes free.  Nothing is queued
++ * while no daemon listens, which is not an error to the sender.
++ */
++static int avc_ring_put(struct avc *avc, const struct dvb_avc_record *rec,
++			const void *data, u32 reserve)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	spin_lock_irqsave(&avc->ring_lock, flags);
++
++	if (!avc->attached) {
++		ret = -ENOTCONN;
++	} else if (AVC_RING_SIZE - avc_ring_used(avc) <
++		   sizeof(*rec) + rec->len + reserve) {
++		avc->dropped++;
++		ret = -ENOSPC;
++	} else {
++		avc_ring_copy(avc, rec, sizeof(*rec));
++		avc_ring_copy(avc, data, rec->len);
++	}
++
++	spin_unlock_irqrestore(&avc->ring_lock, flags);
++
++	if (!ret)
++		wake_up_interruptible(&avc->read_wq);
++
++	return ret;
++}
++
++static bool avc_ring_has_room(struct avc *avc, u32 len)
++{
++	bool room;
++
++	spin_lock_irq(&avc->ring_lock);
++	room = !avc->attached || AVC_RING_SIZE - avc_ring_used(avc) >= len;
++	spin_unlock_irq(&avc->ring_lock);
++
++	return room;
++}
++
++static void avc_command(struct avc *avc, u8 stream, unsigned int cmd,
++			int arg)
++{
++	struct dvb_avc_record rec = {
++		.type = DVB_AVC_RECORD_CMD,
++		.stream = stream,
++		.cmd = cmd,
++		.arg = arg,
++	};
++
++	avc_ring_put(avc, &rec, NULL, 0);
++}
++
++static bool avc_is_pcr(const u8 *buf, size_t len)
++{
++	/* An adaptation field long enough for the flags, with PCR_flag. */
++	return len == 188 && (buf[3] & 0x20) && buf[4] >= 7 && (buf[5] & 0x10);
++}
++
++static int avc_write_to_decoder(struct dvb_demux_feed *feed, const u8 *buf,
++				size_t len)
++{
++	struct avc *avc = READ_ONCE(avc_active);
++	struct dvb_avc_record rec = {
++		.type = DVB_AVC_RECORD_TS,
++		.len = len,
++	};
++	unsigned int i;
++
++	if (!avc)
++		return 0;
++
++	switch (feed->pes_type) {
++	case DMX_PES_VIDEO0:
++		rec.stream = DVB_AVC_STREAM_VIDEO;
++		break;
++	case DMX_PES_AUDIO0:
++		rec.stream = DVB_AVC_STREAM_AUDIO;
++		break;
++	case DMX_PES_PCR0:
++		/*
++		 * The clock usually rides on the video PID, so only the
++		 * packets that carry it are worth passing on.
++		 */
++		if (!avc_is_pcr(buf, len))
++			return 0;
++		rec.stream = DVB_AVC_STREAM_PCR;
++		break;
++	default:
++		return 0;
++	}
++
++	for (i = 0; i < avc->demuxes; i++)
++		if (avc->demux[i] == feed->demux)
++			rec.cmd = i;
++
++	avc_ring_put(avc, &rec, buf, AVC_HEADROOM);
++
++	return 0;
++}
++
++static ssize_t avc_write(struct avc *avc, u8 stream, struct file *file,
++			 const char __user *buf, size_t count)
++{
++	size_t done = 0;
++	void *bounce;
++	int ret = 0;
++
++	if (!count)
++		return 0;
++
++	bounce = kvmalloc(min_t(size_t, count, AVC_WRITE_CHUNK), GFP_KERNEL);
++	if (!bounce)
++		return -ENOMEM;
++
++	while (done < count) {
++		struct dvb_avc_record rec = {
++			.type = DVB_AVC_RECORD_DATA,
++			.stream = stream,
++			.len = min_t(size_t, count - done, AVC_WRITE_CHUNK),
++		};
++		u32 need = sizeof(rec) + rec.len + AVC_HEADROOM;
++
++		if (copy_from_user(bounce, buf + done, rec.len)) {
++			ret = -EFAULT;
++			break;
++		}
++
++		ret = avc_ring_put(avc, &rec, bounce, AVC_HEADROOM);
++		while (ret == -ENOSPC) {
++			if (file->f_flags & O_NONBLOCK) {
++				ret = -EAGAIN;
++				break;
++			}
++			ret = wait_event_interruptible(avc->space_wq,
++						       avc_ring_has_room(avc, need));
++			if (!ret)
++				ret = avc_ring_put(avc, &rec, bounce,
++						   AVC_HEADROOM);
++		}
++
++		/* With no daemon the data goes nowhere, as on a real sink. */
++		if (ret && ret != -ENOTCONN)
++			break;
++
++		ret = 0;
++		done += rec.len;
++	}
++
++	kvfree(bounce);
++
++	return done ? done : ret;
++}
++
++static __poll_t avc_write_poll(struct avc *avc)
++{
++	u32 need = sizeof(struct dvb_avc_record) + AVC_WRITE_CHUNK +
++		   AVC_HEADROOM;
++
++	return avc_ring_has_room(avc, need) ? EPOLLOUT | EPOLLWRNORM : 0;
++}
++
++static void avc_queue_event(struct avc *avc, const struct video_event *ev)
++{
++	if (!avc->video_users)
++		return;
++
++	if (avc->event_count == AVC_EVENTS) {
++		avc->event_first = (avc->event_first + 1) % AVC_EVENTS;
++		avc->event_count--;
++	}
++
++	avc->event[(avc->event_first + avc->event_count) % AVC_EVENTS] = *ev;
++	avc->event_count++;
++
++	wake_up_interruptible(&avc->event_wq);
++}
++
++static int avc_get_event(struct avc *avc, struct video_event *ev)
++{
++	if (!avc->event_count)
++		return -EWOULDBLOCK;
++
++	*ev = avc->event[avc->event_first];
++	avc->event_first = (avc->event_first + 1) % AVC_EVENTS;
++	avc->event_count--;
++
++	return 0;
++}
++
++static int avc_video_ioctl(struct file *file, unsigned int cmd, void *parg)
++{
++	struct dvb_device *dvbdev = file->private_data;
++	struct avc *avc = dvbdev->priv;
++	int arg = (int)(unsigned long)parg;
++
++	guard(mutex)(&avc->lock);
++
++	switch (cmd) {
++	case VIDEO_STOP:
++		avc->vstatus.play_state = VIDEO_STOPPED;
++		break;
++	case VIDEO_PLAY:
++		avc->vstatus.play_state = VIDEO_PLAYING;
++		break;
++	case VIDEO_FREEZE:
++		avc->vstatus.play_state = VIDEO_FREEZED;
++		break;
++	case VIDEO_CONTINUE:
++		if (avc->vstatus.play_state == VIDEO_FREEZED)
++			avc->vstatus.play_state = VIDEO_PLAYING;
++		break;
++	case VIDEO_SELECT_SOURCE:
++		avc->vstatus.stream_source = arg;
++		break;
++	case VIDEO_SET_BLANK:
++		avc->vstatus.video_blank = arg;
++		break;
++	case VIDEO_SET_FORMAT:
++		avc->vstatus.video_format = arg;
++		break;
++	case VIDEO_SET_DISPLAY_FORMAT:
++		avc->vstatus.display_format = arg;
++		break;
++	case VIDEO_SET_STREAMTYPE:
++		avc->vstreamtype = arg;
++		break;
++	case VIDEO_CLEAR_BUFFER:
++	case VIDEO_FAST_FORWARD:
++	case VIDEO_SLOWMOTION:
++		break;
++
++	case VIDEO_GET_STATUS:
++		memcpy(parg, &avc->vstatus, sizeof(avc->vstatus));
++		return 0;
++	case VIDEO_GET_EVENT:
++		return avc_get_event(avc, parg);
++	case VIDEO_GET_SIZE:
++		if (!avc->size_valid)
++			return -EAGAIN;
++		memcpy(parg, &avc->size, sizeof(avc->size));
++		return 0;
++	case VIDEO_GET_FRAME_RATE:
++		if (!avc->frame_rate_valid)
++			return -EAGAIN;
++		*(unsigned int *)parg = avc->frame_rate;
++		return 0;
++	case VIDEO_GET_PTS:
++		*(u64 *)parg = avc->video_pts;
++		return 0;
++	case VIDEO_GET_CAPABILITIES:
++		*(unsigned int *)parg = VIDEO_CAP_MPEG1 | VIDEO_CAP_MPEG2;
++		return 0;
++	default:
++		return -ENOTTY;
++	}
++
++	avc_command(avc, DVB_AVC_STREAM_VIDEO, cmd, arg);
++
++	return 0;
++}
++
++static int avc_audio_ioctl(struct file *file, unsigned int cmd, void *parg)
++{
++	struct dvb_device *dvbdev = file->private_data;
++	struct avc *avc = dvbdev->priv;
++	int arg = (int)(unsigned long)parg;
++
++	guard(mutex)(&avc->lock);
++
++	switch (cmd) {
++	case AUDIO_STOP:
++		avc->astatus.play_state = AUDIO_STOPPED;
++		break;
++	case AUDIO_PLAY:
++		avc->astatus.play_state = AUDIO_PLAYING;
++		break;
++	case AUDIO_PAUSE:
++		avc->astatus.play_state = AUDIO_PAUSED;
++		break;
++	case AUDIO_CONTINUE:
++		if (avc->astatus.play_state == AUDIO_PAUSED)
++			avc->astatus.play_state = AUDIO_PLAYING;
++		break;
++	case AUDIO_SELECT_SOURCE:
++		avc->astatus.stream_source = arg;
++		break;
++	case AUDIO_SET_MUTE:
++		avc->astatus.mute_state = arg;
++		break;
++	case AUDIO_SET_AV_SYNC:
++		avc->astatus.AV_sync_state = arg;
++		break;
++	case AUDIO_SET_BYPASS_MODE:
++		avc->astatus.bypass_mode = arg;
++		break;
++	case AUDIO_CHANNEL_SELECT:
++		avc->astatus.channel_select = arg;
++		break;
++	case AUDIO_SET_STREAMTYPE:
++		avc->astreamtype = arg;
++		break;
++	case AUDIO_CLEAR_BUFFER:
++	case AUDIO_SET_ID:
++	case AUDIO_BILINGUAL_CHANNEL_SELECT:
++		break;
++	case AUDIO_SET_MIXER:
++		memcpy(&avc->astatus.mixer_state, parg,
++		       sizeof(avc->astatus.mixer_state));
++		return 0;
++
++	case AUDIO_GET_STATUS:
++		memcpy(parg, &avc->astatus, sizeof(avc->astatus));
++		return 0;
++	case AUDIO_GET_PTS:
++		*(u64 *)parg = avc->audio_pts;
++		return 0;
++	case AUDIO_GET_CAPABILITIES:
++		*(unsigned int *)parg = AUDIO_CAP_MP1 | AUDIO_CAP_MP2 |
++					AUDIO_CAP_MP3 | AUDIO_CAP_AAC |
++					AUDIO_CAP_AC3;
++		return 0;
++	default:
++		return -ENOTTY;
++	}
++
++	avc_command(avc, DVB_AVC_STREAM_AUDIO, cmd, arg);
++
++	return 0;
++}
++
++static void avc_video_reset(struct avc *avc)
++{
++	if (avc->vstatus.play_state != VIDEO_STOPPED)
++		avc_command(avc, DVB_AVC_STREAM_VIDEO, VIDEO_STOP, 1);
++
++	memset(&avc->vstatus, 0, sizeof(avc->vstatus));
++	avc->vstreamtype = -1;
++
++	/*
++	 * Userspace checks whether the size survives closing the device,
++	 * and relies on events for everything only if it does not.
++	 */
++	avc->size_valid = false;
++	avc->frame_rate_valid = false;
++	avc->video_pts = 0;
++	avc->event_first = 0;
++	avc->event_count = 0;
++}
++
++static void avc_audio_reset(struct avc *avc)
++{
++	if (avc->astatus.play_state != AUDIO_STOPPED)
++		avc_command(avc, DVB_AVC_STREAM_AUDIO, AUDIO_STOP, 0);
++
++	memset(&avc->astatus, 0, sizeof(avc->astatus));
++	avc->astatus.AV_sync_state = 1;
++	avc->astatus.bypass_mode = -1;
++	avc->astreamtype = -1;
++	avc->audio_pts = 0;
++}
++
++static int avc_video_open(struct inode *inode, struct file *file)
++{
++	struct dvb_device *dvbdev = file->private_data;
++	struct avc *avc = dvbdev->priv;
++
++	guard(mutex)(&avc->lock);
++	avc->video_users++;
++
++	return 0;
++}
++
++static int avc_video_release(struct inode *inode, struct file *file)
++{
++	struct dvb_device *dvbdev = file->private_data;
++	struct avc *avc = dvbdev->priv;
++
++	scoped_guard(mutex, &avc->lock)
++		if (!--avc->video_users)
++			avc_video_reset(avc);
++
++	dvb_device_put(dvbdev);
++
++	return 0;
++}
++
++static ssize_t avc_video_write(struct file *file, const char __user *buf,
++			       size_t count, loff_t *ppos)
++{
++	struct dvb_device *dvbdev = file->private_data;
++
++	return avc_write(dvbdev->priv, DVB_AVC_STREAM_VIDEO, file, buf, count);
++}
++
++static __poll_t avc_video_poll(struct file *file, poll_table *wait)
++{
++	struct dvb_device *dvbdev = file->private_data;
++	struct avc *avc = dvbdev->priv;
++	__poll_t mask;
++
++	poll_wait(file, &avc->event_wq, wait);
++	poll_wait(file, &avc->space_wq, wait);
++
++	mask = avc_write_poll(avc);
++	if (READ_ONCE(avc->event_count))
++		mask |= EPOLLPRI;
++
++	return mask;
++}
++
++static int avc_audio_open(struct inode *inode, struct file *file)
++{
++	struct dvb_device *dvbdev = file->private_data;
++	struct avc *avc = dvbdev->priv;
++
++	guard(mutex)(&avc->lock);
++	avc->audio_users++;
++
++	return 0;
++}
++
++static int avc_audio_release(struct inode *inode, struct file *file)
++{
++	struct dvb_device *dvbdev = file->private_data;
++	struct avc *avc = dvbdev->priv;
++
++	scoped_guard(mutex, &avc->lock)
++		if (!--avc->audio_users)
++			avc_audio_reset(avc);
++
++	dvb_device_put(dvbdev);
++
++	return 0;
++}
++
++static ssize_t avc_audio_write(struct file *file, const char __user *buf,
++			       size_t count, loff_t *ppos)
++{
++	struct dvb_device *dvbdev = file->private_data;
++
++	return avc_write(dvbdev->priv, DVB_AVC_STREAM_AUDIO, file, buf, count);
++}
++
++static __poll_t avc_audio_poll(struct file *file, poll_table *wait)
++{
++	struct dvb_device *dvbdev = file->private_data;
++	struct avc *avc = dvbdev->priv;
++
++	poll_wait(file, &avc->space_wq, wait);
++
++	return avc_write_poll(avc);
++}
++
++static const struct file_operations avc_video_fops = {
++	.owner = THIS_MODULE,
++	.open = avc_video_open,
++	.release = avc_video_release,
++	.write = avc_video_write,
++	.poll = avc_video_poll,
++	.unlocked_ioctl = dvb_generic_ioctl,
++	.llseek = noop_llseek,
++};
++
++static const struct dvb_device avc_video_template = {
++	.fops = &avc_video_fops,
++	.kernel_ioctl = avc_video_ioctl,
++};
++
++static const struct file_operations avc_audio_fops = {
++	.owner = THIS_MODULE,
++	.open = avc_audio_open,
++	.release = avc_audio_release,
++	.write = avc_audio_write,
++	.poll = avc_audio_poll,
++	.unlocked_ioctl = dvb_generic_ioctl,
++	.llseek = noop_llseek,
++};
++
++static const struct dvb_device avc_audio_template = {
++	.fops = &avc_audio_fops,
++	.kernel_ioctl = avc_audio_ioctl,
++};
++
++/* Bring a daemon that has just attached up to date. */
++static void avc_replay(struct avc *avc)
++{
++	avc_command(avc, DVB_AVC_STREAM_VIDEO, VIDEO_SELECT_SOURCE,
++		    avc->vstatus.stream_source);
++	if (avc->vstreamtype >= 0)
++		avc_command(avc, DVB_AVC_STREAM_VIDEO, VIDEO_SET_STREAMTYPE,
++			    avc->vstreamtype);
++	if (avc->vstatus.play_state != VIDEO_STOPPED)
++		avc_command(avc, DVB_AVC_STREAM_VIDEO, VIDEO_PLAY, 0);
++	if (avc->vstatus.play_state == VIDEO_FREEZED)
++		avc_command(avc, DVB_AVC_STREAM_VIDEO, VIDEO_FREEZE, 0);
++
++	avc_command(avc, DVB_AVC_STREAM_AUDIO, AUDIO_SELECT_SOURCE,
++		    avc->astatus.stream_source);
++	if (avc->astatus.bypass_mode >= 0)
++		avc_command(avc, DVB_AVC_STREAM_AUDIO, AUDIO_SET_BYPASS_MODE,
++			    avc->astatus.bypass_mode);
++	if (avc->astreamtype >= 0)
++		avc_command(avc, DVB_AVC_STREAM_AUDIO, AUDIO_SET_STREAMTYPE,
++			    avc->astreamtype);
++	if (avc->astatus.play_state != AUDIO_STOPPED)
++		avc_command(avc, DVB_AVC_STREAM_AUDIO, AUDIO_PLAY, 0);
++	if (avc->astatus.play_state == AUDIO_PAUSED)
++		avc_command(avc, DVB_AVC_STREAM_AUDIO, AUDIO_PAUSE, 0);
++}
++
++static int avc_daemon_open(struct inode *inode, struct file *file)
++{
++	struct avc *avc = container_of(file->private_data, struct avc, misc);
++
++	if (test_and_set_bit(0, &avc->busy))
++		return -EBUSY;
++
++	file->private_data = avc;
++
++	guard(mutex)(&avc->lock);
++
++	spin_lock_irq(&avc->ring_lock);
++	avc->head = 0;
++	avc->tail = 0;
++	avc->dropped = 0;
++	avc->attached = true;
++	spin_unlock_irq(&avc->ring_lock);
++
++	avc_replay(avc);
++
++	return 0;
++}
++
++static int avc_daemon_release(struct inode *inode, struct file *file)
++{
++	struct avc *avc = file->private_data;
++
++	spin_lock_irq(&avc->ring_lock);
++	avc->attached = false;
++	spin_unlock_irq(&avc->ring_lock);
++
++	/* Writers blocked on a full ring now discard their data. */
++	wake_up_interruptible(&avc->space_wq);
++
++	if (avc->dropped)
++		dev_dbg(avc->dev, "%lu records dropped\n", avc->dropped);
++
++	clear_bit(0, &avc->busy);
++
++	return 0;
++}
++
++static u32 avc_ring_avail(struct avc *avc)
++{
++	u32 used;
++
++	spin_lock_irq(&avc->ring_lock);
++	used = avc_ring_used(avc);
++	spin_unlock_irq(&avc->ring_lock);
++
++	return used;
++}
++
++static ssize_t avc_daemon_read(struct file *file, char __user *buf,
++			       size_t count, loff_t *ppos)
++{
++	struct avc *avc = file->private_data;
++	u32 avail, pos, first;
++	int ret;
++
++	guard(mutex)(&avc->read_lock);
++
++	while (!(avail = avc_ring_avail(avc))) {
++		if (file->f_flags & O_NONBLOCK)
++			return -EAGAIN;
++		ret = wait_event_interruptible(avc->read_wq,
++					       avc_ring_avail(avc));
++		if (ret)
++			return ret;
++	}
++
++	/* Only the reader moves the tail, so the data stays put. */
++	avail = min_t(size_t, avail, count);
++	pos = avc->tail & (AVC_RING_SIZE - 1);
++	first = min(avail, AVC_RING_SIZE - pos);
++
++	if (copy_to_user(buf, avc->ring + pos, first) ||
++	    copy_to_user(buf + first, avc->ring, avail - first))
++		return -EFAULT;
++
++	spin_lock_irq(&avc->ring_lock);
++	avc->tail += avail;
++	spin_unlock_irq(&avc->ring_lock);
++
++	wake_up_interruptible(&avc->space_wq);
++
++	return avail;
++}
++
++static int avc_report(struct avc *avc, const struct dvb_avc_report *rep)
++{
++	struct video_event ev = { };
++
++	guard(mutex)(&avc->lock);
++
++	switch (rep->type) {
++	case DVB_AVC_REPORT_SIZE:
++		avc->size.w = rep->val[0];
++		avc->size.h = rep->val[1];
++		avc->size.aspect_ratio = rep->val[2];
++		avc->size_valid = true;
++		ev.type = VIDEO_EVENT_SIZE_CHANGED;
++		ev.u.size = avc->size;
++		break;
++	case DVB_AVC_REPORT_FRAME_RATE:
++		avc->frame_rate = rep->val[0];
++		avc->frame_rate_valid = true;
++		ev.type = VIDEO_EVENT_FRAME_RATE_CHANGED;
++		ev.u.frame_rate = rep->val[0];
++		break;
++	case DVB_AVC_REPORT_PROGRESSIVE:
++		ev.type = VIDEO_EVENT_PROGRESSIVE;
++		ev.u.frame_rate = rep->val[0];
++		break;
++	case DVB_AVC_REPORT_GAMMA:
++		ev.type = VIDEO_EVENT_GAMMA;
++		ev.u.frame_rate = rep->val[0];
++		break;
++	case DVB_AVC_REPORT_VIDEO_PTS:
++		avc->video_pts = rep->pts;
++		return 0;
++	case DVB_AVC_REPORT_AUDIO_PTS:
++		avc->audio_pts = rep->pts;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++
++	avc_queue_event(avc, &ev);
++
++	return 0;
++}
++
++static ssize_t avc_daemon_write(struct file *file, const char __user *buf,
++				size_t count, loff_t *ppos)
++{
++	struct avc *avc = file->private_data;
++	struct dvb_avc_report rep;
++	size_t done;
++	int ret;
++
++	if (count % sizeof(rep))
++		return -EINVAL;
++
++	for (done = 0; done < count; done += sizeof(rep)) {
++		if (copy_from_user(&rep, buf + done, sizeof(rep)))
++			return done ? done : -EFAULT;
++
++		/* There is only the one decoder. */
++		if (rep.decoder)
++			continue;
++
++		ret = avc_report(avc, &rep);
++		if (ret)
++			return done ? done : ret;
++	}
++
++	return count;
++}
++
++static __poll_t avc_daemon_poll(struct file *file, poll_table *wait)
++{
++	struct avc *avc = file->private_data;
++	__poll_t mask = EPOLLOUT | EPOLLWRNORM;
++
++	poll_wait(file, &avc->read_wq, wait);
++
++	if (avc_ring_avail(avc))
++		mask |= EPOLLIN | EPOLLRDNORM;
++
++	return mask;
++}
++
++static const struct file_operations avc_daemon_fops = {
++	.owner = THIS_MODULE,
++	.open = avc_daemon_open,
++	.release = avc_daemon_release,
++	.read = avc_daemon_read,
++	.write = avc_daemon_write,
++	.poll = avc_daemon_poll,
++	.llseek = noop_llseek,
++};
++
++static int avc_find_adapter(struct avc *avc)
++{
++	struct device_node *node;
++	struct i2c_client *client;
++	struct dvb_frontend *fe;
++
++	node = of_parse_phandle(avc->dev->of_node, "dvb-frontends", 0);
++	if (!node)
++		return dev_err_probe(avc->dev, -EINVAL,
++				     "board must point at a frontend\n");
++
++	client = of_find_i2c_device_by_node(node);
++	of_node_put(node);
++	if (!client)
++		return -EPROBE_DEFER;
++
++	/* The frontend publishes itself once it is on an adapter. */
++	fe = i2c_get_clientdata(client);
++	if (fe && fe->dvb)
++		avc->adapter = fe->dvb;
++	put_device(&client->dev);
++
++	if (!avc->adapter)
++		return -EPROBE_DEFER;
++
++	/* The adapter, and with it the demuxes, belong to its parent. */
++	if (!device_link_add(avc->dev, avc->adapter->device,
++			     DL_FLAG_AUTOREMOVE_CONSUMER))
++		return -EINVAL;
++
++	return 0;
++}
++
++/*
++ * The frontend registers last, so by the time it is found every demux
++ * of the adapter is there too.
++ */
++static int avc_find_demuxes(struct avc *avc)
++{
++	struct dvb_device *dvbdev;
++
++	list_for_each_entry(dvbdev, &avc->adapter->device_list, list_head) {
++		struct dmxdev *dmxdev = dvbdev->priv;
++
++		if (dvbdev->type != DVB_DEVICE_DEMUX)
++			continue;
++		if (avc->demuxes == AVC_MAX_DEMUX)
++			break;
++
++		avc->demux[avc->demuxes++] = container_of(dmxdev->demux,
++							  struct dvb_demux,
++							  dmx);
++	}
++
++	if (!avc->demuxes)
++		return dev_err_probe(avc->dev, -ENODEV,
++				     "adapter has no demux\n");
++
++	return 0;
++}
++
++static void avc_unhook(struct avc *avc, unsigned int count)
++{
++	unsigned int i;
++
++	for (i = 0; i < count; i++) {
++		struct dvb_demux *demux = avc->demux[i];
++		unsigned long flags;
++
++		/* Once cleared under the lock, no call is in progress. */
++		spin_lock_irqsave(&demux->lock, flags);
++		if (demux->write_to_decoder == avc_write_to_decoder)
++			demux->write_to_decoder = NULL;
++		spin_unlock_irqrestore(&demux->lock, flags);
++	}
++}
++
++static int avc_hook(struct avc *avc)
++{
++	unsigned int i;
++
++	for (i = 0; i < avc->demuxes; i++) {
++		struct dvb_demux *demux = avc->demux[i];
++		unsigned long flags;
++		bool taken;
++
++		spin_lock_irqsave(&demux->lock, flags);
++		taken = demux->write_to_decoder;
++		if (!taken)
++			demux->write_to_decoder = avc_write_to_decoder;
++		spin_unlock_irqrestore(&demux->lock, flags);
++
++		if (taken) {
++			avc_unhook(avc, i);
++			return dev_err_probe(avc->dev, -EBUSY,
++					     "demux %u has a decoder\n", i);
++		}
++	}
++
++	return 0;
++}
++
++static int avc_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct avc *avc;
++	int ret;
++
++	avc = devm_kzalloc(dev, sizeof(*avc), GFP_KERNEL);
++	if (!avc)
++		return -ENOMEM;
++
++	avc->dev = dev;
++	spin_lock_init(&avc->ring_lock);
++	init_waitqueue_head(&avc->read_wq);
++	init_waitqueue_head(&avc->space_wq);
++	init_waitqueue_head(&avc->event_wq);
++	mutex_init(&avc->read_lock);
++	mutex_init(&avc->lock);
++	avc_video_reset(avc);
++	avc_audio_reset(avc);
++
++	ret = avc_find_adapter(avc);
++	if (ret)
++		return ret;
++
++	ret = avc_find_demuxes(avc);
++	if (ret)
++		return ret;
++
++	avc->ring = vmalloc(AVC_RING_SIZE);
++	if (!avc->ring)
++		return -ENOMEM;
++
++	ret = dvb_register_device(avc->adapter, &avc->video,
++				  &avc_video_template, avc,
++				  DVB_DEVICE_VIDEO, 0);
++	if (ret)
++		goto err_ring;
++
++	ret = dvb_register_device(avc->adapter, &avc->audio,
++				  &avc_audio_template, avc,
++				  DVB_DEVICE_AUDIO, 0);
++	if (ret)
++		goto err_video;
++
++	avc->misc.minor = MISC_DYNAMIC_MINOR;
++	avc->misc.name = "dvb-av-compat";
++	avc->misc.fops = &avc_daemon_fops;
++	ret = misc_register(&avc->misc);
++	if (ret)
++		goto err_audio;
++
++	if (cmpxchg(&avc_active, NULL, avc)) {
++		ret = dev_err_probe(dev, -EBUSY, "only one instance\n");
++		goto err_misc;
++	}
++
++	ret = avc_hook(avc);
++	if (ret)
++		goto err_active;
++
++	platform_set_drvdata(pdev, avc);
++	dev_info(dev, "decoder devices on adapter %d, %u demux%s\n",
++		 avc->adapter->num, avc->demuxes,
++		 avc->demuxes == 1 ? "" : "es");
++
++	return 0;
++
++err_active:
++	WRITE_ONCE(avc_active, NULL);
++err_misc:
++	misc_deregister(&avc->misc);
++err_audio:
++	dvb_unregister_device(avc->audio);
++err_video:
++	dvb_unregister_device(avc->video);
++err_ring:
++	vfree(avc->ring);
++	return ret;
++}
++
++static void avc_remove(struct platform_device *pdev)
++{
++	struct avc *avc = platform_get_drvdata(pdev);
++
++	avc_unhook(avc, avc->demuxes);
++	WRITE_ONCE(avc_active, NULL);
++	misc_deregister(&avc->misc);
++	dvb_unregister_device(avc->audio);
++	dvb_unregister_device(avc->video);
++	vfree(avc->ring);
++}
++
++static const struct of_device_id avc_of_match[] = {
++	{ .compatible = "linux,dvb-av-compat" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, avc_of_match);
++
++static struct platform_driver avc_driver = {
++	.probe = avc_probe,
++	.remove = avc_remove,
++	.driver = {
++		.name = "dvb-av-compat",
++		.of_match_table = avc_of_match,
++		/* Open decoder devices keep pointers to us. */
++		.suppress_bind_attrs = true,
++	},
++};
++module_platform_driver(avc_driver);
++
++MODULE_DESCRIPTION("DVB decoder devices for set-top-box userspace");
++MODULE_LICENSE("GPL");
+diff --git a/include/uapi/linux/dvb/av_compat.h b/include/uapi/linux/dvb/av_compat.h
+new file mode 100644
+index 000000000000..0a827ca3978f
+--- /dev/null
++++ b/include/uapi/linux/dvb/av_compat.h
+@@ -0,0 +1,50 @@
++/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
++/*
++ * Interface between the DVB decoder compatibility layer and the
++ * userspace daemon that does the actual decoding.
++ *
++ * The daemon opens /dev/dvb-av-compat and reads a stream of records,
++ * each a struct dvb_avc_record followed by len bytes of payload.  It
++ * reports back what it decoded by writing struct dvb_avc_report.
++ */
++#ifndef _UAPI_DVB_AV_COMPAT_H_
++#define _UAPI_DVB_AV_COMPAT_H_
++
++#include <linux/types.h>
++
++/* A transport stream packet the demux routed to a decoder. */
++#define DVB_AVC_RECORD_TS	1
++/* A decoder ioctl: cmd is its number, arg its integer argument. */
++#define DVB_AVC_RECORD_CMD	2
++/* Data written to a decoder device when its source is memory. */
++#define DVB_AVC_RECORD_DATA	3
++
++#define DVB_AVC_STREAM_VIDEO	0
++#define DVB_AVC_STREAM_AUDIO	1
++#define DVB_AVC_STREAM_PCR	2
++
++struct dvb_avc_record {
++	__u16 type;
++	__u8 decoder;
++	__u8 stream;
++	__u32 len;
++	__u32 cmd;	/* for TS records, the demux the packet came from */
++	__s32 arg;
++};
++
++#define DVB_AVC_REPORT_SIZE		1	/* val: width, height, aspect */
++#define DVB_AVC_REPORT_FRAME_RATE	2	/* val[0]: frames per 1000 s */
++#define DVB_AVC_REPORT_PROGRESSIVE	3	/* val[0]: 0 or 1 */
++#define DVB_AVC_REPORT_GAMMA		4	/* val[0]: 0 SDR .. 3 HLG */
++#define DVB_AVC_REPORT_VIDEO_PTS	5	/* pts */
++#define DVB_AVC_REPORT_AUDIO_PTS	6	/* pts */
++
++struct dvb_avc_report {
++	__u16 type;
++	__u8 decoder;
++	__u8 reserved;
++	__u32 val[3];
++	__u64 pts;
++};
++
++#endif /* _UAPI_DVB_AV_COMPAT_H_ */
+-- 
+2.56.1
+

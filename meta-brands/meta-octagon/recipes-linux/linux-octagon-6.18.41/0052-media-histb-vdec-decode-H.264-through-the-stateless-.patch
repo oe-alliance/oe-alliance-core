@@ -1,0 +1,2657 @@
+From cce2dd279fd1d11cd8eb7a1f08e1d53f3d49bc7c Mon Sep 17 00:00:00 2001
+From: Tillmann Severin <tillmann.severin@mailbox.org>
+Date: Sat, 5 Dec 2026 19:22:51 +0100
+Subject: [PATCH 52/59] media: histb-vdec: decode H.264 through the stateless
+ V4L2 interface
+
+Turn the decoder driver into a memory to memory device that decodes
+H.264 slices handed to it with the stateless codec controls, one slice
+per request, in the slice based decode mode.
+
+The macroblock decoder reads a picture from two messages it fetches by
+itself: a picture message with the sizes, the output and reference
+addresses and their picture order counts, and a chain of slice messages
+with the slice header fields, the reference lists and the prediction
+weights.  The driver builds both from the controls, copies the slice
+data with emulation prevention removed into a per picture stream
+buffer, and starts the decoder once the last slice of a picture has
+arrived.  CABAC streams start past the alignment bits, which is where
+the vendor firmware points the decoder too.  The decoder signals the
+end of a picture with an interrupt; a picture that does not finish
+within a second has the decoder reset and is returned with an error.
+
+The decoded pictures are written as NV12 or NV21 into the capture
+buffer, followed by the motion vectors that later pictures read for
+direct prediction.  Scaling matrices are not supported yet and are
+replaced by flat ones; field pictures are not supported.
+
+Give the SF8008 a reusable pool for the capture buffers, which have to
+be physically contiguous as the address translator is left off.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+---
+ .../hisilicon/hi3798mv200-octagon-sf8008.dts  |   14 +
+ drivers/media/platform/hisilicon/Kconfig      |    9 +-
+ drivers/media/platform/hisilicon/Makefile     |    1 +
+ .../platform/hisilicon/histb-vdec-core.c      | 1207 +++++++++++++++++
+ .../platform/hisilicon/histb-vdec-h264.c      |  884 ++++++++++++
+ drivers/media/platform/hisilicon/histb-vdec.c |  264 ----
+ drivers/media/platform/hisilicon/histb-vdec.h |  166 +++
+ 7 files changed, 2278 insertions(+), 267 deletions(-)
+ create mode 100644 drivers/media/platform/hisilicon/histb-vdec-core.c
+ create mode 100644 drivers/media/platform/hisilicon/histb-vdec-h264.c
+ delete mode 100644 drivers/media/platform/hisilicon/histb-vdec.c
+ create mode 100644 drivers/media/platform/hisilicon/histb-vdec.h
+
+diff --git a/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts b/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
+index 34bed11f05ba..9bc51c6c2007 100644
+--- a/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
++++ b/arch/arm/boot/dts/hisilicon/hi3798mv200-octagon-sf8008.dts
+@@ -124,6 +124,19 @@ bootloader_fb: framebuffer@3c000000 {
+ 			reg = <0x3c000000 0x4000000>;
+ 			no-map;
+ 		};
++
++		/*
++		 * The video decoder writes into physically contiguous frame
++		 * buffers, a few megabytes each, and needs a couple of dozen
++		 * of them for a stream that keeps many reference pictures.
++		 */
++		vdec_pool: vdec-pool {
++			compatible = "shared-dma-pool";
++			size = <0x6000000>;
++			alignment = <0x400000>;
++			alloc-ranges = <0x0 0x3c000000>;
++			reusable;
++		};
+ 	};
+ 
+ 	/* SF8008 ships 1 GiB of DDR3; normally fixed up by the bootloader. */
+@@ -325,5 +338,6 @@ &demux {
+ };
+ 
+ &vdec {
++	memory-region = <&vdec_pool>;
+ 	status = "okay";
+ };
+diff --git a/drivers/media/platform/hisilicon/Kconfig b/drivers/media/platform/hisilicon/Kconfig
+index e5f28f708631..40ea1ad436c0 100644
+--- a/drivers/media/platform/hisilicon/Kconfig
++++ b/drivers/media/platform/hisilicon/Kconfig
+@@ -20,11 +20,14 @@ config VIDEO_HISTB_DEMUX
+ config VIDEO_HISTB_VDEC
+ 	tristate "HiSilicon set-top box video decoder"
+ 	depends on ARCH_HISI || COMPILE_TEST
+-	depends on OF
++	depends on OF && VIDEO_DEV
++	select MEDIA_CONTROLLER
++	select VIDEOBUF2_DMA_CONTIG
++	select VIDEOBUF2_VMALLOC
++	select V4L2_MEM2MEM_DEV
+ 	help
+ 	  Support for the video decoder found on HiSilicon set-top box SoCs
+-	  such as the Hi3798MV200.  For now this only brings the decoder
+-	  blocks up and claims their interrupts; it does not decode.
++	  such as the Hi3798MV200, as a V4L2 stateless H.264 decoder.
+ 
+ 	  To compile this driver as a module, choose M here: the module will
+ 	  be called histb-vdec.
+diff --git a/drivers/media/platform/hisilicon/Makefile b/drivers/media/platform/hisilicon/Makefile
+index 7e5542878237..35312795b24d 100644
+--- a/drivers/media/platform/hisilicon/Makefile
++++ b/drivers/media/platform/hisilicon/Makefile
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ 
+ obj-$(CONFIG_VIDEO_HISTB_DEMUX) += histb-demux.o
++histb-vdec-y := histb-vdec-core.o histb-vdec-h264.o
+ obj-$(CONFIG_VIDEO_HISTB_VDEC) += histb-vdec.o
+ obj-$(CONFIG_DVB_NIM_SOCKETS) += nim-sockets.o
+diff --git a/drivers/media/platform/hisilicon/histb-vdec-core.c b/drivers/media/platform/hisilicon/histb-vdec-core.c
+new file mode 100644
+index 000000000000..5d9001aa0599
+--- /dev/null
++++ b/drivers/media/platform/hisilicon/histb-vdec-core.c
+@@ -0,0 +1,1207 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Video decoder found on HiSilicon set-top box SoCs.
++ *
++ * The decoder is four blocks sharing one register window: the macroblock
++ * decoder (VDM) that reconstructs pictures, the start code detector (SCD)
++ * that splits an elementary stream into the units the VDM is fed, a bit
++ * plane decoder (BPD) for VC-1, and the address translator (MMU) all of
++ * them fetch through.
++ *
++ * Only the VDM is used.  It is a stateless decoder: the CPU parses the
++ * stream and describes every picture in messages in memory, so it is
++ * offered as a V4L2 stateless H.264 decoder taking one slice per request.
++ * The MMU is left in bypass and every buffer is physically contiguous.
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/platform_device.h>
++#include <linux/reset.h>
++#include <media/v4l2-event.h>
++#include <media/v4l2-ioctl.h>
++#include <media/videobuf2-dma-contig.h>
++#include <media/videobuf2-vmalloc.h>
++
++#include "histb-vdec.h"
++
++/* Macroblock decoder */
++#define VDM_START		0x000
++#define VDM_CFG0		0x008
++#define VDM_CFG1		0x00c
++#define VDM_AVM_ADDR		0x010
++#define VDM_VAM_ADDR		0x014
++#define VDM_STREAM_BASE		0x018
++#define VDM_STATE		0x01c
++#define VDM_INT_STATE		0x020
++#define VDM_INT_MASK		0x024
++#define VDM_EMAR_ID		0x030
++#define VDM_YSTADDR		0x060
++#define VDM_YSTRIDE		0x064
++#define VDM_UVOFFSET		0x068
++#define VDM_REF_PIC_TYPE	0x094
++
++#define VDM_INT_DONE		BIT(0)
++
++/* Start code detector */
++#define SCD_EMAR_ID		0x004
++#define SCD_VDH_CK_GT		0x00c
++#define SCD_INT_MASK		0x81c
++#define SCD_OVER		0x840
++
++#define SCD_EMAR_NARROW		BIT(16)
++
++/* Bit plane decoder */
++#define BPD_INT_MASK		0x034
++#define BPD_STATE		0x040
++#define BPD_INT_STATE		0x044
++
++/* Address translator, non-secure side */
++#define MMU_SCR			0x000
++#define MMU_INTMASK_NS		0x020
++#define MMU_INTSTAT_NS		0x028
++
++#define MMU_SCR_BYPASS		BIT(0)
++
++#define HISTB_VDEC_TIMEOUT_MS	1000
++
++/*
++ * Configuration the vendor driver writes before every picture, here as
++ * offset and value pairs: bus and decoder time-outs, and clock gating.
++ * The meaning of most of it is not known.
++ */
++static const u32 histb_vdec_fixed_regs[][2] = {
++	{ 0x02c, 0x03000001 },
++	{ 0x038, 0x00004010 },
++	{ 0x03c, 0x00300c03 },
++	{ 0x040, 0x00000c03 },
++	{ 0x044, 0x00300c03 },
++	{ 0x048, 0x00000003 },
++	{ 0x04c, 0x00000c03 },
++	{ 0x050, 0x00000c03 },
++	{ 0x054, 0x00300c03 },
++	{ 0x058, 0x11053000 },
++	{ 0x05c, 0 },
++	{ 0x06c, 0 }, { 0x070, 0 }, { 0x074, 0 }, { 0x078, 0 },
++	{ 0x07c, 0 }, { 0x080, 0 }, { 0x084, 0 },
++	{ 0x088, 0x6db6db6c },
++	{ 0x08c, 0x000000db },
++	{ 0x090, 0 },
++	{ 0x098, 0 },
++	{ 0x09c, 0xaaaaaaaa },
++};
++
++static const char *const histb_vdec_block_names[HISTB_VDEC_NUM_BLOCKS] = {
++	"vdm", "scd", "bpd", "mmu",
++};
++
++/*
++ * Where each block reports why it raised its interrupt.  The start code
++ * detector has no such register that is known: SCD_OVER reads 2 straight
++ * out of reset, so it is a state rather than a cause.
++ */
++#define HISTB_VDEC_NO_STATUS	(~0U)
++
++static const unsigned int histb_vdec_int_status[HISTB_VDEC_NUM_BLOCKS] = {
++	VDM_INT_STATE, HISTB_VDEC_NO_STATUS, BPD_INT_STATE, MMU_INTSTAT_NS,
++};
++
++/* The first three are the ones the decoding blocks are reset with. */
++static const char *const histb_vdec_reset_names[HISTB_VDEC_NUM_RESETS] = {
++	"vdh", "scd", "mfd", "bpd", "mmu",
++};
++
++#define HISTB_VDEC_NUM_DECODE_RESETS	3
++
++static const u32 histb_vdec_dst_formats[] = {
++	V4L2_PIX_FMT_NV12,
++	V4L2_PIX_FMT_NV21,
++};
++
++static void __iomem *histb_vdec_base(struct histb_vdec *vdec,
++				     enum histb_vdec_block block)
++{
++	return vdec->blocks[block].base;
++}
++
++/* Hardware */
++
++static void histb_vdec_hw_run(struct histb_vdec_ctx *ctx,
++			      struct histb_vdec_pic *pic)
++{
++	struct histb_vdec *vdec = ctx->vdec;
++	void __iomem *vdm = histb_vdec_base(vdec, HISTB_VDEC_VDM);
++	void __iomem *scd = histb_vdec_base(vdec, HISTB_VDEC_SCD);
++	unsigned int pitch = ctx->dst_fmt.plane_fmt[0].bytesperline;
++	unsigned int i;
++	u32 val;
++
++	histb_vdec_h264_end_picture(pic);
++
++	writel(3, scd + SCD_VDH_CK_GT);
++	val = readl(scd + SCD_EMAR_ID) & ~SCD_EMAR_NARROW;
++	if (pic->regs.scd_wide)
++		val |= SCD_EMAR_NARROW;
++	writel(val, scd + SCD_EMAR_ID);
++
++	writel(pic->regs.cfg0, vdm + VDM_CFG0);
++	writel(pic->regs.cfg1, vdm + VDM_CFG1);
++	writel(pic->msg.dma + HISTB_VDEC_VAM_SIZE, vdm + VDM_AVM_ADDR);
++	writel(pic->msg.dma, vdm + VDM_VAM_ADDR);
++	writel(pic->stream.dma, vdm + VDM_STREAM_BASE);
++	for (i = 0; i < ARRAY_SIZE(histb_vdec_fixed_regs); i++)
++		writel(histb_vdec_fixed_regs[i][1],
++		       vdm + histb_vdec_fixed_regs[i][0]);
++	writel(pic->regs.ystaddr, vdm + VDM_YSTADDR);
++	writel(16 * pitch, vdm + VDM_YSTRIDE);
++	writel(pitch * ctx->dst_fmt.height, vdm + VDM_UVOFFSET);
++	writel(pic->regs.ref_pic_type, vdm + VDM_REF_PIC_TYPE);
++
++	writel(~VDM_INT_DONE, vdm + VDM_INT_MASK);
++	writel(~0U, vdm + VDM_INT_STATE);
++
++	ctx->running = pic;
++	schedule_delayed_work(&vdec->watchdog,
++			      msecs_to_jiffies(HISTB_VDEC_TIMEOUT_MS));
++
++	writel(0, vdm + VDM_START);
++	writel(1, vdm + VDM_START);
++	writel(0, vdm + VDM_START);
++}
++
++static void histb_vdec_job_finish(struct histb_vdec_ctx *ctx)
++{
++	struct vb2_v4l2_buffer *src = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
++	enum vb2_buffer_state state = ctx->state;
++
++	/*
++	 * An error sticks until the capture buffer it spoiled goes back to
++	 * userspace, which is when a job without the hold flag finishes.
++	 */
++	if (!(src->flags & V4L2_BUF_FLAG_M2M_HOLD_CAPTURE_BUF))
++		ctx->state = VB2_BUF_STATE_DONE;
++
++	v4l2_m2m_buf_done_and_job_finish(ctx->vdec->m2m_dev, ctx->fh.m2m_ctx,
++					 state);
++}
++
++/* Finish the picture being decoded and go on with the next, if any. */
++static void histb_vdec_pic_done(struct histb_vdec_ctx *ctx, bool ok)
++{
++	struct histb_vdec_pic *next = ctx->next;
++
++	if (!ok)
++		ctx->state = VB2_BUF_STATE_ERROR;
++	ctx->running->num_slices = 0;
++	ctx->running = NULL;
++	ctx->next = NULL;
++
++	if (next)
++		histb_vdec_hw_run(ctx, next);
++	else
++		histb_vdec_job_finish(ctx);
++}
++
++static irqreturn_t histb_vdec_vdm_irq(int irq, void *data)
++{
++	struct histb_vdec *vdec = data;
++	void __iomem *vdm = histb_vdec_base(vdec, HISTB_VDEC_VDM);
++	struct histb_vdec_ctx *ctx;
++	u32 status;
++
++	status = readl(vdm + VDM_INT_STATE);
++	if (!status)
++		return IRQ_NONE;
++	writel(status, vdm + VDM_INT_STATE);
++
++	/* Lost the race against the watchdog, which finishes the job. */
++	if (!cancel_delayed_work(&vdec->watchdog))
++		return IRQ_HANDLED;
++
++	ctx = v4l2_m2m_get_curr_priv(vdec->m2m_dev);
++	if (WARN_ON(!ctx || !ctx->running))
++		return IRQ_HANDLED;
++
++	histb_vdec_pic_done(ctx, status & VDM_INT_DONE);
++	return IRQ_HANDLED;
++}
++
++static void histb_vdec_watchdog(struct work_struct *work)
++{
++	struct histb_vdec *vdec = container_of(to_delayed_work(work),
++					       struct histb_vdec, watchdog);
++	void __iomem *vdm = histb_vdec_base(vdec, HISTB_VDEC_VDM);
++	struct histb_vdec_ctx *ctx;
++
++	dev_err(vdec->dev, "decode timed out, state %08x\n",
++		readl(vdm + VDM_STATE));
++
++	reset_control_bulk_assert(HISTB_VDEC_NUM_DECODE_RESETS, vdec->resets);
++	usleep_range(30, 60);
++	reset_control_bulk_deassert(HISTB_VDEC_NUM_DECODE_RESETS,
++				    vdec->resets);
++	usleep_range(30, 60);
++
++	ctx = v4l2_m2m_get_curr_priv(vdec->m2m_dev);
++	if (!ctx || !ctx->running)
++		return;
++
++	/* A picture that is still to come would only time out as well. */
++	ctx->next = NULL;
++	histb_vdec_pic_done(ctx, false);
++}
++
++/*
++ * The other blocks are not used.  Should one of them interrupt anyway,
++ * it is switched off rather than acknowledged, so that it cannot storm.
++ */
++static irqreturn_t histb_vdec_other_irq(int irq, void *data)
++{
++	struct histb_vdec_block_info *blk = data;
++	u32 status;
++
++	/*
++	 * Without a cause register the interrupt cannot be told apart from
++	 * a spurious one; if it storms, the core's spurious interrupt
++	 * detection switches it off.
++	 */
++	if (blk->int_status == HISTB_VDEC_NO_STATUS)
++		return IRQ_NONE;
++
++	status = readl(blk->base + blk->int_status);
++	if (!status)
++		return IRQ_NONE;
++
++	dev_warn(blk->vdec->dev,
++		 "%s interrupt with status %08x, switching it off\n",
++		 blk->name, status);
++	disable_irq_nosync(irq);
++	return IRQ_HANDLED;
++}
++
++/* mem2mem */
++
++static void histb_vdec_device_run(void *priv)
++{
++	struct histb_vdec_ctx *ctx = priv;
++	struct v4l2_m2m_ctx *m2m_ctx = ctx->fh.m2m_ctx;
++	struct histb_vdec_pic *pic, *prev = NULL;
++	struct vb2_v4l2_buffer *src, *dst;
++	struct media_request *req;
++	bool hold;
++
++	src = v4l2_m2m_next_src_buf(m2m_ctx);
++	dst = v4l2_m2m_next_dst_buf(m2m_ctx);
++	req = src->vb2_buf.req_obj.req;
++	hold = src->flags & V4L2_BUF_FLAG_M2M_HOLD_CAPTURE_BUF;
++
++	if (req)
++		v4l2_ctrl_request_setup(req, &ctx->ctrl_hdl);
++	v4l2_m2m_buf_copy_metadata(src, dst, true);
++
++	/*
++	 * The last slice of a picture is only known when the next picture
++	 * starts, unless it came without the hold flag.  A first field
++	 * waiting for its second, for one, is decoded only now.
++	 */
++	pic = &ctx->pics[ctx->cur];
++	if (pic->num_slices && histb_vdec_h264_new_picture(ctx, pic, dst)) {
++		if (pic->dst == dst)
++			prev = pic;
++		else
++			dev_warn_ratelimited(ctx->vdec->dev,
++					     "picture left without its last slice\n");
++		ctx->cur ^= 1;
++		pic = &ctx->pics[ctx->cur];
++		pic->num_slices = 0;
++	}
++
++	if (histb_vdec_h264_add_slice(ctx, pic, src, dst)) {
++		/* The remaining slices make a new, concealed, picture. */
++		pic->num_slices = 0;
++		ctx->state = VB2_BUF_STATE_ERROR;
++	}
++
++	if (req)
++		v4l2_ctrl_request_complete(req, &ctx->ctrl_hdl);
++
++	if (prev) {
++		ctx->next = !hold && pic->num_slices ? pic : NULL;
++		histb_vdec_hw_run(ctx, prev);
++	} else if (hold || !pic->num_slices) {
++		histb_vdec_job_finish(ctx);
++	} else {
++		ctx->next = NULL;
++		histb_vdec_hw_run(ctx, pic);
++	}
++}
++
++static const struct v4l2_m2m_ops histb_vdec_m2m_ops = {
++	.device_run = histb_vdec_device_run,
++};
++
++/* Formats */
++
++static void histb_vdec_fill_dst_fmt(struct histb_vdec_ctx *ctx,
++				    struct v4l2_pix_format_mplane *pix)
++{
++	unsigned int width = ALIGN(ctx->src_fmt.width, 16);
++	unsigned int height = ALIGN(ctx->src_fmt.height, 16);
++	unsigned int pitch = ALIGN(width, 256);
++	unsigned int lines = ALIGN(height, 32);
++	unsigned int mbs = width / 16 * (height / 16);
++	u32 pixelformat = pix->pixelformat;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(histb_vdec_dst_formats); i++)
++		if (histb_vdec_dst_formats[i] == pixelformat)
++			break;
++	if (i == ARRAY_SIZE(histb_vdec_dst_formats))
++		pixelformat = histb_vdec_dst_formats[0];
++
++	memset(pix, 0, sizeof(*pix));
++	pix->pixelformat = pixelformat;
++	pix->width = width;
++	/*
++	 * The chroma plane follows the luma one at the aligned height, which
++	 * is what the format describes.  The pictures's own size is the
++	 * composing rectangle.
++	 */
++	pix->height = lines;
++	pix->field = V4L2_FIELD_NONE;
++	pix->num_planes = 1;
++	pix->colorspace = ctx->src_fmt.colorspace;
++	pix->xfer_func = ctx->src_fmt.xfer_func;
++	pix->ycbcr_enc = ctx->src_fmt.ycbcr_enc;
++	pix->quantization = ctx->src_fmt.quantization;
++	pix->plane_fmt[0].bytesperline = pitch;
++	/*
++	 * Behind the picture the decoder keeps the motion vectors that
++	 * later B pictures read back, a frame's worth for each field.
++	 */
++	pix->plane_fmt[0].sizeimage = pitch * lines * 3 / 2 +
++				      ALIGN(mbs * 64 + 16, 128);
++}
++
++static void histb_vdec_set_dst_fmt(struct histb_vdec_ctx *ctx)
++{
++	unsigned int pitch, lines;
++
++	histb_vdec_fill_dst_fmt(ctx, &ctx->dst_fmt);
++	pitch = ctx->dst_fmt.plane_fmt[0].bytesperline;
++	lines = ctx->dst_fmt.height;
++
++	ctx->width_mbs = ctx->dst_fmt.width / 16;
++	ctx->height_mbs = ALIGN(ctx->src_fmt.height, 16) / 16;
++	ctx->pmv_offset = pitch * lines * 3 / 2;
++	ctx->pmv_size = ctx->dst_fmt.plane_fmt[0].sizeimage - ctx->pmv_offset;
++}
++
++static void histb_vdec_fill_src_fmt(struct v4l2_pix_format_mplane *pix)
++{
++	struct v4l2_plane_pix_format *plane = &pix->plane_fmt[0];
++
++	pix->pixelformat = V4L2_PIX_FMT_H264_SLICE;
++	pix->width = clamp(ALIGN(pix->width, 16), HISTB_VDEC_MIN_SIZE,
++			   HISTB_VDEC_MAX_WIDTH);
++	pix->height = clamp(ALIGN(pix->height, 16), HISTB_VDEC_MIN_SIZE,
++			    HISTB_VDEC_MAX_HEIGHT);
++	pix->field = V4L2_FIELD_NONE;
++	pix->num_planes = 1;
++	memset(pix->reserved, 0, sizeof(pix->reserved));
++
++	if (!plane->sizeimage)
++		plane->sizeimage = HISTB_VDEC_SRC_SIZE;
++	plane->sizeimage = min_t(u32, plane->sizeimage,
++				 HISTB_VDEC_STREAM_SIZE);
++	plane->bytesperline = 0;
++	memset(plane->reserved, 0, sizeof(plane->reserved));
++}
++
++static void histb_vdec_reset_fmts(struct histb_vdec_ctx *ctx)
++{
++	struct v4l2_pix_format_mplane *src = &ctx->src_fmt;
++
++	memset(src, 0, sizeof(*src));
++	src->width = 1280;
++	src->height = 720;
++	histb_vdec_fill_src_fmt(src);
++	src->colorspace = V4L2_COLORSPACE_REC709;
++
++	ctx->dst_fmt.pixelformat = histb_vdec_dst_formats[0];
++	histb_vdec_set_dst_fmt(ctx);
++}
++
++static int histb_vdec_querycap(struct file *file, void *priv,
++			       struct v4l2_capability *cap)
++{
++	strscpy(cap->driver, "histb-vdec", sizeof(cap->driver));
++	strscpy(cap->card, "HiSilicon STB video decoder", sizeof(cap->card));
++	return 0;
++}
++
++static int histb_vdec_enum_framesizes(struct file *file, void *priv,
++				      struct v4l2_frmsizeenum *fsize)
++{
++	if (fsize->index || fsize->pixel_format != V4L2_PIX_FMT_H264_SLICE)
++		return -EINVAL;
++
++	fsize->type = V4L2_FRMSIZE_TYPE_STEPWISE;
++	fsize->stepwise.min_width = HISTB_VDEC_MIN_SIZE;
++	fsize->stepwise.max_width = HISTB_VDEC_MAX_WIDTH;
++	fsize->stepwise.step_width = 16;
++	fsize->stepwise.min_height = HISTB_VDEC_MIN_SIZE;
++	fsize->stepwise.max_height = HISTB_VDEC_MAX_HEIGHT;
++	fsize->stepwise.step_height = 16;
++	return 0;
++}
++
++static int histb_vdec_enum_fmt_src(struct file *file, void *priv,
++				   struct v4l2_fmtdesc *f)
++{
++	if (f->index)
++		return -EINVAL;
++
++	f->pixelformat = V4L2_PIX_FMT_H264_SLICE;
++	return 0;
++}
++
++static int histb_vdec_enum_fmt_dst(struct file *file, void *priv,
++				   struct v4l2_fmtdesc *f)
++{
++	if (f->index >= ARRAY_SIZE(histb_vdec_dst_formats))
++		return -EINVAL;
++
++	f->pixelformat = histb_vdec_dst_formats[f->index];
++	return 0;
++}
++
++static int histb_vdec_g_fmt_src(struct file *file, void *priv,
++				struct v4l2_format *f)
++{
++	f->fmt.pix_mp = file_to_histb_vdec_ctx(file)->src_fmt;
++	return 0;
++}
++
++static int histb_vdec_g_fmt_dst(struct file *file, void *priv,
++				struct v4l2_format *f)
++{
++	f->fmt.pix_mp = file_to_histb_vdec_ctx(file)->dst_fmt;
++	return 0;
++}
++
++static int histb_vdec_try_fmt_src(struct file *file, void *priv,
++				  struct v4l2_format *f)
++{
++	histb_vdec_fill_src_fmt(&f->fmt.pix_mp);
++	return 0;
++}
++
++static int histb_vdec_try_fmt_dst(struct file *file, void *priv,
++				  struct v4l2_format *f)
++{
++	histb_vdec_fill_dst_fmt(file_to_histb_vdec_ctx(file), &f->fmt.pix_mp);
++	return 0;
++}
++
++static int histb_vdec_s_fmt_src(struct file *file, void *priv,
++				struct v4l2_format *f)
++{
++	struct histb_vdec_ctx *ctx = file_to_histb_vdec_ctx(file);
++	struct v4l2_m2m_ctx *m2m_ctx = ctx->fh.m2m_ctx;
++	struct v4l2_pix_format_mplane *pix = &f->fmt.pix_mp;
++
++	if (vb2_is_busy(v4l2_m2m_get_src_vq(m2m_ctx)))
++		return -EBUSY;
++	/* The capture format follows, and with it the buffer size. */
++	if (vb2_is_busy(v4l2_m2m_get_dst_vq(m2m_ctx)))
++		return -EBUSY;
++
++	histb_vdec_fill_src_fmt(pix);
++	ctx->src_fmt = *pix;
++	histb_vdec_set_dst_fmt(ctx);
++	return 0;
++}
++
++static int histb_vdec_s_fmt_dst(struct file *file, void *priv,
++				struct v4l2_format *f)
++{
++	struct histb_vdec_ctx *ctx = file_to_histb_vdec_ctx(file);
++
++	if (vb2_is_busy(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx)))
++		return -EBUSY;
++
++	ctx->dst_fmt.pixelformat = f->fmt.pix_mp.pixelformat;
++	histb_vdec_set_dst_fmt(ctx);
++	f->fmt.pix_mp = ctx->dst_fmt;
++	return 0;
++}
++
++static int histb_vdec_g_selection(struct file *file, void *priv,
++				  struct v4l2_selection *s)
++{
++	struct histb_vdec_ctx *ctx = file_to_histb_vdec_ctx(file);
++
++	if (s->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
++		return -EINVAL;
++
++	switch (s->target) {
++	case V4L2_SEL_TGT_COMPOSE:
++	case V4L2_SEL_TGT_COMPOSE_DEFAULT:
++	case V4L2_SEL_TGT_COMPOSE_BOUNDS:
++		s->r.left = 0;
++		s->r.top = 0;
++		s->r.width = ctx->src_fmt.width;
++		s->r.height = ctx->src_fmt.height;
++		return 0;
++	}
++
++	return -EINVAL;
++}
++
++static int histb_vdec_subscribe_event(struct v4l2_fh *fh,
++				      const struct v4l2_event_subscription *sub)
++{
++	if (sub->type == V4L2_EVENT_CTRL)
++		return v4l2_ctrl_subscribe_event(fh, sub);
++
++	return v4l2_event_subscribe(fh, sub, 0, NULL);
++}
++
++static const struct v4l2_ioctl_ops histb_vdec_ioctl_ops = {
++	.vidioc_querycap = histb_vdec_querycap,
++	.vidioc_enum_framesizes = histb_vdec_enum_framesizes,
++
++	.vidioc_enum_fmt_vid_out = histb_vdec_enum_fmt_src,
++	.vidioc_enum_fmt_vid_cap = histb_vdec_enum_fmt_dst,
++	.vidioc_g_fmt_vid_out_mplane = histb_vdec_g_fmt_src,
++	.vidioc_g_fmt_vid_cap_mplane = histb_vdec_g_fmt_dst,
++	.vidioc_try_fmt_vid_out_mplane = histb_vdec_try_fmt_src,
++	.vidioc_try_fmt_vid_cap_mplane = histb_vdec_try_fmt_dst,
++	.vidioc_s_fmt_vid_out_mplane = histb_vdec_s_fmt_src,
++	.vidioc_s_fmt_vid_cap_mplane = histb_vdec_s_fmt_dst,
++	.vidioc_g_selection = histb_vdec_g_selection,
++
++	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
++	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
++	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
++	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
++	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
++	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
++	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
++	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
++	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
++
++	.vidioc_try_decoder_cmd = v4l2_m2m_ioctl_stateless_try_decoder_cmd,
++	.vidioc_decoder_cmd = v4l2_m2m_ioctl_stateless_decoder_cmd,
++
++	.vidioc_subscribe_event = histb_vdec_subscribe_event,
++	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
++};
++
++/* Queues */
++
++static int histb_vdec_queue_setup(struct vb2_queue *vq, unsigned int *nbufs,
++				  unsigned int *nplanes, unsigned int sizes[],
++				  struct device *alloc_devs[])
++{
++	struct histb_vdec_ctx *ctx = vb2_get_drv_priv(vq);
++	struct v4l2_pix_format_mplane *pix;
++
++	pix = V4L2_TYPE_IS_OUTPUT(vq->type) ? &ctx->src_fmt : &ctx->dst_fmt;
++
++	if (*nplanes)
++		return *nplanes == 1 &&
++		       sizes[0] >= pix->plane_fmt[0].sizeimage ? 0 : -EINVAL;
++
++	*nplanes = 1;
++	sizes[0] = pix->plane_fmt[0].sizeimage;
++	return 0;
++}
++
++static int histb_vdec_buf_prepare(struct vb2_buffer *vb)
++{
++	struct histb_vdec_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++	struct v4l2_pix_format_mplane *pix;
++
++	pix = V4L2_TYPE_IS_OUTPUT(vb->type) ? &ctx->src_fmt : &ctx->dst_fmt;
++	if (vb2_plane_size(vb, 0) < pix->plane_fmt[0].sizeimage)
++		return -EINVAL;
++
++	if (!V4L2_TYPE_IS_OUTPUT(vb->type))
++		vb2_set_plane_payload(vb, 0, pix->plane_fmt[0].sizeimage);
++	return 0;
++}
++
++static void histb_vdec_buf_queue(struct vb2_buffer *vb)
++{
++	struct histb_vdec_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++
++	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, to_vb2_v4l2_buffer(vb));
++}
++
++static int histb_vdec_buf_out_validate(struct vb2_buffer *vb)
++{
++	to_vb2_v4l2_buffer(vb)->field = V4L2_FIELD_NONE;
++	return 0;
++}
++
++static void histb_vdec_buf_request_complete(struct vb2_buffer *vb)
++{
++	struct histb_vdec_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++
++	v4l2_ctrl_request_complete(vb->req_obj.req, &ctx->ctrl_hdl);
++}
++
++static void histb_vdec_free_pics(struct histb_vdec_ctx *ctx)
++{
++	struct device *dev = ctx->vdec->dev;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(ctx->pics); i++) {
++		struct histb_vdec_pic *pic = &ctx->pics[i];
++
++		if (pic->msg.cpu)
++			dma_free_coherent(dev, pic->msg.size, pic->msg.cpu,
++					  pic->msg.dma);
++		if (pic->stream.cpu)
++			dma_free_coherent(dev, pic->stream.size,
++					  pic->stream.cpu, pic->stream.dma);
++		memset(pic, 0, sizeof(*pic));
++	}
++}
++
++static int histb_vdec_alloc_buf(struct device *dev,
++				struct histb_vdec_aux_buf *buf, size_t size)
++{
++	buf->cpu = dma_alloc_coherent(dev, size, &buf->dma, GFP_KERNEL);
++	if (!buf->cpu)
++		return -ENOMEM;
++
++	buf->size = size;
++	return 0;
++}
++
++static int histb_vdec_alloc_pics(struct histb_vdec_ctx *ctx)
++{
++	struct device *dev = ctx->vdec->dev;
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < ARRAY_SIZE(ctx->pics); i++) {
++		struct histb_vdec_pic *pic = &ctx->pics[i];
++
++		ret = histb_vdec_alloc_buf(dev, &pic->msg, HISTB_VDEC_MSG_SIZE);
++		if (!ret)
++			ret = histb_vdec_alloc_buf(dev, &pic->stream,
++						   HISTB_VDEC_STREAM_SIZE);
++		if (ret) {
++			histb_vdec_free_pics(ctx);
++			return ret;
++		}
++		memset(pic->msg.cpu, 0, pic->msg.size);
++	}
++
++	return 0;
++}
++
++static void histb_vdec_return_bufs(struct vb2_queue *vq,
++				   enum vb2_buffer_state state)
++{
++	struct histb_vdec_ctx *ctx = vb2_get_drv_priv(vq);
++	struct vb2_v4l2_buffer *vbuf;
++
++	for (;;) {
++		if (V4L2_TYPE_IS_OUTPUT(vq->type))
++			vbuf = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
++		else
++			vbuf = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
++		if (!vbuf)
++			break;
++
++		v4l2_ctrl_request_complete(vbuf->vb2_buf.req_obj.req,
++					   &ctx->ctrl_hdl);
++		v4l2_m2m_buf_done(vbuf, state);
++	}
++}
++
++static int histb_vdec_start_streaming(struct vb2_queue *vq,
++				      unsigned int count)
++{
++	struct histb_vdec_ctx *ctx = vb2_get_drv_priv(vq);
++	int ret = 0;
++
++	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
++		ret = histb_vdec_alloc_pics(ctx);
++		ctx->state = VB2_BUF_STATE_DONE;
++		ctx->cur = 0;
++	}
++
++	if (ret)
++		histb_vdec_return_bufs(vq, VB2_BUF_STATE_QUEUED);
++	return ret;
++}
++
++static void histb_vdec_stop_streaming(struct vb2_queue *vq)
++{
++	struct histb_vdec_ctx *ctx = vb2_get_drv_priv(vq);
++	unsigned int i;
++
++	/* Slices gathered so far would end up in a buffer now returned. */
++	for (i = 0; i < ARRAY_SIZE(ctx->pics); i++)
++		ctx->pics[i].num_slices = 0;
++
++	if (V4L2_TYPE_IS_OUTPUT(vq->type))
++		histb_vdec_free_pics(ctx);
++
++	histb_vdec_return_bufs(vq, VB2_BUF_STATE_ERROR);
++}
++
++static const struct vb2_ops histb_vdec_qops = {
++	.queue_setup = histb_vdec_queue_setup,
++	.buf_prepare = histb_vdec_buf_prepare,
++	.buf_queue = histb_vdec_buf_queue,
++	.buf_out_validate = histb_vdec_buf_out_validate,
++	.buf_request_complete = histb_vdec_buf_request_complete,
++	.start_streaming = histb_vdec_start_streaming,
++	.stop_streaming = histb_vdec_stop_streaming,
++};
++
++static int histb_vdec_queue_init(void *priv, struct vb2_queue *src_vq,
++				 struct vb2_queue *dst_vq)
++{
++	struct histb_vdec_ctx *ctx = priv;
++	struct histb_vdec *vdec = ctx->vdec;
++	int ret;
++
++	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++	src_vq->io_modes = VB2_MMAP | VB2_DMABUF;
++	src_vq->drv_priv = ctx;
++	src_vq->ops = &histb_vdec_qops;
++	/* Slices are unescaped by the CPU, which reads them cached. */
++	src_vq->mem_ops = &vb2_vmalloc_memops;
++	src_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
++	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
++	src_vq->lock = &vdec->lock;
++	src_vq->dev = vdec->dev;
++	src_vq->supports_requests = true;
++	src_vq->requires_requests = true;
++	src_vq->subsystem_flags |= VB2_V4L2_FL_SUPPORTS_M2M_HOLD_CAPTURE_BUF;
++
++	ret = vb2_queue_init(src_vq);
++	if (ret)
++		return ret;
++
++	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++	dst_vq->io_modes = VB2_MMAP | VB2_DMABUF;
++	dst_vq->drv_priv = ctx;
++	dst_vq->ops = &histb_vdec_qops;
++	dst_vq->mem_ops = &vb2_dma_contig_memops;
++	dst_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
++	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
++	dst_vq->lock = &vdec->lock;
++	dst_vq->dev = vdec->dev;
++
++	return vb2_queue_init(dst_vq);
++}
++
++static int histb_vdec_request_validate(struct media_request *req)
++{
++	unsigned int count = vb2_request_buffer_cnt(req);
++
++	if (!count)
++		return -ENOENT;
++	if (count > 1)
++		return -EINVAL;
++
++	return vb2_request_validate(req);
++}
++
++static const struct media_device_ops histb_vdec_media_ops = {
++	.req_validate = histb_vdec_request_validate,
++	.req_queue = v4l2_m2m_request_queue,
++};
++
++/* File operations */
++
++static int histb_vdec_init_ctrls(struct histb_vdec_ctx *ctx)
++{
++	struct v4l2_ctrl_handler *hdl = &ctx->ctrl_hdl;
++	unsigned int i;
++
++	v4l2_ctrl_handler_init(hdl, histb_vdec_h264_num_ctrls);
++	for (i = 0; i < histb_vdec_h264_num_ctrls; i++)
++		v4l2_ctrl_new_custom(hdl, &histb_vdec_h264_ctrls[i], ctx);
++
++	if (hdl->error) {
++		int ret = hdl->error;
++
++		v4l2_ctrl_handler_free(hdl);
++		return ret;
++	}
++
++	ctx->fh.ctrl_handler = hdl;
++	return 0;
++}
++
++static int histb_vdec_open(struct file *file)
++{
++	struct histb_vdec *vdec = video_drvdata(file);
++	struct histb_vdec_ctx *ctx;
++	int ret;
++
++	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
++	if (!ctx)
++		return -ENOMEM;
++
++	ctx->vdec = vdec;
++	histb_vdec_reset_fmts(ctx);
++	v4l2_fh_init(&ctx->fh, video_devdata(file));
++
++	ret = histb_vdec_init_ctrls(ctx);
++	if (ret)
++		goto err_free;
++
++	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(vdec->m2m_dev, ctx,
++					    histb_vdec_queue_init);
++	if (IS_ERR(ctx->fh.m2m_ctx)) {
++		ret = PTR_ERR(ctx->fh.m2m_ctx);
++		goto err_ctrls;
++	}
++
++	v4l2_fh_add(&ctx->fh, file);
++	return 0;
++
++err_ctrls:
++	v4l2_ctrl_handler_free(&ctx->ctrl_hdl);
++err_free:
++	v4l2_fh_exit(&ctx->fh);
++	kfree(ctx);
++	return ret;
++}
++
++static int histb_vdec_release(struct file *file)
++{
++	struct histb_vdec_ctx *ctx = file_to_histb_vdec_ctx(file);
++
++	v4l2_fh_del(&ctx->fh, file);
++	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
++	v4l2_ctrl_handler_free(&ctx->ctrl_hdl);
++	v4l2_fh_exit(&ctx->fh);
++	kfree(ctx);
++	return 0;
++}
++
++static const struct v4l2_file_operations histb_vdec_fops = {
++	.owner = THIS_MODULE,
++	.open = histb_vdec_open,
++	.release = histb_vdec_release,
++	.poll = v4l2_m2m_fop_poll,
++	.unlocked_ioctl = video_ioctl2,
++	.mmap = v4l2_m2m_fop_mmap,
++};
++
++/* Platform device */
++
++static void histb_vdec_power_off(void *data)
++{
++	struct histb_vdec *vdec = data;
++
++	reset_control_bulk_assert(HISTB_VDEC_NUM_RESETS, vdec->resets);
++	clk_bulk_disable_unprepare(vdec->num_clks, vdec->clks);
++}
++
++static int histb_vdec_power_on(struct histb_vdec *vdec)
++{
++	int ret;
++
++	ret = reset_control_bulk_assert(HISTB_VDEC_NUM_RESETS, vdec->resets);
++	if (ret)
++		return ret;
++
++	ret = clk_bulk_prepare_enable(vdec->num_clks, vdec->clks);
++	if (ret)
++		return ret;
++
++	/* Let the clocks reach the blocks before they leave reset. */
++	usleep_range(30, 60);
++
++	ret = reset_control_bulk_deassert(HISTB_VDEC_NUM_RESETS, vdec->resets);
++	if (ret) {
++		clk_bulk_disable_unprepare(vdec->num_clks, vdec->clks);
++		return ret;
++	}
++
++	usleep_range(30, 60);
++	return 0;
++}
++
++static void histb_vdec_hw_init(struct histb_vdec *vdec)
++{
++	void __iomem *vdm = histb_vdec_base(vdec, HISTB_VDEC_VDM);
++	void __iomem *mmu = histb_vdec_base(vdec, HISTB_VDEC_MMU);
++
++	writel(readl(mmu + MMU_SCR) | MMU_SCR_BYPASS, mmu + MMU_SCR);
++	writel(~0U, vdm + VDM_INT_MASK);
++	writel(~0U, vdm + VDM_INT_STATE);
++}
++
++static void histb_vdec_release_mem(void *data)
++{
++	of_reserved_mem_device_release(data);
++}
++
++static int histb_vdec_alloc_aux(struct histb_vdec *vdec)
++{
++	unsigned int i;
++	int ret;
++
++	ret = histb_vdec_alloc_buf(vdec->dev, &vdec->cabac,
++				   HISTB_VDEC_CABAC_SIZE);
++	if (ret)
++		return ret;
++	memcpy(vdec->cabac.cpu, histb_vdec_h264_cabac_table,
++	       HISTB_VDEC_CABAC_SIZE);
++
++	for (i = 0; i < HISTB_VDEC_NUM_LINE_BUFS; i++) {
++		ret = histb_vdec_alloc_buf(vdec->dev, &vdec->line_bufs[i],
++					   HISTB_VDEC_LINE_BUF_SIZE);
++		if (ret)
++			return ret;
++		memset(vdec->line_bufs[i].cpu, 0, HISTB_VDEC_LINE_BUF_SIZE);
++	}
++
++	return 0;
++}
++
++static void histb_vdec_free_aux(void *data)
++{
++	struct histb_vdec *vdec = data;
++	struct histb_vdec_aux_buf *bufs[HISTB_VDEC_NUM_LINE_BUFS + 1];
++	unsigned int i;
++
++	for (i = 0; i < HISTB_VDEC_NUM_LINE_BUFS; i++)
++		bufs[i] = &vdec->line_bufs[i];
++	bufs[i] = &vdec->cabac;
++
++	for (i = 0; i < ARRAY_SIZE(bufs); i++)
++		if (bufs[i]->cpu)
++			dma_free_coherent(vdec->dev, bufs[i]->size,
++					  bufs[i]->cpu, bufs[i]->dma);
++}
++
++static int histb_vdec_register(struct histb_vdec *vdec)
++{
++	struct video_device *vdev = &vdec->vdev;
++	struct device *dev = vdec->dev;
++	int ret;
++
++	ret = v4l2_device_register(dev, &vdec->v4l2_dev);
++	if (ret)
++		return ret;
++
++	vdec->m2m_dev = v4l2_m2m_init(&histb_vdec_m2m_ops);
++	if (IS_ERR(vdec->m2m_dev)) {
++		ret = PTR_ERR(vdec->m2m_dev);
++		goto err_v4l2;
++	}
++
++	vdec->mdev.dev = dev;
++	strscpy(vdec->mdev.model, "histb-vdec", sizeof(vdec->mdev.model));
++	strscpy(vdec->mdev.bus_info, "platform:histb-vdec",
++		sizeof(vdec->mdev.bus_info));
++	media_device_init(&vdec->mdev);
++	vdec->mdev.ops = &histb_vdec_media_ops;
++	vdec->v4l2_dev.mdev = &vdec->mdev;
++
++	strscpy(vdev->name, "histb-vdec", sizeof(vdev->name));
++	vdev->lock = &vdec->lock;
++	vdev->v4l2_dev = &vdec->v4l2_dev;
++	vdev->fops = &histb_vdec_fops;
++	vdev->ioctl_ops = &histb_vdec_ioctl_ops;
++	vdev->release = video_device_release_empty;
++	vdev->vfl_dir = VFL_DIR_M2M;
++	vdev->device_caps = V4L2_CAP_STREAMING | V4L2_CAP_VIDEO_M2M_MPLANE;
++	video_set_drvdata(vdev, vdec);
++
++	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
++	if (ret)
++		goto err_media;
++
++	ret = v4l2_m2m_register_media_controller(vdec->m2m_dev, vdev,
++						 MEDIA_ENT_F_PROC_VIDEO_DECODER);
++	if (ret)
++		goto err_vdev;
++
++	ret = media_device_register(&vdec->mdev);
++	if (ret)
++		goto err_mc;
++
++	return 0;
++
++err_mc:
++	v4l2_m2m_unregister_media_controller(vdec->m2m_dev);
++err_vdev:
++	video_unregister_device(vdev);
++err_media:
++	media_device_cleanup(&vdec->mdev);
++	v4l2_m2m_release(vdec->m2m_dev);
++err_v4l2:
++	v4l2_device_unregister(&vdec->v4l2_dev);
++	return ret;
++}
++
++static void histb_vdec_unregister(struct histb_vdec *vdec)
++{
++	media_device_unregister(&vdec->mdev);
++	v4l2_m2m_unregister_media_controller(vdec->m2m_dev);
++	video_unregister_device(&vdec->vdev);
++	media_device_cleanup(&vdec->mdev);
++	v4l2_m2m_release(vdec->m2m_dev);
++	v4l2_device_unregister(&vdec->v4l2_dev);
++}
++
++static int histb_vdec_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct histb_vdec *vdec;
++	unsigned int i;
++	int ret;
++
++	vdec = devm_kzalloc(dev, sizeof(*vdec), GFP_KERNEL);
++	if (!vdec)
++		return -ENOMEM;
++	vdec->dev = dev;
++	mutex_init(&vdec->lock);
++	INIT_DELAYED_WORK(&vdec->watchdog, histb_vdec_watchdog);
++
++	for (i = 0; i < HISTB_VDEC_NUM_BLOCKS; i++) {
++		struct histb_vdec_block_info *blk = &vdec->blocks[i];
++
++		blk->vdec = vdec;
++		blk->name = histb_vdec_block_names[i];
++		blk->int_status = histb_vdec_int_status[i];
++		blk->base = devm_platform_ioremap_resource_byname(pdev,
++								  blk->name);
++		if (IS_ERR(blk->base))
++			return PTR_ERR(blk->base);
++
++		blk->irq = platform_get_irq_byname(pdev, blk->name);
++		if (blk->irq < 0)
++			return blk->irq;
++	}
++
++	vdec->num_clks = devm_clk_bulk_get_all(dev, &vdec->clks);
++	if (vdec->num_clks < 0)
++		return dev_err_probe(dev, vdec->num_clks, "no clocks\n");
++
++	for (i = 0; i < HISTB_VDEC_NUM_RESETS; i++)
++		vdec->resets[i].id = histb_vdec_reset_names[i];
++	ret = devm_reset_control_bulk_get_exclusive(dev, HISTB_VDEC_NUM_RESETS,
++						    vdec->resets);
++	if (ret)
++		return dev_err_probe(dev, ret, "no resets\n");
++
++	/* The decoder's addresses are 32 bits wide, with the MMU bypassed. */
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	/*
++	 * The frame buffers have to be contiguous, and far more of them are
++	 * needed than the common pool is meant to give out.
++	 */
++	ret = of_reserved_mem_device_init(dev);
++	if (!ret) {
++		ret = devm_add_action_or_reset(dev, histb_vdec_release_mem,
++					       dev);
++	} else if (ret == -ENODEV) {
++		dev_warn(dev, "no memory region, using the common pool\n");
++		ret = 0;
++	}
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot use its memory\n");
++
++	ret = histb_vdec_power_on(vdec);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot power up\n");
++
++	ret = devm_add_action_or_reset(dev, histb_vdec_power_off, vdec);
++	if (ret)
++		return ret;
++
++	histb_vdec_hw_init(vdec);
++
++	ret = devm_add_action_or_reset(dev, histb_vdec_free_aux, vdec);
++	if (ret)
++		return ret;
++
++	ret = histb_vdec_alloc_aux(vdec);
++	if (ret)
++		return ret;
++
++	/*
++	 * Requested only now that the blocks are clocked, so that the
++	 * handlers can read their status, and released before they are
++	 * stopped again.
++	 */
++	ret = devm_request_irq(dev, vdec->blocks[HISTB_VDEC_VDM].irq,
++			       histb_vdec_vdm_irq, 0, "vdec-vdm", vdec);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot claim vdm interrupt\n");
++
++	for (i = HISTB_VDEC_VDM + 1; i < HISTB_VDEC_NUM_BLOCKS; i++) {
++		struct histb_vdec_block_info *blk = &vdec->blocks[i];
++
++		ret = devm_request_irq(dev, blk->irq, histb_vdec_other_irq, 0,
++				       devm_kasprintf(dev, GFP_KERNEL,
++						      "vdec-%s", blk->name),
++				       blk);
++		if (ret)
++			return dev_err_probe(dev, ret,
++					     "cannot claim %s interrupt\n",
++					     blk->name);
++	}
++
++	ret = histb_vdec_register(vdec);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, vdec);
++	dev_info(dev, "registered as %s\n",
++		 video_device_node_name(&vdec->vdev));
++	return 0;
++}
++
++static void histb_vdec_remove(struct platform_device *pdev)
++{
++	struct histb_vdec *vdec = platform_get_drvdata(pdev);
++
++	histb_vdec_unregister(vdec);
++	cancel_delayed_work_sync(&vdec->watchdog);
++}
++
++static const struct of_device_id histb_vdec_of_match[] = {
++	{ .compatible = "hisilicon,hi3798mv200-vdec" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, histb_vdec_of_match);
++
++static struct platform_driver histb_vdec_driver = {
++	.probe = histb_vdec_probe,
++	.remove = histb_vdec_remove,
++	.driver = {
++		.name = "histb-vdec",
++		.of_match_table = histb_vdec_of_match,
++	},
++};
++module_platform_driver(histb_vdec_driver);
++
++MODULE_DESCRIPTION("HiSilicon set-top box video decoder");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/platform/hisilicon/histb-vdec-h264.c b/drivers/media/platform/hisilicon/histb-vdec-h264.c
+new file mode 100644
+index 000000000000..0222de2ad4f6
+--- /dev/null
++++ b/drivers/media/platform/hisilicon/histb-vdec-h264.c
+@@ -0,0 +1,884 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * H.264 support of the HiSilicon set-top box video decoder.
++ *
++ * The decoder parses no headers.  For every picture it reads a message
++ * describing the picture and its references, and a linked list of slice
++ * messages that point at slice_data() and carry what the slice header
++ * said.  Slice data has to be handed over with the emulation prevention
++ * bytes already taken out.
++ *
++ * The formats below were worked out from the messages the vendor's
++ * driver built for a decode captured on a Hi3798MV200.  Fields that
++ * capture could not show, those of P and B slices and of interlaced
++ * pictures, follow the vendor driver's code and are less certain.
++ */
++
++#include <linux/bits.h>
++#include <linux/minmax.h>
++#include <linux/string.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-mem2mem.h>
++#include <media/videobuf2-dma-contig.h>
++
++#include "histb-vdec.h"
++
++/* Slice message words; the message is four 256 byte slots. */
++#define SLICE_STREAM0		0
++#define SLICE_MB		6
++#define SLICE_TYPE		7
++#define SLICE_COLOC0		8
++#define SLICE_COLOC1		9
++#define SLICE_CHROMA_QP		10
++#define SLICE_DEBLOCK		11
++#define SLICE_REF_CTRL(l)	(12 + (l) * 4)
++#define SLICE_REF_IDX(l)	(20 + (l) * 8)
++#define SLICE_APC_REF_IDX	36
++#define SLICE_LAST_MB		44
++#define SLICE_NEXT		63
++#define SLICE_WP_Y		64
++#define SLICE_WP_U		128
++#define SLICE_WP_V		192
++
++#define SLICE_TYPE_I		0
++#define SLICE_TYPE_P		1
++#define SLICE_TYPE_B		2
++
++/* Picture message words; the message is two 256 byte slots. */
++#define PIC_SIZE		0
++#define PIC_LUMA		1
++#define PIC_POC			2
++#define PIC_TOP_POC		3
++#define PIC_BOTTOM_POC		4
++#define PIC_SED_TOP		5
++#define PIC_PMV_TOP		6
++#define PIC_PMV			7
++#define PIC_RCN_TOP		8
++#define PIC_FIRST_SLICE		9
++#define PIC_REF_LUMA(i)		(10 + (i))
++#define PIC_CABAC		26
++#define PIC_REF_POC(i, b)	(27 + 2 * (i) + (b))
++#define PIC_DBLK_TOP		59
++#define PIC_QMATRIX_LINK	63
++#define PIC_QMATRIX		64
++#define PIC_QMATRIX_WORDS	56
++
++/* How a picture, or a reference, is made up of fields. */
++#define STRUCT_FRAME		0
++#define STRUCT_MBAFF		1
++#define STRUCT_FIELD_PAIR	2
++#define STRUCT_SINGLE_FIELD	3
++
++#define CFG0			0x41000000
++#define CFG1			0x2001c000
++#define CFG1_UV_ORDER		BIT(13)
++
++static u32 *pic_msg(struct histb_vdec_pic *pic)
++{
++	return pic->msg.cpu + HISTB_VDEC_VAM_SIZE;
++}
++
++static u32 *slice_msg(struct histb_vdec_pic *pic, unsigned int i)
++{
++	return pic->msg.cpu + HISTB_VDEC_VAM_SIZE + HISTB_VDEC_PIC_MSG_SIZE +
++	       i * HISTB_VDEC_SLICE_MSG_SIZE;
++}
++
++static u32 slice_msg_dma(struct histb_vdec_pic *pic, unsigned int i)
++{
++	return pic->msg.dma + HISTB_VDEC_VAM_SIZE + HISTB_VDEC_PIC_MSG_SIZE +
++	       i * HISTB_VDEC_SLICE_MSG_SIZE;
++}
++
++static const void *ctrl_ptr(struct histb_vdec_ctx *ctx, u32 id)
++{
++	struct v4l2_ctrl *ctrl = v4l2_ctrl_find(&ctx->ctrl_hdl, id);
++
++	return ctrl ? ctrl->p_cur.p : NULL;
++}
++
++static s32 ctrl_val(struct histb_vdec_ctx *ctx, u32 id)
++{
++	struct v4l2_ctrl *ctrl = v4l2_ctrl_find(&ctx->ctrl_hdl, id);
++
++	return ctrl ? ctrl->cur.val : 0;
++}
++
++static u32 buf_addr(struct vb2_v4l2_buffer *buf)
++{
++	return vb2_dma_contig_plane_dma_addr(&buf->vb2_buf, 0);
++}
++
++/* The frame buffer a reference was decoded into, or 0 if it is gone. */
++static u32 ref_addr(struct histb_vdec_ctx *ctx,
++		    const struct v4l2_h264_dpb_entry *entry)
++{
++	struct vb2_queue *q = v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx);
++	struct vb2_buffer *vb;
++
++	if (!(entry->flags & V4L2_H264_DPB_ENTRY_FLAG_VALID))
++		return 0;
++
++	vb = vb2_find_buffer(q, entry->reference_ts);
++	return vb ? vb2_dma_contig_plane_dma_addr(vb, 0) : 0;
++}
++
++static unsigned int ref_struct(const struct v4l2_h264_dpb_entry *entry,
++			       bool mbaff)
++{
++	if (!(entry->flags & V4L2_H264_DPB_ENTRY_FLAG_FIELD))
++		return mbaff ? STRUCT_MBAFF : STRUCT_FRAME;
++
++	return entry->fields == V4L2_H264_FRAME_REF ? STRUCT_FIELD_PAIR :
++						      STRUCT_SINGLE_FIELD;
++}
++
++/*
++ * Copy one NAL unit without its emulation prevention bytes, returning the
++ * length of what is left.
++ */
++static size_t unescape(u8 *dst, const u8 *src, size_t len)
++{
++	size_t start = 0, out = 0, i;
++
++	for (i = 2; i < len; i++) {
++		if (src[i] != 3 || src[i - 1] || src[i - 2])
++			continue;
++
++		memcpy(dst + out, src + start, i - start);
++		out += i - start;
++		start = i + 1;
++		/* A zero right after the dropped byte starts no new run. */
++		i += 2;
++	}
++
++	memcpy(dst + out, src + start, len - start);
++	return out + len - start;
++}
++
++static bool is_flat(const struct v4l2_ctrl_h264_scaling_matrix *sm)
++{
++	return !memchr_inv(sm->scaling_list_4x4, 16,
++			   sizeof(sm->scaling_list_4x4)) &&
++	       !memchr_inv(sm->scaling_list_8x8, 16,
++			   sizeof(sm->scaling_list_8x8));
++}
++
++bool histb_vdec_h264_new_picture(struct histb_vdec_ctx *ctx,
++				 struct histb_vdec_pic *pic,
++				 struct vb2_v4l2_buffer *dst)
++{
++	const struct v4l2_ctrl_h264_decode_params *dec =
++		ctrl_ptr(ctx, V4L2_CID_STATELESS_H264_DECODE_PARAMS);
++	const struct v4l2_ctrl_h264_slice_params *slice =
++		ctrl_ptr(ctx, V4L2_CID_STATELESS_H264_SLICE_PARAMS);
++	u32 field_flags = dec->flags & (V4L2_H264_DECODE_PARAM_FLAG_FIELD_PIC |
++					V4L2_H264_DECODE_PARAM_FLAG_BOTTOM_FIELD);
++
++	return pic->dst != dst || pic->field_flags != field_flags ||
++	       slice->first_mb_in_slice <= pic->last_first_mb;
++}
++
++static int start_picture(struct histb_vdec_ctx *ctx, struct histb_vdec_pic *pic,
++			 struct vb2_v4l2_buffer *dst)
++{
++	const struct v4l2_ctrl_h264_sps *sps =
++		ctrl_ptr(ctx, V4L2_CID_STATELESS_H264_SPS);
++	const struct v4l2_ctrl_h264_pps *pps =
++		ctrl_ptr(ctx, V4L2_CID_STATELESS_H264_PPS);
++	const struct v4l2_ctrl_h264_decode_params *dec =
++		ctrl_ptr(ctx, V4L2_CID_STATELESS_H264_DECODE_PARAMS);
++	const struct v4l2_ctrl_h264_scaling_matrix *sm =
++		ctrl_ptr(ctx, V4L2_CID_STATELESS_H264_SCALING_MATRIX);
++	static const u8 pic_struct[] = { 0, 3, 1, 1, 2, 2, 3, 3 };
++	struct histb_vdec *vdec = ctx->vdec;
++	unsigned int width_mbs, height_mbs, mbs, structure, i;
++	bool field, bottom, mbaff, mbaff_frame;
++	u32 *msg = pic_msg(pic);
++	u32 luma = buf_addr(dst);
++	u32 pmv = luma + ctx->pmv_offset;
++	s32 poc;
++
++	width_mbs = sps->pic_width_in_mbs_minus1 + 1;
++	height_mbs = (sps->pic_height_in_map_units_minus1 + 1) *
++		     (sps->flags & V4L2_H264_SPS_FLAG_FRAME_MBS_ONLY ? 1 : 2);
++	if (width_mbs != ctx->width_mbs || height_mbs != ctx->height_mbs) {
++		dev_dbg(vdec->dev, "picture is %ux%u MBs, buffers %ux%u\n",
++			width_mbs, height_mbs, ctx->width_mbs, ctx->height_mbs);
++		return -EINVAL;
++	}
++
++	field = dec->flags & V4L2_H264_DECODE_PARAM_FLAG_FIELD_PIC;
++	bottom = field && (dec->flags & V4L2_H264_DECODE_PARAM_FLAG_BOTTOM_FIELD);
++	mbaff = sps->flags & V4L2_H264_SPS_FLAG_MB_ADAPTIVE_FRAME_FIELD;
++	mbaff_frame = mbaff && !field;
++	structure = field ? (bottom ? 2 : 1) : 0;
++	mbs = width_mbs * height_mbs / (field ? 2 : 1);
++
++	memset(msg, 0, HISTB_VDEC_PIC_MSG_SIZE);
++
++	msg[PIC_SIZE] = (width_mbs - 1) | (height_mbs - 1) << 16 |
++			pic_struct[mbaff + structure * 2] << 14 |
++			(sps->chroma_format_idc == 1) << 25;
++	if (pps->flags & V4L2_H264_PPS_FLAG_CONSTRAINED_INTRA_PRED)
++		msg[PIC_SIZE] |= BIT(26);
++	if (pps->flags & V4L2_H264_PPS_FLAG_ENTROPY_CODING_MODE)
++		msg[PIC_SIZE] |= BIT(27);
++	if (pps->flags & V4L2_H264_PPS_FLAG_TRANSFORM_8X8_MODE)
++		msg[PIC_SIZE] |= BIT(28);
++	if (dec->nal_ref_idc)
++		msg[PIC_SIZE] |= BIT(31);
++
++	msg[PIC_LUMA] = luma;
++	if (!field)
++		poc = min(dec->top_field_order_cnt, dec->bottom_field_order_cnt);
++	else
++		poc = bottom ? dec->bottom_field_order_cnt :
++			       dec->top_field_order_cnt;
++	msg[PIC_POC] = poc;
++	if (mbaff) {
++		msg[PIC_TOP_POC] = dec->top_field_order_cnt;
++		msg[PIC_BOTTOM_POC] = dec->bottom_field_order_cnt;
++	}
++
++	msg[PIC_SED_TOP] = vdec->line_bufs[HISTB_VDEC_SED_TOP].dma;
++	msg[PIC_PMV_TOP] = vdec->line_bufs[HISTB_VDEC_PMV_TOP].dma;
++	msg[PIC_PMV] = pmv + (bottom ? ctx->pmv_size / 2 : 0);
++	msg[PIC_RCN_TOP] = vdec->line_bufs[HISTB_VDEC_RCN_TOP].dma;
++	msg[PIC_FIRST_SLICE] = slice_msg_dma(pic, 0);
++	msg[PIC_CABAC] = vdec->cabac.dma;
++	msg[PIC_DBLK_TOP] = vdec->line_bufs[HISTB_VDEC_DBLK_TOP].dma;
++	msg[PIC_QMATRIX_LINK] = pic->msg.dma + HISTB_VDEC_VAM_SIZE + 256;
++
++	pic->regs.ref_pic_type = 0;
++	for (i = 0; i < V4L2_H264_NUM_DPB_ENTRIES; i++) {
++		const struct v4l2_h264_dpb_entry *entry = &dec->dpb[i];
++		u32 addr = ref_addr(ctx, entry);
++
++		msg[PIC_REF_LUMA(i)] = addr ?: luma;
++		if (!addr)
++			continue;
++
++		msg[PIC_REF_POC(i, 0)] = entry->top_field_order_cnt;
++		msg[PIC_REF_POC(i, 1)] = entry->bottom_field_order_cnt;
++		pic->regs.ref_pic_type |= ref_struct(entry, mbaff) << (2 * i);
++	}
++
++	/*
++	 * TODO: the vendor driver shuffles the bytes of the scaling lists
++	 * in a way not worked out yet, so only flat lists are passed on.
++	 */
++	if ((pps->flags & V4L2_H264_PPS_FLAG_SCALING_MATRIX_PRESENT) &&
++	    !is_flat(sm) && !ctx->warned_scaling) {
++		dev_warn(vdec->dev, "scaling lists are not supported yet\n");
++		ctx->warned_scaling = true;
++	}
++	for (i = 0; i < PIC_QMATRIX_WORDS; i++)
++		msg[PIC_QMATRIX + i] = 0x10101010;
++
++	pic->regs.cfg0 = CFG0 | min(mbs - 1, 0x3ffffU);
++	pic->regs.cfg1 = CFG1;
++	if (ctx->dst_fmt.pixelformat == V4L2_PIX_FMT_NV12)
++		pic->regs.cfg1 |= CFG1_UV_ORDER;
++	pic->regs.ystaddr = luma;
++	if (width_mbs > 256)
++		pic->regs.scd_wide = false;
++	else if (width_mbs <= 119)
++		pic->regs.scd_wide = true;
++	else
++		pic->regs.scd_wide = !mbaff_frame;
++
++	pic->dst = dst;
++	pic->num_slices = 0;
++	pic->stream_used = 0;
++	pic->field_flags = dec->flags & (V4L2_H264_DECODE_PARAM_FLAG_FIELD_PIC |
++					 V4L2_H264_DECODE_PARAM_FLAG_BOTTOM_FIELD);
++	pic->last_mb = (mbs - 1) / (mbaff_frame ? 2 : 1);
++	return 0;
++}
++
++static void set_refs(struct histb_vdec_ctx *ctx, u32 *msg,
++		     const struct v4l2_ctrl_h264_decode_params *dec,
++		     const struct v4l2_h264_reference *list, unsigned int len,
++		     unsigned int l, bool field, bool mbaff)
++{
++	unsigned int i;
++
++	for (i = 0; i < len; i++) {
++		const struct v4l2_h264_dpb_entry *entry;
++		unsigned int idx = list[i].index, ctrl, ref;
++		bool top;
++
++		if (idx >= V4L2_H264_NUM_DPB_ENTRIES)
++			continue;
++
++		entry = &dec->dpb[idx];
++		ctrl = ref_struct(entry, mbaff);
++		ref = idx * 2;
++		if (field) {
++			top = list[i].fields == V4L2_H264_TOP_FIELD_REF;
++			if (ctrl != STRUCT_FRAME && ctrl != STRUCT_MBAFF)
++				ctrl = STRUCT_FIELD_PAIR;
++			ctrl |= top << 2;
++			ref |= !top;
++		}
++		if (entry->flags & V4L2_H264_DPB_ENTRY_FLAG_LONG_TERM)
++			ctrl |= BIT(3);
++
++		msg[SLICE_REF_CTRL(l) + i / 8] |= ctrl << ((i % 8) * 4);
++		msg[SLICE_REF_IDX(l) + i / 4] |= (ref & 31) << ((i % 4) * 5);
++	}
++}
++
++/*
++ * For every reference slot, and in field pictures every field of it, the
++ * lowest index list 0 refers to it by.
++ */
++static void set_apc_ref_idx(u32 *msg, const struct v4l2_h264_reference *list,
++			    unsigned int len, bool field)
++{
++	u8 map[2 * V4L2_H264_NUM_DPB_ENTRIES] = { };
++	bool seen[2 * V4L2_H264_NUM_DPB_ENTRIES] = { };
++	unsigned int i, key;
++
++	for (i = 0; i < len; i++) {
++		if (list[i].index >= V4L2_H264_NUM_DPB_ENTRIES)
++			continue;
++
++		key = list[i].index * 2;
++		if (field) {
++			key |= list[i].fields == V4L2_H264_BOTTOM_FIELD_REF;
++			if (!seen[key]) {
++				seen[key] = true;
++				map[key] = i;
++			}
++		} else if (!seen[key]) {
++			seen[key] = seen[key + 1] = true;
++			map[key] = map[key + 1] = i;
++		}
++	}
++
++	for (key = 0; key < ARRAY_SIZE(map); key++)
++		msg[SLICE_APC_REF_IDX + key / 4] |= map[key] << ((key % 4) * 5);
++}
++
++static void set_coloc(struct histb_vdec_ctx *ctx, u32 *msg,
++		      const struct v4l2_ctrl_h264_decode_params *dec,
++		      const struct v4l2_h264_reference *ref, u32 fallback,
++		      bool field)
++{
++	const struct v4l2_h264_dpb_entry *entry;
++	u32 base, half = ctx->pmv_size / 2;
++
++	if (ref->index >= V4L2_H264_NUM_DPB_ENTRIES)
++		return;
++
++	entry = &dec->dpb[ref->index];
++	base = (ref_addr(ctx, entry) ?: fallback) + ctx->pmv_offset;
++
++	if (field) {
++		msg[SLICE_COLOC0] = base +
++			(ref->fields == V4L2_H264_BOTTOM_FIELD_REF ? half : 0);
++	} else if ((entry->flags & V4L2_H264_DPB_ENTRY_FLAG_FIELD) &&
++		   entry->fields == V4L2_H264_FRAME_REF) {
++		msg[SLICE_COLOC0] = base;
++		msg[SLICE_COLOC1] = base + half;
++	} else {
++		msg[SLICE_COLOC0] = base;
++	}
++}
++
++static void set_pred_weights(u32 *msg,
++			     const struct v4l2_ctrl_h264_pred_weights *pw,
++			     unsigned int l, unsigned int len)
++{
++	const struct v4l2_h264_weight_factors *f = &pw->weight_factors[l];
++	unsigned int i, w;
++
++	for (i = 0; i < len; i++) {
++		w = l * 32 + i;
++		msg[SLICE_WP_Y + w] = (pw->luma_log2_weight_denom & 7) |
++				      (f->luma_weight[i] & 0x1ff) << 3 |
++				      (f->luma_offset[i] & 0xff) << 12;
++		msg[SLICE_WP_U + w] = (pw->chroma_log2_weight_denom & 7) |
++				      (f->chroma_weight[i][0] & 0x1ff) << 3 |
++				      (f->chroma_offset[i][0] & 0xff) << 12;
++		msg[SLICE_WP_V + w] = (f->chroma_weight[i][1] & 0x1ff) |
++				      (f->chroma_offset[i][1] & 0xff) << 9;
++	}
++}
++
++int histb_vdec_h264_add_slice(struct histb_vdec_ctx *ctx,
++			      struct histb_vdec_pic *pic,
++			      struct vb2_v4l2_buffer *src,
++			      struct vb2_v4l2_buffer *dst)
++{
++	const struct v4l2_ctrl_h264_sps *sps =
++		ctrl_ptr(ctx, V4L2_CID_STATELESS_H264_SPS);
++	const struct v4l2_ctrl_h264_pps *pps =
++		ctrl_ptr(ctx, V4L2_CID_STATELESS_H264_PPS);
++	const struct v4l2_ctrl_h264_decode_params *dec =
++		ctrl_ptr(ctx, V4L2_CID_STATELESS_H264_DECODE_PARAMS);
++	const struct v4l2_ctrl_h264_slice_params *slice =
++		ctrl_ptr(ctx, V4L2_CID_STATELESS_H264_SLICE_PARAMS);
++	const struct v4l2_ctrl_h264_pred_weights *pw =
++		ctrl_ptr(ctx, V4L2_CID_STATELESS_H264_PRED_WEIGHTS);
++	struct device *dev = ctx->vdec->dev;
++	const u8 *data = vb2_plane_vaddr(&src->vb2_buf, 0);
++	size_t len = vb2_get_plane_payload(&src->vb2_buf, 0);
++	unsigned int type, l0_len = 0, l1_len = 0, idx, wflag = 0;
++	bool field = dec->flags & V4L2_H264_DECODE_PARAM_FLAG_FIELD_PIC;
++	bool mbaff = sps->flags & V4L2_H264_SPS_FLAG_MB_ADAPTIVE_FRAME_FIELD;
++	size_t off, n, bits, hbits;
++	u32 *msg, addr;
++	int qp, ret;
++
++	switch (slice->slice_type) {
++	case V4L2_H264_SLICE_TYPE_I:
++		type = SLICE_TYPE_I;
++		break;
++	case V4L2_H264_SLICE_TYPE_P:
++		type = SLICE_TYPE_P;
++		l0_len = slice->num_ref_idx_l0_active_minus1 + 1;
++		break;
++	case V4L2_H264_SLICE_TYPE_B:
++		type = SLICE_TYPE_B;
++		l0_len = slice->num_ref_idx_l0_active_minus1 + 1;
++		l1_len = slice->num_ref_idx_l1_active_minus1 + 1;
++		break;
++	default:
++		dev_dbg(dev, "slice type %u not supported\n", slice->slice_type);
++		return -EINVAL;
++	}
++
++	if (!data)
++		return -EINVAL;
++
++	if (ctrl_val(ctx, V4L2_CID_STATELESS_H264_START_CODE) ==
++	    V4L2_STATELESS_H264_START_CODE_ANNEX_B) {
++		if (len >= 4 && !data[0] && !data[1] && !data[2] && data[3] == 1)
++			off = 4;
++		else if (len >= 3 && !data[0] && !data[1] && data[2] == 1)
++			off = 3;
++		else
++			return -EINVAL;
++		data += off;
++		len -= off;
++	}
++
++	if (!pic->num_slices) {
++		ret = start_picture(ctx, pic, dst);
++		if (ret)
++			return ret;
++
++		/*
++		 * Macroblocks ahead of the first slice are covered by a
++		 * slice with no data, which the decoder conceals.
++		 */
++		if (slice->first_mb_in_slice) {
++			memset(slice_msg(pic, 0), 0, HISTB_VDEC_SLICE_MSG_SIZE);
++			pic->num_slices = 1;
++		}
++	} else if (slice->first_mb_in_slice <= pic->last_first_mb) {
++		dev_dbg(dev, "slices out of order\n");
++		return -EINVAL;
++	}
++
++	idx = pic->num_slices;
++	if (idx > HISTB_VDEC_MAX_SLICES) {
++		dev_dbg(dev, "too many slices\n");
++		return -EINVAL;
++	}
++
++	off = ALIGN(pic->stream_used, 16);
++	if (off + len > pic->stream.size) {
++		dev_dbg(dev, "picture does not fit its stream buffer\n");
++		return -ENOSPC;
++	}
++
++	/* The decoder expects CABAC data to start past the alignment bits. */
++	hbits = slice->header_bit_size;
++	if (pps->flags & V4L2_H264_PPS_FLAG_ENTROPY_CODING_MODE)
++		hbits = ALIGN(hbits, 8);
++
++	n = unescape(pic->stream.cpu + off, data, len);
++	if (n * 8 <= hbits) {
++		dev_dbg(dev, "slice header runs past the slice\n");
++		return -EINVAL;
++	}
++	bits = n * 8 - hbits;
++	addr = off + hbits / 8;
++
++	msg = slice_msg(pic, idx);
++	memset(msg, 0, HISTB_VDEC_SLICE_MSG_SIZE);
++
++	msg[SLICE_STREAM0] = addr & ~15;
++	msg[SLICE_STREAM0 + 1] = (addr & 15) * 8 + hbits % 8;
++	msg[SLICE_STREAM0 + 2] = bits;
++
++	qp = 26 + pps->pic_init_qp_minus26 + slice->slice_qp_delta;
++	msg[SLICE_MB] = (slice->first_mb_in_slice & 0xfffff) |
++			(slice->cabac_init_idc & 3) << 24 | (qp & 63) << 26;
++
++	msg[SLICE_TYPE] = type | l0_len << 2 | l1_len << 8;
++	if (l0_len)
++		msg[SLICE_TYPE] |= (slice->num_ref_idx_l0_active_minus1 & 31) << 16;
++	if (l1_len)
++		msg[SLICE_TYPE] |= (slice->num_ref_idx_l1_active_minus1 & 31) << 21;
++	if (sps->flags & V4L2_H264_SPS_FLAG_DIRECT_8X8_INFERENCE)
++		msg[SLICE_TYPE] |= BIT(14);
++	if (slice->flags & V4L2_H264_SLICE_FLAG_DIRECT_SPATIAL_MV_PRED)
++		msg[SLICE_TYPE] |= BIT(15);
++
++	if (type == SLICE_TYPE_P)
++		wflag = !!(pps->flags & V4L2_H264_PPS_FLAG_WEIGHTED_PRED);
++	else if (type == SLICE_TYPE_B)
++		wflag = pps->weighted_bipred_idc;
++	msg[SLICE_CHROMA_QP] = (pps->chroma_qp_index_offset & 31) << 5 |
++			       (pps->second_chroma_qp_index_offset & 31) |
++			       wflag << 16;
++
++	msg[SLICE_DEBLOCK] = (slice->slice_alpha_c0_offset_div2 & 15) << 16 |
++			     (slice->slice_beta_offset_div2 & 15) << 8 |
++			     slice->disable_deblocking_filter_idc;
++
++	if (l0_len) {
++		set_refs(ctx, msg, dec, slice->ref_pic_list0, l0_len, 0, field,
++			 mbaff);
++		set_apc_ref_idx(msg, slice->ref_pic_list0, l0_len, field);
++	}
++	if (l1_len) {
++		set_refs(ctx, msg, dec, slice->ref_pic_list1, l1_len, 1, field,
++			 mbaff);
++		set_coloc(ctx, msg, dec, &slice->ref_pic_list1[0],
++			  buf_addr(dst), field);
++	}
++
++	if (V4L2_H264_CTRL_PRED_WEIGHTS_REQUIRED(pps, slice)) {
++		set_pred_weights(msg, pw, 0, l0_len);
++		set_pred_weights(msg, pw, 1, l1_len);
++	}
++
++	if (idx) {
++		u32 *prev = slice_msg(pic, idx - 1);
++
++		prev[SLICE_LAST_MB] = slice->first_mb_in_slice - 1;
++		prev[SLICE_NEXT] = slice_msg_dma(pic, idx);
++	}
++
++	pic->num_slices = idx + 1;
++	pic->last_first_mb = slice->first_mb_in_slice;
++	pic->stream_used = off + n;
++	return 0;
++}
++
++void histb_vdec_h264_end_picture(struct histb_vdec_pic *pic)
++{
++	u32 *last = slice_msg(pic, pic->num_slices - 1);
++
++	last[SLICE_LAST_MB] = pic->last_mb;
++	last[SLICE_NEXT] = 0;
++}
++
++static int histb_vdec_h264_try_ctrl(struct v4l2_ctrl *ctrl)
++{
++	const struct v4l2_ctrl_h264_sps *sps;
++	const struct v4l2_ctrl_h264_pps *pps;
++
++	switch (ctrl->id) {
++	case V4L2_CID_STATELESS_H264_SPS:
++		sps = ctrl->p_new.p_h264_sps;
++		if (sps->chroma_format_idc != 1 ||
++		    sps->bit_depth_luma_minus8 || sps->bit_depth_chroma_minus8)
++			return -EINVAL;
++		if ((sps->pic_width_in_mbs_minus1 + 1) * 16 >
++		    HISTB_VDEC_MAX_WIDTH)
++			return -EINVAL;
++		if ((sps->pic_height_in_map_units_minus1 + 1) * 16 *
++		    (sps->flags & V4L2_H264_SPS_FLAG_FRAME_MBS_ONLY ? 1 : 2) >
++		    HISTB_VDEC_MAX_HEIGHT)
++			return -EINVAL;
++		break;
++	case V4L2_CID_STATELESS_H264_PPS:
++		pps = ctrl->p_new.p_h264_pps;
++		/* Flexible macroblock ordering is not supported. */
++		if (pps->num_slice_groups_minus1)
++			return -EINVAL;
++		break;
++	}
++
++	return 0;
++}
++
++const struct v4l2_ctrl_ops histb_vdec_h264_ctrl_ops = {
++	.try_ctrl = histb_vdec_h264_try_ctrl,
++};
++
++const struct v4l2_ctrl_config histb_vdec_h264_ctrls[] = {
++	{
++		.id = V4L2_CID_STATELESS_H264_SPS,
++		.ops = &histb_vdec_h264_ctrl_ops,
++	}, {
++		.id = V4L2_CID_STATELESS_H264_PPS,
++		.ops = &histb_vdec_h264_ctrl_ops,
++	}, {
++		.id = V4L2_CID_STATELESS_H264_SCALING_MATRIX,
++	}, {
++		.id = V4L2_CID_STATELESS_H264_DECODE_PARAMS,
++	}, {
++		.id = V4L2_CID_STATELESS_H264_SLICE_PARAMS,
++	}, {
++		.id = V4L2_CID_STATELESS_H264_PRED_WEIGHTS,
++	}, {
++		.id = V4L2_CID_STATELESS_H264_DECODE_MODE,
++		.min = V4L2_STATELESS_H264_DECODE_MODE_SLICE_BASED,
++		.max = V4L2_STATELESS_H264_DECODE_MODE_SLICE_BASED,
++		.def = V4L2_STATELESS_H264_DECODE_MODE_SLICE_BASED,
++	}, {
++		.id = V4L2_CID_STATELESS_H264_START_CODE,
++		.min = V4L2_STATELESS_H264_START_CODE_NONE,
++		.max = V4L2_STATELESS_H264_START_CODE_ANNEX_B,
++		.def = V4L2_STATELESS_H264_START_CODE_NONE,
++	}, {
++		.id = V4L2_CID_MPEG_VIDEO_H264_PROFILE,
++		.min = V4L2_MPEG_VIDEO_H264_PROFILE_BASELINE,
++		.max = V4L2_MPEG_VIDEO_H264_PROFILE_HIGH,
++		.menu_skip_mask =
++			BIT(V4L2_MPEG_VIDEO_H264_PROFILE_EXTENDED),
++		.def = V4L2_MPEG_VIDEO_H264_PROFILE_MAIN,
++	}, {
++		.id = V4L2_CID_MPEG_VIDEO_H264_LEVEL,
++		.min = V4L2_MPEG_VIDEO_H264_LEVEL_1_0,
++		.max = V4L2_MPEG_VIDEO_H264_LEVEL_4_2,
++		.def = V4L2_MPEG_VIDEO_H264_LEVEL_4_0,
++	},
++};
++
++const unsigned int histb_vdec_h264_num_ctrls = ARRAY_SIZE(histb_vdec_h264_ctrls);
++
++/*
++ * CABAC context initialisation, the m and n values of the H.264
++ * specification's tables 9-12 to 9-33 rearranged into the rows of 16
++ * contexts the decoder reads: per u32 two contexts as m, n, m, n bytes
++ * from the most significant end.  Six blocks of 96 contexts for the
++ * syntax elements before ctxIdx 73, for cabac_init_idc 0 to 2 once with
++ * and once without the I slice values of ctxIdx 70-72 and 399-401, then
++ * four blocks of 496 for the residual contexts: I slices and
++ * cabac_init_idc 0 to 2.
++ */
++const u32 histb_vdec_h264_cabac_table[HISTB_VDEC_CABAC_SIZE / 4] = {
++	0x17211702, 0x15001240, 0x092b1d00, 0x000b0137, 0x00450029, 0x003f003f,
++	0x003f0000, 0x00000000, 0x14f10236, 0x034ae47f, 0xe968fa35, 0xff360733,
++	0x1f151f1f, 0x19320000, 0x00000000, 0x00000000, 0x0539f34e, 0xf541013e,
++	0x01090031, 0xdb760d29, 0x033ef753, 0x04560061, 0xf9480000, 0x00000000,
++	0x0143f34e, 0xf541013e, 0x1a43105a, 0x0968d27f, 0xec680000, 0x00000000,
++	0x00000000, 0x00000000, 0x0c31fc49, 0x1132fa56, 0xef5ffa3d, 0x092df943,
++	0xfb4afc4a, 0xfb50f948, 0x013a0000, 0x00000000, 0xfd45fa51, 0xf5600637,
++	0x0743fb56, 0x0258003a, 0xfd4cf65e, 0x05360445, 0xfd510058, 0x00000000,
++	0x16192200, 0x10001a22, 0x13162800, 0x000b0137, 0x00450029, 0x003f003f,
++	0x003f0000, 0x00000000, 0x14f10236, 0x034ae47f, 0xe968fa35, 0xff360733,
++	0x1f151f1f, 0x19320000, 0x00000000, 0x00000000, 0x0241fa47, 0xf34f0534,
++	0xfe090429, 0xe3760d29, 0x033ef753, 0x04560061, 0xf9480000, 0x00000000,
++	0xfc4cfa47, 0xf34f0534, 0x39022924, 0x1a45d37f, 0xf1650000, 0x00000000,
++	0x00000000, 0x00000000, 0x0932fd46, 0x0a360645, 0xf35a0034, 0x082bff42,
++	0xff4d0146, 0xfe56fb48, 0x003d0000, 0x00000000, 0xfe45fb52, 0xf660023b,
++	0x024bfd57, 0xfd640138, 0xfd4afa55, 0x003bfd51, 0xf956fb5f, 0x00000000,
++	0x1d101900, 0x0e001428, 0x140a1d00, 0x000b0137, 0x00450029, 0x003f003f,
++	0x003f0000, 0x00000000, 0x14f10236, 0x034ae47f, 0xe968fa35, 0xff360733,
++	0x1f151f1f, 0x19320000, 0x00000000, 0x00000000, 0x1a10fc55, 0xe8660539,
++	0xf633fd3e, 0xe5630d29, 0x033ef753, 0x04560061, 0xf9480000, 0x00000000,
++	0xfe4afc55, 0xe8660539, 0x3600252a, 0x0c61e07f, 0xea750000, 0x00000000,
++	0x00000000, 0x00000000, 0x0639ef49, 0x0e39fa5d, 0xf258fa2c, 0x04370337,
++	0xfc4ffe4b, 0xf461f932, 0x013c0000, 0x00000000, 0xf559f167, 0xeb741339,
++	0x143a0454, 0x0660013f, 0xfb55f36a, 0x053f064b, 0xfd5aff65, 0x00000000,
++	0x17211702, 0x15001240, 0x092b1d00, 0x002dfc4e, 0xfd600029, 0x003f003f,
++	0x003f0000, 0x00000000, 0x14f10236, 0x034ae47f, 0xe968fa35, 0xff360733,
++	0x0c280b33, 0x0e3b0000, 0x00000000, 0x00000000, 0x0539f34e, 0xf541013e,
++	0x01090031, 0xdb760d29, 0x033ef753, 0x04560061, 0xf9480000, 0x00000000,
++	0x0143f34e, 0xf541013e, 0x1a43105a, 0x0968d27f, 0xec680000, 0x00000000,
++	0x00000000, 0x00000000, 0x0c31fc49, 0x1132fa56, 0xef5ffa3d, 0x092df943,
++	0xfb4afc4a, 0xfb50f948, 0x013a0000, 0x00000000, 0xfd45fa51, 0xf5600637,
++	0x0743fb56, 0x0258003a, 0xfd4cf65e, 0x05360445, 0xfd510058, 0x00000000,
++	0x16192200, 0x10001a22, 0x13162800, 0x0d0f0733, 0x02500029, 0x003f003f,
++	0x003f0000, 0x00000000, 0x14f10236, 0x034ae47f, 0xe968fa35, 0xff360733,
++	0x19201531, 0x15360000, 0x00000000, 0x00000000, 0x0241fa47, 0xf34f0534,
++	0xfe090429, 0xe3760d29, 0x033ef753, 0x04560061, 0xf9480000, 0x00000000,
++	0xfc4cfa47, 0xf34f0534, 0x39022924, 0x1a45d37f, 0xf1650000, 0x00000000,
++	0x00000000, 0x00000000, 0x0932fd46, 0x0a360645, 0xf35a0034, 0x082bff42,
++	0xff4d0146, 0xfe56fb48, 0x003d0000, 0x00000000, 0xfe45fb52, 0xf660023b,
++	0x024bfd57, 0xfd640138, 0xfd4afa55, 0x003bfd51, 0xf956fb5f, 0x00000000,
++	0x1d101900, 0x0e001428, 0x140a1d00, 0x0722f758, 0xec7f0029, 0x003f003f,
++	0x003f0000, 0x00000000, 0x14f10236, 0x034ae47f, 0xe968fa35, 0xff360733,
++	0x15211332, 0x113d0000, 0x00000000, 0x00000000, 0x1a10fc55, 0xe8660539,
++	0xf633fd3e, 0xe5630d29, 0x033ef753, 0x04560061, 0xf9480000, 0x00000000,
++	0xfe4afc55, 0xe8660539, 0x3600252a, 0x0c61e07f, 0xea750000, 0x00000000,
++	0x00000000, 0x00000000, 0x0639ef49, 0x0e39fa5d, 0xf258fa2c, 0x04370337,
++	0xfc4ffe4b, 0xf461f932, 0x013c0000, 0x00000000, 0xf559f167, 0xeb741339,
++	0x143a0454, 0x0660013f, 0xfb55f36a, 0x053f064b, 0xfd5aff65, 0x00000000,
++	0xef7ff366, 0x0052f94a, 0xeb6be57f, 0xe17fe87f, 0xee5fe57f, 0xeb72e27f,
++	0x00000000, 0x00000000, 0xef7bf473, 0xf07af573, 0xfd47fa2a, 0xfb32fd36,
++	0xfe3e003a, 0x013ffe48, 0xff4af75b, 0x00000000, 0xf95df557, 0xfd4dfb47,
++	0xfc3ffc44, 0xf454f93e, 0xf941083d, 0x0538fe42, 0x0140003d, 0xfe4e0000,
++	0x18000f09, 0x08190d12, 0x0f090d13, 0x0a250c12, 0x061d1421, 0x0f1e042d,
++	0x013a003e, 0x073d0000, 0xfa5dfa54, 0xf84f0042, 0xff47003e, 0xfe3cfe3b,
++	0xfb4bfd3e, 0xfc3af742, 0xff4f0047, 0x03440000, 0x0f060613, 0x07100c0e,
++	0x120d0d0b, 0x0d0f0f10, 0x0c170d17, 0x0f140e1a, 0x0e2c1128, 0x112f0000,
++	0xf43ffe44, 0xf154f368, 0xfb43fb1b, 0xfd27fe2c, 0x002ef040, 0xf844f64e,
++	0xfa4df656, 0x00000000, 0x01320734, 0x0a23002c, 0x0b26012d, 0x002e052c,
++	0x1f110133, 0x07321c13, 0x10210e3e, 0x00000000, 0x0c260b2d, 0x0f270b2a,
++	0x0d2c102d, 0x0c290a31, 0x1e22122a, 0x0a371133, 0x112e0059, 0x00000000,
++	0x0a2cf93e, 0x0f240e28, 0x101b0c1d, 0x012c1424, 0x1220052a, 0x01300a3e,
++	0x112e0940, 0x00000000, 0x18111515, 0x19161f1b, 0x161d1323, 0x0e320a39,
++	0x073ffe4d, 0xfc52fd5e, 0x0945f46d, 0x00000000, 0xfd46f85d, 0xf65ae27f,
++	0xf45cf137, 0xf63cfa3e, 0xfc41f449, 0xf84cf950, 0xf758ef6e, 0x00000000,
++	0xf36cf164, 0xf365f35b, 0xf45ef658, 0xf054f656, 0xf953f357, 0xed5e0146,
++	0x0048fb4a, 0x123b0000, 0x1aed16ef, 0x1aef1ee7, 0x1cec21e9, 0x25e521e9,
++	0x28e426ef, 0x21f528f1, 0x29fa2601, 0x29110000, 0xf468f561, 0xf060f958,
++	0xf855f955, 0xf755f358, 0x0442fd4d, 0xfd4cfa4c, 0x0a3aff4c, 0xff530000,
++	0x24dd24de, 0x20e625e2, 0x2ce022ee, 0x22f128f1, 0x21f923fb, 0x21002602,
++	0x210d1723, 0x0d3a0000, 0xff4afa61, 0xf95bec7f, 0xf561ec54, 0xf54ffa49,
++	0xfc4af356, 0xf360f561, 0xed750000, 0x00000000, 0xf866f164, 0x005f0000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x1efa1b03, 0x1a160000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0xf963f25f, 0x025f0000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x1dfd1a00, 0x161e0000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0xfc38fb52, 0xf94cea7d, 0xf84efb21, 0xfc30fe35, 0xfd3ef347, 0xf64ff456,
++	0xf35af261, 0x00000000, 0xfc4b0248, 0xf54bfd47, 0x0f2ef345, 0x003e0041,
++	0x1525f148, 0x09391036, 0x003e0c48, 0x00000000, 0x25f023fc, 0x26f826fd,
++	0x25032605, 0x2a002310, 0x27160e30, 0x1b25153c, 0x0c440261, 0x00000000,
++	0x004cfb4a, 0x0046f54b, 0x01440041, 0xf249033e, 0x043eff44, 0xf34b0b37,
++	0x05400c46, 0x00000000, 0x1ff923f1, 0x22fd2203, 0x24ff2205, 0x200b2305,
++	0x220c270b, 0x1e1d221a, 0x1d271342, 0x00000000, 0x00000000, 0x00000000,
++	0xfd4bff17, 0x0122012b, 0x0036fe37, 0x003d0140, 0x0044f75c, 0x00000000,
++	0xef78ec70, 0xee72f555, 0xf15cf259, 0xe647f151, 0xf2500044, 0xf246e838,
++	0xe944e832, 0xf54a0000, 0x17f31af3, 0x28f131f2, 0x2c032d06, 0x2c222136,
++	0x13520000, 0x00000000, 0x00000000, 0x00000000, 0xf26af361, 0xf15af45a,
++	0xee58f649, 0xf74ff256, 0xf649f646, 0xf645fb42, 0xf740fb3a, 0x023b0000,
++	0x15f618f5, 0x1cf81cff, 0x1d031d09, 0x23141d24, 0x0e430000, 0x00000000,
++	0x00000000, 0x00000000, 0xe57ee462, 0xe765e943, 0xe452ec5e, 0xf053ea6e,
++	0xeb5bee66, 0xf35de37f, 0x00000000, 0x00000000, 0xf95cfb59, 0xf960f36c,
++	0xfa4cfe2c, 0x002d0034, 0xfd40fe3b, 0xfc46fc4b, 0xf852ef66, 0x00000000,
++	0xfe55fa4e, 0xff4bf94d, 0x02360532, 0xfd440132, 0x062afc51, 0x013ffc46,
++	0x00430239, 0xfe4c0000, 0x0b1c0228, 0x032c0031, 0x002e022c, 0x0233002f,
++	0x0427023e, 0x062e0036, 0x0336023a, 0x043f0000, 0xf36af06a, 0xf657eb72,
++	0xee6ef262, 0xea6eeb6a, 0xee67eb6b, 0xe96ce670, 0xf660f45f, 0xfb5b0000,
++	0x0e0b0b0e, 0x090b120b, 0x150917fe, 0x20f120f1, 0x22eb27e9, 0x2adf29e1,
++	0x2ee426f4, 0x151d0000, 0xfd2eff41, 0xff39f75d, 0xf74d0318, 0x002a0030,
++	0x0037fa3b, 0xf947f453, 0xf557e277, 0x00000000, 0x0b230440, 0x013d0b23,
++	0x12190c18, 0x0d1d0d24, 0xf65df949, 0xfe490d2e, 0x0931f964, 0x00000000,
++	0x06330639, 0x07350634, 0x06370b2d, 0x0e240835, 0xff520737, 0xfd4e0f2e,
++	0x161fff54, 0x00000000, 0xf75dea5e, 0xfb560943, 0xfc50f655, 0xff46073c,
++	0x093a053d, 0x0c320f32, 0x12311136, 0x00000000, 0x2de835d3, 0x30e641d5,
++	0x2bed27f6, 0x1e09121a, 0x141b0039, 0xf252fb4b, 0xed61dd7d, 0x00000000,
++	0xfd4af75c, 0xf857e97e, 0x013afd1d, 0xff240126, 0x022bfa37, 0x003a0040,
++	0xfd4af65a, 0x00000000, 0x09350235, 0x0535fe3d, 0x00380038, 0xf33ffb3c,
++	0xff3e0439, 0xfa450439, 0x0e270433, 0x0d440000, 0x19071ef9, 0x1c031c04,
++	0x200022ff, 0x1e061e06, 0x20091f13, 0x1a1b1a1e, 0x25141c22, 0x11460000,
++	0x0a29072e, 0xff330731, 0x08340929, 0x062f0237, 0x0d290a2c, 0x06320535,
++	0x0d31043f, 0x06400000, 0x1b001c00, 0x1ffc1b06, 0x22081e0a, 0x18162113,
++	0x16201a1f, 0x15291a2c, 0x172f1041, 0x0e470000, 0x0536063c, 0x063b0645,
++	0x0046fc1d, 0x051f072a, 0x013bfe3a, 0xfd48fd51, 0xf5610000, 0x00000000,
++	0x0340013d, 0x093f0000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x0143053b, 0x09430000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xfe45fe3b, 0x06460000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x083c063f, 0x11410000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0xff300044, 0xfc45f858, 0x003a0805, 0x0a0e0e12,
++	0x0d1b0228, 0x003afd46, 0xfa4ff855, 0x00000000, 0x07321027, 0x052c0434,
++	0x0b30fb3c, 0xff3b003b, 0x1621052c, 0x0e2bff4e, 0x003c0945, 0x00000000,
++	0x101e1220, 0x1223161d, 0x181f1726, 0x122b1429, 0x0b3f093b, 0x0940ff5e,
++	0xfe59f76c, 0x00000000, 0x0a2c091f, 0x0c2b0335, 0x0e220a26, 0xfd340d28,
++	0x1120072c, 0x07260d32, 0x0a391a2b, 0x00000000, 0x15181714, 0x1a171b20,
++	0x1c171c18, 0x17281820, 0x1c1d172a, 0x13391635, 0x163d0b56, 0x00000000,
++	0x00000000, 0x00000000, 0xfa42f923, 0xf92af82d, 0xfb30f438, 0xfa3cfb3e,
++	0xf842f84c, 0x00000000, 0xfc4ff947, 0xfb45f746, 0xf842f644, 0xed49f445,
++	0xf046f143, 0xec3eed46, 0xf042ea41, 0xec3f0000, 0x09fe1af7, 0x21f727f9,
++	0x29fe2d03, 0x31092d1b, 0x243b0000, 0x00000000, 0x00000000, 0x00000000,
++	0xfb55fa51, 0xf64df951, 0xef50ee49, 0xfc4af653, 0xf747f743, 0xff3df842,
++	0xf242003b, 0x023b0000, 0x15f321f2, 0x27f92efe, 0x33023c06, 0x3d113722,
++	0x2a3e0000, 0x00000000, 0x00000000, 0x00000000, 0xd97fee5b, 0xef60e651,
++	0xdd62e866, 0xe961e577, 0xe863eb6e, 0xee66dc7f, 0x00000000, 0x00000000,
++	0x0050fb59, 0xf95efc5c, 0xe970f147, 0xf93d0035, 0xfb42f54d, 0xf750f754,
++	0xf657de7f, 0x00000000, 0xf367f35b, 0xf759f25c, 0xf84cf457, 0xe96ee869,
++	0xf64eec70, 0xef63b27f, 0xba7fce7f, 0xd27f0000, 0x042d0a1c, 0x0a1f21f5,
++	0x34d5120f, 0x1c0023ea, 0x26e72200, 0x27ee20f4, 0x66a20000, 0x38f10000,
++	0xeb7ee97c, 0xec6ee67e, 0xe77cef69, 0xe579e575, 0xef66e675, 0xe574df7a,
++	0xf65ff264, 0xf85f0000, 0x13fa12fa, 0x0e001af4, 0x1ff021e7, 0x21ea25e4,
++	0x27e22ae2, 0x2fd62ddc, 0x31de29ef, 0x20090000, 0x00270041, 0xf154dd7f,
++	0xeb65fd27, 0xfb35f93d, 0xf54bf14d, 0xef5be76b, 0xe76fe47a, 0x00000000,
++	0xfc42fb4e, 0xfc47f848, 0x023bff37, 0xf946fa4b, 0xf859de77, 0xfd4b2014,
++	0x1e16d47f, 0x00000000, 0x21fc1d0a, 0x25fb33e3, 0x27f734de, 0x45c643c1,
++	0x2cfb2007, 0x37e32001, 0x00001b24, 0x00000000, 0xef6fe472, 0xfa59fe50,
++	0xfc52f755, 0xf851ff48, 0x05400143, 0x09380045, 0x01450745, 0x00000000,
++	0x45b93fc1, 0x42c04db6, 0x36d934dd, 0x29f62400, 0x28ff1e0e, 0x1c1a1725,
++	0x0c370b41, 0x00000000, 0xfe49f468, 0xf75be17f, 0xf54cf62c, 0xf634f639,
++	0xf73af048, 0xf945fc45, 0xfb4af756, 0x00000000, 0x0036fb3d, 0x003aff3c,
++	0xfd3df843, 0xe754f24a, 0xfb410534, 0x0239003d, 0xf745f546, 0x12370000,
++	0x21e722e2, 0x24e426e4, 0x26e522ee, 0x23f022f2, 0x20f825fa, 0x23001e0a,
++	0x1c121a19, 0x1d290000, 0xf945fa43, 0xf04dfe40, 0x023dfa43, 0xfd400239,
++	0xfd41fd42, 0x003e0933, 0xff42fe47, 0xfe4b0000, 0x25df27dc, 0x28db26e2,
++	0x2edf2ae2, 0x28e831e3, 0x26f428f6, 0x26fd2efb, 0x1f141d1e, 0x192c0000,
++	0x03370738, 0x0737083d, 0x0242f722, 0x01200b1f, 0x0534fe37, 0xfe430049,
++	0xf8590000, 0x00000000, 0xfc47003a, 0x073d0000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x004b0248, 0x084d0000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0xff46f748, 0x0e3c0000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x0c300b31, 0x1a2d0000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xfd350044, 0xf94af758,
++	0x03340704, 0x0a081108, 0x10130325, 0xff3dfb49, 0xff46fc4e, 0x00000000,
++	0x09291219, 0x0920052b, 0x092f002c, 0x0033022e, 0x1326fc42, 0x0f260c2a,
++	0x09220059, 0x00000000, 0x0e23121f, 0x1123151e, 0x112d142a, 0x122d1b1a,
++	0x10360742, 0x10380b49, 0x0a43f674, 0x00000000, 0x1025002f, 0x12230b25,
++	0x0c290a29, 0x02300c29, 0x0d29003b, 0x03321328, 0x03421232, 0x00000000,
++	0x16161716, 0x1b152114, 0x1a1c1e18, 0x1b22122a, 0x19271232, 0x0c461536,
++	0x0e470b53, 0x00000000, 0x00000000, 0x00000000, 0xfb470018, 0xff24fe2a,
++	0xfe34f739, 0xfa3ffc41, 0xfc43f952, 0x00000000, 0xfb55fa51, 0xf64df951,
++	0xef50ee49, 0xfc4af653, 0xf747f743, 0xff3df842, 0xf242003b, 0x023b0000,
++	0x11f620f3, 0x2af731fb, 0x35004003, 0x440a421b, 0x2f390000, 0x00000000,
++	0x00000000, 0x00000000, 0xfd51fd4c, 0xf948fa4e, 0xf448f244, 0xfd46fa4c,
++	0xfb42fb3e, 0x0039fc3d, 0xf73c0136, 0x023a0000, 0x11f620f3, 0x2af731fb,
++	0x35004003, 0x440a421b, 0x2f390000, 0x00000000, 0x00000000, 0x00000000,
++	0xdc7fef5b, 0xf25fe754, 0xe756f459, 0xef5be17f, 0xf24cee67, 0xf35adb7f,
++	0x00000000, 0x00000000, 0x0b50054c, 0x0254054e, 0xe873ea52, 0xf73e0035,
++	0x003bf255, 0xf359f35e, 0xf55ce37f, 0x00000000, 0xfc56f458, 0xfb52fd48,
++	0xfc43f848, 0xf059f745, 0xff3b0542, 0x0439fc47, 0xfe47023a, 0xff4a0000,
++	0x0427002a, 0x07220b1d, 0x081f0625, 0x072a0328, 0x08210d2b, 0x0d24042f,
++	0x0337023a, 0x063c0000, 0xea7fe77f, 0xe778e57f, 0xed72e975, 0xe776e675,
++	0xe871e476, 0xe178db7c, 0xf65ef166, 0xf6630000, 0x11f310f7, 0x11f41beb,
++	0x25e229d8, 0x2ad730d1, 0x27e02ed8, 0x34cd2ed7, 0x34d92bed, 0x200b0000,
++	0xfa37043d, 0xf253db7f, 0xeb64f239, 0xf443f547, 0xf64deb55, 0xf058e968,
++	0xf162db7f, 0x00000000, 0xfc2cff45, 0x003ef933, 0xfc2ffa2a, 0xfd29fa35,
++	0x084cf74e, 0xf5530934, 0x0043fb5a, 0x00000000, 0x082c0b2c, 0x0e2a0730,
++	0x04380434, 0x0d250931, 0x133a0a30, 0x0c2d0045, 0x1421083f, 0x00000000,
++	0xf36ace7f, 0xfb5c1139, 0xfb56f35e, 0xf45bfe4d, 0x0047ff49, 0x0440f951,
++	0x05400f39, 0x00000000, 0x3dc938d2, 0x3ece51bd, 0x2dec23fe, 0x1c0f2201,
++	0x27011e11, 0x1426122d, 0x0f36004f, 0x00000000, 0xfb4ff568, 0xf55be27f,
++	0xf652f830, 0xf83df842, 0xf946f24b, 0xf64ff753, 0xf45cee6c, 0x00000000,
++	0x0143f148, 0xfb4bf850, 0xeb53eb40, 0xf31fe740, 0xe35e094b, 0x113ff84a,
++	0xfb23fe1b, 0x0d5b0000, 0x23ee21e7, 0x1cfd180a, 0x1b0022f2, 0x34d427e8,
++	0x13111f19, 0x241d1821, 0x220f1e14, 0x16490000, 0x01430044, 0xf6430144,
++	0x004d0240, 0x0044fb4e, 0x0737053b, 0x02410e36, 0x0f2c053c, 0x02460000,
++	0x24f025f2, 0x25ef2001, 0x220f1d0f, 0x18192216, 0x1f102312, 0x1f1c2129,
++	0x241c1b2f, 0x153e0000, 0x0041fe4f, 0x0048fc5c, 0xfc4fea45, 0xf04bfe3a,
++	0x013af34e, 0xf753fc51, 0xf3630000, 0x00000000, 0x0341f945, 0x084d0000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x1422131f, 0x1b2c0000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0xfe4cee56, 0x0c460000, 0x00000000, 0x00000000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x121f131a, 0x24180000,
++	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0xfa380344, 0xf847f362, 0xf351fa26, 0xf33efa3a, 0xfe3bf049, 0xf64cf356,
++	0xf753f657, 0x00000000, 0xf642033e, 0xfd44ec51, 0x001e0107, 0xfd17eb4a,
++	0x1042e97c, 0x11252cee, 0x32deea7f, 0x00000000, 0x13100f24, 0x0f24151c,
++	0x19151e14, 0x1f0c1b10, 0x182a005d, 0x0e380f39, 0x1a26e87f, 0x00000000,
++	0x0540f446, 0x0b370538, 0x00450241, 0xfa4a0536, 0x0736fa4c, 0xf552fe4d,
++	0xfe4d192a, 0x00000000, 0x18171b10, 0x181e1f1d, 0x1629162a, 0x103c0f34,
++	0x0e3c034e, 0xf07b1535, 0x1638193d, 0x00000000, 0x00000000, 0x00000000,
++	0xf747f925, 0xf82cf531, 0xf638f43b, 0xf83ff743, 0xfa44f64f, 0x00000000,
++	0xfd4ef84a, 0xf748f648, 0xee4bf447, 0xf53ffb46, 0xef4bf248, 0xf043f835,
++	0xf23bf734, 0xf5440000, 0x09fe1ef6, 0x1ffc21ff, 0x21071f0c, 0x25171f26,
++	0x14400000, 0x00000000, 0x00000000, 0x00000000, 0xfd4ef84a, 0xf748f648,
++	0xee4bf447, 0xf53ffb46, 0xef4bf248, 0xf043f835, 0xf23bf734, 0xf5440000,
++	0x09fe1ef6, 0x1ffc21ff, 0x21071f0c, 0x25171f26, 0x14400000, 0x00000000,
++	0x00000000, 0x00000000,
++};
+diff --git a/drivers/media/platform/hisilicon/histb-vdec.c b/drivers/media/platform/hisilicon/histb-vdec.c
+deleted file mode 100644
+index 742921bbbe0b..000000000000
+--- a/drivers/media/platform/hisilicon/histb-vdec.c
++++ /dev/null
+@@ -1,264 +0,0 @@
+-// SPDX-License-Identifier: GPL-2.0
+-/*
+- * Video decoder found on HiSilicon set-top box SoCs.
+- *
+- * The decoder is four blocks sharing one register window: the macroblock
+- * decoder (VDM) that reconstructs pictures, the start code detector (SCD)
+- * that splits an elementary stream into the units the VDM is fed, a bit
+- * plane decoder (BPD) for VC-1, and the address translator (MMU) all of
+- * them fetch through.
+- *
+- * So far this only brings the blocks up: their clocks are started, they
+- * are taken out of reset, a few registers are read back to show that they
+- * answer, and their interrupts are claimed.  Nothing is configured, and
+- * the interrupt masks are left alone.  Their reset values suggest that a
+- * set bit masks, so no block should interrupt, but how an interrupt is
+- * acknowledged is not known yet.  One that arrives with its block
+- * reporting a cause is therefore switched off rather than acknowledged,
+- * so that it cannot storm.
+- */
+-
+-#include <linux/clk.h>
+-#include <linux/delay.h>
+-#include <linux/interrupt.h>
+-#include <linux/io.h>
+-#include <linux/module.h>
+-#include <linux/of.h>
+-#include <linux/platform_device.h>
+-#include <linux/reset.h>
+-
+-/* Macroblock decoder */
+-#define VDM_STATE		0x01c
+-#define VDM_INT_STATE		0x020
+-#define VDM_INT_MASK		0x024
+-#define VDM_EMAR_ID		0x030
+-
+-/* Start code detector */
+-#define SCD_EMAR_ID		0x004
+-#define SCD_INT_MASK		0x81c
+-#define SCD_OVER		0x840
+-
+-/* Bit plane decoder */
+-#define BPD_INT_MASK		0x034
+-#define BPD_STATE		0x040
+-#define BPD_INT_STATE		0x044
+-
+-/* Address translator, non-secure side */
+-#define MMU_SCR			0x000
+-#define MMU_INTMASK_NS		0x020
+-#define MMU_INTSTAT_NS		0x028
+-
+-enum histb_vdec_block {
+-	HISTB_VDEC_VDM,
+-	HISTB_VDEC_SCD,
+-	HISTB_VDEC_BPD,
+-	HISTB_VDEC_MMU,
+-	HISTB_VDEC_NUM_BLOCKS,
+-};
+-
+-static const char *const histb_vdec_block_names[HISTB_VDEC_NUM_BLOCKS] = {
+-	"vdm", "scd", "bpd", "mmu",
+-};
+-
+-/*
+- * Where each block reports why it raised its interrupt.  The start code
+- * detector has no such register that is known: SCD_OVER reads 2 straight
+- * out of reset, so it is a state rather than a cause.
+- */
+-#define HISTB_VDEC_NO_STATUS	(~0U)
+-
+-static const unsigned int histb_vdec_int_status[HISTB_VDEC_NUM_BLOCKS] = {
+-	VDM_INT_STATE, HISTB_VDEC_NO_STATUS, BPD_INT_STATE, MMU_INTSTAT_NS,
+-};
+-
+-static const char *const histb_vdec_reset_names[] = {
+-	"vdh", "scd", "mfd", "bpd", "mmu",
+-};
+-
+-#define HISTB_VDEC_NUM_RESETS	ARRAY_SIZE(histb_vdec_reset_names)
+-
+-struct histb_vdec;
+-
+-struct histb_vdec_block_info {
+-	struct histb_vdec *vdec;
+-	const char *name;
+-	void __iomem *base;
+-	unsigned int int_status;
+-	int irq;
+-};
+-
+-struct histb_vdec {
+-	struct device *dev;
+-	struct histb_vdec_block_info blocks[HISTB_VDEC_NUM_BLOCKS];
+-	struct clk_bulk_data *clks;
+-	int num_clks;
+-	struct reset_control_bulk_data resets[HISTB_VDEC_NUM_RESETS];
+-};
+-
+-static irqreturn_t histb_vdec_irq(int irq, void *data)
+-{
+-	struct histb_vdec_block_info *blk = data;
+-	u32 status;
+-
+-	/*
+-	 * Without a cause register the interrupt cannot be told apart from
+-	 * a spurious one; if it storms, the core's spurious interrupt
+-	 * detection switches it off.
+-	 */
+-	if (blk->int_status == HISTB_VDEC_NO_STATUS)
+-		return IRQ_NONE;
+-
+-	status = readl(blk->base + blk->int_status);
+-	if (!status)
+-		return IRQ_NONE;
+-
+-	dev_warn(blk->vdec->dev,
+-		 "%s interrupt with status %08x, switching it off\n",
+-		 blk->name, status);
+-	disable_irq_nosync(irq);
+-	return IRQ_HANDLED;
+-}
+-
+-static void histb_vdec_power_off(void *data)
+-{
+-	struct histb_vdec *vdec = data;
+-
+-	reset_control_bulk_assert(HISTB_VDEC_NUM_RESETS, vdec->resets);
+-	clk_bulk_disable_unprepare(vdec->num_clks, vdec->clks);
+-}
+-
+-static int histb_vdec_power_on(struct histb_vdec *vdec)
+-{
+-	int ret;
+-
+-	ret = reset_control_bulk_assert(HISTB_VDEC_NUM_RESETS, vdec->resets);
+-	if (ret)
+-		return ret;
+-
+-	ret = clk_bulk_prepare_enable(vdec->num_clks, vdec->clks);
+-	if (ret)
+-		return ret;
+-
+-	/* Let the clocks reach the blocks before they leave reset. */
+-	usleep_range(30, 60);
+-
+-	ret = reset_control_bulk_deassert(HISTB_VDEC_NUM_RESETS, vdec->resets);
+-	if (ret) {
+-		clk_bulk_disable_unprepare(vdec->num_clks, vdec->clks);
+-		return ret;
+-	}
+-
+-	usleep_range(30, 60);
+-	return 0;
+-}
+-
+-static void histb_vdec_report(struct histb_vdec *vdec)
+-{
+-	void __iomem *vdm = vdec->blocks[HISTB_VDEC_VDM].base;
+-	void __iomem *scd = vdec->blocks[HISTB_VDEC_SCD].base;
+-	void __iomem *bpd = vdec->blocks[HISTB_VDEC_BPD].base;
+-	void __iomem *mmu = vdec->blocks[HISTB_VDEC_MMU].base;
+-
+-	dev_info(vdec->dev,
+-		 "vdm: emar %08x state %08x int %08x mask %08x\n",
+-		 readl(vdm + VDM_EMAR_ID), readl(vdm + VDM_STATE),
+-		 readl(vdm + VDM_INT_STATE), readl(vdm + VDM_INT_MASK));
+-	dev_info(vdec->dev, "scd: emar %08x over %08x mask %08x\n",
+-		 readl(scd + SCD_EMAR_ID), readl(scd + SCD_OVER),
+-		 readl(scd + SCD_INT_MASK));
+-	dev_info(vdec->dev, "bpd: state %08x int %08x mask %08x\n",
+-		 readl(bpd + BPD_STATE), readl(bpd + BPD_INT_STATE),
+-		 readl(bpd + BPD_INT_MASK));
+-	dev_info(vdec->dev, "mmu: scr %08x int %08x mask %08x\n",
+-		 readl(mmu + MMU_SCR), readl(mmu + MMU_INTSTAT_NS),
+-		 readl(mmu + MMU_INTMASK_NS));
+-}
+-
+-static int histb_vdec_probe(struct platform_device *pdev)
+-{
+-	struct device *dev = &pdev->dev;
+-	struct histb_vdec *vdec;
+-	unsigned int i;
+-	int ret;
+-
+-	vdec = devm_kzalloc(dev, sizeof(*vdec), GFP_KERNEL);
+-	if (!vdec)
+-		return -ENOMEM;
+-	vdec->dev = dev;
+-
+-	for (i = 0; i < HISTB_VDEC_NUM_BLOCKS; i++) {
+-		struct histb_vdec_block_info *blk = &vdec->blocks[i];
+-
+-		blk->vdec = vdec;
+-		blk->name = histb_vdec_block_names[i];
+-		blk->int_status = histb_vdec_int_status[i];
+-		blk->base = devm_platform_ioremap_resource_byname(pdev,
+-								  blk->name);
+-		if (IS_ERR(blk->base))
+-			return PTR_ERR(blk->base);
+-
+-		blk->irq = platform_get_irq_byname(pdev, blk->name);
+-		if (blk->irq < 0)
+-			return blk->irq;
+-	}
+-
+-	vdec->num_clks = devm_clk_bulk_get_all(dev, &vdec->clks);
+-	if (vdec->num_clks < 0)
+-		return dev_err_probe(dev, vdec->num_clks, "no clocks\n");
+-
+-	for (i = 0; i < HISTB_VDEC_NUM_RESETS; i++)
+-		vdec->resets[i].id = histb_vdec_reset_names[i];
+-	ret = devm_reset_control_bulk_get_exclusive(dev, HISTB_VDEC_NUM_RESETS,
+-						    vdec->resets);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "no resets\n");
+-
+-	ret = histb_vdec_power_on(vdec);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "cannot power up\n");
+-
+-	ret = devm_add_action_or_reset(dev, histb_vdec_power_off, vdec);
+-	if (ret)
+-		return ret;
+-
+-	histb_vdec_report(vdec);
+-
+-	/*
+-	 * Requested only now that the blocks are clocked, so that the
+-	 * handler can read their status, and released before they are
+-	 * stopped again.
+-	 */
+-	for (i = 0; i < HISTB_VDEC_NUM_BLOCKS; i++) {
+-		struct histb_vdec_block_info *blk = &vdec->blocks[i];
+-
+-		ret = devm_request_irq(dev, blk->irq, histb_vdec_irq, 0,
+-				       devm_kasprintf(dev, GFP_KERNEL,
+-						      "vdec-%s", blk->name),
+-				       blk);
+-		if (ret)
+-			return dev_err_probe(dev, ret,
+-					     "cannot claim %s interrupt\n",
+-					     blk->name);
+-	}
+-
+-	platform_set_drvdata(pdev, vdec);
+-	return 0;
+-}
+-
+-static const struct of_device_id histb_vdec_of_match[] = {
+-	{ .compatible = "hisilicon,hi3798mv200-vdec" },
+-	{ }
+-};
+-MODULE_DEVICE_TABLE(of, histb_vdec_of_match);
+-
+-static struct platform_driver histb_vdec_driver = {
+-	.probe = histb_vdec_probe,
+-	.driver = {
+-		.name = "histb-vdec",
+-		.of_match_table = histb_vdec_of_match,
+-	},
+-};
+-module_platform_driver(histb_vdec_driver);
+-
+-MODULE_DESCRIPTION("HiSilicon set-top box video decoder");
+-MODULE_LICENSE("GPL");
+diff --git a/drivers/media/platform/hisilicon/histb-vdec.h b/drivers/media/platform/hisilicon/histb-vdec.h
+new file mode 100644
+index 000000000000..e41e28c53678
+--- /dev/null
++++ b/drivers/media/platform/hisilicon/histb-vdec.h
+@@ -0,0 +1,166 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Video decoder found on HiSilicon set-top box SoCs.
++ */
++#ifndef HISTB_VDEC_H
++#define HISTB_VDEC_H
++
++#include <linux/reset.h>
++#include <linux/types.h>
++#include <linux/workqueue.h>
++#include <media/media-device.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fh.h>
++#include <media/v4l2-mem2mem.h>
++#include <media/videobuf2-v4l2.h>
++
++/*
++ * The largest picture the decoder writes as a plain line by line frame;
++ * wider ones and interlaced streams would need its tiled output.
++ */
++#define HISTB_VDEC_MAX_WIDTH		1920
++#define HISTB_VDEC_MAX_HEIGHT		1088
++#define HISTB_VDEC_MIN_SIZE		16
++
++/*
++ * Message memory.  The hardware reads a picture message and a linked list
++ * of slice messages, each made of 256 byte slots, and writes back into a
++ * buffer of its own whose size is not known; the vendor driver kept 5 KiB
++ * clear behind it.
++ */
++#define HISTB_VDEC_VAM_SIZE		SZ_8K
++#define HISTB_VDEC_PIC_MSG_SIZE		512
++#define HISTB_VDEC_SLICE_MSG_SIZE	SZ_1K
++#define HISTB_VDEC_MAX_SLICES		136
++#define HISTB_VDEC_MSG_SIZE		(HISTB_VDEC_VAM_SIZE + \
++					 HISTB_VDEC_PIC_MSG_SIZE + \
++					 (HISTB_VDEC_MAX_SLICES + 1) * \
++					 HISTB_VDEC_SLICE_MSG_SIZE)
++
++/* Slices of one picture are gathered here, without emulation prevention. */
++#define HISTB_VDEC_STREAM_SIZE		(3 * SZ_1M)
++#define HISTB_VDEC_SRC_SIZE		SZ_2M
++
++/* Line buffers the decoder keeps the row above the current one in. */
++#define HISTB_VDEC_LINE_BUF_SIZE	SZ_256K
++#define HISTB_VDEC_CABAC_SIZE		5120
++
++enum histb_vdec_line_buf {
++	HISTB_VDEC_SED_TOP,
++	HISTB_VDEC_PMV_TOP,
++	HISTB_VDEC_RCN_TOP,
++	HISTB_VDEC_DBLK_TOP,
++	HISTB_VDEC_NUM_LINE_BUFS,
++};
++
++enum histb_vdec_block {
++	HISTB_VDEC_VDM,
++	HISTB_VDEC_SCD,
++	HISTB_VDEC_BPD,
++	HISTB_VDEC_MMU,
++	HISTB_VDEC_NUM_BLOCKS,
++};
++
++#define HISTB_VDEC_NUM_RESETS		5
++
++struct histb_vdec;
++
++struct histb_vdec_block_info {
++	struct histb_vdec *vdec;
++	const char *name;
++	void __iomem *base;
++	unsigned int int_status;
++	int irq;
++};
++
++struct histb_vdec_aux_buf {
++	void *cpu;
++	dma_addr_t dma;
++	size_t size;
++};
++
++/* Register values of one picture, worked out while its slices arrive. */
++struct histb_vdec_regs {
++	u32 cfg0;
++	u32 cfg1;
++	u32 ystaddr;
++	u32 ref_pic_type;
++	bool scd_wide;
++};
++
++/*
++ * A picture whose slices are being gathered or decoded.  Each context has
++ * two, so that the slices of one picture can be gathered while the
++ * previous one is still being decoded.
++ */
++struct histb_vdec_pic {
++	struct histb_vdec_aux_buf msg;
++	struct histb_vdec_aux_buf stream;
++	struct vb2_v4l2_buffer *dst;
++	struct histb_vdec_regs regs;
++	unsigned int num_slices;
++	size_t stream_used;
++	u32 field_flags;
++	u32 last_first_mb;
++	u32 last_mb;
++};
++
++struct histb_vdec_ctx {
++	struct v4l2_fh fh;
++	struct histb_vdec *vdec;
++	struct v4l2_ctrl_handler ctrl_hdl;
++	struct v4l2_pix_format_mplane src_fmt;
++	struct v4l2_pix_format_mplane dst_fmt;
++
++	unsigned int width_mbs;
++	unsigned int height_mbs;
++	unsigned int pmv_offset;
++	unsigned int pmv_size;
++
++	struct histb_vdec_pic pics[2];
++	unsigned int cur;
++	struct histb_vdec_pic *running;
++	struct histb_vdec_pic *next;
++	enum vb2_buffer_state state;
++	bool warned_scaling;
++};
++
++struct histb_vdec {
++	struct device *dev;
++	struct histb_vdec_block_info blocks[HISTB_VDEC_NUM_BLOCKS];
++	struct clk_bulk_data *clks;
++	int num_clks;
++	struct reset_control_bulk_data resets[HISTB_VDEC_NUM_RESETS];
++
++	struct histb_vdec_aux_buf line_bufs[HISTB_VDEC_NUM_LINE_BUFS];
++	struct histb_vdec_aux_buf cabac;
++
++	struct v4l2_device v4l2_dev;
++	struct media_device mdev;
++	struct video_device vdev;
++	struct v4l2_m2m_dev *m2m_dev;
++	struct mutex lock;
++	struct delayed_work watchdog;
++};
++
++static inline struct histb_vdec_ctx *file_to_histb_vdec_ctx(struct file *file)
++{
++	return container_of(file_to_v4l2_fh(file), struct histb_vdec_ctx, fh);
++}
++
++extern const struct v4l2_ctrl_ops histb_vdec_h264_ctrl_ops;
++extern const struct v4l2_ctrl_config histb_vdec_h264_ctrls[];
++extern const unsigned int histb_vdec_h264_num_ctrls;
++extern const u32 histb_vdec_h264_cabac_table[HISTB_VDEC_CABAC_SIZE / 4];
++
++bool histb_vdec_h264_new_picture(struct histb_vdec_ctx *ctx,
++				 struct histb_vdec_pic *pic,
++				 struct vb2_v4l2_buffer *dst);
++int histb_vdec_h264_add_slice(struct histb_vdec_ctx *ctx,
++			      struct histb_vdec_pic *pic,
++			      struct vb2_v4l2_buffer *src,
++			      struct vb2_v4l2_buffer *dst);
++void histb_vdec_h264_end_picture(struct histb_vdec_pic *pic);
++
++#endif
+-- 
+2.56.1
+

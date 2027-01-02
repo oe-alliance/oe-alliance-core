@@ -1,0 +1,47 @@
+From 41a1a95a0f06307d865f121d1be58d525940ede6 Mon Sep 17 00:00:00 2001
+From: Tillmann Severin <tillmann.severin@mailbox.org>
+Date: Sat, 5 Dec 2026 19:57:00 +0100
+Subject: [PATCH 53/59] clk: hisilicon: hi3798mv200: add the audio interface
+ gate
+
+The audio interface's working clock is gated by bit 0 of PERI_CRG70; the
+same register holds the block's reset and the selection of its clock
+sources.
+
+Add the gate.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+---
+ drivers/clk/hisilicon/crg-hi3798mv200.c | 3 +++
+ include/dt-bindings/clock/histb-clock.h | 1 +
+ 2 files changed, 4 insertions(+)
+
+diff --git a/drivers/clk/hisilicon/crg-hi3798mv200.c b/drivers/clk/hisilicon/crg-hi3798mv200.c
+index cf972df338d9..8fb4f33baec3 100644
+--- a/drivers/clk/hisilicon/crg-hi3798mv200.c
++++ b/drivers/clk/hisilicon/crg-hi3798mv200.c
+@@ -142,6 +142,9 @@ static const struct hisi_gate_clock hi3798mv200_gate_clks[] = {
+ 		CLK_SET_RATE_PARENT, 0x88, 0, 0, },
+ 	{ HISTB_VDH_SMMU_CLK, "clk_vdh_smmu", NULL,
+ 		CLK_SET_RATE_PARENT, 0x33c, 0, 0, },
++	/* Audio interface */
++	{ HISTB_AIAO_CLK, "clk_aiao", NULL,
++		CLK_SET_RATE_PARENT, 0x118, 0, 0, },
+ 	/* SDIO */
+ 	{ HISTB_SDIO0_BIU_CLK, "clk_sdio0_biu", "200m",
+ 		CLK_SET_RATE_PARENT, 0x9c, 0, 0, },
+diff --git a/include/dt-bindings/clock/histb-clock.h b/include/dt-bindings/clock/histb-clock.h
+index ac2071cd9e51..675fd5c5a193 100644
+--- a/include/dt-bindings/clock/histb-clock.h
++++ b/include/dt-bindings/clock/histb-clock.h
+@@ -72,6 +72,7 @@
+ #define HISTB_VDH_DSP_CLK		62
+ #define HISTB_BPD_CLK			63
+ #define HISTB_VDH_SMMU_CLK		64
++#define HISTB_AIAO_CLK			65
+ 
+ /* clocks provided by mcu CRG */
+ #define HISTB_MCE_CLK			1
+-- 
+2.56.1
+

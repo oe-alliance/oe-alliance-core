@@ -1,0 +1,48 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          avcompatd
+# Required-Start:    $local_fs
+# Required-Stop:     $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Decoder daemon behind the DVB video0 and audio0 devices
+### END INIT INFO
+
+DAEMON=/usr/bin/avcompatd
+PIDFILE=/run/avcompatd.pid
+DEVICE=/dev/dvb-av-compat
+
+[ -x "$DAEMON" ] || exit 0
+# AVC_DEBUG, AVC_ALSA and the other AVC_ settings of the daemon.
+if [ -r /etc/default/avcompatd ]; then
+	set -a
+	. /etc/default/avcompatd
+	set +a
+fi
+
+case "$1" in
+start)
+	# Only kernels with the dvb-av-compat driver need the daemon.
+	[ -c "$DEVICE" ] || exit 0
+	echo -n "Starting avcompatd: "
+	start-stop-daemon -S -q -b -m -p $PIDFILE -x $DAEMON
+	echo "avcompatd."
+	;;
+stop)
+	echo -n "Stopping avcompatd: "
+	start-stop-daemon -K -q -p $PIDFILE -s TERM
+	rm -f $PIDFILE
+	echo "avcompatd."
+	;;
+restart|force-reload)
+	$0 stop
+	sleep 1
+	$0 start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart|force-reload}"
+	exit 1
+	;;
+esac
+
+exit 0
