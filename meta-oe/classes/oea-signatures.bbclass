@@ -10,3 +10,6 @@
 
 BUILD_VERSION[vardepsexclude] += "DATE"
 IMAGE_VER_STRING[vardepsexclude] += "DATE"
+
+# Only the resulting version matters for sstate, not the kernel variables used to pick it
+PREFERRED_VERSION_upx-native[vardepvalue] = "${PREFERRED_VERSION_upx-native}"
