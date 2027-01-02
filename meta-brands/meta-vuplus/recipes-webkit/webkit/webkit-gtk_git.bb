@@ -32,6 +32,7 @@ SRC_URI = "git://github.com/vuplus-com/webkit-r95199-base.git;protocol=https;bra
     file://0003-fix-build-with-glib-2.7x.patch \
     file://0004-fix-build-with-glib-2.80.patch \
     file://0004-replace-removed-deprecated-SoupRequester.patch \
+    file://0005-fix-tokenizer-generation-with-flex-2.7.patch \
     file://0001-distutils-are-outdated-use-setuptools.patch \
 "
 
