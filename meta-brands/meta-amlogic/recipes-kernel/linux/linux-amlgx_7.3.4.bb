@@ -19,7 +19,8 @@ COMPATIBLE_MACHINE = "^amlgx$"
 # r8: GTMedia GTS: satellite part of its CXD2856ER (0048), beoutQ B9S2X without AP6212 (0049)
 # r9: Mecool KI Pro: the tuner is an R912 (0050)
 # r10: beoutQ B9S2X: its M88RS6060 (0051), GTMedia GTS: 13/18 V for the LNB (0052)
-PR = "r10"
+# r11: OSD torn up over 2160p pictures in a small window (0053)
+PR = "r11"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -150,6 +151,7 @@ SRC_URI += "file://patches/4-amlgx/0001-drm-meson-e2osd-box-model-for-boards-wit
             file://patches/4-amlgx/0050-arm64-dts-meson-gxl-KI-Pro-the-tuner-is-an-R912.patch \
             file://patches/4-amlgx/0051-media-M88RS6060-register-the-driver-and-ask-for-it-b.patch \
             file://patches/4-amlgx/0052-media-cxd2841er-LNB-voltage-of-the-GTMedia-GTS.patch \
+            file://patches/4-amlgx/0053-drm-meson-overlay-leave-out-lines-of-a-picture-that-.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"

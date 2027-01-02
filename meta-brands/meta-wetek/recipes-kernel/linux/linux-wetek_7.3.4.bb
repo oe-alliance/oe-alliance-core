@@ -10,7 +10,8 @@ inherit kernel kernel-fixups
 COMPATIBLE_MACHINE = "^wetek-gxbb$"
 # r4: the lock of a slow frontend (m88ds3103, DVBSky S960CI) reported when it comes, zaps
 #     about 2 s faster (0071)
-PR = "r8"
+# r9: OSD torn up over 2160p pictures in a small window (0078)
+PR = "r9"
 
 SRC_URI = "${KERNELORG_MIRROR}/linux/kernel/v7.x/linux-${PV}.tar.xz \
     file://libreelec-amlogic.config \
@@ -97,6 +98,7 @@ SRC_URI += "file://patches/3-wetek/0001-arm64-dts-meson-gxbb-wetek-add-mmc-alias
            file://patches/3-wetek/0075-media-rc-meson-ir-leave-the-decoder-in-NEC-mode-for-the-standby-firmware.patch \
            file://patches/3-wetek/0076-media-meson-amvdec-hevc-skip-a-damaged-picture-and-g.patch \
            file://patches/3-wetek/0077-usb-dwc2-Amlogic-serve-the-interrupt-on-the-last-CPU.patch \
+           file://patches/3-wetek/0078-drm-meson-overlay-leave-out-lines-of-a-picture-that-.patch \
 "
 
 S = "${UNPACKDIR}/linux-${PV}"
