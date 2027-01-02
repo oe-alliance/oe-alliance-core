@@ -7,7 +7,7 @@ LIC_FILES_CHKSUM = "file://LICENSE;beginline=3;md5=84ff9abd5887163a8d631408862f4
 
 DEPENDS += "python3-versioningit-native"
 
-inherit python3-dir setuptools3 gittag
+inherit python3-dir python_setuptools_build_meta gittag
 
 RDEPENDS:${PN} = "python3-core \
     python3-ctypes \

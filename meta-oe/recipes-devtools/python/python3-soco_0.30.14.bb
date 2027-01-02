@@ -9,7 +9,7 @@ RDEPENDS:${PN} = "python3-requests"
 SRC_URI[md5sum] = "b6b1591941b7c516c371f037c1ac299a"
 SRC_URI[sha256sum] = "850a26481cb924dfb956fd020552c7df2bab3b321513101d6a804c24a598fa26"
 
-inherit pypi setuptools3
+inherit pypi python_setuptools_build_meta
 
 include python3-package-split.inc
 

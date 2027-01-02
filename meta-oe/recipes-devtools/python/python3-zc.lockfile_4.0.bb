@@ -10,6 +10,9 @@ SRC_URI[sha256sum] = "d3ab0f53974296a806db3219b9191ba0e6d5cbbd1daa2e0d17208cb9b2
 
 PYPI_PACKAGE = "zc_lockfile"
 
-inherit pypi setuptools3
+inherit pypi python_setuptools_build_meta
+
+# pyproject.toml pins setuptools to one exact version
+PEP517_BUILD_OPTS = "--skip-dependency-check"
 
 include python3-package-split.inc
